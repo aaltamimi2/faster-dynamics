@@ -181,9 +181,26 @@ class ReleaseTests(TestCase):
                 with self.assertRaises(ValueError):
                     pack.verify_index(base)
 
+    def test_frozen_presentation(self):
+        original="GPU-synthetic"
+        current=dict(gpu="Example card",paired_ratio=5.2)
+        archived=dict(current,gpu=original)
+        published=dict(current,gpu=astra_report.PUBLIC_DEVICE)
+        verify=astra_report.check_presentation
+        for dat in (current,archived):
+            verify(dat,current,"gpu",original)
+        verify(published,current,"gpu",original,public=True)
+        for bad,public in ((archived,True),(current,True),(published,False),
+                           (dict(archived,gpu="GPU-other"),False),
+                           (dict(published,paired_ratio=5.3),True),
+                           (dict(archived,extra="bad"),False)):
+            with self.assertRaises(Invalid):
+                verify(bad,current,"gpu",original,public=public)
+        self.assertEqual(current,dict(gpu="Example card",paired_ratio=5.2))
+
     def test_mixed_verdict(self):
         clean = dict(thermo=[], structure=[])
-        timings = [dict(system=k, version=v, stock=1., native=6., paired_ratio=6., locked_ratio=5.9,
+        timings = [dict(system=k, version=v, gpu="Example card", stock=1., native=6., paired_ratio=6., locked_ratio=5.9,
                         complete_process_ratio=5.8, worst_cross_ratio=5.7, timing_threshold_met=True,
                         mdp_sha256="a"*64, tpr_sha256="b"*64) for k, (v, _) in audit.PRIMARY.items()]
         data = dict(source={}, draft=False, timings=timings, b50=dict(outer=clean),
@@ -194,6 +211,11 @@ class ReleaseTests(TestCase):
                     b=[dict(ns=n, trial=i, names=["stock", "candidate"], **clean)
                        for i, n in enumerate([20, 20, 20, 50])])
         self.assertTrue(astra_report.verdict(data)["speed_and_all_primary_checks_passed"])
+        for unusable in ("GPU-test", "Another example", None):
+            data["timings"][0]["gpu"]=unusable
+            with self.assertRaises(Invalid):
+                astra_report.verdict(data)
+        data["timings"][0]["gpu"]="Example card"
         data["b"][0]["structure"] = ["tail06_N_agg_w"]
         data["a"][0]["outer"] = dict(clean, thermo=["Improper Dih."])
         obj = astra_report.verdict(data)

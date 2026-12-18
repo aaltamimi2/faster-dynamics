@@ -153,7 +153,21 @@ def check_contacts(source, recorded):
                    "Changed contact RDF")
 
 
-def collect(draft=False):
+PUBLIC = eq.ROOT / "results/public_v70"
+PUBLIC_DEVICE = "GPU-REDACTED-RTX4070TIS"
+
+
+def check_presentation(saved, expected, key, original, *, public=False):
+    """Allow just the historical device label in an otherwise exact report."""
+    if public:
+        allowed = (PUBLIC_DEVICE,)
+    else:
+        allowed = (expected[key], original)
+    eq.require(saved.get(key) in allowed and saved == {**expected, key: saved[key]},
+               "Saved report differs from the verified measurements")
+
+
+def collect(draft=False, *, check_public=False):
     source = audit.source_audit()
     data = dict(source=source, draft=draft, baselines={}, timings=[], forces={}, a=[], b=b_series())
     for key, (primary, native) in audit.PRIMARY.items():
@@ -183,7 +197,9 @@ def collect(draft=False):
             if draft and not path.exists():
                 continue
             row = audit.audit_pair(key, version, source)
-            eq.require(eq.read_json(path) == row, "Saved timing result differs from the trial receipts")
+            check_presentation(eq.read_json(path), row, "gpu", audit.reference_device()["uuid"])
+            if check_public:
+                check_presentation(eq.read_json(PUBLIC / path.name), row, "gpu", None, public=True)
             data["timings"].append({k: v for k, v in row.items() if k != "step0"})
     for version, name, seed in pairs.A_PAIRS:
         if draft and not (audit.BASE / version / "A" / f"structure_{name}.json").exists():
@@ -222,6 +238,9 @@ def collect(draft=False):
 def verdict(data):
     """Keep the speed tests and every fixed physical comparison separate."""
     eq.require(not data["draft"], "No final assessment for incomplete runs")
+    devices={row.get("gpu") for row in data["timings"]}
+    eq.require(len(devices)==1 and all(isinstance(v,str) and v and not v.startswith("GPU-")
+                                      for v in devices), "Missing, mixed or private GPU identity")
     timings = {}
     for key, (version, _) in audit.PRIMARY.items():
         row, = [r for r in data["timings"] if r["system"] == key and r["version"] == version]
@@ -243,7 +262,7 @@ def verdict(data):
     timing_ok = all(tmp["timing_threshold_met"] for tmp in timings.values())
     physics_ok = all(all(results) for results in physics.values())
     return dict(
-        source=data["source"], device=audit.reference_device()["name"], timings_ns_day=timings,
+        source=data["source"], device=next(iter(devices)), timings_ns_day=timings,
         measured_speed_at_least_5x_both=timing_ok, all_primary_ensemble_checks_passed=physics_ok,
         speed_and_all_primary_checks_passed=timing_ok and physics_ok,
         primary_ensemble_trial_passes=physics, membrane_50ns_failures=membrane,
@@ -262,8 +281,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--draft", action="store_true", help="Check available receipts in local scratch")
     parser.add_argument("--check", action="store_true", help="Verify records and saved report without writing")
+    parser.add_argument("--check-public", action="store_true",
+                        help="Also verify the sanitized timing reports, verdict and HTML against the private runs")
     args = parser.parse_args()
-    data = collect(args.draft)
+    if args.check_public:
+        eq.require(not args.draft, "Public summaries require all measurements")
+        args.check = True
+    data = collect(args.draft, check_public=args.check_public)
     print(len(data["timings"]), "timing blocks,", len(data["a"]), "A pairs,", len(data["b"]), "B pairs")
     if not args.draft:
         result = verdict(data)
@@ -271,20 +295,33 @@ def main():
         print("Time target", result["measured_speed_at_least_5x_both"],
               "All ensemble checks", result["all_primary_ensemble_checks_passed"])
         if dest.exists() or args.check:
-            eq.require(eq.read_json(dest) == result, "Release verdict differs from the receipts")
+            check_presentation(eq.read_json(dest), result, "device", audit.reference_device()["uuid"])
+            if args.check_public:
+                check_presentation(eq.read_json(PUBLIC / dest.name), result, "device", None, public=True)
         else:
             eq.write_json(dest, result)
-    text = json.dumps(data, allow_nan=False, separators=(",", ":")).replace("<", "\\u003c")
     source = Path(__file__).with_suffix(".html").read_text()
     eq.require(source.count("__RECEIPTS__") == 1, "Missing HTML insertion point")
     dest = eq.ROOT / ".work/astra" if args.draft else audit.FORK
     output = dest / "index.html"
-    rendered = source.replace("__RECEIPTS__", text)
+    def render(device=None):
+        view = data if device is None else dict(data, timings=[dict(t, gpu=device) for t in data["timings"]])
+        text = json.dumps(view, allow_nan=False, separators=(",", ":")).replace("<", "\\u003c")
+        return source.replace("__RECEIPTS__", text)
+
     if args.check:
-        eq.require(output.read_text() == rendered, "Saved report differs from the verified records")
+        eq.require(output.read_text() in (render(), render(audit.reference_device()["uuid"])),
+                   "Private HTML differs from the verified records")
+        if args.check_public:
+            eq.require((PUBLIC / output.name).read_text() == render(PUBLIC_DEVICE),
+                       "Public HTML differs from the verified records")
     else:
         dest.mkdir(exist_ok=True, parents=True)
-        output.write_text(rendered)
+        if args.draft:
+            output.write_text(render())
+        else:
+            with output.open("x") as file:
+                file.write(render())
     print(output, output.stat().st_size)
 
 

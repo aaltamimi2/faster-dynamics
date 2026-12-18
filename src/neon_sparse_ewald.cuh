@@ -375,10 +375,13 @@ __global__ void gatherChargedU32Kernel(int                        numCharged,
 
 // Gather compact wrapped u32 coordinates (and optional fractional [0, 1) float4) directly from
 // s.slots.x[slot].xyz using slot = slotOfOrig[origOfCharged[m]] (matches CgEwaldInput contract;
-// works on both bNS and non-bNS steps with no separate remap kernel, since all charged types
-// incl. CL are OR'd into bondedTypes so s.slots.x is always current).
+// works on both bNS and non-bNS steps, since all charged types incl. CL are OR'd into bondedTypes
+// so s.slots.x is always current). When RemapSlots == false, reuses cached slotOfCharged[m]
+// (safe between list rebuilds; fails closed via c_failBitNonFinite if slot < 0 sentinel).
+// Hoists the 3 FP64 1.0/box divisions to threadIdx.x == 0 via shared memory; exact IEEE-754
+// bit-for-bit identical arithmetic sequence to the per-thread formulation.
 // Guards rcElec < L_min / 2 (bit 0x10000) and finite coordinates/box (bit 2).
-template<bool WriteFracQ>
+template<bool WriteFracQ, bool RemapSlots = true>
 __global__ void gatherChargedFromOrigSlotsKernel(int                         numCharged,
                                                  const int* __restrict__     origOfCharged,
                                                  const int* __restrict__     slotOfOrig,
@@ -391,28 +394,54 @@ __global__ void gatherChargedFromOrigSlotsKernel(int                         num
                                                  float4* __restrict__        fracQ,
                                                  int* __restrict__           failure)
 {
-    const double bx = box3[0];
-    const double by = box3[1];
-    const double bz = box3[2];
-    const int    m  = blockIdx.x * blockDim.x + threadIdx.x;
-    if (m == 0 && failure != nullptr)
+    __shared__ double sInv[3];
+    if (threadIdx.x == 0)
     {
-        if (!isfinite(bx) || !isfinite(by) || !isfinite(bz) || bx <= 0.0 || by <= 0.0 || bz <= 0.0)
+        const double bx = box3[0];
+        const double by = box3[1];
+        const double bz = box3[2];
+        if (blockIdx.x == 0 && failure != nullptr)
         {
-            atomicOr(failure, c_failBitNonFinite);
+            if (!isfinite(bx) || !isfinite(by) || !isfinite(bz) || bx <= 0.0 || by <= 0.0 || bz <= 0.0)
+            {
+                atomicOr(failure, c_failBitNonFinite);
+            }
+            else if (!(0.5 * fmin(bx, fmin(by, bz)) > rcElec))
+            {
+                atomicOr(failure, c_failBitBoxTooSmall);
+            }
         }
-        else if (!(0.5 * fmin(bx, fmin(by, bz)) > rcElec))
-        {
-            atomicOr(failure, c_failBitBoxTooSmall);
-        }
+        sInv[0] = (bx > 0.0) ? (1.0 / bx) : 0.0;
+        sInv[1] = (by > 0.0) ? (1.0 / by) : 0.0;
+        sInv[2] = (bz > 0.0) ? (1.0 / bz) : 0.0;
     }
+    __syncthreads();
+    const int m = static_cast<int>(blockIdx.x * blockDim.x + threadIdx.x);
     if (m < numCharged)
     {
-        const double invX = (bx > 0.0) ? (1.0 / bx) : 0.0;
-        const double invY = (by > 0.0) ? (1.0 / by) : 0.0;
-        const double invZ = (bz > 0.0) ? (1.0 / bz) : 0.0;
-        const int    slot = __ldg(&slotOfOrig[__ldg(&origOfCharged[m])]);
-        slotOfCharged[m]  = slot;
+        const double invX = sInv[0];
+        const double invY = sInv[1];
+        const double invZ = sInv[2];
+        int          slot;
+        if constexpr (RemapSlots)
+        {
+            slot             = __ldg(&slotOfOrig[__ldg(&origOfCharged[m])]);
+            slotOfCharged[m] = slot;
+        }
+        else
+        {
+            (void)origOfCharged;
+            (void)slotOfOrig;
+            slot = __ldg(&slotOfCharged[m]);
+            if (slot < 0)
+            {
+                if (failure != nullptr)
+                {
+                    atomicOr(failure, c_failBitNonFinite);
+                }
+                return;
+            }
+        }
         const float4 xi   = __ldg(&xSlot[slot]);
         const float  qm   = __ldg(&q[m]);
         if ((!isfinite(xi.x) || !isfinite(xi.y) || !isfinite(xi.z) || !isfinite(qm)) && failure != nullptr)

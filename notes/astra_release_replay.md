@@ -1,6 +1,16 @@
 # Rechecking the V70 results
 
-## Lightweight checks
+## Checks from a clean Git checkout
+
+```bash
+python3 -B -m unittest discover -s src/tests -p 'test_astra_rf_smoke.py'
+python3 -B src/astra_rf_smoke.py --help
+echo '5fdd67b58d269fec334d0e72699ef0e71438717800ba2abb0ba202f0714096a7  patches/gromacs-05a553da8a-gmx5x-v70-rf.patch' | sha256sum -c -
+```
+
+These commands check the MDP digest guards, the command-line interface and the patch bytes. Running [the actual smoke comparisons](astra_rf_smoke.md) requires a stock-built TPR and the two executables. The public repository intentionally excludes the original TPRs, full input trees, hardware identifiers and raw simulation files.
+
+## Checks with the original small receipts
 
 Run these from the project root containing the original benchmark snapshots, small receipts and source files. They use the recorded results. They cannot recover a trajectory from its digest.
 
@@ -20,10 +30,10 @@ do
 done
 python3 -B src/astra_matched_pairs.py A --sensitivity
 python3 -B src/astra_series50.py
-python3 -B src/astra_report.py --check
+python3 -B src/astra_report.py --check-public
 ```
 
-The release audit checks the patch digest, 28 generated sources, the GPU UUID, launch records and their hashes, TPR identity, clock sampling, output counts, alternation, durations, medians and the reference settings selected in the original stock sweep. Its `timing_threshold_met` field concerns timing alone. The separate paired analysis retains each original physical comparison. The series check compares 251 saved B frames per trajectory with the independently computed structural checks. The report check reconstructs both the [verdict](../results/astra_native/native48/verdict.json) and [HTML report](../results/astra_native/native48/index.html) and compares them with the published files.
+The release audit checks the patch digest, 28 generated sources, the GPU UUID, launch records and their hashes, TPR identity, clock sampling, output counts, alternation, durations, medians and the reference settings selected in the original stock sweep. Its `timing_threshold_met` field concerns timing alone. The separate paired analysis retains each original physical comparison. The series check compares 251 saved B frames per trajectory with the independently computed structural checks. The report check reconstructs both the [verdict](../results/public_v70/verdict.json) and [HTML report](../results/public_v70/index.html). It also checks the six timing summaries against the public copies. It verifies the private device identity first, then permits exactly the documented redaction in the public display fields. Use `--check` for a private-only restoration without the Git summaries.
 
 The sensitive comparisons remain in the raw results. A uses a static stock list as the primary physical control and reports the tuned stock comparison under `tuned_stock_diagnostics`. B uses tuned stock as its primary physical control and reports the 50 ns static comparison under `outer_diagnostics`. The 20 ns B sensitivity pairs use exactly the same seed. The 50 ns A pairs use different original TPRs across releases. The [acceptance criteria](neon_thermo_acceptance_spec.md) and [harness](astra_harness.md) describe the checks.
 

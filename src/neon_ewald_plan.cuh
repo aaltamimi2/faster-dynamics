@@ -56,16 +56,20 @@ constexpr double c_defaultEwaldRcFrac = 0.45;
 constexpr double c_defaultEwaldMargin = 0.03;
 constexpr int    c_defaultSplitJ      = 4;
 constexpr int    c_defaultRecipSplit  = 4;
+constexpr int    c_defaultGatherBlock = 64;
 
 struct SparseEwaldPlan
 {
     SparseEwaldParams params{};
     RecipPlan         recip{};
-    int               splitJ          = c_defaultSplitJ;
-    int               numExclDirected = 0;
-    int*              dSlotOfCharged  = nullptr; // [M]
-    uint4*            dU32Q           = nullptr; // [M]
-    double*           dScratchEner    = nullptr; // [c_numScratchEner]
+    int               splitJ              = c_defaultSplitJ;
+    int               gatherBlock         = c_defaultGatherBlock;
+    bool              forceRemapEveryStep = false;
+    bool              slotsPopulated      = false;
+    int               numExclDirected     = 0;
+    int*              dSlotOfCharged      = nullptr; // [M]
+    uint4*            dU32Q               = nullptr; // [M]
+    double*           dScratchEner        = nullptr; // [c_numScratchEner]
 };
 
 inline int readEnvSplit(const char* name, int defVal, int minVal, int maxVal)
@@ -170,9 +174,13 @@ inline void* createSparseEwaldPlan(const CgEwaldInput& e, const double* initBox,
     {
         return nullptr;
     }
-    p->splitJ          = ewald::readEnvSplit("GMX5X_EWALD_SPLITJ", ewald::c_defaultSplitJ, 1, 16);
-    const int rSplit   = ewald::readEnvSplit("GMX5X_EWALD_RECIP_SPLIT", ewald::c_defaultRecipSplit, 1, 16);
-    p->numExclDirected = e.nExcl;
+    p->splitJ              = ewald::readEnvSplit("GMX5X_EWALD_SPLITJ", ewald::c_defaultSplitJ, 1, 16);
+    const int rSplit       = ewald::readEnvSplit("GMX5X_EWALD_RECIP_SPLIT", ewald::c_defaultRecipSplit, 1, 16);
+    const int rawGatherBlk = ewald::readEnvSplit("GMX5X_EWALD_GATHER_BLOCK", ewald::c_defaultGatherBlock, 32, 256);
+    p->gatherBlock         = std::max(32, (rawGatherBlk / 32) * 32);
+    p->forceRemapEveryStep = (ewald::readEnvSplit("GMX5X_EWALD_GATHER_REMAP_ALL", 0, 0, 1) != 0);
+    p->slotsPopulated      = false;
+    p->numExclDirected     = e.nExcl;
 
     p->params.numCharged = e.nCharged;
     p->params.numExcl    = e.nExcl / 2;
@@ -193,6 +201,7 @@ inline void* createSparseEwaldPlan(const CgEwaldInput& e, const double* initBox,
 
     const size_t m = static_cast<size_t>(e.nCharged);
     if (err == cudaSuccess) err = cudaMalloc(&p->dSlotOfCharged, m * sizeof(int));
+    if (err == cudaSuccess) err = cudaMemsetAsync(p->dSlotOfCharged, 0xFF, m * sizeof(int), stream);
     if (err == cudaSuccess) err = cudaMalloc(&p->dU32Q, m * sizeof(uint4));
     if (err == cudaSuccess) err = cudaMalloc(&p->dScratchEner, ewald::c_numScratchEner * sizeof(double));
     if (err == cudaSuccess) err = cudaMemsetAsync(p->dScratchEner, 0, ewald::c_numScratchEner * sizeof(double), stream);
@@ -256,13 +265,34 @@ inline void launchSparseEwald(const CgStep& s, const StepFlags& f, const CgEwald
     {
         return;
     }
-    const auto* p = static_cast<const ewald::SparseEwaldPlan*>(e.plan);
-    const int   m = p->params.numCharged;
-    const int   gatherBlocks = (m + 255) / 256;
+    auto*     p            = static_cast<ewald::SparseEwaldPlan*>(e.plan);
+    const int m            = p->params.numCharged;
+    const int gatherBlock  = p->gatherBlock;
+    const int gatherBlocks = (m + gatherBlock - 1) / gatherBlock;
 
-    ewald::gatherChargedFromOrigSlotsKernel<false><<<gatherBlocks, 256, 0, stream>>>(
-            m, e.chargedOrig, s.slots.slotOfOrig, e.chargedQ, s.slots.x, s.box, p->params.rcElec,
-            p->dSlotOfCharged, p->dU32Q, nullptr, s.failure);
+    // Remap on every list rebuild (f.bNS), first step (incl. -cpi restarts, aligned or not),
+    // when GMX5X_EWALD_GATHER_REMAP_ALL=1, or before the first uncaptured remap completes.
+    // Fail-closed during CUDA graph capture: never latch slotsPopulated while capturing.
+    cudaStreamCaptureStatus capStatus = cudaStreamCaptureStatusNone;
+    const cudaError_t       capErr    = cudaStreamIsCapturing(stream, &capStatus);
+    const bool              remap     = p->forceRemapEveryStep || f.bNS || f.isFirstStep || !p->slotsPopulated;
+    if (remap && capErr == cudaSuccess && capStatus == cudaStreamCaptureStatusNone)
+    {
+        p->slotsPopulated = true;
+    }
+
+    if (remap)
+    {
+        ewald::gatherChargedFromOrigSlotsKernel<false, true><<<gatherBlocks, gatherBlock, 0, stream>>>(
+                m, e.chargedOrig, s.slots.slotOfOrig, e.chargedQ, s.slots.x, s.box, p->params.rcElec,
+                p->dSlotOfCharged, p->dU32Q, nullptr, s.failure);
+    }
+    else
+    {
+        ewald::gatherChargedFromOrigSlotsKernel<false, false><<<gatherBlocks, gatherBlock, 0, stream>>>(
+                m, e.chargedOrig, s.slots.slotOfOrig, e.chargedQ, s.slots.x, s.box, p->params.rcElec,
+                p->dSlotOfCharged, p->dU32Q, nullptr, s.failure);
+    }
 
     const bool traceOnly = s.isotropic && !f.bCalcEner && !f.needFullEkinTensor && !f.doPreUpdateOutput;
     if (f.bCalcEner)

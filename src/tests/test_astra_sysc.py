@@ -199,3 +199,56 @@ class EndpointEvidence(TestCase):
             self.assertLess(abs(check["d_total_vs_exact_shifted"]),data["tol_model"])
         with self.assertRaises(eq.Invalid):
             astra_c_rescore.verify("../c02p10",1000000,False)
+
+
+class Phase4Cohort(TestCase):
+    def test_frozen_invocation(self):
+        import astra_c_paired as proof
+        trial = dict(build={"gmx":"gmx"}, device={"uuid":"GPU-test"},
+                     env=dict(proof.PARAMS,CUDA_VISIBLE_DEVICES="GPU-test",GMX_MAXBACKUP="0"),
+                     command=["gmx","mdrun","-s","in.tpr","-deffnm","md","-nsteps","1000000",
+                              *proof.MDRUN,"-resetstep","20000"])
+        proof.confirm_command(trial,True,1000000)
+        for change in [
+            {"env":dict(trial["env"],GMX5X_EWALD_SPLITJ="4")},
+            {"env":dict(trial["env"],GMX_DISABLE_DYNAMICPRUNING="1")},
+            {"command":[*trial["command"],"-nstlist","100"]},
+            {"command":[*trial["command"][:-1],"19999"]}
+        ]:
+            with self.subTest(change=change),self.assertRaises(eq.Invalid):
+                proof.confirm_command(dict(trial,**change),True,1000000)
+
+    def test_consecutive_intervals(self):
+        import astra_c_cohort as c
+        self.assertEqual(len({c.location(k) for k in c.JOBS}),8)
+        self.assertEqual(c.stem("tuned2"),"locked-default-r2")
+        self.assertEqual(c.stem("candidate3"),"c03p10j16-r3")
+        with self.assertRaises(eq.Invalid):
+            c.location("candidate4")
+        with self.assertRaises(eq.Invalid):
+            c.report_path("structure","tuned2","candidate3")
+        d=dict(steps=list(range(0,60000,10000)),nframes=6,series=dict(N_clusters=[14,14,13,14,14,14]))
+        self.assertEqual(c.segment(d),[
+            dict(clusters=14,frames=2,first_step=0,last_step=10000),
+            dict(clusters=13,frames=1,first_step=20000,last_step=20000),
+            dict(clusters=14,frames=3,first_step=30000,last_step=50000)])
+        with self.assertRaises(eq.Invalid):
+            c.segment(dict(d,nframes=7))
+        with self.assertRaises(eq.Invalid):
+            c.segment(dict(d,series=dict(N_clusters=[14,14,0,14,14,14])))
+
+    def test_existing_cohort(self):
+        import astra_c_cohort as c
+        from unittest.mock import patch
+        with patch.object(c,"N",1000000):
+            if not (c.location("candidate")/"trajectory-stats.json").exists():
+                self.skipTest("Requires retained 20 ns cohort")
+            for key in c.JOBS[:4]:
+                row=c.verify_arm(key)
+                self.assertEqual(row["metrics"]["energy_frames"],41)
+                self.assertEqual(row["metrics"]["xtc_frames"],101)
+            for lr in c.PAIRS[:5]:
+                for mode in ("structure","thermo"):
+                    self.assertTrue(c.report_path(mode,*lr).is_file())
+            data=eq.read_json(c.location("candidate")/"trajectory-stats.json")
+            self.assertEqual([(e["clusters"],e["frames"]) for e in c.segment(data)],[(14,11),(13,90)])

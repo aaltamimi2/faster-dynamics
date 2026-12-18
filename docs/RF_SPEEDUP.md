@@ -164,7 +164,7 @@ GMX5X_NATIVE=graph GMX5X_FULL=1 GMX5X_CI=4 GMX5X_CELLS=1 GMX5X_PRUNE=8 \
   - *(Note: passing the smoke test does not establish a throughput ratio, restarts, 20–50 ns ensemble equivalence, or production readiness; retain all §3–§4 caveats.)*
 
 ```bash
-# Quick standalone 1,000-step scalar check (when testing an arbitrary custom prod.tpr
+# Quick standalone 1,000-step scalar check (when testing a B-compatible prod.tpr
 # without the full 14-run LD_PRELOAD runner above):
 mkdir -p smoke_stock smoke_v70
 (cd smoke_stock && env -u GMX5X_NATIVE "$ENGINE" mdrun -s "$PWD/../prod.tpr" -deffnm md \

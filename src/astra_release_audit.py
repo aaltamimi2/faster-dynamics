@@ -211,7 +211,8 @@ def main():
     row = audit_pair(args.key, version, source)
     if args.save:
         dst = FORK / f"timing_{args.key}_{version}.json"
-        dst.write_text(json.dumps(row, sort_keys=True, indent=2, allow_nan=False) + "\n")
+        with dst.open("x") as out:
+            out.write(json.dumps(row, sort_keys=True, indent=2, allow_nan=False) + "\n")
     print(json.dumps({k: v for k, v in row.items() if k not in ("trials", "step0")}, indent=2))
 
 
