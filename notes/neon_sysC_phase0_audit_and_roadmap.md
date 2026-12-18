@@ -145,3 +145,9 @@ Gated behind `#ifdef GMX5X_EWALD` in `src/neon_sparse_ewald.cuh`:
 - `void* gmx5x::createSparseEwaldPlan(const CgEwaldInput& e, const double* initBox, cudaStream_t stream);` (`initBox[3]` = host orthorhombic box diagonal in nm)
 - `void gmx5x::destroySparseEwaldPlan(void* plan) noexcept;`
 - `void gmx5x::launchSparseEwald(const CgStep& s, const StepFlags& f, const CgEwaldInput& e, cudaStream_t stream);` (reads `e.plan`, zero allocations / zero host reads, CUDA-graph safe)
+
+### 6.6 Pre-Registered `50 ns` Matched Repetition Cohort (`2026-12-17 23:14 CST`)
+Triggered by the single coherent `14 → 13` micelle merger at `2.2 ns` (`13 + 22 = 35`) in the untimed `20 ns` diagnostic `c03p10j16` run (11/101 frames at `14` clusters, 90/101 at `13`; fails `n_agg`, `N_agg_w`, `f_max`, `tail07_N_agg_w` vs. all 4 stock `20 ns` controls; ionic & RDF gates pass; **retained & disclosed verbatim; no stochastic root-cause claim from `20 ns` samples alone**):
+- **Primary `50 ns` (`2.5M` steps) cohort (unchanged):** `stock-fixed`, `stock-outer-fixed` (`GMX_DISABLE_DYNAMICPRUNING=1`), `stock-tuned` (`main default`), and frozen `c03p10j16`.
+- **Additional pre-registered matched pairs (`+2` on each arm, `+41 min`, `+$0.15`, projected total System C `~$0.95 / $2.00`):** Two extra full `50 ns` (`2.5M` steps) repetitions of **both** unmodified `main default` (`stock-tuned`) and frozen `c03p10j16`, giving **`3` runs per arm**, using the **identical `prod.tpr`** (`ld-seed = 810456`, differing only by natural parallel GPU execution order; zero `.mdp`/`.tpr` edits).
+- **Disclosure rule:** All `3 + 3` `50 ns` runs, all prior `20 ns` runs (including `c03p10j16`'s merger fail), and all unchanged §6.4/§6.4a gate verdicts are reported verbatim; no run may be substituted or dropped, and no threshold may be relaxed.

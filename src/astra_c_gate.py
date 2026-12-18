@@ -19,17 +19,21 @@ TWIN="stock-repeat"
 FLAGS=dict(sweep.grid())
 
 
-def command(label, version, mode, *, stride=10, direct=False, stock=None, length=None, audit=False):
+def command(label, version, mode, *, stride=10, direct=False, stock=None, length=None, audit=False, splitj=None):
     eq.require(version in sweep.VERSIONS and re.fullmatch(r"[a-z][a-zA-Z0-9_-]{1,47}",label),
                "Unexpected version or label")
     binary=ROOT/"build"/(version if stock else "native-c")/"bin/gmx"
     cmd=[ROOT/"src/bench_harness.sh","run","--suite",TREE/version,"--gmx",binary,
          "--system","C","--device","gpu","--label",label,"--mode",mode]
     if stock:
+        eq.require(splitj is None,"Cannot change charge partitions on stock")
         cmd+=FLAGS[stock]
     else:
         cmd+=["--ntomp","8","--pin","on","--bonded","gpu","--update","cpu","--pme","cpu","--no-tunepme",
               "--native","direct" if direct else "graph","--ci","4","--cells","2","--prune",str(stride),"--full-list"]
+        if splitj is not None:
+            eq.require(splitj in (1,2,4,8,16),"Unsupported charge partition count")
+            cmd+=["--splitj",str(splitj)]
     if length is not None:
         cmd+=["--steps",str(length)]
     if audit:
@@ -51,7 +55,8 @@ def run_trial(base, label, mode, *, resume, **config):
             eq.require(run.meta["nsteps"]==config["length"],"Changed scheduled length")
         if config.get("stock") is None:
             opt=run.meta["flags"].get("native",{})
-            eq.require(opt.get("prune")==config["stride"] and opt.get("mode")==("direct" if config["direct"] else "graph"),
+            eq.require(opt.get("prune")==config["stride"] and opt.get("splitj")==config.get("splitj")
+                       and opt.get("mode")==("direct" if config["direct"] else "graph"),
                        "Changed native path")
     return trials[-1]
 
@@ -78,6 +83,7 @@ def main():
     p.add_argument("--version",choices=sweep.VERSIONS,default="main")
     p.add_argument("--stride",type=int,choices=sorted(eq.native_strides("C")),default=10)
     p.add_argument("--direct",action="store_true")
+    p.add_argument("--splitj",type=int,choices=(1,2,4,8,16))
     p.add_argument("--modes",default="step0,step1,step5,step10,short,stopcm,outputs,cycles,nsys")
     p.add_argument("--thermo-steps",default=1000000,type=int)
     p.add_argument("--resume",action="store_true")
@@ -88,7 +94,7 @@ def main():
     base=TREE/a.version/"C"
     tag=a.label
     eq.require(tag not in (STOCK,TWIN) and re.fullmatch(r"c[0-9][a-zA-Z0-9_-]{0,36}",tag),"Need a fresh build tag")
-    native=dict(stride=a.stride,direct=a.direct,resume=a.resume)
+    native=dict(stride=a.stride,direct=a.direct,resume=a.resume,splitj=a.splitj)
     control=dict(stock="gg00t8",resume=True)
     failures=[]
     for action in a.modes.split(","):

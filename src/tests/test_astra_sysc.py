@@ -13,6 +13,33 @@ from test_astra_native import log
 
 
 class SparseNative(TestCase):
+    def test_charge_partition_dispatch(self):
+        import astra_c_gate as gate
+        with self.assertRaises(eq.Invalid):
+            gate.command("stock-check","main","step0",stock="gg00t8",splitj=8)
+        with self.assertRaises(eq.Invalid):
+            gate.command("c03","main","step0",splitj=3)
+        cmd=gate.command("c03","main","step0",splitj=8)
+        self.assertEqual(cmd[cmd.index("--splitj")+1],"8")
+        cfg=dict(mode="graph",cells=2,full=1,prune=10,ci=4,splitj=8)
+        env={"GMX5X_"+k:str(cfg[x]) for k,x in
+             [("NATIVE","mode"),("CI","ci"),("CELLS","cells"),("FULL","full"),("PRUNE","prune")]}
+        env["GMX5X_EWALD_SPLITJ"]="8"
+        meta=dict(system="C",flags=dict(native=cfg),env=env)
+        plan=dict(splitj="8",rsplit="4")
+        metrics=dict(native=dict(config=dict(mode="graph",ci="4",cells="2",full="1",prune="10",plan=plan)))
+        eq.check_native_selection(meta,metrics)
+        with self.assertRaises(eq.Invalid):
+            eq.check_native_selection(dict(meta,system="B"),metrics)
+        plan["splitj"]="4"
+        with self.assertRaises(eq.Invalid):
+            eq.check_native_selection(meta,metrics)
+        env.pop("GMX5X_EWALD_SPLITJ")
+        with self.assertRaises(eq.Invalid):
+            eq.check_native_selection(meta,metrics)
+        cfg.pop("splitj")
+        eq.check_native_selection(meta,metrics)
+
     def test_sparse_plan(self):
         line=("GMX5X_PLAN m=1156 nexcl=0 alpha=0.339982823579 rc=9.89911336899 mmax=0.388981238547 "
               "kvalid=1300 k=1309 cols=117 nzmax=8 margin=0.03 splitj=4 rsplit=4\n")
@@ -49,6 +76,26 @@ class SparseNative(TestCase):
                 eq.native_metrics(wrong,"C",1001,start_step=25000)
         with self.assertRaises(eq.Invalid):
             eq.native_metrics(restart,"C",1001)
+        # On restart the density and the two pressure terms must agree
+        # with an independent estimate from the original full-precision cpt.
+        resumed=restart.replace("rho=10.2","rho=8.76586246").replace(
+            "0.497482419","0.497425139").replace("0.00242004986","0.00241977139")
+        reference=dict(n=90483, step=25000, stride=10, fraction=1., tolerance=.5, rho=8.7658624649,
+                       outer=1.849, p_loss=.497425139, inner=1.28, inner_loss=.00241977139, box=[22.00174]*3)
+        eq.native_metrics(resumed,"C",1001,start_step=25000,restart_budget=reference)
+        for name,wrong in [("n",90482),("step",25001),("stride",8),("rho",8.765),
+                           ("p_loss",.497482419),("inner_loss",.004),("inner",1.278),("tolerance",.51)]:
+            with self.subTest(changed=name),self.assertRaises(eq.Invalid):
+                eq.native_metrics(resumed,"C",1001,start_step=25000,restart_budget={**reference,name:wrong})
+        with self.assertRaises(eq.Invalid):
+            eq.native_metrics(valid,"C",1001,restart_budget=reference)
+
+    def test_static_layout(self):
+        for layout in ("8x8","8x4"):
+            self.assertTrue(eq.static_list_log("Using a "+layout+" pair-list setup:\n"))
+        for line in ("Using a dual 8x4 pair-list setup updated with dynamic, rolling pruning:",
+                     "Using a 8x4 pair-list setup:\nrolling pruning", "Using a 4x4 pair-list setup:"):
+            self.assertFalse(eq.static_list_log(line))
 
     def test_grid(self):
         matrix=list(astra_c_sweep.grid())
@@ -98,3 +145,57 @@ class SparseNative(TestCase):
             bad=exact.copy()
             bad[i,0]+=.5
             self.assertFalse(test(f=bad)["ok"])
+
+
+class ProfileWindow(TestCase):
+    def test_zero_double_count(self):
+        from astra_c_profile import union
+        self.assertEqual(union([(0,10),(1,9),(3,6),(10,15),(9,18),(21,24)]),21)
+        self.assertEqual(union([]),0)
+        self.assertEqual(union([(12,14),(5,13),(5,13)]),9)
+
+    def test_kernel_categories(self):
+        from astra_c_profile import category
+        for name,kind in [("void gmx::nbnxm_kernel_ElecEwTwinCut_VdwLJ_F","PP"),
+                          ("void pme_gather_kernel","PME_spread_gather"),("void regular_fft","FFT"),
+                          ("void gmx5x::ewald::recipForceKernel","reciprocal"),
+                          ("gmx5x::ewald::ewaldRealSpaceKernel","sparse"),
+                          ("gmx5x::ljI16Kernel","LJ"),("fusedLeapFrogZeroFAndCouple","coupling")]:
+            self.assertEqual(category(name),kind)
+
+
+class GatherSelection(TestCase):
+    def test_compare_ulp(self):
+        from astra_c_select import differences
+        x=np.array([1.,0.,-2.],dtype=np.float32)
+        self.assertTrue(differences(x,x.copy())["bitwise"])
+        y=x.copy()
+        y[1]=-0.
+        self.assertFalse(differences(x,y)["bitwise"])
+        self.assertEqual(differences(x,y)["nonzero"],0)
+        y[0]=np.nextafter(y[0],np.float32(2.))
+        self.assertEqual(differences(x,y)["nonzero"],1)
+        with self.assertRaises(eq.Invalid):
+            differences(x,x.astype(float))
+        y[1]=np.nan
+        with self.assertRaises(eq.Invalid):
+            differences(x,y)
+
+    def test_balanced_screen(self):
+        from astra_c_select import SCHEDULE, tag
+        for group in list(SCHEDULE)+list(zip(*SCHEDULE)):
+            self.assertEqual(sorted(group),[4,8,16])
+        self.assertEqual(len(set(tag(j) for j in SCHEDULE[0])),3)
+
+
+class EndpointEvidence(TestCase):
+    def test_analytic_and_frame_bounds(self):
+        import astra_c_rescore
+        for k in ("c01p10","c02p10"):
+            data=astra_c_rescore.verify(k,1000000,False)
+            check=data["frames"][-1]
+            self.assertEqual(check["step"],1000000)
+            self.assertLess(abs(check["d_total_vs_model"]),data["tol_model"])
+            self.assertLess(abs(check["d_total_vs_exact_shifted"]),data["tol_model"])
+        with self.assertRaises(eq.Invalid):
+            astra_c_rescore.verify("../c02p10",1000000,False)

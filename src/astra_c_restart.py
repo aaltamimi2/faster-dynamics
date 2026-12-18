@@ -5,7 +5,9 @@ The original production TPR and checkpoint are checked before and after.
 The output prefix is always new. This diagnoses state continuity, not throughput.
 """
 import argparse
+import json
 import re
+import subprocess
 import tempfile
 from pathlib import Path
 import numpy as np
@@ -67,6 +69,8 @@ def continuation(base,src,mode,tag):
     if native:
         env.update(GMX5X_NATIVE="graph",GMX5X_CI=str(cfg["ci"]),GMX5X_CELLS=str(cfg["cells"]),
                    GMX5X_FULL=str(cfg["full"]),GMX5X_PRUNE=str(cfg["prune"]))
+        if "splitj" in cfg:
+            env["GMX5X_EWALD_SPLITJ"]=str(cfg["splitj"])
     cmd=[build["gmx"],"mdrun","-s",str(tpr),"-cpi",str(cpt),"-noappend","-deffnm","continue",
          "-nsteps",str(LENGTH),"-ntmpi","1","-ntomp","8","-pin","on","-nb","gpu","-bonded","gpu",
          "-pme","cpu" if native else "gpu","-update","cpu" if native else "gpu","-notunepme"]
@@ -82,7 +86,21 @@ def continuation(base,src,mode,tag):
                not re.search(r"fatal error:|non[- ]finite force|LINCS WARNING|pressure scaling more than 1%",log,re.I),
                "Restart reported an error")
     if native:
-        meta["native"]=eq.native_metrics(log,"C",LENGTH,start_step=START)
+        # This helper is linked to vanilla main and reads the exact pre-update
+        # checkpoint, including the updated volume and all solvent coordinates.
+        helper=eq.ROOT/"build/list/resume_budget"
+        master=eq.prepared(astra_c_sweep.TREE/"main/C/input")["stock"]
+        eq.require(eq.sha256(Path(master["lib"]))==master["lib_sha256"],"Stock list estimator changed")
+        link=subprocess.check_output(["ldd",helper],env=env,text=True)
+        library=re.search(r"libgromacs\S*\s+=>\s+(\S+)",link)
+        eq.require(library and Path(library[1]).resolve()==Path(master["lib"]),
+                   "Checkpoint estimator did not link to stock GROMACS")
+        budget=json.loads(subprocess.check_output([helper,tpr,cpt,str(cfg["prune"]),"1"],text=True,env=env))
+        eq.require(np.allclose(budget["box"],[reference.energy["Box-"+k][-1] for k in "XYZ"],rtol=2e-6)
+                   and eq.sha256(cpt)==inp_hashes[0] and eq.sha256(tpr)==inp_hashes[1],
+                   "Checkpoint estimator input changed")
+        meta["verifier"]=dict(budget=budget,exe_sha256=eq.sha256(helper),stock_sha256=master["lib_sha256"])
+        meta["native"]=eq.native_metrics(log,"C",LENGTH,start_step=START,restart_budget=budget)
         meta["native"]["config"]["plan"]=eq.ewald_plan(
             (folder/"console.txt").read_text(errors="replace"),float(reference.energy["Box-X"][-1]))
     else:

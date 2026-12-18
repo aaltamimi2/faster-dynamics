@@ -38,6 +38,9 @@ def command(meta, native):
         eq.require(cfg["mode"] == "graph", "Confirm graph-mode candidates only")
         out += ["--native", "graph", "--ci", str(cfg["ci"]), "--cells", str(cfg["cells"]),
                 "--prune", str(cfg["prune"])]
+        if "splitj" in cfg:
+            eq.require(meta.get("system")=="C", "Unsupported native charge partition override")
+            out += ["--splitj",str(cfg["splitj"])]
         if cfg["full"]:
             out.append("--full-list")
     return out

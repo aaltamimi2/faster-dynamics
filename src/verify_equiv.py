@@ -354,7 +354,7 @@ def native_strides(key):
     return common
 
 
-def native_metrics(log: str, system: str, nsteps: int, *, start_step: int = 0) -> dict:
+def native_metrics(log: str, system: str, nsteps: int, *, start_step: int = 0, restart_budget=None) -> dict:
     """Validate the actual GPU scheduler, including inclusive last step."""
     def fields(prefix, expected):
         hits = [line[len(prefix):] for line in log.splitlines() if line.startswith(prefix)]
@@ -376,6 +376,7 @@ def native_metrics(log: str, system: str, nsteps: int, *, start_step: int = 0) -
         require(resumed == dict(step=str(start_step), ekin="1", append="0"), "Missing checkpoint state")
     else:
         require("GMX5X_RESTART " not in log, "Expected a fresh run")
+        require(restart_budget is None, "Fresh runs must use the original TPR pressure reference")
     stride = int(cfg["prune"])
     outer, allowed = NATIVE_RADII[system]
     if "GMX5X_NATIVE budget " in log:
@@ -385,6 +386,16 @@ def native_metrics(log: str, system: str, nsteps: int, *, start_step: int = 0) -
         require(share in split, "Unexpected pressure-error split")
         outer, outer_loss, estimated = split[share]
         require(stride in estimated, "Missing pressure estimator reference")
+        if restart_budget is not None:
+            # Use stock calcVerletBufferSize on the checkpoint coordinates.
+            # The initial TPR density is not the restart density.
+            r = restart_budget
+            require(system=="C" and r["n"]==sp.atoms and r["step"]==start_step
+                    and r["stride"]==stride and abs(r["fraction"]-share)<1e-6
+                    and r["tolerance"]==.5 and abs(r["rho"]-float(cfg["rho"]))<1.e-6
+                    and r["outer"]>=r["inner"]>=1.1 and r["outer"]<min(r["box"])/2,
+                    "Checkpoint density or recomputed list reference mismatch")
+            outer, outer_loss, estimated = r["outer"], r["p_loss"], {stride:(r["inner"],r["inner_loss"])}
         allowed = {stride: estimated[stride][0]}
         tol = float(budget["tolerance"])
         loss = float(cfg["p_loss"])
@@ -478,13 +489,17 @@ def check_native_selection(meta: dict, metrics: dict):
         require(meta["kind"] == "thermo" and meta["env"]["GMX_DISABLE_DYNAMICPRUNING"] == "1",
                 "Static stock outer list is an untimed diagnostic")
     native = meta["flags"].get("native")
+    allowed_charge_split = bool(native) and meta.get("system") == "C"
+    require(allowed_charge_split or ("GMX5X_EWALD_SPLITJ" not in meta["env"] and
+                                    "splitj" not in (native or {})), "Unexpected charge partition setting")
     require(bool(native) == ("native" in metrics) == ("GMX5X_NATIVE" in meta["env"]),
             "Native execution and command receipt disagree")
     if native:
         config = metrics["native"]["config"]
         if meta.get("system") == "C":
             plan = config["plan"]
-            require(plan["splitj"] == meta["env"].get("GMX5X_EWALD_SPLITJ", "4")
+            require(("splitj" in native) == ("GMX5X_EWALD_SPLITJ" in meta["env"]) and
+                    plan["splitj"] == str(native.get("splitj",4)) == meta["env"].get("GMX5X_EWALD_SPLITJ", "4")
                     and plan["rsplit"] == meta["env"].get("GMX5X_EWALD_RECIP_SPLIT", "4"),
                     "Unexpected Ewald kernel split")
         for field, variable in [("mode", "NATIVE"), ("ci", "CI"), ("cells", "CELLS"),
@@ -624,6 +639,12 @@ def load_run(directory: Path, kind: str) -> Run:
     return Run(directory, meta, metrics, energy)
 
 
+def static_list_log(log):
+    # Stock main supports the 8x4 CUDA layout, while previous release
+    # configurations used 8x8. Both omit "outer list:" in the static case.
+    return bool(re.search(r"^Using a 8x(?:4|8) pair-list setup:", log, re.M)) and "rolling pruning" not in log
+
+
 def outer_lists(run: Run):
     if not run.meta["flags"].get("stock_outer_control"):
         return run.metrics["outer_list"]
@@ -631,8 +652,7 @@ def outer_lists(run: Run):
     # that prefix. Compare both the GPU radius and the 1x1 equivalent.
     log = (run.path / "md.log").read_text(errors="replace")
     pairs = re.findall(r"(?m)^\s*updated every\s+(\d+) steps,.*?rlist\s+([.\d]+)", log)
-    require(not run.metrics["outer_list"] and "Using a 8x8 pair-list setup:" in log
-            and "rolling pruning" not in log and len(pairs) == 2
+    require(not run.metrics["outer_list"] and static_list_log(log) and len(pairs) == 2
             and all(int(s) == SYSTEMS[run.meta["system"]].nstlist for s, _ in pairs),
             "Unexpected static stock list or cadence")
     return [list(c) for c in pairs]
@@ -933,6 +953,9 @@ def structure(a: Run, b: Run, decoder=None):
     sp = SYSTEMS[key]
     if key == "C":
         import opus_c_metrics as cm
+        if a.meta["kind"] == "thermo":
+            require(sha256(Path(cm.__file__)) == "263e8356e0627b9c6469c40e34a9c8c7403c93383ee1f365452692b57b52bfcb",
+                    "Use the preregistered System C ensemble analysis")
         analyze, compare_struct = cm.analyze_system_c, cm.compare_struct
     else:
         analyze = sm.analyze_system_a if key == "A" else sm.analyze_system_b
@@ -977,8 +1000,9 @@ def structure(a: Run, b: Run, decoder=None):
         require({"xtc_natoms", "xtc_nframes", "xtc_steps", "xtc_finite", "xtc_cadence", "xtc_step0_match"}
                 <= set(out["checks"]), "Missing System C trajectory checks")
         if not checkpoint_only:
-            require(all(any(t in k.lower() for k in out["checks"])
-                        for t in ("coord", "counterion", "q_cl", "tail", "agg", "com")),
+            require({"N_coord_QCL", "beta_counterion", "rdf_qcl_r2_rel_l2", "rdf_qcl_first_peak_shift_nm",
+                     "rdf_com_r2_rel_l2", "rdf_tail_rel_rmse", "n_agg", "N_agg_w", "N_clusters",
+                     "R_g_mean_nm", "tail07_N_agg_w", "f_max", "f_monomer"} <= set(out["checks"]),
                     "Incomplete ionic or micelle ensemble checks")
     if key == "B":
         require({"rdf_com_r2_rel_l2", "rdf_com_rge030_rel_rmse", "tail06_N_agg_w", "tail07_N_agg_w"}
@@ -1047,7 +1071,7 @@ def check_outer_reference(tuned, control):
     compatible(tuned, control)
     expected_flags = dict(tuned.meta["flags"], stock_outer_control=True)
     expected_env = dict(tuned.meta["env"], GMX_DISABLE_DYNAMICPRUNING="1")
-    require(tuned.meta["system"] == "A" and tuned.meta["kind"] == "thermo"
+    require(tuned.meta["system"] in ("A","C") and tuned.meta["kind"] == "thermo"
             and "stock_outer_control" not in tuned.meta["flags"]
             and "GMX_DISABLE_DYNAMICPRUNING" not in tuned.meta["env"]
             and control.meta["flags"] == expected_flags and control.meta["env"] == expected_env

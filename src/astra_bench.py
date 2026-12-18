@@ -271,6 +271,8 @@ def trial(args, key, base, repeat, twin_step=None):
                 "Expected a separate VS3OUT build at the pinned main commit")
         flags["main_vsites"] = True
         env.update(GMX_GPU_VSITES="1", GMX_GPU_TRIANGLE_CONSTRAINTS="1")
+    if args.splitj is not None:
+        require(key=="C" and args.native, "Charge-block settings require native System C")
     if args.native:
         require(nb == "gpu" and args.update == "cpu" and args.device == "gpu"
                 and not (args.graph or args.neutral_rf or args.main_vsites or args.default_offload),
@@ -295,6 +297,9 @@ def trial(args, key, base, repeat, twin_step=None):
         flags["native"] = dict(mode=args.native, ci=ci, cells=cells, prune=stride, full=full)
         env.update(GMX5X_NATIVE=args.native, GMX5X_CI=str(ci), GMX5X_CELLS=str(cells),
                    GMX5X_PRUNE=str(stride), GMX5X_FULL=str(full))
+        if args.splitj is not None:
+            flags["native"]["splitj"] = args.splitj
+            env["GMX5X_EWALD_SPLITJ"] = str(args.splitj)
     else:
         require(not (args.ci or args.cells or args.full_list or args.prune is not None),
                 "Native list options require --native")
@@ -351,7 +356,7 @@ def trial(args, key, base, repeat, twin_step=None):
         require("1 GPU selected for this run" in log and "PP:0" in log and "interactions on the GPU" in log,
                 "Cannot confirm GPU execution")
         if args.stock_outer_control:
-            require("Using a 8x8 pair-list setup:" in log and "rolling pruning" not in log,
+            require(eq.static_list_log(log),
                     "Stock outer-list control requested but not confirmed")
         if args.main_vsites:
             require("GMX_GPU_VSITES environment variable is detected" in log
@@ -399,6 +404,8 @@ def parse():
     p.add_argument("--main-vsites", action="store_true",
                    help="enable main's experimental GPU vsites and triangle LINCS on a patched A build")
     p.add_argument("--graph", action="store_true", help="request GMX_CUDA_GRAPH=1")
+    p.add_argument("--splitj", type=int, choices=(1,2,4,8,16),
+                   help="Number of work partitions for real-space charged pairs on native System C")
     p.add_argument("--native", choices=("graph", "direct"),
                    help="opt into the pinned main GPU engine, using --update cpu for host initialization")
     p.add_argument("--ci", type=int, choices=(1, 4, 8))
