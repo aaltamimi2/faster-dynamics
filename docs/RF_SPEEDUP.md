@@ -29,6 +29,8 @@ This standalone guide documents the frozen **`V70` (`native48`)** opt-in GPU-res
 ### Complete Timing Results (`6/6` Interleaved Suites, `36/36` Trials)
 Every row is `3 × stock` alternating with `3 × V70` (`S1 < C1 < S2 < C2 < S3 < C3`, zero overlap), identical stock-built `.tpr`, `-resetstep 5000`, `≥ 30 s` measured wall time per trial (shortest measured: `A/v2025.6` `33.863 s`; all `B` `≥ 35.259 s`), and full scheduled `.edr`/`.xtc`/`.log`/`.cpt` output (no `-nstlist`, `-noconfout`, or `/dev/null`).
 
+> **Instant stdlib-only check (no GPU, no private logs):** run `python3 -B -I -S src/astra_public_check.py` to independently recompute all 36 trial wall times and all 6 ratios below, verify patch/MDP/smoke hashes, and confirm both verdicts (`src/astra_report.py --check-public` performs the deeper check against private trial logs, clocks, and UUIDs; see [`notes/astra_release_replay.md`](../notes/astra_release_replay.md)).
+
 | System · Stock Release | Role | Steps / Run | Stock Median (`ns/day`) | Stock (`µs/step`) | `V70` Median (`ns/day`) | `V70` (`µs/step`) | Paired | vs. Locked Best | Full Process | Worst Cross |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
 | **A · `v2026.4`** | **Primary** | 2,000,000 | 16,563.842 | 104.324 | **101,329.729** | **17.053** | **6.118×** | **6.044×** | 6.061× | 6.058× |

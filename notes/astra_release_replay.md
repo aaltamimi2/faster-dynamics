@@ -2,6 +2,10 @@
 
 ## Checks from a clean Git checkout
 
+Run `python3 -B -I -S src/astra_public_check.py` with Python 3.10 or later. It uses only the standard library and repository files. It verifies both MDP digests, the V70 patch, all 36 reported timing trials, the six paired medians, the two smoke summaries and the separate timing and ensemble verdicts. The checks pass when the reports are consistent, including when a reported physical comparison failed. The script cannot authenticate unobserved runs or replay raw trajectory checks.
+
+The next commands exercise the portable smoke runner with NumPy and SciPy installed.
+
 ```bash
 python3 -B -m unittest discover -s src/tests -p 'test_astra_rf_smoke.py'
 python3 -B src/astra_rf_smoke.py --help

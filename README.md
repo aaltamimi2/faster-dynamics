@@ -11,6 +11,7 @@ For uncharged Martini 3 coarse-grained simulations using `coulombtype = reaction
 > **Read the standalone production & adoption guide first:** **[`docs/RF_SPEEDUP.md`](docs/RF_SPEEDUP.md)**
 > **Drop-in patch (`579 KB`):** [`patches/gromacs-05a553da8a-gmx5x-v70-rf.patch`](patches/gromacs-05a553da8a-gmx5x-v70-rf.patch) (SHA-256 `5fdd67b58d269fec334d0e72699ef0e71438717800ba2abb0ba202f0714096a7`; byte-identical copy of the frozen `V70` `native48` patch archived off-repo; sanitized summaries in [`results/public_v70/`](results/public_v70/))
 > **Portable smoke-test wrapper (28/28 runs PASS on A & B):** [`src/astra_rf_smoke.py`](src/astra_rf_smoke.py) · guide: [`notes/astra_rf_smoke.md`](notes/astra_rf_smoke.md) · receipts: [`test1A`](results/astra_sysC/rf-smoke/test1A/summary.json), [`test1B`](results/astra_sysC/rf-smoke/test1B/summary.json)
+> **Zero-dependency publication check (Python 3.10+ stdlib only, no GPU/private data):** `python3 -B -I -S src/astra_public_check.py` — recomputes all 36 trial wall times and 6 paired/locked ratios from [`results/public_v70/`](results/public_v70/), verifies the RF patch, MDP digests, and both smoke summaries, and preserves both verdicts.
 
 ### Primary Interleaved RF Speedups (Unshared RTX 4070 Ti SUPER, CUDA 12.8.93, Driver 595.112.07)
 
