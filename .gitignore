@@ -87,3 +87,6 @@ results/neon_sysC_provenance/
 results/astra_sysC/*
 !results/astra_sysC/public/
 !results/astra_sysC/rf-smoke/
+results/astra_s2/*
+!results/astra_s2/public/
+results/astra_s2_offline/
