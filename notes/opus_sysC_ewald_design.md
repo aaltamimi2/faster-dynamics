@@ -370,4 +370,4 @@ The C03 validation tools (events, pair audit, §6.6b report, MSD, energy supplem
 | results/astra_sysC/public/c03p10j16-r2-2500000-charged.json / -r3- | 91f1278e89b6 / 445c22f6f4ea | ASTRA, 50 ns scorer runs (C03 r2, r3) |
 | results/astra_sysC/public/c03p10j16-gates.json | b1c7743a6439 | ASTRA gates (step 0, divergence, stopcm, outputs) |
 | results/astra_sysC/public/c03p10j16-operational.json | f774ed770b67 | ASTRA, six operational probes |
-| notes/opus_sysC_validation_gap_inventory.md | 5734f14f2ea8 | validation inventory, v5b |
+| notes/opus_sysC_validation_gap_inventory.md | 32683f62ffae | validation inventory, v5b + 2026-12-18 charged-exclusion erratum |
