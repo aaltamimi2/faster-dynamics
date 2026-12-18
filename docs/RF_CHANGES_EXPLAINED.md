@@ -4,6 +4,8 @@ This note walks through what we changed in GROMACS to build the frozen `V70` rea
 
 For build instructions, exact verification commands, and full validation audits, see [RF_SPEEDUP.md](RF_SPEEDUP.md) and [FINAL_REPORT.md](../FINAL_REPORT.md).
 
+> **2026-12-18 update (`V71.3`):** This walkthrough describes the frozen `V70` architecture and benchmarks (`5fdd67b5…`). A subsequent audit found a 1-ULP periodic-boundary rounding bug in `V70`/`C03` (`subcell(t)`) affecting `uniformStrips` (`N >= 32,768`, `cellsPerRlist == 2`) only when a box edge falls in `[6.2483, 8)`, `[12.4966, 16)`, or `[24.9933, 32)` nm — so Systems A (`findFour`) and B (`[19.788, 20.322] nm`) were unaffected, while other boxes (e.g. a `32,768`-bead water box at `15.834 nm`) can lose pairs. Frozen `V70` stays immutable; for new neutral RF runs use [V71.3](../patches/gromacs-05a553da8a-gmx5x-v71.3-rf.patch) (`bcbe3416bb76…`), which adds any-point `-cpi`/preemption resume, fixes `Lamb-*`, and repairs the boundary rounding bug ([astra_v713_seam.md](../notes/astra_v713_seam.md)).
+
 ---
 
 ## The Short Version

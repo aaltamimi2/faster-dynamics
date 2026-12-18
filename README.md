@@ -20,7 +20,9 @@ Rates are median **ns/day** on one RTX 4070 Ti SUPER (`sm_89`), rounded here. Fo
 [RF walkthrough](docs/RF_CHANGES_EXPLAINED.md) · [RF validation](FINAL_REPORT.md) · [C03 validation](FINAL_REPORT_SYSC.md) · [Verify the results](#verify-the-results)
 
 > [!WARNING]
-> **Start in an empty directory and keep prior outputs isolated.** V70 refuses `-cpi`. C03 accepts restart only with `-noappend` on an `nstenergy` boundary. In a disposable test, C03 truncated `md.edr` and rewrote `md.log` **before** rejecting an append request. Both patches can write stale `Lamb-*` thermostat values on non-coupling frames. [Operational tests](results/astra_sysC/public/c03p10j16-operational.json)
+> **Start in an empty directory and keep prior outputs isolated when using frozen V70 or C03.** V70 refuses `-cpi`. C03 accepts restart only with `-noappend` on an `nstenergy` boundary. In a disposable test, C03 truncated `md.edr` and rewrote `md.log` **before** rejecting an append request. Both patches can write stale `Lamb-*` thermostat values on non-coupling frames. [Operational tests](results/astra_sysC/public/c03p10j16-operational.json)
+
+**2026-12-18 erratum (`subcell(t)` 1-ULP boundary bug) and `V71.3` RF release.** Frozen **V70**, **C03**, and interim `V71.1`/`V71.2` share an IEEE round-to-nearest rounding defect in `subcell(t)` (`astra_device_list.cu`): when a bead sits 1 FP32 ULP below box length `L` and `y * (1/L) == 1.0f` (`522,301 / 8,388,607` = `6.23%` of significands in `(1, 2)`, i.e. box edges in `[6.2483, 8)`, `[12.4966, 16)`, `[24.9933, 32)` nm without `-use_fast_math`), the key wraps to subcell `0`. Only the `uniformStrips` path (`N >= 32,768`, `cellsPerRlist == 2`) can lose pairs from this; `cellDimension` also lacked a `max(1e-4 nm, L * 2^-19)` margin against opposite rounding near integer grid transitions. **None of the three published benchmark systems dropped seam pairs:** **A** (`5,259` beads) runs `findFour` (so V70 A's drift and improper residual have a different cause), **B** stayed in `[19.788, 20.322] nm`, and **C** stayed in `[21.98647, 22.01384] nm` (both outside the affected bands). Other boxes in those bands (such as a `32,768`-bead water box at `15.834 nm`, where `V71.2` missed 438 directed entries for bead 23523 at step 4100) are affected. Frozen `V70` and `C03` remain unchanged for reproducibility. For neutral RF runs, prefer **[V71.3](patches/gromacs-05a553da8a-gmx5x-v71.3-rf.patch)** (adds any-point `-cpi`/preemption resume with `-append`/`-noappend` and zero truncation/creation on refusal, fixes `Lamb-*`, and repairs both boundary defects; [seam and release verification](notes/astra_v713_seam.md), [RTX 4080 SUPER timing & FP64 short-run controls](notes/astra_s2_rfada01.md); long-run validation of `V71.3` is ongoing). Keep `-use_fast_math` disabled (`src/opus_seam_fastmath.py`, requires NumPy, shows RN+1 ULP would expose 64% of B and 81% of C boxes). `C03` (PME) remains unpatched pending a future `C04`.
 
 ## How V70 saves time
 
@@ -78,16 +80,17 @@ python3 -I -B -S src/astra_c_public_check.py --through cohort
 python3 -I -B -S src/astra_c_diag_check.py
 ```
 
-Apply **one** patch to a fresh GROMACS checkout at `05a553da8ab70cec2657bb669adbc3927ba42d64`. [V70 for RF](patches/gromacs-05a553da8a-gmx5x-v70-rf.patch) and [C03 for sparse Ewald](patches/gromacs-05a553da8a-gmx5x-c03-sparse-ewald.patch) are independent. RF work on V71 and V71.1 is in progress. The measurements here use the frozen patches only.
+Apply **one** patch to a fresh GROMACS checkout at `05a553da8ab70cec2657bb669adbc3927ba42d64`. [V70 for RF](patches/gromacs-05a553da8a-gmx5x-v70-rf.patch) (historical frozen baseline), [V71.3 for RF](patches/gromacs-05a553da8a-gmx5x-v71.3-rf.patch) (recommended RF patch), and [C03 for sparse Ewald](patches/gromacs-05a553da8a-gmx5x-c03-sparse-ewald.patch) (experimental, unpatched for the seam bug) are independent and must not be stacked. The headline table above measures frozen `V70` and `C03` only; see [notes/astra_v713_seam.md](notes/astra_v713_seam.md) and [notes/astra_s2_rfada01.md](notes/astra_s2_rfada01.md) for `V71.1`/`V71.3` RTX 4080 SUPER checks.
 
 <details>
 <summary>SHA-256 digests of the published patches</summary>
 
 ```text
 5fdd67b58d269fec334d0e72699ef0e71438717800ba2abb0ba202f0714096a7  gromacs-05a553da8a-gmx5x-v70-rf.patch
+bcbe3416bb76c370110caa9ee150eb266e9bd6abe0895e97ba2f5d4517e0ea7e  gromacs-05a553da8a-gmx5x-v71.3-rf.patch
 3010ae2f02ffeb8d776232279cb86fcfb1e588b1e2b6c68ab748ade84cdbb763  gromacs-05a553da8a-gmx5x-c03-sparse-ewald.patch
 bae252699283a7d871d755ddab964e067ce47aabd371fecaec63d9f50c944a15  ablation-neutral-rf-elecnon-only.patch
 ```
 
-[Regenerate the figures](src/astra_readme_figures.py) from the public records with NumPy, Pillow and Fontconfig.
+The standalone seam-audit scripts ([opus_seam_check.py](src/opus_seam_check.py), [opus_seam_fastmath.py](src/opus_seam_fastmath.py)) and the `OA-2`/`OA-3` scorer ([opus_p2_oa23_score.py](src/opus_p2_oa23_score.py)) require NumPy (`opus_p2_optiona_score.py` and the three public checks above are stdlib-only). [Regenerate the figures](src/astra_readme_figures.py) from the public records with NumPy, Pillow and Fontconfig.
 </details>
