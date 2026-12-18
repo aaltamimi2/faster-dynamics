@@ -100,6 +100,64 @@ Whenever a step needs an energy entry logged, the GPU appends a compact **double
 
 ---
 
+## At a Glance: Everything Moved from CPU to GPU
+
+- **Step-loop scheduling** — 25/50-step CUDA graphs instead of per-step CPU launches and syncs
+- **Outer neighbor-list search** — full spatial sort and pair search on GPU
+- **Virtual sites (`VSITE3OUT`)** — position construction and force spreading *(System A)*
+- **Triangle constraints (LINCS)** — rigid cholesterol constraint solve *(System A)*
+- **Position & velocity updates** — leap-frog integration *(System A; B was already on GPU)*
+- **Kinetic energy & virial sums** — full reductions without CPU round-trips
+- **`V-rescale` thermostat** — temperature scaling and `ThreeFry2x64` RNG draws
+- **`C-rescale` barostat** — pressure calculation and box scaling (isotropic & semi-isotropic)
+- **COM drift removal** — computing and subtracting linear center-of-mass velocity
+- **Energy sample buffering** — storing FP64 snapshots in a GPU ring buffer between file writes
+
+*(Still on CPU: reading the `.tpr` at startup and writing `.edr`/`.log`/`.xtc`/`.cpt` files at output boundaries. Already on GPU in stock GROMACS — rewritten for speed, not newly moved: Lennard-Jones forces, bonded forces, inner-list pruning, and System B's leap-frog.)*
+
+---
+
+## Before-and-After Time Breakdown (µs/step)
+
+All values below are **µs/step** (smaller is faster). Stock **Moved** rows are 3-repeat median GROMACS CPU wallcycle times from the locked earlier stock baseline runs (`16,765 ns/day` A on `v2026.4`, `11,315 ns/day` B on `main`; summarized in [FINAL_REPORT.md](../FINAL_REPORT.md), raw `md.log` tables in the private archive). **Already on GPU** and all **`V70`** rows are Nsight GPU kernel times from [profile_kernels.tsv](../results/public_v70/profile_kernels.tsv).
+
+### System A — Lipid bilayer (`103.1 → 17.1 µs/step`, `6.04×` locked; `104.3 → 17.1` paired)
+
+| Item | Stock (µs) | `V70` GPU (µs) | Note |
+|---|---:|---:|---|
+| **Moved CPU → GPU** | | | |
+| Constraints (LINCS) | 26.35 | *(fused)* | |
+| Leap-frog update + `V/C-rescale` | 6.84 | *(fused)* | |
+| Virtual-site construct | 6.66 | 0.19 | |
+| Virtual-site spread | 6.42 | *(fused)* | |
+| *→ Fused total (4 rows above)* | **46.27** | **4.70** | `4.51` fused update/LINCS/spread + `0.19` construct |
+| Launch ops, waits, PCIe copies & rest\* | 46.72 | ~0 gap | Eliminated by 25-step CUDA graph |
+| Outer neighbor search & sort | 9.04 | 2.27 | `findFour` + radix sort + pack |
+| KE / virial / coupling / RNG / buffer\*\* | 0.99 | 2.24 | `1.50` reduce+couple + `0.57` RNG + `0.10` scale/COM + `0.07` snap |
+| **Already on GPU (rewritten)** | | | |
+| Nonbonded (LJ) | 11.58 | 5.47 | |
+| Bonded | 4.96 | 3.50 | Runs overlapped with LJ in `V70` |
+| Inner-list prune | 1.63 | 1.64 | |
+| **Total elapsed wall / step** | **103.07** | **17.05** | `V70` kernel sum is `19.83` (overlap hides `~2.8 µs`) |
+
+### System B — Neutral micelles (`152.7 → 29.8 µs/step`, `5.12×` locked; `157.0 → 29.8` paired)
+
+| Item | Stock (µs) | `V70` GPU (µs) | Note |
+|---|---:|---:|---|
+| **Moved CPU → GPU** | | | |
+| Launch ops, waits, PCIe copies & rest\* | 123.91 | ~0 gap | `64.53` state-copy wait + `21.36` NB wait + `21.19` launch + `9.31` buf + `7.52` rest |
+| Outer neighbor search & sort | 20.57 | 3.68 | `1.87` strips + `0.88` search + `0.41` sort + `0.52` pack/u32 |
+| KE / virial / coupling / RNG / buffer\*\* | 7.89 | 5.06 | Fused w/ leap-frog (`4.35`) + scale/COM (`0.39`) + RNG (`0.21`) + snap (`0.11`) |
+| **Already on GPU (rewritten)** | | | |
+| Nonbonded (LJ) | 38.89 | 16.80 | `ljI16Kernel` |
+| Inner-list prune | 7.22 | 5.52 | |
+| Bonded | 6.69 | 4.05 | Runs overlapped with LJ in `V70` |
+| **Total elapsed wall / step** | **152.72** | **29.84** | `V70` kernel sum is `35.12` (overlap hides `~5.3 µs`) |
+
+<sub>\* Stock CPU `Wait` rows include time spent waiting on stock GPU kernels (`20.69 µs` total on A, `63.73 µs` on B), so do not add the **Already on GPU** stock rows to the CPU **Moved** rows. Trajectory writing stayed on CPU (`0.06 µs` A, `0.34 µs` B).<br>\*\* Stock's separate GPU `reduceKernel` (`1.08 µs` A) and `leapFrog + reduce + scale` (`3.49 + 2.83 + 0.53 = 6.85 µs` B) ran concurrently inside `Wait` rather than under `Kinetic energy`, and GROMACS does not report `V-rescale`, `C-rescale`, or `Stop-CM` as separate wallcycle lines.</sub>
+
+---
+
 ## Where the Next Speedup (10×) Has to Come From
 
 `V70` already hits **6.1×** on System A and **5.3×** on System B, and the GPU is now running flat-out at **100% utilization** on both systems. Reaching **10×** on System B means cutting total step time from **29.8 µs/step** down to **15.7 µs/step** (one-tenth of stock's 157.0 µs).
@@ -110,7 +168,7 @@ The kernel profile on System B shows immediately why the next jump is harder and
 - **Inner neighbor-list pruning:** **5.52 µs/step** (18%).
 - **Fused leap-frog update, force zeroing, and coupling:** **4.35 µs/step** (15%).
 - **Bonded forces:** **4.05 µs/step** (mostly overlapped with the Lennard-Jones kernel).
-- **Outer neighbor-list search and sorting** (amortized over 50 steps): **~3.5 µs/step**.
+- **Outer neighbor-list search, sorting, and coordinate packing** (amortized over 50 steps): **~3.7 µs/step**.
 
 In short, there is almost no CPU overhead left to squeeze out. Reaching 10× on System B requires reducing the actual GPU memory traffic and work inside the nonbonded Lennard-Jones kernel itself — plus trimming inner-list pruning and the fused update/coupling step — while keeping the exact same `.mdp` physics. That optimization phase starts only after exhaustive RF validation is complete.
 
