@@ -1,0 +1,79 @@
+{
+  "checkpoint_sha256": "c8c57e0aff30679f6057f1da52a32e72df6eaa846e639a8c8a5f6560f37cde5d",
+  "conventions": {
+    "beta_stock_float32": 2.8394665718078613,
+    "candidate_model": {
+      "K_half": 1300,
+      "alpha": 0.33998282357868,
+      "mMax": 0.3889812385465531,
+      "margin": 0.03,
+      "rcElec": 9.899113368988038,
+      "rc_frac": 0.45,
+      "setup_box_nm": [
+        21.998029708862305,
+        21.998029708862305,
+        21.998029708862305
+      ],
+      "tol": 1e-06
+    },
+    "ke": 9.26236343383789,
+    "rc_stock": 1.100000023841858,
+    "shift": 9.090907565222111e-06,
+    "split": "finalizeSparseEwaldEnergyKernel<SplitBetaEnergy=true>"
+  },
+  "energy_sha256": "2c26b6f24b8648eae1cc911f0f6e30467f1cf62adeba579e00d4d67352a28214",
+  "frames": [
+    {
+      "E_shift": 0.03907032647300628,
+      "box_nm": [
+        21.998029708862305,
+        21.998029708862305,
+        21.998029708862305
+      ],
+      "d_SR": 0.0007148959339247085,
+      "d_recip": 0.00010943068809865508,
+      "d_total_vs_exact_shifted": 0.000824326623842353,
+      "d_total_vs_model": 0.001046025976393139,
+      "exact": -11229.514015746847,
+      "model_total": -11229.475167119726,
+      "ok_model": true,
+      "precision": "gro (1e-3 nm)",
+      "reported_SR": -18220.798828125,
+      "reported_recip": 6991.32470703125,
+      "reported_total": -11229.47412109375,
+      "step": 0,
+      "time_ps": 0.0
+    },
+    {
+      "E_shift": 0.040585985689631524,
+      "box_nm": [
+        21.99938201904297,
+        21.99938201904297,
+        21.99938201904297
+      ],
+      "d_SR": -2.8714726795442402e-05,
+      "d_recip": -3.3703479857649654e-05,
+      "d_total_vs_exact_shifted": -6.241820483410265e-05,
+      "d_total_vs_model": -6.064575427444652e-05,
+      "exact": -11262.532222786234,
+      "model_total": -11262.491638572996,
+      "ok_model": true,
+      "precision": "cpt (full)",
+      "reported_SR": -18210.6171875,
+      "reported_recip": 6948.12548828125,
+      "reported_total": -11262.49169921875,
+      "step": 2500000,
+      "time_ps": 50000.0
+    }
+  ],
+  "label": "c03p10j16",
+  "lib_sha256": "5262dc2ed126f1868370ecbfc9c7c6168055e9d79fce674c47b6548d9b660a14",
+  "mdp_sha256": "8f6bc5ac68f90911ac55089fe51c11ae67228e8b89e83ab65e2b745862fce1eb",
+  "scope": "Electrostatic energy at two saved states. No force or ensemble inference.",
+  "score_sha256": "15448bc8f43e57ced636d65a8d9c9eac1451d17e9c101958192791f0448289b8",
+  "scorer_sha256": "31884cc3ca4d52125d6b1e5fde989a436b7cb063b1918bdff38bc11253ef625c",
+  "steps": 2500000,
+  "tol_model": 0.05,
+  "top_sha256": "c314506948238cfe85e765bb5d5141fab3f71965b69b950e4508d1eb61281111",
+  "tpr_sha256": "be7cff486d915a9bab5b3d3ca8605f1c6257900d7665b8f03616d7f2afe6f435"
+}

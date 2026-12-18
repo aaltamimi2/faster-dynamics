@@ -107,6 +107,8 @@ class SparseNative(TestCase):
 
     def test_input_and_energy(self):
         sp=eq.SYSTEMS["C"]
+        if not (eq.BENCH/sp.directory/sp.gro).exists():
+            self.skipTest("Requires private System C inputs and stock energy series")
         self.assertEqual(eq.snapshot("C")["mdp_sha256"],sp.mdp_sha256)
         case=oracle.RESULTS/"astra_sysC/main/C"
         inp=eq.read_json(case/"input/input.json")
@@ -124,6 +126,8 @@ class SparseNative(TestCase):
                     eq.series(tmp,sp,0)
 
     def test_oracle_failure_modes(self):
+        if not (oracle.REF/"dual_reference.json").exists():
+            self.skipTest("Requires private full oracle and stock forces")
         sp=eq.SYSTEMS["C"]
         o=oracle.read_reference(sp,eq.require,eq.sha256)
         case=oracle.RESULTS/"astra_sysC/main/C/stock-probe/step0"
@@ -198,16 +202,21 @@ class GatherSelection(TestCase):
 
 
 class EndpointEvidence(TestCase):
+    def test_invalid_ensemble_path(self):
+        import astra_c_rescore
+        with self.assertRaises(eq.Invalid):
+            astra_c_rescore.verify("../c02p10",1000000,False)
+
     def test_analytic_and_frame_bounds(self):
         import astra_c_rescore
+        if not (astra_c_rescore.evidence.BASE/"input/input.json").exists():
+            self.skipTest("Requires private run records and checkpoint rescores")
         for k in ("c01p10","c02p10"):
             data=astra_c_rescore.verify(k,1000000,False)
             check=data["frames"][-1]
             self.assertEqual(check["step"],1000000)
             self.assertLess(abs(check["d_total_vs_model"]),data["tol_model"])
             self.assertLess(abs(check["d_total_vs_exact_shifted"]),data["tol_model"])
-        with self.assertRaises(eq.Invalid):
-            astra_c_rescore.verify("../c02p10",1000000,False)
 
 
 class Phase4Cohort(TestCase):

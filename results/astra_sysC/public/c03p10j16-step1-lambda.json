@@ -1,0 +1,178 @@
+{
+  "arms": {
+    "c03p10j16": {
+      "ekin_post_crescale": 337256.0405607829,
+      "ekin_pre_crescale": 337363.9519136745,
+      "estimates": {
+        "from_integral": {
+          "after_kick": 337018.2110796271,
+          "delta_dump": 0.04303981352131814,
+          "delta_post": -53.93667979503516,
+          "delta_pre": 0.01899665081873536,
+          "scale": 0.9993830337310416
+        },
+        "no_scale": {
+          "after_kick": 337427.7974836922,
+          "delta_dump": 204.83624184608925,
+          "delta_post": 150.85652223753277,
+          "delta_pre": 204.81219868332846,
+          "scale": 1.0
+        },
+        "reported_step1": {
+          "after_kick": 337427.7974836922,
+          "delta_dump": 204.83624184608925,
+          "delta_post": 150.85652223753277,
+          "delta_pre": 204.81219868332846,
+          "scale": 1.0
+        },
+        "reported_step5": {
+          "after_kick": 337018.21014449745,
+          "delta_dump": 0.042572248727083206,
+          "delta_post": -53.937147359829396,
+          "delta_pre": 0.01852908596629277,
+          "scale": 0.999383032322
+        }
+      },
+      "fixture_sha256": "e51b16ff651f91953630bab1d2b957ee85aed5552c4a7e072d37f9c894f2dc3b",
+      "force_convergence": 2.1531273467899925e-15,
+      "lib_sha256": "5262dc2ed126f1868370ecbfc9c7c6168055e9d79fce674c47b6548d9b660a14",
+      "records": {
+        "0": {
+          "kinetic": 337349.65625,
+          "scale": 1.0,
+          "xvg_sha256": "01507389b47658d9dcf1d84925cf1099434bff0dace1746e57447893d1ae5142"
+        },
+        "1": {
+          "cpt_sha256": "fc0c40fb559a16260a09d4287cb5c7b3b5174a107d71bfb3bbdada9417fe44cd",
+          "kinetic": 337191.0625,
+          "scale": 1.0,
+          "state": {
+            "barostat": -106.691,
+            "ekin_half_dump": 337364.0,
+            "thermostat": 0.0
+          },
+          "xvg_sha256": "18695c591c3b2554650d41983332f72e5a24d114729bca613946cdd94b0cb054"
+        },
+        "5": {
+          "cpt_sha256": "8b22d6bd4cc346f178e671d39e2752102fc64577f13dda7265a42c3b2f18b689",
+          "kinetic": 337226.15625,
+          "scale": 0.999383032322,
+          "state": {
+            "barostat": -106.691,
+            "ekin_half_dump": 337238.0,
+            "thermostat": 416.156
+          },
+          "xvg_sha256": "85082341c9576610c35937e8479f995d5099064d852c4b6b923edd15aa7eb849"
+        },
+        "10": {
+          "kinetic": 337222.78125,
+          "scale": 0.999383032322,
+          "xvg_sha256": "ca54a2626cc2de3d0dffabe39626c722dd28fe40e9f5a1dc39e907a5b217a8b0"
+        },
+        "100": {
+          "kinetic": 337819.09375,
+          "scale": 0.998641192913,
+          "xvg_sha256": "39c4db02f4c7d3be59683a4263c5dd515e4c2fa79ee06f709e76c07a90939d0d"
+        },
+        "25000": {
+          "kinetic": 340087.125,
+          "scale": 1.000435233116,
+          "xvg_sha256": "8d7e0b338fda1c91f05229e1a006696e3b146cb27c2af2b8c4b7764be540dacf"
+        }
+      },
+      "scale_from_integral": 0.9993830337310416,
+      "tpr_sha256": "be7cff486d915a9bab5b3d3ca8605f1c6257900d7665b8f03616d7f2afe6f435"
+    },
+    "stock-probe": {
+      "ekin_post_crescale": 337256.0129787,
+      "ekin_pre_crescale": 337363.9243227662,
+      "estimates": {
+        "from_integral": {
+          "after_kick": 337018.2623805387,
+          "delta_dump": -0.21255973062943667,
+          "delta_post": -53.70607038063463,
+          "delta_pre": 0.2496016524382867,
+          "scale": 0.9993831713034945
+        },
+        "no_scale": {
+          "after_kick": 337427.7574492861,
+          "delta_dump": 204.53497464302927,
+          "delta_post": 151.04146399302408,
+          "delta_pre": 204.9971360261552,
+          "scale": 1.0
+        },
+        "reported_step1": {
+          "after_kick": 337018.249258254,
+          "delta_dump": -0.2191208730218932,
+          "delta_post": -53.712631523027085,
+          "delta_pre": 0.24304051010403782,
+          "scale": 0.999383151531
+        },
+        "reported_step5": {
+          "after_kick": 337427.7574492861,
+          "delta_dump": 204.53497464302927,
+          "delta_post": 151.04146399302408,
+          "delta_pre": 204.9971360261552,
+          "scale": 1.0
+        }
+      },
+      "fixture_sha256": "e51b16ff651f91953630bab1d2b957ee85aed5552c4a7e072d37f9c894f2dc3b",
+      "force_convergence": 2.118704756612727e-15,
+      "lib_sha256": "504655061be39b6fa52b5fc96094fce150a89d1d29142a33ea81fceced2a372c",
+      "records": {
+        "0": {
+          "kinetic": 337349.4375,
+          "scale": 1.0,
+          "xvg_sha256": "b9f75e6846e6b7074c45c72de626c8c59369617211f1b9bb0a48de84051fd6c9"
+        },
+        "1": {
+          "cpt_sha256": "fb52487d5df4d8862c50a38c33000b2e7f36ee9a10ff563eadb71de29b0144bf",
+          "kinetic": 337190.84375,
+          "scale": 0.999383151531,
+          "state": {
+            "barostat": -106.706,
+            "ekin_half_dump": 337363.0,
+            "thermostat": 0.0
+          },
+          "xvg_sha256": "333ad62c94fd4edddda07867593e64b0f41c1f0fa7d8d80192cc5a4e6c39c0bf"
+        },
+        "5": {
+          "cpt_sha256": "b6149177a0c20006f02e1df8290ae0dd3b246af1c8ff5f0ff63ba016ccd7e9dd",
+          "kinetic": 337225.40625,
+          "scale": 1.0,
+          "state": {
+            "barostat": -106.706,
+            "ekin_half_dump": 337238.0,
+            "thermostat": 416.062
+          },
+          "xvg_sha256": "54695ea88a4ece1d244901d73c30bd4a4f1fc1006d13745a51ce70dce25ceef6"
+        },
+        "10": {
+          "kinetic": 337213.34375,
+          "scale": 1.0,
+          "xvg_sha256": "fbd3a78397d9646f1e09022279138b54f5221c3be26d73f5777873a2be9ff1f9"
+        },
+        "100": {
+          "kinetic": 337761.6875,
+          "scale": 1.0,
+          "xvg_sha256": "83ab1d51b2b4db844018874ebabd53ac8cf5975fefd89bf194a53a6bc84fdd65"
+        },
+        "25000": {
+          "kinetic": 337866.9375,
+          "scale": 1.0,
+          "xvg_sha256": "c642171cdb91e0943164fbebd9c9c3701e79bb24351ee0f142379c33148dc175"
+        }
+      },
+      "scale_from_integral": 0.9993831713034945,
+      "tpr_sha256": "be7cff486d915a9bab5b3d3ca8605f1c6257900d7665b8f03616d7f2afe6f435"
+    }
+  },
+  "deltas": "Estimated minus recorded kinetic energy, kJ/mol. Pre/post refers to step-zero box rescaling.",
+  "gmx_sha256": "26f313b66c277d3a55c720ee07b2744dbeaab4be1178e4a5db175c30af25bcc5",
+  "mdp_sha256": "8f6bc5ac68f90911ac55089fe51c11ae67228e8b89e83ab65e2b745862fce1eb",
+  "patch_sha256": "3010ae2f02ffeb8d776232279cb86fcfb1e588b1e2b6c68ab748ade84cdbb763",
+  "precision": "The integral and kinetic tensor are rounded by gmx dump.",
+  "reference_executable_sha256": "ed46c63dbdde805f47ca670ba2111518bbde6ed553c2ce44e078e7ea05969238",
+  "reference_source_sha256": "432fd8f14b42e7c4e08d5d8511a6eb6d39035f783bcf2148cb10c45f3a33c9b3",
+  "scope": "Pre-update states from separate short runs. Step-one scale diagnostic only."
+}

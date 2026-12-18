@@ -39,6 +39,8 @@ Use the frozen patch for RF reproduction. The development files in `src/` have s
 
 ## Run one simulation at a time
 
+**Use a fresh, empty directory for each launch and never run `-cpi` against existing output files.** Frozen `V70` has no checkpoint restart support (rejected at the native guard inside `do_md`) and shares the post-`mdoutf_init` startup path where frozen `C03` truncated a scratch `md.edr` and modified `md.log` on a rejected default `-append` attempt ([`astra_sysC_energy_diagnostics.md`](astra_sysC_energy_diagnostics.md#operational-checks)). Frozen `V70` also shares the `Lamb-*` EDR reporting defect (stale cached thermostat multiplier written to output on non-coupling frames; check explicitly before production use).
+
 First run the [portable RF smoke test](astra_rf_smoke.md). The commands below assume the original TPRs have been restored from the private input archive. A clean Git checkout omits them. Each command uses its own new working directory. Set `engine` to the absolute path of the new executable before changing directories. The script uses `-update cpu` to select the ordinary host initialization. The opt-in step loop runs on the GPU. The switch `-resetstep 5000` resets performance counters and does not restart state or omit scheduled output.
 
 ```bash

@@ -7,6 +7,8 @@ This standalone guide documents the frozen **`V70` (`native48`)** opt-in GPU-res
 - **Machine-readable verdict (sanitized):** [`results/public_v70/verdict.json`](../results/public_v70/verdict.json)
 - **Original closeout & engineering detail:** [`FINAL_REPORT.md`](../FINAL_REPORT.md), [`notes/astra_v70_build.md`](../notes/astra_v70_build.md), [`notes/astra_phase4_results.md`](../notes/astra_phase4_results.md)
 
+> **Operational safety warning (discovered during System C audit, 2026-12-18):** **Always launch `V70` in a fresh, empty directory and never invoke `-cpi` against existing output files.** Frozen `V70` refuses checkpoint restarts inside `do_md`, after GROMACS opens output files; it shares this startup path with frozen `C03`, where a rejected default `-append` probe truncated a disposable `md.edr` (`1,680 → 1,140 B`) and rewrote `md.log` (`24,102 → 26,438 B`, `20,754 B` shared prefix) before exiting (see [`notes/astra_sysC_energy_diagnostics.md`](../notes/astra_sysC_energy_diagnostics.md#operational-checks)). Frozen `V70` also shares the `Lamb-*` EDR reporting defect (stale cached thermostat multiplier written to output on non-coupling frames; `ekinstate_t` does not store V-rescale `λ`, only output-only EDR history sums can carry it; both fixes are deferred post-freeze).
+
 ---
 
 ## 1. Executive Summary & Verified Speedup Table
@@ -96,10 +98,11 @@ Unmodified GROMACS dispatches `ElecRF_VdwLJ` even when every atomic charge is `0
 | `coulombtype = reaction-field`, `vdw-type = cut-off`, `Potential-shift`, `rcoulomb = rvdw = 1.1 nm`, `dt = 0.020 ps` | **Supported** |
 | Unconstrained isotropic (1 TC group, `V-rescale` + `C-rescale`, like System B) | **Supported** — strongest near-term adoption candidate |
 | CHOL triangle constraints (`LINCS 8/2/90°`) + `VSITE3OUT`, semiisotropic 2 TC groups (like System A) | **Experimental** — do not adopt for production without resolving `p = 4` / tail-gradient check & `n ≥ 10` repeats |
-| `-cpi` checkpoint restart | **NOT validated in `V70`** (checkpoint *contents* verified only; guarded `-cpi -noappend` restart is in development on the PME branch) |
-| Charged systems / PME | **Not in `V70`** (see System C PME WIP in `README.md`) |
+| `-cpi` checkpoint restart | **Unsupported in `V70`** (refused by the native guard inside `do_md`; checkpoint *contents* verified only. **Keep prior output files isolated** — because `V70` shares the post-`mdoutf_init` startup guard where frozen `C03` truncated `md.edr` on default `-append` before exiting, avoid `-cpi` against existing files pending explicit verification. Guarded `-cpi -noappend` on `nstenergy` boundaries is only in experimental `C03`.) |
+| `Lamb-*` EDR output | **Known reporting defect** (shared with `C03`; writes stale/latched V-rescale `λ` to output on non-coupling frames — see [`notes/astra_sysC_energy_diagnostics.md`](../notes/astra_sysC_energy_diagnostics.md#tracking-the-thermostat-multiplier); deferred post-freeze; check explicitly before production use) |
+| Charged systems / PME | **Not in `V70`** (see experimental System C sparse-Ewald closeout in [`FINAL_REPORT_SYSC.md`](../FINAL_REPORT_SYSC.md)) |
 | Multi-rank DD / triclinic boxes / arbitrary `nst*` schedules | **Not supported** (single-rank orthorhombic; rejects unaudited schedules) |
-| Atom count / row limits | 17-bit atom index (`N < 131,071`); `I16-U32` path triggers at `N ≥ 32,768`; `int16` circular ghost offset overflow fails closed |
+| Atom count / row limits | 17-bit atom index (`kMaxListAtoms = 1 << 17 = 131,072` under `GMX5X_LIST_V70`; rejects `N > 131,072`); `I16-U32` path triggers at `N ≥ 32,768`; `int16` circular ghost offset overflow fails closed |
 | GPU architecture | **Hardcoded `-arch=sm_89`** in the `src/gromacs/CMakeLists.txt` custom command for `astra_md_gpu.cu` and `astra_device_list.cu` — update `-arch=` when targeting other SMs (e.g., `sm_80`, `sm_86`, `sm_90`) and **re-run full parity + timing** |
 | Default behavior without `GMX5X_NATIVE` | Unchanged stock GROMACS `mdrun` path |
 

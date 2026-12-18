@@ -101,7 +101,20 @@ class PublicC03(TestCase):
         stock = audit.stock_results()
         with contextlib.redirect_stdout(io.StringIO()):
             audit.cohort(stock)
-        data = audit.load(COHORT)
-        data["runs"]["candidate2"]["cluster_intervals"][0]["last_step"] += 10000
-        with mock.patch.object(audit, "load", return_value=data), self.assertRaises(ValueError):
-            audit.cohort(stock)
+        real_load = audit.load
+        for key, reason in (("interval", "Invalid cluster intervals"),
+                            ("checkpoint", "Unbound energy record")):
+            data = real_load(COHORT)
+            run = data["runs"]["candidate2"]
+            if key == "interval":
+                run["cluster_intervals"][0]["last_step"] += 10000
+            else:
+                run["sha256"]["md.cpt"] = "0" * 64
+
+            # Preserve all three independent charged-energy receipts.
+            def read(path):
+                return data if path == COHORT else real_load(path)
+
+            with self.subTest(key=key), mock.patch.object(audit, "load", side_effect=read), \
+                    self.assertRaisesRegex(ValueError, reason):
+                audit.cohort(stock)

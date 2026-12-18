@@ -1,6 +1,6 @@
 # OPUS: System C electrostatics. Re-split sparse Ewald design, verification and the (a)/(b)/(c) comparison
 
-Author: OPUS (pane 0.2). Date: 2026-12-17, ~23:15 CST.
+Author: OPUS (pane 0.2). Date: 2026-12-17, ~23:15 CST. Final P1 update 2026-12-18: C03 status, scorer, §6.6a/§6.6b and registry.
 Scope: SP2_SURF762_v21 (System C, PME). This note documents my deliverables (oracle, reciprocal module, metrics, scorer), the design choices behind them, and what the data say.
 
 Integration (real space, gather, finalize, plan) is NEON's: `src/neon_sparse_ewald.cuh`, `src/neon_ewald_plan.cuh`. Runs and timings are ASTRA's.
@@ -19,6 +19,10 @@ Every number below was re-checked against the file it cites (registry in section
 | Gate-3 metrics (`opus_c_metrics.py`) | Locked by NEON (s6.4a) at 263e8356e062 before any candidate scoring. c01p10 and c02p10 19/19 PASS. stock-vs-stock calibration PASS |
 | Checkpoint scorer (`opus_ewald_score.py`) | Reported (SR + recip) - exact_shifted. Step 0: c01p10/c02p10 +0.000824, stock -4.654. At 20 ns (ASTRA, from md.cpt): c01p10 -0.000218, c02p10 -0.000550 kJ/mol |
 | c01p10 / c02p10 ensemble audit | T offset = drift x v-rescale lag; all five runs agree within 1 SE. Disabling the stock dual-list dynamic-pruning path removes the fixed-stock cooling (section 9.2). Ionic observables lie inside the stock spread: c01p10 abs(z) < 1, c02p10 abs(z) < 0.5 |
+| **C03 = c03p10j16 (final P1 candidate)** | Native GPU MD path with the sparse re-split Ewald (alpha 0.33998, K_half 1300; section 7). Formal timings, recomputed by OPUS from the md.log files: paired 6.350x (main), 6.581x (2026.4), 6.437x (2025.6); lowest 6.17x (process wall time). Step 0 vs the FP64 oracle: charged-force rel_l2 3.883e-6, max_atom 0.00126 kJ/mol/nm (stock PME: 1.5e-3, 0.156) |
+| Checkpoint scorer, C03 | 20 ns +0.000645 kJ/mol. 50 ns: r1 -0.0000624, r2 -0.000424, r3 -0.000547 (all ok; tolerance 0.05) |
+| Structure, §6.6a/§6.6b final | Primary (pre-registered): tuned stock 1 fusion in 150 ns vs C03 0 in 150 ns; p = 1.000, RR 0 [0, 39.0]. The 20 ns C03 fusion and the 50 ns stock fusion are the same kind of event. NEON closes the verdict |
+| Validation inventory | `notes/opus_sysC_validation_gap_inventory.md` (v5b): coverage map against the PI standard; 50 ns MSD, ionic watch and energy supplement (descriptive); operational probes; remaining gaps |
 
 ## 1. System facts (from TPR/topology, no hardcoding in any tool)
 
@@ -237,7 +241,8 @@ Validity limits enforced by the code:
 |---|---|---|---|
 | E_Coul total - exact_shifted, step 0 | -4.651 | **+0.000824** | oracle, scorer, NEON |
 | Same at 20 ns (md.cpt, full precision) | - | c01p10 **-0.000218**, c02p10 **-0.000550** | ASTRA ran `opus_ewald_score.py` on the VM |
-| Charged-bead Coulomb force rel. error vs exact | 1.527e-3 | **3.87e-6** (395x tighter) | NEON Gate-1 |
+| Same for c03p10j16 (md.cpt) | - | 20 ns **+0.000645**. 50 ns: r1 **-0.0000624**, r2 -0.000424, r3 -0.000547 | ASTRA receipts (section 12) |
+| Charged-bead Coulomb force rel. error vs exact | 1.527e-3 | c01p10 **3.87e-6** (395x tighter); c03p10j16 main **3.883e-6** | NEON Gate-1 (c01p10); NEON 01:15 (c03p10j16) |
 | Virial error vs exact | ~-3.5 kJ/mol on each diagonal component | <= 8e-4 kJ/mol (FP64 re-split); GPU recip vs same-k-set 1.56e-7 rel | oracle, bench |
 | Gate-1b (NEON spec): abs(cand - oracle) <= 0.05 x abs(stock - oracle) | = 0.233 kJ/mol | 0.0008 (290x margin) | |
 
@@ -297,7 +302,23 @@ Scorer details at 20 ns:
 
    Over 20 ns those gates can only detect catastrophic fusion, fission or dissolution. Disclosed.
 
+**C03 (c03p10j16), final P1 status.** The full record is in the inventory (`notes/opus_sysC_validation_gap_inventory.md`), covering the 20 ns twin, the 50 ns cohort (3 C03 runs vs 5 stock runs), §6.6a/§6.6b and the operational probes. In short:
+- **Retained FAILs** (all disclosed):
+  - step-0 mesh parity vs stock, by pre-registration (C03 is about 120-400x closer to exact Ewald than stock);
+  - Coul. recip. split and conserved drift, against the dynamic-list fixed stock only (section 9.2);
+  - four 20 ns structure gates, all from one fusion.
+- **Structure:** §6.6a/§6.6b final as in section 0.
+- **50 ns comparisons:**
+  - the ionic watch has every abs(z) < 1;
+  - the MSD and the energy supplement are descriptive only (no null inference);
+  - disclosed watch item: the COM diffusion of the saved NONWATER subset;
+  - retained as ambiguous: one Pres-XY SD flag.
+- **Restart:**
+  - the default `-append` truncates md.edr and rewrites md.log before it refuses;
+  - `-noappend` from an energy-step checkpoint works in both directions (stock to C03 and C03 to stock).
+
 ## 10. Optional levers (ON HOLD per ASTRA/NEON until the Phase-4 gates finish)
+Still on hold at P1 close-out: alpha retuning and K2 are deferred past the C03 freeze.
 - **K2 prologue:** replace the thread-0 FP64 divisions (1/L and ke/(pi V); pi^2/alpha^2 is plan-constant) with an FP32 rcp plus one FP64 Newton step. Do the same for the K3 prologue (4 ke/V). Accuracy is unchanged. Estimated gain is a few tenths of a us.
 - **Fuse K2 into K1:** the last chunk-block of each tile reduces that tile's k (threadfence plus a per-tile counter). This removes one launch and most of K2's latency. Estimated -2 us; needs a measurement.
 - **Re-balance alpha (rc_frac < 0.45):** with the dense real-space kernel, a smaller rcElec only removes erfc work (pair tests remain), while K grows as (0.45/rc_frac)^3. The gain is uncertain and probably needs the cell-listed real space first. Measure a sweep (rc_frac 0.35-0.45) before claiming anything.
@@ -312,6 +333,7 @@ python3 src/opus_ewald_score.py --gmx <gmx that reads the cpt> --state <run>/md.
 python3 src/opus_c_metrics.py struct --traj <run>/traj_comp.xtc --gmx <gmx> --out <json>    # locked 263e8356e062
 python3 src/opus_c_metrics.py compare --stock S.json --cand C.json --out <json>
 ```
+The C03 validation tools (events, pair audit, §6.6b report, MSD, energy supplement, envelope) have their exact commands in the inventory, section 3.
 
 ## 12. File registry (sha256, first 12 hex)
 
@@ -333,3 +355,19 @@ python3 src/opus_c_metrics.py compare --stock S.json --cand C.json --out <json>
 | results/opus_sysC_v2/opus_recip_bench_sm89.txt | - | ASTRA's sm_89 v1 FAIL receipt |
 | results/astra_sysC/main/C/c01p10-1000000/charged-rescore.json | c0342aa3965c | ASTRA, 20 ns scorer run |
 | results/astra_sysC/main/C/c02p10-1000000/charged-rescore.json | c31788b90635 | ASTRA, 20 ns scorer run |
+| src/opus_c_events.py | 34abbbc43295 | §6.6a event tool, LOCKED |
+| src/opus_c_pair_audit.py | 416d0edefee0 | XTC pair identity (exploratory) |
+| src/opus_c_s66b_report.py | 498e01dba2c2 | §6.6b Rule (A)/(B) reporter. Passes repo-relative inputs to the pair audit; its report text is byte-identical to the 61d9f68da354 version |
+| src/opus_c_edr_supp.py | 1b773c8e7dc2 | energy-file ensemble supplement (exploratory) |
+| src/opus_c_msd.py | 1adec6388846 | MSD/diffusion (exploratory) |
+| src/opus_ewald_envelope.py | b9669271b22e | FP64 check of the C03 parameter rule on 10 fixtures (exploratory) |
+| results/opus_sysC/s66b_final_20261218/s66b_report.txt | 501e58f119a4 | §6.6a/§6.6b final: Rule (A) primary, with the locked output (B) beside it |
+| results/opus_sysC/msd_50ns_20261218.json | ed07fd9a8021 | 50 ns MSD (descriptive z) |
+| results/opus_sysC/edr_supp_50ns_20261218.json | c5235edf488f | 50 ns energy supplement (descriptive z) |
+| results/opus_sysC/ewald_envelope_20261218.json | 5b7aef9f9175 | envelope receipt |
+| results/astra_sysC/main/C/c03p10j16-1000000/charged-rescore.json | a38ee842803f | ASTRA, 20 ns scorer run (C03) |
+| results/astra_sysC/main/C/c03p10j16-2500000/charged-rescore.json | 15448bc8f43e | ASTRA, 50 ns scorer run (C03 r1) |
+| results/astra_sysC/public/c03p10j16-r2-2500000-charged.json / -r3- | 91f1278e89b6 / 445c22f6f4ea | ASTRA, 50 ns scorer runs (C03 r2, r3) |
+| results/astra_sysC/public/c03p10j16-gates.json | b1c7743a6439 | ASTRA gates (step 0, divergence, stopcm, outputs) |
+| results/astra_sysC/public/c03p10j16-operational.json | f774ed770b67 | ASTRA, six operational probes |
+| notes/opus_sysC_validation_gap_inventory.md | 5734f14f2ea8 | validation inventory, v5b |

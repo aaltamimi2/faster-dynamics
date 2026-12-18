@@ -62,7 +62,30 @@ class HarnessTest(TestCase):
         for path in self.x, self.y:
             path.mkdir()
 
+    def test_published_manifest_members(self):
+        """Check every public byte, allowing only the exact archive-only omissions."""
+        for key, count in (("A", 18), ("B", 11), ("C", 11)):
+            sp = eq.SYSTEMS[key]
+            root = eq.BENCH / sp.directory
+            manifest = root / "SHA256SUMS.txt"
+            self.assertEqual(eq.sha256(manifest), sp.manifest_sha256)
+            entries = {name: h for h, name in
+                       (line.split("  ./", 1) for line in manifest.read_text().splitlines())}
+            self.assertEqual(len(entries), count)
+            self.assertEqual(entries[sp.mdp], sp.mdp_sha256)
+            private = {sp.gro, "ff/martini_v3.0.0.itp", "index.ndx"}
+            if key != "A":
+                private.add("surf/SURF1268.gro" if key == "B" else "surf/SURF762.gro")
+            actual = {p.relative_to(root).as_posix() for p in root.rglob("*") if p.is_file()}
+            actual.remove(manifest.name)
+            self.assertIn(actual, (set(entries), set(entries) - private))
+            for name in actual:
+                self.assertEqual(eq.sha256(root / name), entries[name], name)
+
     def test_both_original_manifests(self):
+        if not any((eq.BENCH / eq.SYSTEMS[k].directory / eq.SYSTEMS[k].gro).exists()
+                   for k in ("A", "B")):
+            self.skipTest("Full private RF fixtures required")
         for s, count in (("A", 18), ("B", 11)):
             self.assertEqual(len(eq.snapshot(s)["files"]), count)
 

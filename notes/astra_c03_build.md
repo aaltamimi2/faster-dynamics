@@ -2,6 +2,8 @@
 
 **Experimental.** This guide covers the frozen C03 engine on the 90,483-bead SP2_SURF762_v21 input. For the two neutral reaction-field systems, use the separate [V70 guide](../docs/RF_SPEEDUP.md). Each patch applies to a clean checkout of the same upstream commit. Applying one on top of the other is unsupported.
 
+**Use a new, empty directory for each launch. Never run this build against previous output files.** In the [restart probe](astra_sysC_energy_diagnostics.md#operational-checks), default append truncated a disposable energy file and changed the log before C03 refused to continue. A checkpoint from a time-limited run can also fall outside the supported restart schedule. Preserve the original inputs, checkpoints and outputs separately. The frozen build also writes stale `Lamb-System` values.
+
 The [C03 patch](../patches/gromacs-05a553da8a-gmx5x-c03-sparse-ewald.patch) imports the original TPR, including the 192³ order-4 PME request. When explicitly enabled it replaces the mesh calculation with a sparse Ewald sum for the 1,156 charged beads. The MDP and TPR bytes stay unchanged. The underlying electrostatics algorithm and numerical errors change. This makes the experiment useful for evaluating an alternative solver. It does **not** demonstrate an acceleration of the same PME discretization or identical trajectories.
 
 The numerical [protocol](neon_sysC_phase0_audit_and_roadmap.md) uses two references. It records differences from the stock mesh and tests charged forces against an independently converged FP64 Ewald sum. The [development report](astra_sysC_method.md) includes the failed comparisons. Check that report before interpreting a successful smoke test.
