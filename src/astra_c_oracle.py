@@ -84,6 +84,12 @@ def force_metrics(test, ref):
                 worst_over_component_limit=float((a/bound).max()), mean_xyz=d.mean(axis=0).tolist())
 
 
+def charged_peak_check(metrics):
+    """Apply the registered absolute peak limit to the stored three-axis error."""
+    value=float(metrics["max_component"])
+    return dict(value=value,limit=.01,ok=bool(0. <= value <= .01))
+
+
 def evaluate(o, stock, cand, stock_energy, cand_energy):
     checks, failures = {}, []
     def check(label,value,limit):
@@ -105,6 +111,12 @@ def evaluate(o, stock, cand, stock_energy, cand_energy):
     f_a, f_b = force_metrics(a,ref), force_metrics(b,ref)
     check("charged_electrostatic_rel_l2",f_b["rel_l2"],1e-4)
     check("charged_electrostatic_rms_atom",f_b["rms_atom"],.002)
+    # The original schema already records max_component in full precision.
+    # Keep successful receipts reproducible and include the bound on failure.
+    peak=charged_peak_check(f_b)
+    if not peak["ok"]:
+        failures.append("charged_electrostatic_max_component")
+        checks[failures[-1]]=peak
     check("charged_vs_mesh_error",f_b["rms_atom"],.05*f_a["rms_atom"])
     energies = {}
     for key,oracle in o["terms"].items():

@@ -45,14 +45,14 @@ Two small standalone C++17 tests check 296,006 cell geometries and 5,991 rolling
 
 ## Raw archives
 
-The [PI's December 17 storage directive](../inbox/neon/20261217_2005_from_pi_r_drive_storage_policy.md) designates `/mnt/r/gmx5x-lab/final_20261217/` for the final archive. Google Drive and Colab are deferred. **Check [the closeout record](../FINAL_REPORT.md#6-key-artifacts-collaboration--closeout-status) for the destination readback result before restoring.** Use the latest local metadata bundle for the final notes. The earlier `release_notes/` snapshot predates the storage change.
+The December 17 storage directive designates `/mnt/r/gmx5x-lab/final_20261217/` for the final archive. Google Drive and Colab are deferred. **Check [the closeout record](../FINAL_REPORT.md#6-key-artifacts-collaboration--closeout-status) for the destination readback result before restoring.** Use the latest local metadata bundle for the final notes. The earlier `release_notes/` snapshot predates the storage change.
 
 The 19:46 CST source check on December 17, 2026 verified 31 volumes totaling 4,419,793,942 bytes in `/workspace/gmx5x-lab/final_offload/` on `gmx5x_dev_g1` (66462082). Both index files matched the lightweight local copies.
 
 | Index | SHA-256 |
 |---|---|
-| [manifest.tsv](../results/astra_native/native48/manifest.tsv) | `903b8a3a68738e291302403a9f29efcf7cdbed270c550c4bccd5b6a2c59800d6` |
-| [final_sha256sums.txt](../results/astra_native/native48/final_sha256sums.txt) | `3e08e36c297408c28278a5ebd8dcd8e8417b8fc23bc0d166faeb2226e9895cd6` |
+| [manifest.tsv](../results/public_v70/manifest.tsv) | `903b8a3a68738e291302403a9f29efcf7cdbed270c550c4bccd5b6a2c59800d6` |
+| [final_sha256sums.txt](../results/public_v70/final_sha256sums.txt) | `3e08e36c297408c28278a5ebd8dcd8e8417b8fc23bc0d166faeb2226e9895cd6` |
 
 The workspace limit is 1 GB and the project directory on R: has a 50 GB limit. Keep the volumes compressed on R: and access only `/mnt/r/gmx5x-lab/`. The following read-only check compares both indexes byte for byte and then reads all 31 files in sequence. Run it after the transfer and any other bulk reads have finished. A successful check reports 31 volumes and 4,419,793,942 bytes. The additional `00_local_meta` bundle and the two indexes are outside that count. Their hashes belong to the destination's `SHA256SUMS.txt`.
 
@@ -64,7 +64,7 @@ test ! -L /mnt/r/gmx5x-lab && test ! -L "$volumes" || exit 1
 for index in manifest.tsv final_sha256sums.txt
 do
     test ! -L "$volumes/$index"
-    cmp "results/astra_native/native48/$index" "$volumes/$index"
+    cmp "results/public_v70/$index" "$volumes/$index"
 done
 python3 -B src/astra_pack_release.py verify --folder "$volumes"
 ```
@@ -90,8 +90,8 @@ Use an authorized scratch host with sufficient space for extracted files and tem
 ```bash
 set -euo pipefail
 : "${volumes:?Specify the volume directory}" "${restore:?Specify an unused scratch directory}"
-cmp results/astra_native/native48/manifest.tsv "$volumes/manifest.tsv"
-cmp results/astra_native/native48/final_sha256sums.txt "$volumes/final_sha256sums.txt"
+cmp results/public_v70/manifest.tsv "$volumes/manifest.tsv"
+cmp results/public_v70/final_sha256sums.txt "$volumes/final_sha256sums.txt"
 python3 -B src/astra_pack_release.py verify --folder "$volumes"
 mkdir "$restore"
 while read -r filename _
@@ -100,7 +100,7 @@ do
         01_*.tar.zst|02_*.tar.zst)
             tar --zstd --no-same-owner --no-same-permissions -xf "$volumes/$filename" -C "$restore" ;;
     esac
-done < results/astra_native/native48/manifest.tsv
+done < results/public_v70/manifest.tsv
 cd "$restore"
 OPENBLAS_NUM_THREADS=1 python3 -B src/astra_replay.py --all-releases
 OPENBLAS_NUM_THREADS=1 python3 -B src/astra_rescore.py --verify

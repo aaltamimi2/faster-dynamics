@@ -145,6 +145,15 @@ class SparseNative(TestCase):
             bad=exact.copy()
             bad[i,0]+=.5
             self.assertFalse(test(f=bad)["ok"])
+        # One charged component over its limit can pass the RMS and L2 gates.
+        bad=exact.copy()
+        bad[o["ids"][0],0]+=.011
+        localized=test(f=bad)
+        self.assertFalse(localized["ok"])
+        self.assertEqual(localized["failures"],["charged_electrostatic_max_component"])
+        self.assertTrue(oracle.charged_peak_check({"max_component":.01})["ok"])
+        for value in (np.nextafter(.01, 1.),-1.,np.inf,np.nan):
+            self.assertFalse(oracle.charged_peak_check({"max_component":value})["ok"])
 
 
 class ProfileWindow(TestCase):

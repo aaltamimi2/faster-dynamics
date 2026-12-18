@@ -1,8 +1,10 @@
 # GROMACS V70 on two Martini 3 systems
 
-17 December 2026 · [Complete patch](../results/astra_native/native48/applied.patch) · [Build guide](astra_v70_build.md) · [Interactive results](../results/astra_native/native48/index.html) · [Replay guide](astra_release_replay.md)
+17 December 2026 · [Complete patch](../patches/gromacs-05a553da8a-gmx5x-v70-rf.patch) · [Build guide](astra_v70_build.md) · [Interactive results](../results/public_v70/index.html) · [Replay guide](astra_release_replay.md)
 
 **The same executable exceeded 5× on both speed tests. Physical validation was mixed.** Two of three 50 ns membrane runs failed the improper-dihedral energy check against static-list stock. One also failed the angle energy check. All three passed structure, but differences in temperature and energy drift persisted against tuned stock. For the surfactant, the 50 ns run passed against both stock controls. One of three 20 ns runs failed aggregate structure checks. These failures prevent a claim of fully validated physical equivalence on both inputs.
+
+The [public records](../results/public_v70/) include the timing and matched-physics summaries. Use `python3 -B -I -S src/astra_public_check.py` to recompute ratios without a GPU. Footnotes identify files in the private [replay archive](astra_release_replay.md).
 
 ## Single-simulation performance
 
@@ -10,8 +12,8 @@ One unshared RTX 4070 Ti SUPER and a Ryzen 9 5950X ran all trials. Each row belo
 
 | System and preselected stock | Stock median ns/day | V70 median ns/day | Paired ratio | Against earlier fastest stock | Full process ratio |
 |---|---:|---:|---:|---:|---:|
-| [A · SC membrane, v2026.4](../results/astra_native/native48/timing_A_v2026.4.json) | 16,563.842 | 101,329.729 | **6.118×** | **6.044×** | 6.061× |
-| [B · SURF1268, main](../results/astra_native/native48/timing_B_main.json) | 11,006.774 | 57,902.715 | **5.261×** | **5.117×** | 5.233× |
+| [A · SC membrane, v2026.4](../results/public_v70/timing_A_v2026.4.json) | 16,563.842 | 101,329.729 | **6.118×** | **6.044×** | 6.061× |
+| [B · SURF1268, main](../results/public_v70/timing_B_main.json) | 11,006.774 | 57,902.715 | **5.261×** | **5.117×** | 5.233× |
 
 The paired column divides median GROMACS rates. The extra comparison uses the highest median from the earlier tuned stock sweep across all three versions, 16,765.401 for A and 11,314.791 for B. Against the earlier v2026.4 default-offload runs, 13,466.630 and 9,057.875, V70 reached 7.525× and 6.393×. The full process clock includes program startup, warmup and final output. Each timing covers one simulation and one thread-MPI rank. All aggregate rates are excluded.
 
@@ -32,28 +34,28 @@ The same V70 library ran all six comparisons. Each stock version produced its ow
 
 | System and stock | Steps per run | Stock ns/day | V70 ns/day | Paired | Earlier best | Full process | Slowest V70 / fastest paired stock |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| [A · main](../results/astra_native/native48/timing_A_main.json) | 2,000,000 | 16,123.714 | 101,552.374 | 6.298× | 6.057× | 6.241× | 6.269× |
-| [A · v2025.6](../results/astra_native/native48/timing_A_v2025.6.json) | 2,000,000 | 16,105.366 | 101,381.346 | 6.295× | 6.047× | 6.237× | 6.258× |
-| [A · v2026.4](../results/astra_native/native48/timing_A_v2026.4.json) | 2,000,000 | 16,563.842 | 101,329.729 | 6.118× | 6.044× | 6.061× | 6.058× |
-| [B · main](../results/astra_native/native48/timing_B_main.json) | 2,000,000 | 11,006.774 | 57,902.715 | 5.261× | 5.117× | 5.233× | 5.214× |
-| [B · v2025.6](../results/astra_native/native48/timing_B_v2025.6.json) | 1,200,000 | 10,878.571 | 58,186.555 | 5.349× | 5.143× | 5.302× | 5.302× |
-| [B · v2026.4](../results/astra_native/native48/timing_B_v2026.4.json) | 1,200,000 | 11,098.306 | 58,190.728 | 5.243× | 5.143× | 5.199× | 5.206× |
+| [A · main](../results/public_v70/timing_A_main.json) | 2,000,000 | 16,123.714 | 101,552.374 | 6.298× | 6.057× | 6.241× | 6.269× |
+| [A · v2025.6](../results/public_v70/timing_A_v2025.6.json) | 2,000,000 | 16,105.366 | 101,381.346 | 6.295× | 6.047× | 6.237× | 6.258× |
+| [A · v2026.4](../results/public_v70/timing_A_v2026.4.json) | 2,000,000 | 16,563.842 | 101,329.729 | 6.118× | 6.044× | 6.061× | 6.058× |
+| [B · main](../results/public_v70/timing_B_main.json) | 2,000,000 | 11,006.774 | 57,902.715 | 5.261× | 5.117× | 5.233× | 5.214× |
+| [B · v2025.6](../results/public_v70/timing_B_v2025.6.json) | 1,200,000 | 10,878.571 | 58,186.555 | 5.349× | 5.143× | 5.302× | 5.302× |
+| [B · v2026.4](../results/public_v70/timing_B_v2026.4.json) | 1,200,000 | 11,098.306 | 58,190.728 | 5.243× | 5.143× | 5.199× | 5.206× |
 
 Stock used eight threads for the two secondary A versions. On B, all three stock builds used 16 threads and GPU update. The tuned v2025.6 B configuration also requested CUDA Graphs. The 1.2-million-step B trials wrote 121 XTC frames, 49 energy records and 25 log samples each. All comparisons use fresh stock timing legs. The earlier best column uses the same preselected stock rates as the primary table.
 
 ## What changed
 
-The [fork](../results/astra_native/native48/commit) starts from GROMACS main `05a553da8ab70cec2657bb669adbc3927ba42d64`. The opt-in loop runs inside `mdrun`. It imports the actual topology and checks both charge states of every particle before omitting zero-valued reaction-field arithmetic. It sorts particles and builds directed Verlet lists on the device. CUDA graphs span search intervals, and bonded work can overlap nonbonded work. A's GPU kernels include virtual-site construction, force spreading and triangle LINCS. B uses 32-bit wrapped fractional coordinates and signed 16-bit neighbor offsets. The device tracks kinetic energy, virial, temperature, pressure, coupling and COM state. The host replays energy samples and writes outputs through GROMACS.
+The [fork](../results/public_v70/commit) starts from GROMACS main `05a553da8ab70cec2657bb669adbc3927ba42d64`. The opt-in loop runs inside `mdrun`. It imports the actual topology and checks both charge states of every particle before omitting zero-valued reaction-field arithmetic. It sorts particles and builds directed Verlet lists on the device. CUDA graphs span search intervals, and bonded work can overlap nonbonded work. A's GPU kernels include virtual-site construction, force spreading and triangle LINCS. B uses 32-bit wrapped fractional coordinates and signed 16-bit neighbor offsets. The device tracks kinetic energy, virial, temperature, pressure, coupling and COM state. The host replays energy samples and writes outputs through GROMACS.
 
-The two input manifests cover 18 files for A and 11 for B. All 29 SHA-256 checks passed. The input MDP, starting structures, topology and ITP files are byte-identical across builds. Both input files keep a 0.020 ps timestep, 1.100 nm LJ and RF cutoffs, V-rescale and C-rescale, and the original search, coupling and output intervals. The [A](../results/astra_gpu/v2026.4/A/input/input.json) and [B](../results/astra_gpu/main/B/input/input.json) receipts contain the complete resolved parameters.
+The two input manifests cover 18 files for A and 11 for B. All 29 SHA-256 checks passed. The input MDP, starting structures, topology and ITP files are byte-identical across builds. Both input files keep a 0.020 ps timestep, 1.100 nm LJ and RF cutoffs, V-rescale and C-rescale, and the original search, coupling and output intervals. The A[^raw1] and B[^raw2] receipts contain the complete resolved parameters.
 
 The new pair geometry changes internal Verlet radii. The MDPs leave radii to the buffer estimator. A uses 1.411 / 1.224 nm outer and inner radii, refreshed every 25 / 8 steps. B uses 1.843 / 1.257 nm every 50 / 10 steps. Each outer search also refreshes the inner list. The [buffer calculation](../results/neon_verlet_energy_audit_20261217.md) estimated pressure errors of 0.49955 and 0.49972 bar within the 0.5 bar budget, and energy errors of 0.001585 and 0.002473 kJ/mol/ps per particle within 0.005. A separate [B contact audit](astra_b_contact_audit.md) counted 18,612 missed directed contacts in 32,415,591,194 eligible contacts, all at ages 6–9. The buffered method and FP32 arithmetic do not give identical trajectories.
 
-The list tests covered [128 synthetic fixtures and nine rejection cases](../results/astra_list/verify_v70_synthetic.txt). Five additional full-list configurations passed for each [membrane](../results/astra_list/verify_v70_A_1.txt) and [surfactant](../results/astra_list/verify_v70_B_1.txt) geometry. These tests exercise multiple layouts. The step-zero and short tests below use the exact timing options.
+The list tests covered 128 synthetic fixtures and nine rejection cases[^raw3]. Five additional full-list configurations passed for each membrane[^raw4] and surfactant[^raw5] geometry. These tests exercise multiple layouts. The step-zero and short tests below use the exact timing options.
 
 ### Matched kernel profiles
 
-Separate 2,000-step Nsight Systems traces include 2,001 evaluations with step zero. Each profile uses the corresponding timing configuration. The [per-kernel totals](../results/astra_native/native48/profile_kernels.tsv) are divided by the number of evaluations. The cycle-counter runs cover another 5,000 steps. No instrumented run enters the speed comparison.
+Separate 2,000-step Nsight Systems traces include 2,001 evaluations with step zero. Each profile uses the corresponding timing configuration. The [per-kernel totals](../results/public_v70/profile_kernels.tsv) are divided by the number of evaluations. The cycle-counter runs cover another 5,000 steps. No instrumented run enters the speed comparison.
 
 | GPU kernel group, µs per step | A stock | A V70 | B stock | B V70 |
 |---|---:|---:|---:|---:|
@@ -68,8 +70,8 @@ On A the sum of recorded kernel times barely changed despite the sixfold improve
 
 | Primary pair | Relative force L₂ | Force RMS per atom, kJ/mol/nm | Absolute potential difference, kJ/mol | Relative virial L₂ | COM speed at step 101, nm/ps |
 |---|---:|---:|---:|---:|---:|
-| [A step zero](../results/astra_gpu/v2026.4/A/step0_a48paired.json) | 6.102 × 10⁻⁷ | 0.00013364 | 0.03125 | 2.258 × 10⁻⁵ | 2.86 × 10⁻⁹ |
-| [B step zero](../results/astra_gpu/main/B/step0_native48.json) | 1.329 × 10⁻⁶ | 0.00026314 | 1.0 | 5.025 × 10⁻⁶ | 1.74 × 10⁻⁹ |
+| A step zero[^raw6] | 6.102 × 10⁻⁷ | 0.00013364 | 0.03125 | 2.258 × 10⁻⁵ | 2.86 × 10⁻⁹ |
+| B step zero[^raw7] | 1.329 × 10⁻⁶ | 0.00026314 | 1.0 | 5.025 × 10⁻⁶ | 1.74 × 10⁻⁹ |
 
 Both passed the final step-zero force, energy and tensor checks, short integrations through step 100, the 25,000-step output and checkpoint checks and separate COM tests. The maximum early divergence ratios were 3.51 for A and 3.23 for B, both consistent with the stock-repeat envelope. No LINCS warning was accepted.
 
@@ -89,13 +91,13 @@ Each 50 ns run contains 2,500,000 steps with all output and no timing reset. The
 | Potential, kJ/mol | −95,474.36 | −95,451.10 | −95,539.36 | −1,624,829.44 | −1,624,841.44 | −1,624,846.44 |
 | Conserved-energy drift, kJ/mol/ns/bead | −1.7063 | +1.1739 | +1.1878 | +0.08340 | +0.08984 | +0.08264 |
 
-**A, v2026.4 TPR.** The [stock-only pruning study](../results/astra_ablation/A/prune_control_cpu_outer.json) found the sign reversal of conserved-energy drift on stock CPU and GPU paths. Static-list stock was chosen as the membrane physics control before the final measurements. [A thermodynamics](../results/astra_gpu/v2026.4/A/thermo_a48paired.json) failed only the improper-dihedral test against that control. V70 averaged 61.663 and static stock 64.140 kJ/mol, a difference of 2.477 above the 1.967 limit. Tuned stock averaged 62.563 and passed that specific comparison, but the comparisons with tuned stock failed total temperature, kinetic energy, both temperature-group means, conserved-energy drift and area-per-lipid standard deviation. Explicitly retaining both controls is important for interpretation.
+**A, v2026.4 TPR.** The stock-only pruning study[^raw8] found the sign reversal of conserved-energy drift on stock CPU and GPU paths. Static-list stock was chosen as the membrane physics control before the final measurements. A thermodynamics[^raw9] failed only the improper-dihedral test against that control. V70 averaged 61.663 and static stock 64.140 kJ/mol, a difference of 2.477 above the 1.967 limit. Tuned stock averaged 62.563 and passed that specific comparison, but the comparisons with tuned stock failed total temperature, kinetic energy, both temperature-group means, conserved-energy drift and area-per-lipid standard deviation. Explicitly retaining both controls is important for interpretation.
 
-[A structure](../results/astra_gpu/v2026.4/A/structure_a48paired.json) passed against both. The EDR mean area per lipid was 0.333333 nm² for V70, 0.332692 for static and 0.331567 for tuned. The corresponding mean tail order parameters were 0.78578, 0.78294 and 0.78260. A matching area and order parameter do not resolve the energy discrepancy.
+A structure[^raw10] passed against both. The EDR mean area per lipid was 0.333333 nm² for V70, 0.332692 for static and 0.331567 for tuned. The corresponding mean tail order parameters were 0.78578, 0.78294 and 0.78260. A matching area and order parameter do not resolve the energy discrepancy.
 
-**B, main TPR.** [Thermodynamics](../results/astra_gpu/main/B/thermo_native48x50.json) and [structure](../results/astra_gpu/main/B/structure_native48x50.json) passed against both controls. The weighted center-of-mass RDF error was 1.52% against tuned stock and 1.41% against static stock. The surfactant RDF first peak stayed at 0.47 nm. At a 0.60 nm tail cutoff, tuned and V70 each had two cores for all 251 frames. At 0.70 nm V70 showed one single-cluster frame at 13.8 ns. [Time series](../results/astra_gpu/main/B/series50/summary.json)
+**B, main TPR.** Thermodynamics[^raw11] and structure[^raw12] passed against both controls. The weighted center-of-mass RDF error was 1.52% against tuned stock and 1.41% against static stock. The surfactant RDF first peak stayed at 0.47 nm. At a 0.60 nm tail cutoff, tuned and V70 each had two cores for all 251 frames. At 0.70 nm V70 showed one single-cluster frame at 13.8 ns. Time series[^raw13]
 
-The separate [three 20 ns repetitions](../results/astra_gpu/main/B/repeat20/summary.json) reused an identical seed and starting state. All three passed thermo. The first failed the center-of-mass RDF check at 6.43% versus 5% and both tail aggregation checks after a merger at 12.8 ns. The other two passed. An unmodified static-list control also merged at 9.0 ns and failed the same three checks against tuned stock. This is evidence of sensitivity to a rare event. The data cannot establish that coalescence rates are equivalent. [B sensitivity analysis](neon_b_aggregation_sensitivity_20261217.md)
+The separate three 20 ns repetitions[^raw14] reused an identical seed and starting state. All three passed thermo. The first failed the center-of-mass RDF check at 6.43% versus 5% and both tail aggregation checks after a merger at 12.8 ns. The other two passed. An unmodified static-list control also merged at 9.0 ns and failed the same three checks against tuned stock. This is evidence of sensitivity to a rare event. The data cannot establish that coalescence rates are equivalent. [B sensitivity analysis](neon_b_aggregation_sensitivity_20261217.md)
 
 ## Membrane repeatability
 
@@ -103,11 +105,11 @@ The three releases resolved the unchanged automatic seed setting differently. Al
 
 | TPR | Seed | Static improper | V70 improper | Difference | Limit | Failed thermodynamic checks against static stock |
 |---|---:|---:|---:|---:|---:|---|
-| [v2026.4](../results/astra_gpu/v2026.4/A/thermo_a48paired.json) | −211815044 | 64.140 | 61.663 | −2.477 | 1.967 | Improper |
-| [main](../results/astra_gpu/main/A/thermo_a48cross.json) | −433132573 | 62.638 | 62.151 | −0.487 | 3.043 | None |
-| [v2025.6](../results/astra_gpu/v2025.6/A/thermo_a48cross.json) | −273055765 | 63.387 | 60.183 | −3.204 | 2.694 | Improper and Angle |
+| v2026.4[^raw9] | −211815044 | 64.140 | 61.663 | −2.477 | 1.967 | Improper |
+| main[^raw15] | −433132573 | 62.638 | 62.151 | −0.487 | 3.043 | None |
+| v2025.6[^raw16] | −273055765 | 63.387 | 60.183 | −3.204 | 2.694 | Improper and Angle |
 
-The energy columns are in kJ/mol. The v2025.6 angle energy difference was −50.173 kJ/mol, outside the 30.848 kJ/mol limit. The [paired records](../results/astra_native/native48/paired_physics_A.json) include the full matrix of tuned and static controls.
+The energy columns are in kJ/mol. The v2025.6 angle energy difference was −50.173 kJ/mol, outside the 30.848 kJ/mol limit. The [paired records](../results/public_v70/paired_physics_A.json) include the full matrix of tuned and static controls.
 
 | V70 minus static stock, average of three pairs | Mean difference | Between-pair standard error |
 |---|---:|---:|
@@ -123,9 +125,9 @@ The standard errors use three independent paired differences as the sampling uni
 
 ### Inner-list sensitivity
 
-An [extra 50 ns run](../results/astra_gpu/v2026.4/A/thermo_a48fresh.json) on the v2026.4 TPR refreshed V70's inner list every step at 1.102 nm. The 1.411 nm outer list, 1.100 nm cutoff and binary were unchanged. The improper mean rose to 62.422 kJ/mol and passed against static stock. The LJ difference narrowed to −13.613 kJ/mol. **Box Z failed** at 11.2228 versus 11.2703 nm, an absolute difference of 0.0475 above 0.0338. [Structure passed](../results/astra_gpu/v2026.4/A/structure_a48fresh.json). The run contributes no timing data.
+An extra 50 ns run[^raw17] on the v2026.4 TPR refreshed V70's inner list every step at 1.102 nm. The 1.411 nm outer list, 1.100 nm cutoff and binary were unchanged. The improper mean rose to 62.422 kJ/mol and passed against static stock. The LJ difference narrowed to −13.613 kJ/mol. **Box Z failed** at 11.2228 versus 11.2703 nm, an absolute difference of 0.0475 above 0.0338. Structure passed[^raw18]. The run contributes no timing data.
 
-The [preregistered four-step follow-up](../results/astra_native/native48/paired_physics_A_stride4.json) used the same binary with `GMX5X_PRUNE=4`, a 1.153 nm inner list and the three original TPRs. It compared the new trajectories with the existing controls. These runs also contribute no timing data.
+The [preregistered four-step follow-up](../results/public_v70/paired_physics_A_stride4.json) used the same binary with `GMX5X_PRUNE=4`, a 1.153 nm inner list and the three original TPRs. It compared the new trajectories with the existing controls. These runs also contribute no timing data.
 
 | Mean difference across three 50 ns pairs | Every 8 steps vs static | Every 4 steps vs static | Every 4 minus every 8 steps ± paired SE |
 |---|---:|---:|---:|
@@ -136,7 +138,7 @@ The [preregistered four-step follow-up](../results/astra_native/native48/paired_
 | Tail order, dimensionless | +0.00672 | −0.00164 | −0.00836 ± 0.00268 |
 | Conserved-energy drift, kJ/mol/ns/bead | +0.01476 | +0.00517 | −0.00959 ± 0.00192 |
 
-All three four-step runs passed the energy and structural comparisons against static stock. The [v2025.6 run](../results/astra_gpu/v2025.6/A/thermo_a48p4.json) **failed the area fluctuation check**. The standard deviation was 0.002980 versus 0.002304 nm², a 29.3% difference against a 15% limit. All three failed temperature and drift comparisons against tuned stock. The shorter interval removed the consistent direction of the LJ and angle shifts, but the improper differences remained negative for all three pairs. One trajectory per seed and interval leaves uncertainty about whether list lifetime or slow relaxation caused the shifts. The faster eight-step results cannot inherit the four-step energy passes.
+All three four-step runs passed the energy and structural comparisons against static stock. The v2025.6 run[^raw19] **failed the area fluctuation check**. The standard deviation was 0.002980 versus 0.002304 nm², a 29.3% difference against a 15% limit. All three failed temperature and drift comparisons against tuned stock. The shorter interval removed the consistent direction of the LJ and angle shifts, but the improper differences remained negative for all three pairs. One trajectory per seed and interval leaves uncertainty about whether list lifetime or slow relaxation caused the shifts. The faster eight-step results cannot inherit the four-step energy passes.
 
 ### Evaluating the same coordinates with stock GROMACS
 
@@ -155,6 +157,29 @@ The checkpoint dumps also contain the two thermostat integrals and one barostat 
 
 ## Evidence and limits
 
-- The [machine-readable verdict](../results/astra_native/native48/verdict.json) separates the speed threshold from physical acceptance. The latter remains false. The [build guide](astra_v70_build.md) documents the opt-in CUDA path, supported schedules and topology restrictions. These results cover one GPU and two neutral, orthorhombic systems. General restart, multi-rank, PME and charged-system support remain outside the tested scope.
-- The [raw replay](../results/astra_list/all_replay_v70.log) independently checked all 36 timing runs and re-evaluated the short and thermodynamic checks. The [primary decode](../results/astra_list/primary_replay_v70.log) and [supplementary decode](../results/astra_list/remaining_decode_v70.log) reproduced the structural and checkpoint outcomes, including failures. The [replay guide](astra_release_replay.md) explains verification after restoring the artifacts.
+- The [machine-readable verdict](../results/public_v70/verdict.json) separates the speed threshold from physical acceptance. The latter remains false. The [build guide](astra_v70_build.md) documents the opt-in CUDA path, supported schedules and topology restrictions. These results cover one GPU and two neutral, orthorhombic systems. General restart, multi-rank, PME and charged-system support remain outside the tested scope.
+- The raw replay[^raw20] independently checked all 36 timing runs and re-evaluated the short and thermodynamic checks. The primary decode[^raw21] and supplementary decode[^raw22] reproduced the structural and checkpoint outcomes, including failures. The [replay guide](astra_release_replay.md) explains verification after restoring the artifacts.
 - The checks preserve the original settings, topology and output intervals. Reproducing the fastest numbers on a different device, or using the implementation for new production inputs, would need independent timing and physical validation.
+
+[^raw1]: `results/astra_gpu/v2026.4/A/input/input.json`
+[^raw2]: `results/astra_gpu/main/B/input/input.json`
+[^raw3]: `results/astra_list/verify_v70_synthetic.txt`
+[^raw4]: `results/astra_list/verify_v70_A_1.txt`
+[^raw5]: `results/astra_list/verify_v70_B_1.txt`
+[^raw6]: `results/astra_gpu/v2026.4/A/step0_a48paired.json`
+[^raw7]: `results/astra_gpu/main/B/step0_native48.json`
+[^raw8]: `results/astra_ablation/A/prune_control_cpu_outer.json`
+[^raw9]: `results/astra_gpu/v2026.4/A/thermo_a48paired.json`
+[^raw10]: `results/astra_gpu/v2026.4/A/structure_a48paired.json`
+[^raw11]: `results/astra_gpu/main/B/thermo_native48x50.json`
+[^raw12]: `results/astra_gpu/main/B/structure_native48x50.json`
+[^raw13]: `results/astra_gpu/main/B/series50/summary.json`
+[^raw14]: `results/astra_gpu/main/B/repeat20/summary.json`
+[^raw15]: `results/astra_gpu/main/A/thermo_a48cross.json`
+[^raw16]: `results/astra_gpu/v2025.6/A/thermo_a48cross.json`
+[^raw17]: `results/astra_gpu/v2026.4/A/thermo_a48fresh.json`
+[^raw18]: `results/astra_gpu/v2026.4/A/structure_a48fresh.json`
+[^raw19]: `results/astra_gpu/v2025.6/A/thermo_a48p4.json`
+[^raw20]: `results/astra_list/all_replay_v70.log`
+[^raw21]: `results/astra_list/primary_replay_v70.log`
+[^raw22]: `results/astra_list/remaining_decode_v70.log`

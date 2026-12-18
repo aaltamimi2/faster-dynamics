@@ -4,7 +4,7 @@ The B production snapshot has 67,566 particles. Its MDP digest is `cd9a4395a3f0c
 
 ## Development results
 
-Each pilot ran 50,000 steps with a counter reset at 5,000. These short screens select variants for verification. Only paired, sufficiently long run medians count for the performance target. See [the kernel profiles](../results/astra_list/native_profiles_B.tsv). Kernels on concurrent streams overlap.
+Each pilot ran 50,000 steps with a counter reset at 5,000. These short screens select variants for verification. Only paired, sufficiently long run medians count for the performance target. See the kernel profiles[^raw1]. Kernels on concurrent streams overlap.
 
 | Build | Change | Pilot ns/day | Selected validation results |
 |---|---|---:|---|
@@ -28,18 +28,18 @@ The 50,000-step pilots are useful for selecting paths and detecting large regres
 
 | Build | Steps per run | Repeats | ns/day | µs/step | Main change |
 |---|---:|---:|---:|---:|---|
-| [native46, V64](../results/astra_gpu/main/B/n46long/time01/run.json) | 1,200,000 | 1 | 56,671.342 | 30.492 | Fine-column search, compact inner rows and short-prune v2 |
-| [native47, V66](../results/astra_gpu/main/B/n47long/time01/run.json) | 1,200,000 | 1 | 58,123.890 | 29.730 | Short-prune v3 at 12 minimum blocks per SM |
-| [native48, V70](../results/astra_gpu/main/B/n48long/time01/run.json) | 1,200,000 | 1 | 57,106.660 | 30.259 | Unified dispatch and coupling load changes |
-| [native48, V70 confirmation](../results/astra_native/native48/timing_B_main.json) | 2,000,000 | 3 | 57,902.715 | 29.843 | Same library as the V70 screen, alternating paired runs |
+| native46, V64[^raw2] | 1,200,000 | 1 | 56,671.342 | 30.492 | Fine-column search, compact inner rows and short-prune v2 |
+| native47, V66[^raw3] | 1,200,000 | 1 | 58,123.890 | 29.730 | Short-prune v3 at 12 minimum blocks per SM |
+| native48, V70[^raw4] | 1,200,000 | 1 | 57,106.660 | 30.259 | Unified dispatch and coupling load changes |
+| native48, V70 confirmation[^raw5] | 2,000,000 | 3 | 57,902.715 | 29.843 | Same library as the V70 screen, alternating paired runs |
 
 The formal median is 5.26064× the paired main rate of 11,006.774 ns/day. The earlier best three-run main median was 11,314.791 ns/day, giving 5.11744×. The earlier v2026.4 tuned median of 11,254.125 gives 5.14502×. Slowest V70 over fastest paired stock is 5.21450×. Even the slowest V70 over the earlier main median is 5.07549×. The paired stock rate is 2.72% below the earlier stock rate, and V70 has only 0.701 µs/step to spare against the earlier 5× target. This margin is specific to the tested host and software.
 
-In the separate [kernel profiles](../results/astra_list/native_profiles_B.tsv), the pruning kernels dropped from 6.460 to 5.529 µs per step between V64 and V66. Their one-shot wall times fell by 0.762 µs per step. The coupling kernels rose from 4.820 to 4.948 µs per step between V66 and V70. The [independent review](../inbox/astra/20261217_1728_from_opus_b_attribution_review.md) locates most of this increase in the plain and thermostat-application updates. V70 is 0.38% behind the single V66 run when comparing its formal median, too small a separation for a ranking from these trials.
+In the separate kernel profiles[^raw1], the pruning kernels dropped from 6.460 to 5.529 µs per step between V64 and V66. Their one-shot wall times fell by 0.762 µs per step. The coupling kernels rose from 4.820 to 4.948 µs per step between V66 and V70. The independent review[^raw6] locates most of this increase in the plain and thermostat-application updates. V70 is 0.38% behind the single V66 run when comparing its formal median, too small a separation for a ranking from these trials.
 
 Profiled kernel times overlap and the profiling tool adds overhead. The selected V70 kernel groups sum to 34.977 µs/step. All GPU kernel records sum to 35.118 µs/step. Removing the 4.051 µs/step bonded stream still leaves 31.067 µs/step, above the uninstrumented 29.843 µs/step. Kernel savings alone do not establish a wall-time gain.
 
-The [native39 force check](../results/astra_gpu/main/B/step0_native39.json) measured relative L2 error 1.329×10⁻⁶, atom RMS 0.0002631 kJ/mol/nm and maximum Cartesian error 0.003204 kJ/mol/nm. Potential energy differed by 1.0 kJ/mol over the whole box. The full virial tensor differed by 5.03×10⁻⁶ relative Frobenius norm. See [the 20 ns thermodynamic comparison](../results/astra_gpu/main/B/thermo_native39.json), [structure](../results/astra_gpu/main/B/structure_native39.json) and [early divergence](../results/astra_gpu/main/B/divergence_native39.json). A proposed lower-precision 64-bit packed position failed the atom-RMS bound independently and was dropped.
+The native39 force check[^raw7] measured relative L2 error 1.329×10⁻⁶, atom RMS 0.0002631 kJ/mol/nm and maximum Cartesian error 0.003204 kJ/mol/nm. Potential energy differed by 1.0 kJ/mol over the whole box. The full virial tensor differed by 5.03×10⁻⁶ relative Frobenius norm. See the 20 ns thermodynamic comparison[^raw8], structure[^raw9] and early divergence[^raw10]. A proposed lower-precision 64-bit packed position failed the atom-RMS bound independently and was dropped.
 
 ## Independent contact check
 
@@ -49,16 +49,16 @@ The check is optional and restricted by the harness to untimed cycle diagnostics
 
 | Variant | Steps including step 0 | Missing directed contacts / total | Rate per million | Atom RMS contribution, kJ/mol/nm |
 |---|---:|---:|---:|---:|
-| [98% outer, stride 10](../results/astra_list/contacts_m40age10b.json) | 10,001 | 18,994 / 32,407,701,488 | 0.5861 | 0.003147 |
-| [98% outer, stride 13](../results/astra_list/contacts_m40age13.json) | 2,501 | 2,344 / 8,107,607,806 | 0.2891 | 0.002277 |
-| [50% outer, midpoint, stride 10](../results/astra_list/contacts_m41age10.json) | 2,501 | 4,542 / 8,106,846,142 | 0.5603 | 0.002850 |
-| [50% outer, midpoint, stride 13](../results/astra_list/contacts_m41age13.json) | 10,001 | 36,460 / 32,414,117,144 | 1.125 | 0.004239 |
+| 98% outer, stride 10[^raw11] | 10,001 | 18,994 / 32,407,701,488 | 0.5861 | 0.003147 |
+| 98% outer, stride 13[^raw12] | 2,501 | 2,344 / 8,107,607,806 | 0.2891 | 0.002277 |
+| 50% outer, midpoint, stride 10[^raw13] | 2,501 | 4,542 / 8,106,846,142 | 0.5603 | 0.002850 |
+| 50% outer, midpoint, stride 13[^raw14] | 10,001 | 36,460 / 32,414,117,144 | 1.125 | 0.004239 |
 
 No refreshed list missed a current contact. The ordinary stride-10 list missed no contact for ages 0–5. Its omissions rose to 15,608 directed contacts at age 9. Near the 1.1 nm cutoff, the all-bead radial densities at the 1.099 and 1.101 nm bin centers were 0.93076 and 0.92416 for the ordinary list, versus 0.93085 and 0.92387 for midpoint stride 13. The independent grid counts from these short runs support the simpler ordinary list. They do not replace the multi-ns ensemble comparison.
 
 ## Frozen V70 on the B main TPR
 
-The [V70 diagnostic](../results/astra_list/contacts_m48age10.json) uses the measured library `c1ca82ba2cce0159f1493952740b8cd87b64a6281eee95116ee1150b531baf69`. It enables a separate diagnostic in the same executable and takes no part in speed measurement. The TPR, outer search every 50 steps and inner refresh every 10 match the final timing runs. No velocity forecast is active. A fresh inner list is used immediately, so the maximum age is nine steps.
+The V70 diagnostic[^raw15] uses the measured library `c1ca82ba2cce0159f1493952740b8cd87b64a6281eee95116ee1150b531baf69`. It enables a separate diagnostic in the same executable and takes no part in speed measurement. The TPR, outer search every 50 steps and inner refresh every 10 match the final timing runs. No velocity forecast is active. A fresh inner list is used immediately, so the maximum age is nine steps.
 
 | Steps since inner refresh | Frames | Missing directed contacts | Misses per million | Atom RMS from missing forces in kJ/mol/nm |
 |---|---:|---:|---:|---:|
@@ -71,4 +71,25 @@ The [V70 diagnostic](../results/astra_list/contacts_m48age10.json) uses the meas
 
 The denominator is 32,415,591,194 directed eligible contacts. The largest single-atom omitted force was 1.679 kJ/mol/nm. The radial densities on either side of the cutoff were 0.93071 and 0.92390. This checks the independent grid on the simulated trajectory, without assuming that a finite Verlet buffer catches every pair. The multi-step omissions and the separate fresh-list step-zero comparison answer different questions. No identical-trajectory claim follows from the step-zero agreement.
 
-The [pressure and energy calculation](../results/neon_verlet_energy_audit_20261217.md) bounds the combined estimated list errors under the original MDP tolerances. The [50 ns comparison](../results/astra_gpu/main/B/thermo_native48x50.json) checks the observed conserved-energy drift separately. To reproduce this table from the small console receipt, use `python3 -B src/astra_pair_audit.py m48age10`.
+The [pressure and energy calculation](../results/neon_verlet_energy_audit_20261217.md) bounds the combined estimated list errors under the original MDP tolerances. The 50 ns comparison[^raw16] checks the observed conserved-energy drift separately. To reproduce this table from the small console receipt, use `python3 -B src/astra_pair_audit.py m48age10`.
+
+## Private records
+
+These paths refer to the original lab workspace. The [RF replay guide](astra_release_replay.md) describes the retained data and public checks.
+
+[^raw1]: `results/astra_list/native_profiles_B.tsv`
+[^raw2]: `results/astra_gpu/main/B/n46long/time01/run.json`
+[^raw3]: `results/astra_gpu/main/B/n47long/time01/run.json`
+[^raw4]: `results/astra_gpu/main/B/n48long/time01/run.json`
+[^raw5]: `results/astra_native/native48/timing_B_main.json`
+[^raw6]: `inbox/astra/20261217_1728_from_opus_b_attribution_review.md`
+[^raw7]: `results/astra_gpu/main/B/step0_native39.json`
+[^raw8]: `results/astra_gpu/main/B/thermo_native39.json`
+[^raw9]: `results/astra_gpu/main/B/structure_native39.json`
+[^raw10]: `results/astra_gpu/main/B/divergence_native39.json`
+[^raw11]: `results/astra_list/contacts_m40age10b.json`
+[^raw12]: `results/astra_list/contacts_m40age13.json`
+[^raw13]: `results/astra_list/contacts_m41age10.json`
+[^raw14]: `results/astra_list/contacts_m41age13.json`
+[^raw15]: `results/astra_list/contacts_m48age10.json`
+[^raw16]: `results/astra_gpu/main/B/thermo_native48x50.json`

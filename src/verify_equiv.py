@@ -667,7 +667,7 @@ def compatible(a: Run, b: Run):
     require(a.energy.keys() == b.energy.keys(), "Inconsistent EDR component sets")
 
 
-def initial(a: Run, b: Run):
+def initial(a: Run, b: Run, *, compact_c=False):
     """Force RMS and a per-component guard catch both broad and localized errors."""
     compatible(a, b)
     sp = SYSTEMS[a.meta["system"]]
@@ -677,10 +677,17 @@ def initial(a: Run, b: Run):
     # Do not mask neutral pairs straddling rc. Keep the original all-force
     # diagnostic (including the discretization error) in the same record.
     dual = sp == SYSTEMS["C"] and bool(b.meta.get("flags", {}).get("native"))
+    require(dual or not compact_c, "The public charged reference requires stock vs C03")
     extra = {}
     if dual:
         import astra_c_oracle as oracle
-        data = oracle.read_reference(sp, require, sha256)
+        if compact_c:
+            import astra_c_compact_ref
+            require(not a.meta["flags"].get("native") and a.meta["kind"] == "step0"
+                    and a.meta["mdp_sha256"] == sp.mdp_sha256, "Wrong C03 smoke inputs")
+            data = astra_c_compact_ref.read(a.meta["tpr_sha256"])
+        else:
+            data = oracle.read_reference(sp, require, sha256)
         paired = oracle.evaluate(data, x, y, a.energy, b.energy)
         extra = {"continuum": paired, "ok": paired["ok"], "failures": list(paired["failures"])}
     delta = np.abs(x - y)

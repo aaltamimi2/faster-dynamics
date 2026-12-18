@@ -24,6 +24,8 @@ build/
 upstream/
 gmx5x-release/
 gmx5x-build/
+gmx5x-c03-src/
+gmx5x-c03-build/
 __pycache__/
 *.py[cod]
 *$py.class

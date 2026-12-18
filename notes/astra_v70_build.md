@@ -1,18 +1,20 @@
 # Reproducing the V70 GROMACS experiment
 
-The [complete patch](../results/astra_native/native48/applied.patch) applies to GROMACS main commit `05a553da8ab70cec2657bb669adbc3927ba42d64`. The patch SHA-256 is `5fdd67b58d269fec334d0e72699ef0e71438717800ba2abb0ba202f0714096a7`. The measured A and B builds share one [executable and shared library](../results/astra_native/native48/sha256). Most of the changes live in libgromacs. Comparing only the executable digest would miss them.
+The [complete patch](../patches/gromacs-05a553da8a-gmx5x-v70-rf.patch) applies to GROMACS main commit `05a553da8ab70cec2657bb669adbc3927ba42d64`. The patch SHA-256 is `5fdd67b58d269fec334d0e72699ef0e71438717800ba2abb0ba202f0714096a7`. The measured A and B builds share one [executable and shared library](../results/public_v70/sha256). Most of the changes live in libgromacs. Comparing only the executable digest would miss them.
 
 ## Build
 
 Use a clean checkout at that commit on a CUDA 12.8 machine. The tested environment used CUDA 12.8.1, an RTX 4070 Ti SUPER (Ada, SM 89), GCC 13, Ninja, CMake, ccache, FFTW3 and a shared-library, thread-MPI, mixed-precision GROMACS build. The custom CUDA translation units explicitly target SM 89. The patch has no runtime dependency on ACEMD or cuPotential.
 
-Run from the lab root with an empty destination. These commands show the fresh build on the assigned development host. For the experiment's exact paths and build options, see [configure.sh](../results/astra_native/native48/configure.sh).
+Verify the reported timing ratios offline with `python3 -B -I -S src/astra_public_check.py`. See the [replay guide](astra_release_replay.md) for the underlying checks.
+
+Run from the lab root with an empty destination. These commands show the fresh build on the assigned development host. For the experiment's exact paths and build options, see [configure.sh](../results/public_v70/configure.sh).
 
 ```bash
 set -euo pipefail
 export PATH=/usr/local/cuda/bin:$PATH
 base=05a553da8ab70cec2657bb669adbc3927ba42d64
-patch="$PWD/results/astra_native/native48/applied.patch"
+patch="$PWD/patches/gromacs-05a553da8a-gmx5x-v70-rf.patch"
 echo "5fdd67b58d269fec334d0e72699ef0e71438717800ba2abb0ba202f0714096a7  $patch" | sha256sum -c -
 mkdir gmx5x-release
 git -C gmx5x-release init
@@ -33,11 +35,11 @@ gmx5x-build/bin/gmx --version
 ldd gmx5x-build/bin/gmx | grep libgromacs
 ```
 
-The source-generating route inside the original development workspace is `src/astra_build.sh native 16`. The archived patch is authoritative for replay. The source generator prepends a V70 definition to the shared row layout header in the fork, so all the host and CUDA translation units use the same layout. It preserves GROMACS source files in the stock worktrees.
+Use the frozen patch for RF reproduction. The development files in `src/` have since changed for System C. The original source-generating route was `src/astra_build.sh native 16` with the archived V70 sources. The source generator prepends a V70 definition to the shared row layout header in the fork, so all the host and CUDA translation units use the same layout. It preserves GROMACS source files in the stock worktrees.
 
 ## Run one simulation at a time
 
-The commands below assume the original TPRs have been restored. Each command uses its own new working directory. Set `engine` to the absolute path of the new executable before changing directories. The script uses `-update cpu` to select the ordinary host initialization. The opt-in step loop runs on the GPU. The switch `-resetstep 5000` resets performance counters and does not restart state or omit scheduled output.
+First run the [portable RF smoke test](astra_rf_smoke.md). The commands below assume the original TPRs have been restored from the private input archive. A clean Git checkout omits them. Each command uses its own new working directory. Set `engine` to the absolute path of the new executable before changing directories. The script uses `-update cpu` to select the ordinary host initialization. The opt-in step loop runs on the GPU. The switch `-resetstep 5000` resets performance counters and does not restart state or omit scheduled output.
 
 ```bash
 set -euo pipefail
@@ -88,6 +90,6 @@ The original TPR settings remain fixed. Each actual outer search still occurs ev
 
 A timing reset at step 5,000 flushes pending device work before the host resets counters. This allows the same measured step interval on both programs. The complete process clock includes startup, that entire warmup and final writes. Neither measure includes preprocessing, profiler collection or the subsequent consistency checks.
 
-The [version string](../results/astra_native/native48/version) reports GROMACS's ordinary CUDA flags including `-use_fast_math`. The [Ninja command record](../results/astra_list/v70_cuda_commands.txt) confirms this flag on stock NBNXM objects across all three releases. The two V70 CUDA files use separate NVCC commands without that flag. These target SM 89 directly, so changing only the global CMake architecture flag does not retarget those objects. The new pair kernels explicitly use the FP32 approximate reciprocal instruction. Fused operations, reductions, sorting and position representation also change arithmetic order. Force and energy checks quantify these differences. The implementation does not promise bitwise identity.
+The [version string](../results/public_v70/version) reports GROMACS's ordinary CUDA flags including `-use_fast_math`. The private Ninja command record (`results/astra_list/v70_cuda_commands.txt`) confirms this flag on stock NBNXM objects across all three releases. The two V70 CUDA files use separate NVCC commands without that flag. These target SM 89 directly, so changing only the global CMake architecture flag does not retarget those objects. The new pair kernels explicitly use the FP32 approximate reciprocal instruction. Fused operations, reductions, sorting and position representation also change arithmetic order. Force and energy checks quantify these differences. The implementation does not promise bitwise identity.
 
 To extend V70, check both sides of each inner-row layout change. The current short-prune writer and i16 reader use the same four-lane, single-offset layout. Earlier experimental vector layouts were incompatible when only one side changed. Keep the row capacity, padding, distance limits, supported box geometry and list lifetime checks active. A change in numerical representation requires a new parity run and physics comparison.
