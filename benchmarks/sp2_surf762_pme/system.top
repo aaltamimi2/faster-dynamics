@@ -1,0 +1,13 @@
+; SURF-PHASE v2.1 Vast SP2_SURF762_v21 (vast_mds_65501203_20261213_105823): 289 x SURF762 + 0 NA + 578 CL + 85570 W, L_init=22.792 nm, T=300 K, elec=PME
+#include "ff/martini_v3.0.0.itp"
+#include "ff/martini_v3.0.0_solvents_v1.itp"
+#include "ff/martini_v3.0.0_ions_v1.itp"
+#include "surf/SURF762.itp"
+
+[ system ]
+SURF-PHASE v2.1 SP2_SURF762_v21
+
+[ molecules ]
+762 289
+CL 578
+W 85570

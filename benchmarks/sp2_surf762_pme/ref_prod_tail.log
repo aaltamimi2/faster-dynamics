@@ -1,0 +1,70 @@
+ PP/PME load balancing changed the cut-off and PME settings:
+           particle-particle                    PME
+            rcoulomb  rlist            grid      spacing   1/beta
+   initial  1.100 nm  1.107 nm     192 192 192   0.115 nm  0.352 nm
+   final    1.401 nm  1.408 nm     144 144 144   0.153 nm  0.448 nm
+ cost-ratio           2.06             0.42
+ (note that these numbers concern only part of the total PP and PME load)
+
+
+	M E G A - F L O P S   A C C O U N T I N G
+
+ NB=Group-cutoff nonbonded kernels    NxN=N-by-N cluster Verlet kernels
+ RF=Reaction-Field  VdW=Van der Waals  QSTab=quadratic-spline table
+ W3=SPC/TIP3p  W4=TIP4p (single or pairs)
+ V&F=Potential and force  V=Potential only  F=Force only
+
+ Computing:                               M-Number         M-Flops  % Flops
+-----------------------------------------------------------------------------
+ Pair Search distance check          746472.718512     6718254.467     0.0
+ NxN Ewald Elec. + LJ [F]         347970136.079616 22966028981.255    99.8
+ NxN Ewald Elec. + LJ [V&F]          348353.427392    37273816.731     0.2
+ Shift-X                              13572.540483       81435.243     0.0
+ Virial                              135792.090528     2444257.630     0.0
+ Stop-CM                               6786.315483       67863.155     0.0
+ P-Coupling                          135724.590483      814347.543     0.0
+ Calc-Ekin                           271449.090483     7329125.443     0.0
+-----------------------------------------------------------------------------
+ Total                                             23020758081.465   100.0
+-----------------------------------------------------------------------------
+
+
+      R E A L   C Y C L E   A N D   T I M E   A C C O U N T I N G
+
+On 1 MPI rank, each using 4 OpenMP threads
+
+ Activity:              Num   Num      Call    Wall time         Giga-Cycles
+                        Ranks Threads  Count      (s)         total sum    %
+--------------------------------------------------------------------------------
+ Neighbor search           1    4     150001    1371.210      10969.557  15.8
+ Launch PP GPU ops.        1    4   14850001     731.821       5854.503   8.4
+ Force                     1    4    7500001     111.856        894.840   1.3
+ PME GPU mesh              1    4    7500001    1083.657       8669.161  12.5
+ Wait Bonded GPU           1    4       7501       0.746          5.967   0.0
+ Wait GPU NB local         1    4    7500001     655.297       5242.317   7.5
+ Wait GPU state copy       1    4    4950003    3346.874      26774.697  38.5
+ NB X/F buffer ops.        1    4    1500001     595.270       4762.106   6.9
+ Write traj.               1    4        760       1.131          9.048   0.0
+ GPU constr. setup         1    4          1       0.001          0.005   0.0
+ Kinetic energy            1    4    3000001     393.114       3144.878   4.5
+ Rest                                            397.492       3179.902   4.6
+--------------------------------------------------------------------------------
+ Total                                          8688.467      69506.980 100.0
+--------------------------------------------------------------------------------
+ Breakdown of PME mesh activities
+--------------------------------------------------------------------------------
+ Wait PME GPU gather       1    4    7500001     536.796       4294.322   6.2
+ Reduce GPU PME F          1    4    7500001     103.558        828.456   1.2
+ Launch PME GPU ops.       1    4   67500009     373.558       2988.435   4.3
+--------------------------------------------------------------------------------
+
+NOTE: 16 % of the run time was spent in pair search,
+      you might want to increase nstlist (this has no effect on accuracy)
+
+               Core t (s)   Wall t (s)        (%)
+       Time:    34753.803     8688.467      400.0
+                         2h24:48
+                 (ns/day)    (hour/ns)
+Performance:     1491.633        0.016
+Finished mdrun on rank 0 Sun Dec 13 22:45:20 2026
+

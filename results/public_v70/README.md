@@ -1,0 +1,3 @@
+# Sanitized `V70` (`native48`) Release Summaries
+
+This directory contains copies of the frozen Phase-4 `V70` (`native48`) release receipts, timing tables, paired physics comparisons, kernel profile, and HTML report with only the raw GPU hardware UUID replaced by `GPU-REDACTED-RTX4070TIS` (no numerical measurements or SHA-256 digests were altered). The byte-identical drop-in patch lives at `patches/gromacs-05a553da8a-gmx5x-v70-rf.patch` (`5fdd67b58d269fec334d0e72699ef0e71438717800ba2abb0ba202f0714096a7`); the untouched, unredacted `native48/` originals and raw per-run outputs (`astra_gpu/`, `astra_smoke/`, `astra_list/`, `astra_ablation/`) are preserved off-repo in the verified release archive.

@@ -1,0 +1,27 @@
+{
+  "unit_id": "R3_B_P2_Anneal340_303K_500ns",
+  "head_type": "P2",
+  "bond12_macro": "b_COO_C1_fa_5long",
+  "chol_roh_type": "P1",
+  "temp_k": 303.15,
+  "anneal_340": true,
+  "seed": 202612157,
+  "box_nm": [
+    8.4,
+    8.4,
+    10.9
+  ],
+  "apl_init_nm2": 0.49,
+  "head_offset_nm": 2.82,
+  "min_init_w_dz_nm": 3.1143,
+  "counts": {
+    "XCER": 96,
+    "CHOL": 96,
+    "LGA": 96,
+    "W": 2475
+  },
+  "h2o_per_lipid": 34.38,
+  "total_beads": 5259,
+  "min_nonbonded_dist_nm": 0.3407,
+  "chol_max_vsite_err_nm": 0.001586
+}

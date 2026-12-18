@@ -1,0 +1,739 @@
+diff -ruN a/src/gromacs/mdlib/sim_util.cpp b/src/gromacs/mdlib/sim_util.cpp
+--- a/src/gromacs/mdlib/sim_util.cpp
++++ b/src/gromacs/mdlib/sim_util.cpp
+@@ -1662,14 +1662,14 @@
+     // to a remote task for halo exchange or PME-PP communication. At
+     // search steps the current coordinates are already on the host,
+     // hence copy is not needed.
+-    // Spreading virtual-site forces on the host does not need the
+-    // coordinates by itself: GPU update only supports vsite types 1, 2
+-    // and 3 (see decideWhetherToUseGpuForUpdate()), whose force spreading
+-    // only uses coordinates for the shift forces, i.e. with the virial.
++    // Spreading virtual-site forces on the host needs the coordinates:
++    // the linear types 1, 2 and 3 use them for the shift forces, i.e. with
++    // the virial, but the non-linear type 3out also for the forces themselves,
++    // so also on force-output steps without virial.
+     if (simulationWork.useGpuUpdate && !stepWork.doNeighborSearch
+         && (runScheduleWork.domainWork.haveCpuLocalForceWork || stepWork.computeVirial
+-            || simulationWork.useCpuPmePpCommunication || simulationWork.useCpuHaloExchange
+-            || simulationWork.computeMuTot))
++            || stepWork.spreadVsiteForcesOnHost || simulationWork.useCpuPmePpCommunication
++            || simulationWork.useCpuHaloExchange || simulationWork.computeMuTot))
+     {
+         stateGpu->copyCoordinatesFromGpu(x.unpaddedArrayRef(), AtomLocality::Local);
+         haveCopiedXFromGpu = true;
+@@ -2030,8 +2030,9 @@
+     // this wait ensures that the D2H transfer is complete.
+     if (simulationWork.useGpuUpdate && !stepWork.doNeighborSearch)
+     {
+-        const bool needCoordsOnHost = (runScheduleWork.domainWork.haveCpuLocalForceWork
+-                                       || stepWork.computeVirial || simulationWork.computeMuTot);
++        const bool needCoordsOnHost =
++                (runScheduleWork.domainWork.haveCpuLocalForceWork || stepWork.computeVirial
++                 || stepWork.spreadVsiteForcesOnHost || simulationWork.computeMuTot);
+         const bool haveAlreadyWaited =
+                 simulationWork.useCpuHaloExchange
+                 || (stepWork.computePmeOnSeparateRank && !pmeSendCoordinatesFromGpu);
+diff -ruN a/src/gromacs/mdlib/update_constrain_gpu.h b/src/gromacs/mdlib/update_constrain_gpu.h
+--- a/src/gromacs/mdlib/update_constrain_gpu.h
++++ b/src/gromacs/mdlib/update_constrain_gpu.h
+@@ -143,6 +143,14 @@
+      */
+     void scaleVelocities(const gmx::Matrix3x3& scalingMatrix);
+ 
++    /*! \brief Construct the virtual sites again after the coordinates have been scaled.
++     *
++     * Needed when there are vsites of a type that is not linear in the coordinates of its
++     * constructing atoms (VSite3OUT), as the scaling does not keep these correct. Does nothing
++     * otherwise. Must be called after scaleCoordinates() and after setPbc() with the new box.
++     */
++    void constructVsitesAfterCoordinateScaling();
++
+     /*! \brief Set the pointers and update data-structures (e.g. after NB search step).
+      *
+      * The copies to the GPU are asynchronous and this function may reallocate buffers that earlier
+diff -ruN a/src/gromacs/mdlib/update_constrain_gpu_impl.cpp b/src/gromacs/mdlib/update_constrain_gpu_impl.cpp
+--- a/src/gromacs/mdlib/update_constrain_gpu_impl.cpp
++++ b/src/gromacs/mdlib/update_constrain_gpu_impl.cpp
+@@ -108,7 +108,9 @@
+                 // forces are ready on device. When this is not requested, e.g. on virial and
+                 // force-output steps, the forces have been spread on the host instead
+                 // (see StepWorkload::spreadVsiteForcesOnHost).
+-                vsiteGpu_->spreadForces(d_f_);
++                // d_x_ still holds the coordinates the forces were computed with, which
++                // the spreading of the non-linear vsite types needs.
++                vsiteGpu_->spreadForces(d_f_, d_x_, pbcAiuc_);
+             }
+         }
+ 
+@@ -162,8 +164,9 @@
+         }
+ 
+         // Construct virtual sites once the parent atoms have reached their final positions.
+-        // A later coordinate scaling for pressure coupling keeps them correct, because all
+-        // vsite types supported on the GPU are linear (see vsite_gpu.h).
++        // A later coordinate scaling for pressure coupling keeps the linear vsite types
++        // correct; the non-linear ones are then constructed again, see
++        // constructVsitesAfterCoordinateScaling() and vsite_gpu.h.
+         if constexpr (GpuConfigurationCapabilities::UpdateVsite)
+         {
+             vsiteGpu_->construct(d_x_, pbcAiuc_);
+@@ -222,6 +225,33 @@
+     wallcycle_stop(wcycle_, WallCycleCounter::LaunchGpuPp);
+ }
+ 
++void UpdateConstrainGpu::Impl::constructVsitesAfterCoordinateScaling()
++{
++    if (numAtoms_ == 0)
++    {
++        return;
++    }
++
++    if constexpr (GpuConfigurationCapabilities::UpdateVsite)
++    {
++        if (vsiteGpu_->haveNonLinearVsites())
++        {
++            wallcycle_start_nocount(wcycle_, WallCycleCounter::LaunchGpuPp);
++            wallcycle_sub_start(wcycle_, WallCycleSubCounter::LaunchGpuUpdateConstrain);
++
++            // Enqueued in the update stream directly after the coordinate scaling, so the
++            // consumers of the scaled coordinates are ordered with respect to this kernel
++            // in the same way as with respect to the scaling kernel itself.
++            // Also the linear vsites are constructed again: that gives the same positions
++            // as the scaling, up to rounding, and avoids a separate kernel per type.
++            vsiteGpu_->construct(d_x_, pbcAiuc_);
++
++            wallcycle_sub_stop(wcycle_, WallCycleSubCounter::LaunchGpuUpdateConstrain);
++            wallcycle_stop(wcycle_, WallCycleCounter::LaunchGpuPp);
++        }
++    }
++}
++
+ UpdateConstrainGpu::Impl::Impl(const t_inputrec&    ir,
+                                const gmx_mtop_t&    mtop,
+                                const int            numTempScaleValues,
+@@ -413,6 +443,11 @@
+     impl_->scaleVelocities(scalingMatrix);
+ }
+ 
++void UpdateConstrainGpu::constructVsitesAfterCoordinateScaling()
++{
++    impl_->constructVsitesAfterCoordinateScaling();
++}
++
+ void UpdateConstrainGpu::set(DeviceBuffer<Float3>          d_x,
+                              DeviceBuffer<Float3>          d_v,
+                              const DeviceBuffer<Float3>    d_f,
+diff -ruN a/src/gromacs/mdlib/update_constrain_gpu_impl.h b/src/gromacs/mdlib/update_constrain_gpu_impl.h
+--- a/src/gromacs/mdlib/update_constrain_gpu_impl.h
++++ b/src/gromacs/mdlib/update_constrain_gpu_impl.h
+@@ -148,6 +148,14 @@
+      */
+     void scaleVelocities(const Matrix3x3& scalingMatrix);
+ 
++    /*! \brief Construct the virtual sites again after the coordinates have been scaled.
++     *
++     * Needed when there are vsites of a type that is not linear in the coordinates of its
++     * constructing atoms (VSite3OUT), as the scaling does not keep these correct. Does nothing
++     * otherwise. Must be called after scaleCoordinates() and after setPbc() with the new box.
++     */
++    void constructVsitesAfterCoordinateScaling();
++
+     /*! \brief Set the pointers and update data-structures (e.g. after NB search step).
+      *
+      * \param[in,out]  d_x            Device buffer with coordinates.
+diff -ruN a/src/gromacs/mdlib/update_constrain_gpu_impl_stubs.cpp b/src/gromacs/mdlib/update_constrain_gpu_impl_stubs.cpp
+--- a/src/gromacs/mdlib/update_constrain_gpu_impl_stubs.cpp
++++ b/src/gromacs/mdlib/update_constrain_gpu_impl_stubs.cpp
+@@ -111,6 +111,12 @@
+                "A CPU stub for UpdateConstrain was called instead of the correct implementation.");
+ }
+ 
++void UpdateConstrainGpu::constructVsitesAfterCoordinateScaling()
++{
++    GMX_ASSERT(!impl_,
++               "A CPU stub for UpdateConstrain was called instead of the correct implementation.");
++}
++
+ void UpdateConstrainGpu::set(DeviceBuffer<RVec> /* d_x */,
+                              DeviceBuffer<RVec> /* d_v */,
+                              const DeviceBuffer<RVec> /* d_f */,
+diff -ruN a/src/gromacs/mdlib/vsite_gpu.cpp b/src/gromacs/mdlib/vsite_gpu.cpp
+--- a/src/gromacs/mdlib/vsite_gpu.cpp
++++ b/src/gromacs/mdlib/vsite_gpu.cpp
+@@ -209,6 +209,18 @@
+                 h_params[2 * i + 1] = static_cast<float>(idef.iparams[paramIdx].vsite.b);
+             }
+         }
++        else if (type == InteractionFunction::VirtualSite3Outside)
++        {
++            // 3 parameters per vsite, stride 5 in iatoms: [paramIdx, vsite, i, j, k]
++            h_params.resize(kernelParams_.numVsites[t] * 3);
++            for (int i = 0; i < kernelParams_.numVsites[t]; i++)
++            {
++                int paramIdx        = il.iatoms[stride * i];
++                h_params[3 * i]     = static_cast<float>(idef.iparams[paramIdx].vsite.a);
++                h_params[3 * i + 1] = static_cast<float>(idef.iparams[paramIdx].vsite.b);
++                h_params[3 * i + 2] = static_cast<float>(idef.iparams[paramIdx].vsite.c);
++            }
++        }
+         else
+         {
+             GMX_RELEASE_ASSERT(false, "Unexpected vsite type in VsiteGpu::set");
+@@ -260,27 +272,47 @@
+                 kernelParams_, kernelBuffers_, d_x, deviceStream_);
+         launchConstructVSiteKernel<InteractionFunction::VirtualSite3>(
+                 kernelParams_, kernelBuffers_, d_x, deviceStream_);
++        launchConstructVSiteKernel<InteractionFunction::VirtualSite3Outside>(
++                kernelParams_, kernelBuffers_, d_x, deviceStream_);
+     }
+ }
+ 
+-void VsiteGpu::spreadForces(DeviceBuffer<Float3> d_f) const
++void VsiteGpu::spreadForces(DeviceBuffer<Float3> d_f, DeviceBuffer<Float3> d_x, const PbcAiuc& pbcAiuc) const
+ {
++    // The non-linear types need the PBC of the coordinates the forces were computed with,
++    // which can differ from the one of the last construction (e.g. after pressure coupling).
++    VsiteGpuKernelParameters kernelParams = kernelParams_;
++    kernelParams.pbcAiuc                  = pbcAiuc;
+     if (useFusedKernels_)
+     {
+-        launchSpreadVSiteForcesFusedKernel(kernelParams_, kernelBuffers_, d_f, deviceStream_);
++        launchSpreadVSiteForcesFusedKernel(kernelParams, kernelBuffers_, d_f, d_x, deviceStream_);
+     }
+     else
+     {
+         // Spread forces in reverse order of construction, so that the forces on the constructing
+         // atoms are complete before they are spread further. The launchers are no-ops for types
+         // without vsites.
++        launchSpreadVSiteForceKernel<InteractionFunction::VirtualSite3Outside>(
++                kernelParams, kernelBuffers_, d_f, d_x, deviceStream_);
+         launchSpreadVSiteForceKernel<InteractionFunction::VirtualSite3>(
+-                kernelParams_, kernelBuffers_, d_f, deviceStream_);
++                kernelParams, kernelBuffers_, d_f, d_x, deviceStream_);
+         launchSpreadVSiteForceKernel<InteractionFunction::VirtualSite2>(
+-                kernelParams_, kernelBuffers_, d_f, deviceStream_);
++                kernelParams, kernelBuffers_, d_f, d_x, deviceStream_);
+         launchSpreadVSiteForceKernel<InteractionFunction::VirtualSite1>(
+-                kernelParams_, kernelBuffers_, d_f, deviceStream_);
++                kernelParams, kernelBuffers_, d_f, d_x, deviceStream_);
++    }
++}
++
++bool VsiteGpu::haveNonLinearVsites() const
++{
++    for (int t = 0; t < c_numVSiteTypesOnGpu; t++)
++    {
++        if (!isLinearVsiteType(c_vsiteTypesOnGpu[t]) && kernelParams_.numVsites[t] > 0)
++        {
++            return true;
++        }
+     }
++    return false;
+ }
+ 
+ } // namespace gmx
+diff -ruN a/src/gromacs/mdlib/vsite_gpu.h b/src/gromacs/mdlib/vsite_gpu.h
+--- a/src/gromacs/mdlib/vsite_gpu.h
++++ b/src/gromacs/mdlib/vsite_gpu.h
+@@ -59,8 +59,8 @@
+ namespace gmx
+ {
+ 
+-//! Number of currently supported virtual site types (1, 2, 3)
+-constexpr int c_numVSiteTypesOnGpu = 3;
++//! Number of currently supported virtual site types (1, 2, 3, 3out)
++constexpr int c_numVSiteTypesOnGpu = 4;
+ 
+ /*! The supported virtual site types,
+  * NOTE: these must be in the order that allows hierarchical construction
+@@ -69,7 +69,8 @@
+ constexpr std::array<InteractionFunction, c_numVSiteTypesOnGpu> c_vsiteTypesOnGpu = {
+     InteractionFunction::VirtualSite1,
+     InteractionFunction::VirtualSite2,
+-    InteractionFunction::VirtualSite3
++    InteractionFunction::VirtualSite3,
++    InteractionFunction::VirtualSite3Outside
+ };
+ 
+ /*! \brief Returns whether the position of a vsite of \p vsiteType is a linear combination,
+@@ -101,11 +102,13 @@
+ 
+ /* With GPU update, the vsites are constructed at the end of the update, before
+  * the GPU scales the coordinates for pressure coupling (see LegacySimulator::do_md()).
+- * This relies on all supported vsite types being linear.
++ * The scaling keeps the linear vsite types correct. Vsites of the non-linear types
++ * (VSite3OUT: its cross-product term scales quadratically with the coordinates) are
++ * constructed again after the scaling, with the PBC of the scaled box, see
++ * UpdateConstrainGpu::constructVsitesAfterCoordinateScaling(). This gives the same
++ * vsite positions as the CPU path, which constructs all vsites at the start of the
++ * next step from the scaled coordinates and the new box.
+  */
+-static_assert(allVsiteTypesOnGpuAreLinear(),
+-              "GPU vsite types that are not linear need to be constructed again after "
+-              "coordinate scaling for pressure coupling");
+ 
+ /*! \brief Returns the index of \p vsiteType within \c vsiteTypesOnGpu
+  *
+@@ -166,6 +169,7 @@
+  * - VSite1: iatoms stride = 2: [vsite, i]
+  * - VSite2: iatoms stride = 3: [vsite, i, j], params stride = 1: [a]
+  * - VSite3: iatoms stride = 4: [vsite, i, j, k], params stride = 2: [a, b]
++ * - VSite3OUT: iatoms stride = 4: [vsite, i, j, k], params stride = 3: [a, b, c]
+  */
+ struct VsiteGpuKernelBuffers
+ {
+@@ -226,9 +230,10 @@
+ 
+     /*! \brief Run the vsite construction kernels.
+      *
+-     * Sets the positions of all type 1, 2 and 3 virtual sites in \p d_x based on
++     * Sets the positions of all type 1, 2, 3 and 3out virtual sites in \p d_x based on
+      * the current positions of their constructing atoms. Must be called after
+-     * constraints have been applied.
++     * constraints have been applied and, when there are non-linear vsites (see
++     * haveNonLinearVsites()), again after the coordinates have been scaled.
+      *
+      * Uses the fused kernel, unless vsites are constructed from other vsites, in
+      * which case the types are constructed one after the other, in the order of
+@@ -250,9 +255,21 @@
+      * reverse order of \c vsiteTypesOnGpu. The latter can be forced by setting the
+      * environment variable GMX_DISABLE_FUSED_VSITE_KERNELS.
+      *
+-     * \param[in,out] d_f  Device force buffer (all atoms).
++     * The coordinates are only read by the non-linear types (VSite3OUT), whose force
++     * distribution depends on the positions of the constructing atoms.
++     *
++     * \param[in,out] d_f     Device force buffer (all atoms).
++     * \param[in]     d_x     Device coordinate buffer, the coordinates the forces were computed with.
++     * \param[in]     pbcAiuc PBC info matching \p d_x.
++     */
++    void spreadForces(DeviceBuffer<Float3> d_f, DeviceBuffer<Float3> d_x, const PbcAiuc& pbcAiuc) const;
++
++    /*! \brief Returns whether there are vsites of a type that is not linear, see isLinearVsiteType()
++     *
++     * These need to be constructed again after the coordinates have been scaled.
++     * Only valid after set() has been called.
+      */
+-    void spreadForces(DeviceBuffer<Float3> d_f) const;
++    bool haveNonLinearVsites() const;
+ 
+ private:
+     // NOTE: The temporary stub implementation for HIP and SYCL builds (vsite_gpu_stubs.cpp)
+diff -ruN a/src/gromacs/mdlib/vsite_gpu_internal.cu b/src/gromacs/mdlib/vsite_gpu_internal.cu
+--- a/src/gromacs/mdlib/vsite_gpu_internal.cu
++++ b/src/gromacs/mdlib/vsite_gpu_internal.cu
+@@ -77,14 +77,23 @@
+     {
+         constructVSite3Gpu(idx, gm_iatoms, gm_params, gm_x, pbcAiuc);
+     }
++    else if constexpr (vsiteType == InteractionFunction::VirtualSite3Outside)
++    {
++        constructVSite3OutGpu(idx, gm_iatoms, gm_params, gm_x, pbcAiuc);
++    }
+ }
+ 
+-//! \brief Spreads the force on vsite \p idx of type \p vsiteType to its constructing atoms.
++/*! \brief Spreads the force on vsite \p idx of type \p vsiteType to its constructing atoms.
++ *
++ * The coordinates \p gm_x and \p pbcAiuc are only used by the non-linear types.
++ */
+ template<InteractionFunction vsiteType>
+ static __device__ inline void spreadVSiteForceGpu(int idx,
+                                                   const int* __restrict__ gm_iatoms,
+                                                   const float* __restrict__ gm_params,
+-                                                  float3* __restrict__ gm_f)
++                                                  const float3* __restrict__ gm_x,
++                                                  float3* __restrict__ gm_f,
++                                                  const PbcAiuc& pbcAiuc)
+ {
+     if constexpr (vsiteType == InteractionFunction::VirtualSite1)
+     {
+@@ -98,6 +107,10 @@
+     {
+         spreadVSite3ForceGpu(idx, gm_iatoms, gm_params, gm_f);
+     }
++    else if constexpr (vsiteType == InteractionFunction::VirtualSite3Outside)
++    {
++        spreadVSite3OutForceGpu(idx, gm_iatoms, gm_params, gm_x, gm_f, pbcAiuc);
++    }
+ }
+ 
+ //! \brief VSite construction kernel for all supported vsite types. Each thread constructs one vsite.
+@@ -123,14 +136,16 @@
+         void spreadVSiteForceKernel(int numVsites,
+                                     const int* __restrict__ gm_iatoms,
+                                     const float* __restrict__ gm_params,
+-                                    float3* __restrict__ gm_f)
++                                    const float3* __restrict__ gm_x,
++                                    float3* __restrict__ gm_f,
++                                    const PbcAiuc pbcAiuc)
+ {
+     int idx = blockIdx.x * sc_threadsPerBlock + threadIdx.x;
+     if (idx >= numVsites)
+     {
+         return;
+     }
+-    spreadVSiteForceGpu<vsiteType>(idx, gm_iatoms, gm_params, gm_f);
++    spreadVSiteForceGpu<vsiteType>(idx, gm_iatoms, gm_params, gm_x, gm_f, pbcAiuc);
+ }
+ 
+ /*! \brief Fused vsite construction kernel: constructs the vsites of all types in one launch.
+@@ -182,6 +197,10 @@
+                                                                              gm_x,
+                                                                              kernelParams.pbcAiuc);
+                         break;
++                    case 3:
++                        constructVSiteGpu<InteractionFunction::VirtualSite3Outside>(
++                                idx, kernelBuffers.d_iAtoms[j], kernelBuffers.d_params[j], gm_x, kernelParams.pbcAiuc);
++                        break;
+                     default: break;
+                 }
+             }
+@@ -199,6 +218,7 @@
+ __launch_bounds__(sc_threadsPerBlock) __global__
+         void spreadVSiteForcesFusedKernel(VsiteGpuKernelParameters kernelParams,
+                                           VsiteGpuKernelBuffers    kernelBuffers,
++                                          const float3* __restrict__ gm_x,
+                                           float3* __restrict__ gm_f)
+ {
+     const int tid = blockIdx.x * sc_threadsPerBlock + threadIdx.x;
+@@ -220,16 +240,37 @@
+                 switch (j)
+                 {
+                     case 0:
+-                        spreadVSiteForceGpu<InteractionFunction::VirtualSite1>(
+-                                idx, kernelBuffers.d_iAtoms[j], kernelBuffers.d_params[j], gm_f);
++                        spreadVSiteForceGpu<InteractionFunction::VirtualSite1>(idx,
++                                                                               kernelBuffers.d_iAtoms[j],
++                                                                               kernelBuffers.d_params[j],
++                                                                               gm_x,
++                                                                               gm_f,
++                                                                               kernelParams.pbcAiuc);
+                         break;
+                     case 1:
+-                        spreadVSiteForceGpu<InteractionFunction::VirtualSite2>(
+-                                idx, kernelBuffers.d_iAtoms[j], kernelBuffers.d_params[j], gm_f);
++                        spreadVSiteForceGpu<InteractionFunction::VirtualSite2>(idx,
++                                                                               kernelBuffers.d_iAtoms[j],
++                                                                               kernelBuffers.d_params[j],
++                                                                               gm_x,
++                                                                               gm_f,
++                                                                               kernelParams.pbcAiuc);
+                         break;
+                     case 2:
+-                        spreadVSiteForceGpu<InteractionFunction::VirtualSite3>(
+-                                idx, kernelBuffers.d_iAtoms[j], kernelBuffers.d_params[j], gm_f);
++                        spreadVSiteForceGpu<InteractionFunction::VirtualSite3>(idx,
++                                                                               kernelBuffers.d_iAtoms[j],
++                                                                               kernelBuffers.d_params[j],
++                                                                               gm_x,
++                                                                               gm_f,
++                                                                               kernelParams.pbcAiuc);
++                        break;
++                    case 3:
++                        spreadVSiteForceGpu<InteractionFunction::VirtualSite3Outside>(
++                                idx,
++                                kernelBuffers.d_iAtoms[j],
++                                kernelBuffers.d_params[j],
++                                gm_x,
++                                gm_f,
++                                kernelParams.pbcAiuc);
+                         break;
+                     default: break;
+                 }
+@@ -281,6 +322,7 @@
+ void launchSpreadVSiteForceKernel(const VsiteGpuKernelParameters& kernelParams,
+                                   const VsiteGpuKernelBuffers&    kernelBuffers,
+                                   DeviceBuffer<Float3>            d_f,
++                                  DeviceBuffer<Float3>            d_x,
+                                   const DeviceStream&             deviceStream)
+ {
+     constexpr int typeIndex = vsiteTypeIndex(vsiteType);
+@@ -301,8 +343,14 @@
+     config.sharedMemorySize = 0;
+ 
+     auto kernelPtr  = spreadVSiteForceKernel<vsiteType>;
+-    auto kernelArgs = prepareGpuKernelArguments(
+-            kernelPtr, config, &numVsites, &d_iatoms, &d_params, asFloat3Pointer(&d_f));
++    auto kernelArgs = prepareGpuKernelArguments(kernelPtr,
++                                                config,
++                                                &numVsites,
++                                                &d_iatoms,
++                                                &d_params,
++                                                asFloat3Pointer(&d_x),
++                                                asFloat3Pointer(&d_f),
++                                                &kernelParams.pbcAiuc);
+     launchGpuKernel(kernelPtr, config, deviceStream, nullptr, "spreadVSiteForce", kernelArgs);
+ }
+ 
+@@ -334,6 +382,7 @@
+ void launchSpreadVSiteForcesFusedKernel(const VsiteGpuKernelParameters& kernelParams,
+                                         const VsiteGpuKernelBuffers&    kernelBuffers,
+                                         DeviceBuffer<Float3>            d_f,
++                                        DeviceBuffer<Float3>            d_x,
+                                         const DeviceStream&             deviceStream)
+ {
+     const int numThreads = kernelParams.typeRangeEnd[c_numVSiteTypesOnGpu - 1] + 1;
+@@ -352,7 +401,7 @@
+ 
+     auto kernelPtr  = spreadVSiteForcesFusedKernel;
+     auto kernelArgs = prepareGpuKernelArguments(
+-            kernelPtr, config, &kernelParams, &kernelBuffers, asFloat3Pointer(&d_f));
++            kernelPtr, config, &kernelParams, &kernelBuffers, asFloat3Pointer(&d_x), asFloat3Pointer(&d_f));
+     launchGpuKernel(kernelPtr, config, deviceStream, nullptr, "spreadVSiteForcesFused", kernelArgs);
+ }
+ 
+@@ -365,11 +414,13 @@
+     template void launchSpreadVSiteForceKernel<vsiteType>(const VsiteGpuKernelParameters&, \
+                                                           const VsiteGpuKernelBuffers&,    \
+                                                           DeviceBuffer<Float3>,            \
++                                                          DeviceBuffer<Float3>,            \
+                                                           const DeviceStream&);
+ 
+ INSTANTIATE_VSITE_LAUNCHERS(InteractionFunction::VirtualSite1)
+ INSTANTIATE_VSITE_LAUNCHERS(InteractionFunction::VirtualSite2)
+ INSTANTIATE_VSITE_LAUNCHERS(InteractionFunction::VirtualSite3)
++INSTANTIATE_VSITE_LAUNCHERS(InteractionFunction::VirtualSite3Outside)
+ 
+ #undef INSTANTIATE_VSITE_LAUNCHERS
+ 
+diff -ruN a/src/gromacs/mdlib/vsite_gpu_internal.h b/src/gromacs/mdlib/vsite_gpu_internal.h
+--- a/src/gromacs/mdlib/vsite_gpu_internal.h
++++ b/src/gromacs/mdlib/vsite_gpu_internal.h
+@@ -78,15 +78,17 @@
+  * Does nothing if there are no vsites of type \p vsiteType.
+  *
+  * \tparam        vsiteType      Type of virtual site to spread forces for.
+- * \param[in]     kernelParams   Per-type vsite counts.
++ * \param[in]     kernelParams   Per-type vsite counts and PBC info.
+  * \param[in]     kernelBuffers  Per-type device buffers.
+  * \param[in,out] d_f            Force buffer; vsite forces read and added to parent forces.
++ * \param[in]     d_x            Coordinate buffer, only read for non-linear vsite types.
+  * \param[in]     deviceStream   CUDA stream to launch kernel in.
+  */
+ template<InteractionFunction vsiteType>
+ void launchSpreadVSiteForceKernel(const VsiteGpuKernelParameters& kernelParams,
+                                   const VsiteGpuKernelBuffers&    kernelBuffers,
+                                   DeviceBuffer<Float3>            d_f,
++                                  DeviceBuffer<Float3>            d_x,
+                                   const DeviceStream&             deviceStream);
+ 
+ /*! \brief Launch the fused virtual site construction kernel.
+@@ -115,14 +117,16 @@
+  * launchers have to be used in the reverse order of \c vsiteTypesOnGpu.
+  * Does nothing if there are no vsites at all.
+  *
+- * \param[in]     kernelParams   Per-type vsite counts and thread ranges.
++ * \param[in]     kernelParams   Per-type vsite counts, thread ranges and PBC info.
+  * \param[in]     kernelBuffers  Per-type device buffers.
+  * \param[in,out] d_f            Force buffer; vsite forces read and added to parent forces.
++ * \param[in]     d_x            Coordinate buffer, only read for non-linear vsite types.
+  * \param[in]     deviceStream   CUDA stream to launch kernel in.
+  */
+ void launchSpreadVSiteForcesFusedKernel(const VsiteGpuKernelParameters& kernelParams,
+                                         const VsiteGpuKernelBuffers&    kernelBuffers,
+                                         DeviceBuffer<Float3>            d_f,
++                                        DeviceBuffer<Float3>            d_x,
+                                         const DeviceStream&             deviceStream);
+ 
+ } // namespace gmx
+diff -ruN a/src/gromacs/mdlib/vsite_gpu_internal_shared.h b/src/gromacs/mdlib/vsite_gpu_internal_shared.h
+--- a/src/gromacs/mdlib/vsite_gpu_internal_shared.h
++++ b/src/gromacs/mdlib/vsite_gpu_internal_shared.h
+@@ -144,6 +144,50 @@
+     gm_x[vsiteAtom] = old_xv + dx;
+ }
+ 
++/*! \brief VSite3OUT construction: x_v = x_i + a*x_ij + b*x_ik + c*(x_ij x x_ik)
++ *
++ * With x_ij = x_j - x_i and x_ik = x_k - x_i (PBC-corrected). The cross product makes this
++ * type non-linear in the coordinates, see isLinearVsiteType(). The operations follow
++ * constr_vsite3OUT() in vsite.cpp.
++ *
++ * \param[in]     idx        Vsite index (one per thread).
++ * \param[in]     gm_iatoms  Flat iatom index array; stride 4: [vsite, i, j, k].
++ * \param[in]     gm_params  Per-vsite parameters (a, b, c): [a0, b0, c0, a1, b1, c1, ...].
++ * \param[in,out] gm_x       Coordinate array.
++ * \param[in]     pbcAiuc    PBC parameters.
++ */
++GMX_DEVICE_FUNC_ATTRIBUTE static inline void constructVSite3OutGpu(int idx,
++                                                                   DeviceGlobalPtr<const int> gm_iatoms,
++                                                                   DeviceGlobalPtr<const float> gm_params,
++                                                                   DeviceGlobalPtr<DeviceFloat3> gm_x,
++                                                                   const PbcAiuc& pbcAiuc)
++{
++    int vsiteAtom = gm_iatoms[4 * idx];
++    int atomI     = gm_iatoms[4 * idx + 1];
++    int atomJ     = gm_iatoms[4 * idx + 2];
++    int atomK     = gm_iatoms[4 * idx + 3];
++
++    float        a      = gm_params[3 * idx];
++    float        b      = gm_params[3 * idx + 1];
++    float        c      = gm_params[3 * idx + 2];
++    DeviceFloat3 old_xv = gm_x[vsiteAtom];
++    DeviceFloat3 xi     = gm_x[atomI];
++    DeviceFloat3 xj     = gm_x[atomJ];
++    DeviceFloat3 xk     = gm_x[atomK];
++
++    DeviceFloat3 dij = pbcDxAiuc(pbcAiuc, xj, xi);
++    DeviceFloat3 dik = pbcDxAiuc(pbcAiuc, xk, xi);
++    DeviceFloat3 temp;
++    temp.x              = dij.y * dik.z - dij.z * dik.y;
++    temp.y              = dij.z * dik.x - dij.x * dik.z;
++    temp.z              = dij.x * dik.y - dij.y * dik.x;
++    DeviceFloat3 new_xv = xi + a * dij + b * dik + c * temp;
++
++    // Keep vsite in the same periodic image as before.
++    DeviceFloat3 dx = pbcDxAiuc(pbcAiuc, new_xv, old_xv);
++    gm_x[vsiteAtom] = old_xv + dx;
++}
++
+ // ---------------------------------------------------------------------------
+ // Force-spreading device functions
+ // ---------------------------------------------------------------------------
+@@ -223,6 +267,63 @@
+     atomicAdd(&gm_f[atomK].z, b * fv.z);
+ }
+ 
++/*! \brief VSite3OUT force spreading, the transpose of the Jacobian of constructVSite3OutGpu()
++ *
++ * f_j += a*f_v + x_ik x (c*f_v), f_k += b*f_v - x_ij x (c*f_v), f_i += f_v - (f_j + f_k)
++ * (the added contributions), with x_ij and x_ik as in the construction. The operations
++ * follow spread_vsite3OUT() in vsite.cpp. Unlike the linear types, this needs the coordinates.
++ *
++ * \param[in]     idx        Vsite index (one per thread).
++ * \param[in]     gm_iatoms  Flat iatom index array; stride 4: [vsite, i, j, k].
++ * \param[in]     gm_params  Per-vsite parameters (a, b, c): [a0, b0, c0, a1, b1, c1, ...].
++ * \param[in]     gm_x       Coordinate array, the coordinates the forces were computed with.
++ * \param[in,out] gm_f       Force array.
++ * \param[in]     pbcAiuc    PBC parameters.
++ */
++GMX_DEVICE_FUNC_ATTRIBUTE static inline void spreadVSite3OutForceGpu(int idx,
++                                                                     DeviceGlobalPtr<const int> gm_iatoms,
++                                                                     DeviceGlobalPtr<const float> gm_params,
++                                                                     DeviceGlobalPtr<const DeviceFloat3> gm_x,
++                                                                     DeviceGlobalPtr<DeviceFloat3> gm_f,
++                                                                     const PbcAiuc& pbcAiuc)
++{
++    int          vsiteAtom = gm_iatoms[4 * idx];
++    int          atomI     = gm_iatoms[4 * idx + 1];
++    int          atomJ     = gm_iatoms[4 * idx + 2];
++    int          atomK     = gm_iatoms[4 * idx + 3];
++    float        a         = gm_params[3 * idx];
++    float        b         = gm_params[3 * idx + 1];
++    float        c         = gm_params[3 * idx + 2];
++    DeviceFloat3 xi        = gm_x[atomI];
++    DeviceFloat3 xij       = pbcDxAiuc(pbcAiuc, gm_x[atomJ], xi);
++    DeviceFloat3 xik       = pbcDxAiuc(pbcAiuc, gm_x[atomK], xi);
++    DeviceFloat3 fv        = gm_f[vsiteAtom];
++
++    float cfx = c * fv.x;
++    float cfy = c * fv.y;
++    float cfz = c * fv.z;
++
++    DeviceFloat3 fj;
++    fj.x = a * fv.x - xik.z * cfy + xik.y * cfz;
++    fj.y = xik.z * cfx + a * fv.y - xik.x * cfz;
++    fj.z = -xik.y * cfx + xik.x * cfy + a * fv.z;
++
++    DeviceFloat3 fk;
++    fk.x = b * fv.x + xij.z * cfy - xij.y * cfz;
++    fk.y = -xij.z * cfx + b * fv.y + xij.x * cfz;
++    fk.z = xij.y * cfx - xij.x * cfy + b * fv.z;
++
++    atomicAdd(&gm_f[atomI].x, fv.x - fj.x - fk.x);
++    atomicAdd(&gm_f[atomI].y, fv.y - fj.y - fk.y);
++    atomicAdd(&gm_f[atomI].z, fv.z - fj.z - fk.z);
++    atomicAdd(&gm_f[atomJ].x, fj.x);
++    atomicAdd(&gm_f[atomJ].y, fj.y);
++    atomicAdd(&gm_f[atomJ].z, fj.z);
++    atomicAdd(&gm_f[atomK].x, fk.x);
++    atomicAdd(&gm_f[atomK].y, fk.y);
++    atomicAdd(&gm_f[atomK].z, fk.z);
++}
++
+ } // namespace gmx
+ 
+ #endif // DOXYGEN
+diff -ruN a/src/gromacs/mdlib/vsite_gpu_stubs.cpp b/src/gromacs/mdlib/vsite_gpu_stubs.cpp
+--- a/src/gromacs/mdlib/vsite_gpu_stubs.cpp
++++ b/src/gromacs/mdlib/vsite_gpu_stubs.cpp
+@@ -82,6 +82,16 @@
+ void VsiteGpu::construct(DeviceBuffer<Float3> /* d_x */, const PbcAiuc& /* pbcAiuc */) {}
+ 
+ // NOLINTNEXTLINE(readability-convert-member-functions-to-static)
+-void VsiteGpu::spreadForces(DeviceBuffer<Float3> /* d_f */) const {}
++void VsiteGpu::spreadForces(DeviceBuffer<Float3> /* d_f */,
++                            DeviceBuffer<Float3> /* d_x */,
++                            const PbcAiuc& /* pbcAiuc */) const
++{
++}
++
++// NOLINTNEXTLINE(readability-convert-member-functions-to-static)
++bool VsiteGpu::haveNonLinearVsites() const
++{
++    return false;
++}
+ 
+ } // namespace gmx
+diff -ruN a/src/gromacs/mdrun/md.cpp b/src/gromacs/mdrun/md.cpp
+--- a/src/gromacs/mdrun/md.cpp
++++ b/src/gromacs/mdrun/md.cpp
+@@ -1862,13 +1862,16 @@
+             && (doBerendsenPressureCoupling || doCRescalePressureCoupling || doParrinelloRahman))
+         {
+             // This also scales the vsites constructed on the GPU during the update,
+-            // which keeps them correct because they are linear (see vsite_gpu.h).
++            // which keeps the linear vsite types correct (see vsite_gpu.h).
+             integrator->scaleCoordinates(pressureCouplingMu);
+             if (doCRescalePressureCoupling)
+             {
+                 integrator->scaleVelocities(invertBoxMatrix(pressureCouplingMu));
+             }
+             integrator->setPbc(PbcType::Xyz, state_->box);
++            // Vsites of non-linear types (VSite3OUT) are constructed again from the scaled
++            // coordinates with the new box, as the CPU path does at the start of the next step.
++            integrator->constructVsitesAfterCoordinateScaling();
+         }
+ 
+         /* ################# END UPDATE STEP 2 ################# */
+diff -ruN a/src/gromacs/taskassignment/decidegpuusage.cpp b/src/gromacs/taskassignment/decidegpuusage.cpp
+--- a/src/gromacs/taskassignment/decidegpuusage.cpp
++++ b/src/gromacs/taskassignment/decidegpuusage.cpp
+@@ -841,15 +841,18 @@
+     errorReasons.appendIf((usingPmeOrEwald(inputrec.coulombtype) && inputrec.epsilon_surface != 0),
+                           // The graph is needed, but not supported
+                           "Ewald surface correction is not supported.");
+-    // GPU update supports type 1, 2 and 3 virtual sites. Any other vsite type blocks it.
+-    // NOTE: Before supporting more types, check that do_force() copies the coordinates
+-    // from the GPU when these are needed for spreading vsite forces on the host, as
+-    // spreading for some other types needs them also without the virial.
++    // GPU update supports type 1, 2, 3 and 3out virtual sites. Any other vsite type blocks it.
++    // NOTE: Spreading forces of the non-linear type 3out on the host needs the coordinates
++    // also without the virial; do_force() copies them from the GPU whenever vsite forces
++    // are spread on the host. Before supporting more types, check that the same holds and
++    // that non-linear types are constructed again after coordinate scaling (vsite_gpu.h).
+     {
+-        const int totalVsites     = gmx_mtop_interaction_count(mtop, sc_ifcVirtualSite);
+-        const int supportedVsites = gmx_mtop_ftype_count(mtop, InteractionFunction::VirtualSite1)
+-                                    + gmx_mtop_ftype_count(mtop, InteractionFunction::VirtualSite2)
+-                                    + gmx_mtop_ftype_count(mtop, InteractionFunction::VirtualSite3);
++        const int totalVsites = gmx_mtop_interaction_count(mtop, sc_ifcVirtualSite);
++        const int supportedVsites =
++                gmx_mtop_ftype_count(mtop, InteractionFunction::VirtualSite1)
++                + gmx_mtop_ftype_count(mtop, InteractionFunction::VirtualSite2)
++                + gmx_mtop_ftype_count(mtop, InteractionFunction::VirtualSite3)
++                + gmx_mtop_ftype_count(mtop, InteractionFunction::VirtualSite3Outside);
+         const bool allVsitesAreSupported = (totalVsites == supportedVsites);
+         // Handling virtual sites on the GPU is considered experimental for now.
+         // It must be explicitly enabled with the GMX_GPU_VSITES environment variable,
+@@ -862,7 +865,7 @@
+                 "disabled by default; set the GMX_GPU_VSITES environment variable to "
+                 "enable it.");
+         errorReasons.appendIf(!allVsitesAreSupported,
+-                              "Virtual sites other than VS1, VS2 and VS3 are not supported.");
++                              "Virtual sites other than VS1, VS2, VS3 and VS3OUT are not supported.");
+         errorReasons.appendIf(
+                 totalVsites > 0 && allVsitesAreSupported && isDomainDecomposition && !useUpdateGroups,
+                 "Virtual sites are not all within update groups while using domain decomposition.");

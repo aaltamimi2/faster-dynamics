@@ -1,0 +1,27 @@
+# System C performance and physics protocol
+
+The 11-file snapshot is pinned by the SHA-256 manifest in `benchmarks/sp2_surf762_pme`. Its production MDP SHA-256 is `8f6bc5ac68f90911ac55089fe51c11ae67228e8b89e83ab65e2b745862fce1eb`. Each stock build prepared its own TPR. The GROMACS fork reads the very same TPR as its stock partner. All three TPRs exported identical CGL5 topology and state fixtures. The input hashes, `grompp` receipts and fixture hashes are in `results/astra_sysC`. The timings use a single simulation and one PP rank on one isolated RTX 4070 Ti SUPER.
+
+## Stock and timing
+
+The 81 short runs selected one explicit configuration for each build. The screening interval after counter reset was only 6,000 steps. The screening results are ineligible for a speedup claim. The 32-thread v2025.6 CUDA Graph case ran particularly slowly. The container exposed 32 logical CPUs and a quota of 30.72 cores. GROMACS reported disabling pinning even when requested. PME tuning chose 160³ for that case, compared with 128³ on the faster 16-thread case. The timing difference cannot be attributed to a single factor.
+
+The locked plan uses three fresh default runs and three fresh explicitly configured runs in alternation on each release. Each run integrates through step 110,000 and resets counters at step 20,000 after load balancing. This preserves the CPU and GPU paths selected by each release. Report the largest of all six medians and the rate of the matched longer stock arm. The screening and confirmation scripts are `src/astra_c_sweep.py` and `src/astra_c_confirm.py`. Retain all requested options, the actual grid recorded in the log, the process time, output cadence and sampled clocks. The cycle and Nsight runs are separate from the measured runs.
+
+## Physics
+
+The opt-in CUDA fork replaces mesh interpolation and the FFT with a sparse Ewald decomposition. It uses the stock topology, charges, periodic cells, permittivity and original potential shift. A different Ewald decomposition can produce a numerically different approximation of the electrostatics. Keeping the MDP and TPR identical does not imply the same 192³ mesh approximation. The fixed stock control and an independently evaluated continuum reference both matter.
+
+The oracle combines the TPR-based list-independent double-precision LJ, angle and bond calculation with a converged Ewald sum. The chosen image convention applies float32 PBC placement before double-precision evaluation. The real-space reference inputs and records are in `reference/`. A manifest binds the charge indices and values, the independent Ewald result, all charged forces, the three LJ pairs within 5e-7 nm² of the cutoff and the two stock-mesh controls. The mesh controls use 192³ and 144³. The 144³ control is an analytical comparison to an alternative mesh. It does not imply that any specific stock run selected 144³. The mesh diagnostics retain the raw error and the charged subset. The neutral comparison uses every neutral bead. Only the scalar sum of SR and reciprocal Coulomb is compared across different tuned splits. Fixed-split controls compare the individual components as well.
+
+The CPU-based Ewald and pressure error calculations are outside the timed runs. GROMACS returned 1.849 nm outer and 1.280 nm inner for a 10-step synchronous refresh. The estimated combined pressure error is 0.499902 bar against 0.5 bar allowed. The upper energy estimate is 0.0025039 against 0.005 allowed. These are estimates from the buffered-list model. The actual drift, force and ensemble tests remain separate.
+
+## Restart diagnostic
+
+A restart must explicitly request `-noappend` and provide a complete pre-update checkpoint on an energy boundary, including the kinetic state. Restart initialization uses the actual absolute step for thermostat and barostat random-number sequences and for EDR timestamps. The engine reconstructs the charge table, compact reciprocal plan and neighbor lists before its first update. A fresh run retains the zero-start requirement. The planned comparison reads the same checkpoint in stock and the candidate with only 1,000 further steps. The test checks the source hashes before and after, first and final EDR steps and times, box continuity, energies, checkpoint content, and completion of the native launch schedule. This is a short non-appending restart test. It cannot establish arbitrary-step, append or bitwise continuation behavior.
+
+## Reproduction entry points
+
+On the approved CUDA host, `src/astra_c_reference.sh` exports the CGL5 fixtures and serial reference, and `src/astra_c_budget.sh` performs the stock pressure and energy estimates. The pinned OPUS and NEON electrostatic reference records must also be available. Use `python3 -B src/astra_c_reference_check.py` for the three fixed-mesh controls and `python3 -B src/astra_c_timing.py main` for the default and explicit stock timing audit. Replace the version for the other two builds. These analyses read small records and do not integrate the system.
+
+The Nsight analysis in `src/astra_c_profile.py` uses the final 1,000 closed intervals between successive primary force-kernel launches. It verifies one launch per MD step before using that partition. It reports summed kernel time, the union of GPU kernel intervals, time with no kernel activity and transfer volume. Adjacent iterations can overlap across this partition. These measurements explain performance and are ineligible for a throughput ratio.

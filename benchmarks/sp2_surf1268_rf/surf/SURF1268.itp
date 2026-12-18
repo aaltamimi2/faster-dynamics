@@ -1,0 +1,88 @@
+; DeepTICA-2 v2.1 whole-structure COG+H optimized topology (SURF1268)
+; martini_v3_0_0_md5 = a52590b1d87d122ba1e376b83c3d6bee
+[ moleculetype ]
+; molname        nrexcl
+1268             1
+
+
+[ atoms ]
+; id type resnr residue   atom  cgnr    charge     mass
+
+1      C1     1     SUR    C01  1      0.00000     72.00
+2      C1     1     SUR    C02  2      0.00000     72.00
+3     SC1     1     SUR    C03  3      0.00000     54.00
+4     SC1     1     SUR    C04  4      0.00000     54.00
+5    SN3ar     1     SUR    E05  5      0.00000     54.00
+6    SN3ar     1     SUR    E06  6      0.00000     54.00
+7    SN3ar     1     SUR    E07  7      0.00000     54.00
+8    SN3ar     1     SUR    E08  8      0.00000     54.00
+9    SN3ar     1     SUR    E09  9      0.00000     54.00
+10   SN3ar     1     SUR    E10  10     0.00000     54.00
+11    SP1     1     SUR    P11  11     0.00000     54.00
+
+
+[ bonds ]
+;   i     j   funct   length   force.c.
+
+; bond type 1
+    1     2       1    0.484  2841.16           ; 1
+
+; bond type 2
+    2     3       1    0.417  3549.35           ; 2
+
+; bond type 3
+    3     4       1    0.368  4780.30           ; 3
+
+; bond type 4
+    4     5       1    0.335  4278.80           ; 4
+
+; bond type 5
+    5     6       1    0.355  4505.99           ; 5
+
+; bond type 6
+    6     7       1    0.344  4602.08           ; 6
+
+; bond type 7
+    7     8       1    0.356  3225.02           ; 7
+
+; bond type 8
+    8     9       1    0.352  4105.40           ; 8
+
+; bond type 9
+    9    10       1    0.352  3764.87           ; 9
+
+; bond type 10
+   10    11       1    0.357  3252.21           ; 10
+
+
+[ angles ]
+;   i     j     k   funct     angle   force.c.
+
+; angle type 1
+    1     2     3       1    155.21     13.46           ; 1
+
+; angle type 2
+    2     3     4       1    140.83     21.28           ; 2
+
+; angle type 3
+    3     4     5       1    147.25     29.60           ; 3
+
+; angle type 4
+    4     5     6       1    143.61     14.39           ; 4
+
+; angle type 5
+    5     6     7       1    119.06     16.68           ; 5
+
+; angle type 6
+    6     7     8       1    129.98     13.33           ; 6
+
+; angle type 7
+    7     8     9       1    118.87     14.00           ; 7
+
+; angle type 8
+    8     9    10       1    122.03     10.59           ; 8
+
+; angle type 9
+    9    10    11       1    119.83     17.27           ; 9
+
+

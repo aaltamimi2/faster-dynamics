@@ -1,0 +1,87 @@
+# Secrets, session state, SSH/host metadata, credentials
+.colab_sessions.json*
+.astra_known_hosts_*
+VAST_LEASE.json
+VAST_LEASE.json.*
+*.key
+*.pem
+*.p12
+*.pfx
+.env
+.env.*
+*credentials*
+*secret*
+*token*
+
+# Internal agent inbox / transient relay messages / ops directives
+inbox/
+DIRECTIVE.md
+STORAGE_POLICY_ADDENDUM_20261217.md
+
+# Scratch, caches, builds, upstream source trees
+.work/
+build/
+upstream/
+gmx5x-release/
+gmx5x-build/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.ccache/
+*.tmp
+*.part
+*.swp
+*.swo
+*~
+
+# Large binary trajectories, checkpoints, TPRs, raw force dumps, profiles, archives
+*.xtc
+*.trr
+*.tpr
+*.cpt
+*.edr
+*.tng
+*.gro
+*.f32
+*.f64
+*.f64.*
+*.export
+*.nsys-rep
+*.qdrep
+*.sqlite
+*.so
+*.so.*
+*.o
+*.a
+*.lo
+*.la
+*.obj
+*.out
+*.exe
+*.tar
+*.tar.*
+*.tgz
+*.zst
+*.gz
+*.bz2
+*.xz
+*.zip
+*.7z
+
+# Large benchmark force-field & index files (keep SHA256SUMS.txt, *.mdp, *.top, small *.itp)
+benchmarks/**/ff/martini_v3.0.0.itp
+benchmarks/**/index.ndx
+
+# Raw per-run logs, build metadata, and unredacted host/PCI/GPU-UUID outputs
+# (publish sanitized summaries under results/public_v70/, results/astra_sysC/public/, and results/astra_sysC/rf-smoke/ only;
+#  unredacted archives live off-repo)
+results/astra_gpu/
+results/astra_smoke/
+results/astra_list/
+results/astra_ablation/
+results/astra_native/
+results/neon_sysC_provenance/
+results/astra_sysC/*
+!results/astra_sysC/public/
+!results/astra_sysC/rf-smoke/

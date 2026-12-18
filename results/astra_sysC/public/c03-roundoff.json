@@ -1,0 +1,229 @@
+{
+  "comparisons": {
+    "c02p10": {
+      "outputs": {
+        "edr_same_values": false,
+        "max_box_error_nm": 0.0001354217529296875,
+        "rms_position_nm": 3.4036493168921607,
+        "steps": 25000,
+        "velocity": {
+          "changed_components": 271449,
+          "max_abs": 1.389015793800354,
+          "n": 90483,
+          "rel_l2": 1.4148729774977513,
+          "rms_atom": 0.46085106366269074
+        }
+      },
+      "short": {
+        "edr_same_values": false,
+        "max_box_error_nm": 0.0,
+        "rms_position_nm": 3.4783586225507464e-06,
+        "steps": 100,
+        "velocity": {
+          "changed_components": 265472,
+          "max_abs": 0.0020436346530914307,
+          "n": 90483,
+          "rel_l2": 6.840327032076412e-05,
+          "rms_atom": 2.2254807729095124e-05
+        }
+      },
+      "step0": {
+        "edr_same_values": true,
+        "forces": {
+          "all": {
+            "changed_components": 2227,
+            "max_abs": 6.103515625e-05,
+            "n": 90483,
+            "rel_l2": 9.92702248317467e-09,
+            "rms_atom": 2.0128020821962806e-06
+          },
+          "ions": {
+            "changed_components": 305,
+            "max_abs": 6.103515625e-05,
+            "n": 1156,
+            "rel_l2": 2.8521544310641934e-08,
+            "rms_atom": 7.386547022630691e-06
+          },
+          "neutral": {
+            "changed_components": 1922,
+            "max_abs": 6.103515625e-05,
+            "n": 89327,
+            "rel_l2": 9.128368596177776e-09,
+            "rms_atom": 1.843289240585042e-06
+          }
+        },
+        "steps": 0
+      },
+      "step1": {
+        "edr_same_values": false,
+        "max_box_error_nm": 0.0,
+        "rms_position_nm": 7.926049982189978e-10,
+        "steps": 1,
+        "velocity": {
+          "changed_components": 935,
+          "max_abs": 5.960464477539063e-08,
+          "n": 90483,
+          "rel_l2": 3.6363875048543087e-09,
+          "rms_atom": 1.1820454559767e-09
+        }
+      },
+      "step10": {
+        "edr_same_values": false,
+        "max_box_error_nm": 0.0,
+        "rms_position_nm": 1.4712354900004925e-08,
+        "steps": 10,
+        "velocity": {
+          "changed_components": 10154,
+          "max_abs": 8.717179298400879e-06,
+          "n": 90483,
+          "rel_l2": 2.683196484216409e-07,
+          "rms_atom": 8.72479688533379e-08
+        }
+      },
+      "step5": {
+        "edr_same_values": false,
+        "max_box_error_nm": 0.0,
+        "rms_position_nm": 4.106183254600737e-09,
+        "steps": 5,
+        "velocity": {
+          "changed_components": 4555,
+          "max_abs": 1.5795230865478516e-06,
+          "n": 90483,
+          "rel_l2": 2.98672746502568e-08,
+          "rms_atom": 9.708856915484566e-09
+        }
+      },
+      "stopcm": {
+        "edr_same_values": false,
+        "max_box_error_nm": 0.0,
+        "rms_position_nm": 3.3012323332510776e-06,
+        "steps": 101,
+        "velocity": {
+          "changed_components": 269397,
+          "max_abs": 0.0013762563467025757,
+          "n": 90483,
+          "rel_l2": 6.310345917869437e-05,
+          "rms_atom": 2.0531179743081296e-05
+        }
+      }
+    },
+    "c03same4": {
+      "outputs": {
+        "edr_same_values": false,
+        "max_box_error_nm": 0.0035839080810546875,
+        "rms_position_nm": 3.4008083703901026,
+        "steps": 25000,
+        "velocity": {
+          "changed_components": 271449,
+          "max_abs": 1.3740454316139221,
+          "n": 90483,
+          "rel_l2": 1.4119070126610471,
+          "rms_atom": 0.4598849924523983
+        }
+      },
+      "short": {
+        "edr_same_values": false,
+        "max_box_error_nm": 1.9073486328125e-06,
+        "rms_position_nm": 4.204749069275379e-06,
+        "steps": 100,
+        "velocity": {
+          "changed_components": 266992,
+          "max_abs": 0.0019330531358718872,
+          "n": 90483,
+          "rel_l2": 7.470624917780834e-05,
+          "rms_atom": 2.4305463815073088e-05
+        }
+      },
+      "step0": {
+        "edr_same_values": false,
+        "forces": {
+          "all": {
+            "changed_components": 2186,
+            "max_abs": 6.103515625e-05,
+            "n": 90483,
+            "rel_l2": 9.721807202170061e-09,
+            "rms_atom": 1.971192652419662e-06
+          },
+          "ions": {
+            "changed_components": 272,
+            "max_abs": 3.0517578125e-05,
+            "n": 1156,
+            "rel_l2": 2.6481218196975137e-08,
+            "rms_atom": 6.858140684742531e-06
+          },
+          "neutral": {
+            "changed_components": 1914,
+            "max_abs": 6.103515625e-05,
+            "n": 89327,
+            "rel_l2": 9.033156994685867e-09,
+            "rms_atom": 1.8240631851557738e-06
+          }
+        },
+        "steps": 0
+      },
+      "step1": {
+        "edr_same_values": false,
+        "max_box_error_nm": 0.0,
+        "rms_position_nm": 7.926049982189978e-10,
+        "steps": 1,
+        "velocity": {
+          "changed_components": 989,
+          "max_abs": 5.960464477539063e-08,
+          "n": 90483,
+          "rel_l2": 3.871077448251963e-09,
+          "rms_atom": 1.258333855050313e-09
+        }
+      },
+      "step10": {
+        "edr_same_values": false,
+        "max_box_error_nm": 0.0,
+        "rms_position_nm": 1.3927350987334967e-08,
+        "steps": 10,
+        "velocity": {
+          "changed_components": 9745,
+          "max_abs": 8.717179298400879e-06,
+          "n": 90483,
+          "rel_l2": 2.476849978790523e-07,
+          "rms_atom": 8.05383172924868e-08
+        }
+      },
+      "step5": {
+        "edr_same_values": false,
+        "max_box_error_nm": 0.0,
+        "rms_position_nm": 3.438496394827611e-09,
+        "steps": 5,
+        "velocity": {
+          "changed_components": 4204,
+          "max_abs": 1.5720725059509277e-06,
+          "n": 90483,
+          "rel_l2": 3.3505466767729346e-08,
+          "rms_atom": 1.0891512082827768e-08
+        }
+      },
+      "stopcm": {
+        "edr_same_values": false,
+        "max_box_error_nm": 0.0,
+        "rms_position_nm": 3.012512949685239e-06,
+        "steps": 101,
+        "velocity": {
+          "changed_components": 202969,
+          "max_abs": 0.0010284334421157837,
+          "n": 90483,
+          "rel_l2": 6.002390258222671e-05,
+          "rms_atom": 1.952922310181342e-05
+        }
+      }
+    }
+  },
+  "libraries": {
+    "c02p10": "4b09190e95607ae5aebfc0d966879d641dd9901a5de6dcffe28c8307e3160be0",
+    "c03p10": "5262dc2ed126f1868370ecbfc9c7c6168055e9d79fce674c47b6548d9b660a14",
+    "c03same4": "5262dc2ed126f1868370ecbfc9c7c6168055e9d79fce674c47b6548d9b660a14"
+  },
+  "mdp_sha256": "8f6bc5ac68f90911ac55089fe51c11ae67228e8b89e83ab65e2b745862fce1eb",
+  "previous": "c02p10",
+  "reference": "c03p10",
+  "same_binary": "c03same4",
+  "scope": "Roundoff diagnostics. Cached gather was checked separately on individual charged records.",
+  "tpr_sha256": "be7cff486d915a9bab5b3d3ca8605f1c6257900d7665b8f03616d7f2afe6f435"
+}

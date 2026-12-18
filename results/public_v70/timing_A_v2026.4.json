@@ -1,0 +1,555 @@
+{
+  "complete_process_ratio": 6.060874770012878,
+  "default_ratio": 7.524505314247143,
+  "gpu": "GPU-REDACTED-RTX4070TIS",
+  "locked": {
+    "main": 16191.337,
+    "v2025.6": 16182.498,
+    "v2026.4": 16765.401
+  },
+  "locked_ratio": 6.043978846673575,
+  "mdp_sha256": "835a997d97a6fccdd3e648fa72a738857ef895b7f2cbe373f75982f53ad96ca4",
+  "names": [
+    "stock-port",
+    "a48paired"
+  ],
+  "native": 101329.729,
+  "nsteps": 2000000,
+  "paired_ratio": 6.117525692408803,
+  "pinning_disabled_by_gromacs": true,
+  "resetstep": 5000,
+  "step0": {
+    "atoms": 5259,
+    "candidate_max_asymmetry": 0.0,
+    "energy": {
+      "#Surf*SurfTen": {
+        "absolute_error": 0.10052490234397737,
+        "candidate": 570.001281738281,
+        "limit": 1.0570101806640626,
+        "stock": 570.101806640625
+      },
+      "Angle": {
+        "absolute_error": 0.0009765625,
+        "candidate": 1938.90234375,
+        "limit": 0.04377802734375,
+        "stock": 1938.9013671875
+      },
+      "Bond": {
+        "absolute_error": 0.00048828125,
+        "candidate": 2595.86279296875,
+        "limit": 0.05691724609375,
+        "stock": 2595.8623046875
+      },
+      "Box-X": {
+        "absolute_error": 0.0,
+        "candidate": 6.913020133972,
+        "limit": 1e-06,
+        "stock": 6.913020133972
+      },
+      "Box-Y": {
+        "absolute_error": 0.0,
+        "candidate": 6.913020133972,
+        "limit": 1e-06,
+        "stock": 6.913020133972
+      },
+      "Box-Z": {
+        "absolute_error": 0.0,
+        "candidate": 11.294280052185,
+        "limit": 1e-06,
+        "stock": 11.294280052185
+      },
+      "Conserved En.": {
+        "absolute_error": 0.0234375,
+        "candidate": -77922.65625,
+        "limit": 1.56345265625,
+        "stock": -77922.6328125
+      },
+      "Constr. rmsd": {
+        "absolute_error": 5.441999999999977e-09,
+        "candidate": 3.67864e-07,
+        "limit": 1e-05,
+        "stock": 3.73306e-07
+      },
+      "Coulomb (SR)": {
+        "absolute_error": 0.0,
+        "candidate": 0.0,
+        "limit": 1e-05,
+        "stock": 0.0
+      },
+      "Density": {
+        "absolute_error": 0.0,
+        "candidate": 1085.16259765625,
+        "limit": 0.026703251953125003,
+        "stock": 1085.16259765625
+      },
+      "Enthalpy": {
+        "absolute_error": 0.0234375,
+        "candidate": -77901.0625,
+        "limit": 1.56302078125,
+        "stock": -77901.0390625
+      },
+      "Improper Dih.": {
+        "absolute_error": 7.629395000208206e-06,
+        "candidate": 53.054821014404,
+        "limit": 0.00606109657287598,
+        "stock": 53.054828643799
+      },
+      "Kinetic En.": {
+        "absolute_error": 0.001953125,
+        "candidate": 17656.021484375,
+        "limit": 0.1765601953125,
+        "stock": 17656.01953125
+      },
+      "LJ (SR)": {
+        "absolute_error": 0.03125,
+        "candidate": -100177.4140625,
+        "limit": 2.00854765625,
+        "stock": -100177.3828125
+      },
+      "Lamb-SC_LIPID": {
+        "absolute_error": 0.0,
+        "candidate": 1.0,
+        "limit": 1e-06,
+        "stock": 1.0
+      },
+      "Lamb-W": {
+        "absolute_error": 0.0,
+        "candidate": 1.0,
+        "limit": 1e-06,
+        "stock": 1.0
+      },
+      "Potential": {
+        "absolute_error": 0.03125,
+        "candidate": -95589.59375,
+        "limit": 1.91679125,
+        "stock": -95589.5625
+      },
+      "Pres-XX": {
+        "absolute_error": 0.0032625198359994556,
+        "candidate": 15.914968490601,
+        "limit": 0.05079591155052185,
+        "stock": 15.918231010437
+      },
+      "Pres-XY": {
+        "absolute_error": 0.001548051833999864,
+        "candidate": -2.157139539719,
+        "limit": 0.050107934379577654,
+        "stock": -2.158687591553
+      },
+      "Pres-XZ": {
+        "absolute_error": 0.004686355591001501,
+        "candidate": -30.582712173462,
+        "limit": 0.051529369926452656,
+        "stock": -30.587398529053
+      },
+      "Pres-YX": {
+        "absolute_error": 0.0014958381649998742,
+        "candidate": -2.157139539719,
+        "limit": 0.0501079317688942,
+        "stock": -2.158635377884
+      },
+      "Pres-YY": {
+        "absolute_error": 0.0015249252320010953,
+        "candidate": -14.248929023743,
+        "limit": 0.050712370204925555,
+        "stock": -14.247404098511
+      },
+      "Pres-YZ": {
+        "absolute_error": 0.00046920776400227737,
+        "candidate": -19.971441268921,
+        "limit": 0.05099854860305785,
+        "stock": -19.970972061157
+      },
+      "Pres-ZX": {
+        "absolute_error": 0.0038452148440022427,
+        "candidate": -30.582712173462,
+        "limit": 0.0515293278694153,
+        "stock": -30.586557388306
+      },
+      "Pres-ZY": {
+        "absolute_error": 0.0002460479740022947,
+        "candidate": -19.971441268921,
+        "limit": 0.050998559761047356,
+        "stock": -19.971195220947
+      },
+      "Pres-ZZ": {
+        "absolute_error": 0.011295318603998794,
+        "candidate": 51.301155090332,
+        "limit": 0.0525656225204468,
+        "stock": 51.312450408936
+      },
+      "Pressure": {
+        "absolute_error": 0.005361557006999362,
+        "candidate": 17.655731201172,
+        "limit": 0.05088305463790895,
+        "stock": 17.661092758179
+      },
+      "T-SC_LIPID": {
+        "absolute_error": 3.0517578011313162e-05,
+        "candidate": 305.594268798828,
+        "limit": 0.0030559423828125003,
+        "stock": 305.59423828125
+      },
+      "T-W": {
+        "absolute_error": 6.1035156022626325e-05,
+        "candidate": 299.489959716797,
+        "limit": 0.00299490020751953,
+        "stock": 299.490020751953
+      },
+      "Temperature": {
+        "absolute_error": 0.0,
+        "candidate": 302.368103027344,
+        "limit": 0.00302368103027344,
+        "stock": 302.368103027344
+      },
+      "Total Energy": {
+        "absolute_error": 0.0234375,
+        "candidate": -77933.5703125,
+        "limit": 1.5636709375,
+        "stock": -77933.546875
+      },
+      "Vir-XX": {
+        "absolute_error": 0.052734375,
+        "candidate": 5772.166015625,
+        "limit": 0.38860566406249997,
+        "original_limit": 0.38860566406249997,
+        "signed_error": 0.052734375,
+        "stock": 5772.11328125,
+        "within_original_limit": true
+      },
+      "Vir-XY": {
+        "absolute_error": 0.025144577027003123,
+        "candidate": -25.416231155396,
+        "limit": 0.1949196811173916,
+        "original_limit": 0.10126955432891846,
+        "signed_error": -0.025144577027003123,
+        "stock": -25.391086578369,
+        "within_original_limit": true
+      },
+      "Vir-XZ": {
+        "absolute_error": 0.07604980468698841,
+        "candidate": 454.709838867188,
+        "limit": 0.1949196811173916,
+        "original_limit": 0.12273929443359376,
+        "signed_error": -0.07604980468698841,
+        "stock": 454.785888671875,
+        "within_original_limit": true
+      },
+      "Vir-YX": {
+        "absolute_error": 0.02428817749100176,
+        "candidate": -25.416231155396,
+        "limit": 0.1949196811173916,
+        "original_limit": 0.10126959714889526,
+        "signed_error": -0.02428817749100176,
+        "stock": -25.391942977905,
+        "within_original_limit": true
+      },
+      "Vir-YY": {
+        "absolute_error": 0.02490234375,
+        "candidate": 5933.2177734375,
+        "limit": 0.3966596435546875,
+        "original_limit": 0.3966596435546875,
+        "signed_error": 0.02490234375,
+        "stock": 5933.19287109375,
+        "within_original_limit": true
+      },
+      "Vir-YZ": {
+        "absolute_error": 0.007019042967954192,
+        "candidate": 269.295989990234,
+        "limit": 0.1949196811173916,
+        "original_limit": 0.1134644485473633,
+        "signed_error": 0.007019042967954192,
+        "stock": 269.288970947266,
+        "within_original_limit": true
+      },
+      "Vir-ZX": {
+        "absolute_error": 0.06237792968698841,
+        "candidate": 454.709838867188,
+        "limit": 0.1949196811173916,
+        "original_limit": 0.12273861083984375,
+        "signed_error": -0.06237792968698841,
+        "stock": 454.772216796875,
+        "within_original_limit": true
+      },
+      "Vir-ZY": {
+        "absolute_error": 0.003387451171988687,
+        "candidate": 269.295989990234,
+        "limit": 0.1949196811173916,
+        "original_limit": 0.11346463012695311,
+        "signed_error": 0.003387451171988687,
+        "stock": 269.292602539062,
+        "within_original_limit": true
+      },
+      "Vir-ZZ": {
+        "absolute_error": 0.1845703125,
+        "candidate": 5089.7978515625,
+        "limit": 0.3544806640625,
+        "original_limit": 0.3544806640625,
+        "signed_error": 0.1845703125,
+        "stock": 5089.61328125,
+        "within_original_limit": true
+      },
+      "Volume": {
+        "absolute_error": 0.0,
+        "candidate": 539.751953125,
+        "limit": 0.015795039062500002,
+        "stock": 539.751953125
+      },
+      "pV": {
+        "absolute_error": 0.0,
+        "candidate": 32.504623413086,
+        "limit": 0.00565009246826172,
+        "stock": 32.504623413086
+      }
+    },
+    "force_max_abs": 0.00128173828125,
+    "force_max_atom": 0.0013131994913308676,
+    "force_rms_atom": 0.000133641723500159,
+    "force_rms_component": 7.715808503778234e-05,
+    "relative_force_l2": 6.10211200547997e-07,
+    "stock_max_asymmetry": 0.013671875,
+    "stock_virial_norm": 9745.98405586958,
+    "virial_asymmetry_limit": 0.1949196811173916,
+    "virial_relative_l2": 2.2579165939020088e-05
+  },
+  "stock": 16563.842,
+  "system": "A",
+  "timing_threshold_met": true,
+  "tpr_sha256": "6b62795f4f4fcc5c989c2b717f80f056d8f3217a834199f5a55e8c87a4adc7ec",
+  "trials": [
+    [
+      {
+        "clocks": {
+          "active": 209,
+          "mem_mhz": [
+            10251.0,
+            10251.0,
+            10251.0
+          ],
+          "samples": 210,
+          "sm_mhz": [
+            2640.0,
+            2640.0,
+            2640.0
+          ],
+          "temp_c": [
+            36.0,
+            37.0,
+            49.0
+          ],
+          "watts": [
+            43.97,
+            56.32,
+            60.46
+          ]
+        },
+        "complete_ns_day": 16496.40305754247,
+        "edr": 401,
+        "log": 81,
+        "measured_s": 208.61,
+        "ns_day": 16525.424,
+        "process_s": 209.50021577096777,
+        "xtc": 81
+      },
+      {
+        "clocks": {
+          "active": 207,
+          "mem_mhz": [
+            10251.0,
+            10251.0,
+            10251.0
+          ],
+          "samples": 208,
+          "sm_mhz": [
+            2640.0,
+            2640.0,
+            2835.0
+          ],
+          "temp_c": [
+            35.0,
+            35.0,
+            40.0
+          ],
+          "watts": [
+            55.58,
+            56.1,
+            65.61
+          ]
+        },
+        "complete_ns_day": 16683.487858553013,
+        "edr": 401,
+        "log": 81,
+        "measured_s": 206.295,
+        "ns_day": 16710.856,
+        "process_s": 207.15092846896732,
+        "xtc": 81
+      },
+      {
+        "clocks": {
+          "active": 209,
+          "mem_mhz": [
+            10251.0,
+            10251.0,
+            10251.0
+          ],
+          "samples": 210,
+          "sm_mhz": [
+            2640.0,
+            2640.0,
+            2835.0
+          ],
+          "temp_c": [
+            35.0,
+            35.0,
+            39.0
+          ],
+          "watts": [
+            55.33,
+            55.86,
+            63.13
+          ]
+        },
+        "complete_ns_day": 16536.782986282542,
+        "edr": 401,
+        "log": 81,
+        "measured_s": 208.126,
+        "ns_day": 16563.842,
+        "process_s": 208.98865292401752,
+        "xtc": 81
+      }
+    ],
+    [
+      {
+        "clocks": {
+          "active": 34,
+          "mem_mhz": [
+            10251.0,
+            10251.0,
+            10251.0
+          ],
+          "samples": 35,
+          "sm_mhz": [
+            2835.0,
+            2835.0,
+            2835.0
+          ],
+          "temp_c": [
+            40.0,
+            43.0,
+            45.0
+          ],
+          "watts": [
+            66.46,
+            129.96,
+            132.28
+          ]
+        },
+        "complete_ns_day": 100227.37077873808,
+        "edr": 401,
+        "gpu_loop": {
+          "epochs": 80001,
+          "frames": 81,
+          "graphs": 4,
+          "prunes": 320001,
+          "replays": 79920,
+          "samples": 20001,
+          "searches": 80001,
+          "steps": 2000001
+        },
+        "log": 81,
+        "measured_s": 34.021,
+        "ns_day": 101329.729,
+        "process_s": 34.48159892001422,
+        "xtc": 81
+      },
+      {
+        "clocks": {
+          "active": 34,
+          "mem_mhz": [
+            10251.0,
+            10251.0,
+            10251.0
+          ],
+          "samples": 35,
+          "sm_mhz": [
+            2640.0,
+            2835.0,
+            2835.0
+          ],
+          "temp_c": [
+            35.0,
+            43.0,
+            44.0
+          ],
+          "watts": [
+            42.32,
+            129.835,
+            130.29
+          ]
+        },
+        "complete_ns_day": 100125.9921341428,
+        "edr": 401,
+        "gpu_loop": {
+          "epochs": 80001,
+          "frames": 81,
+          "graphs": 4,
+          "prunes": 320001,
+          "replays": 79920,
+          "samples": 20001,
+          "searches": 80001,
+          "steps": 2000001
+        },
+        "log": 81,
+        "measured_s": 34.052,
+        "ns_day": 101236.958,
+        "process_s": 34.51651191001292,
+        "xtc": 81
+      },
+      {
+        "clocks": {
+          "active": 34,
+          "mem_mhz": [
+            10251.0,
+            10251.0,
+            10251.0
+          ],
+          "samples": 35,
+          "sm_mhz": [
+            2835.0,
+            2835.0,
+            2850.0
+          ],
+          "temp_c": [
+            38.0,
+            42.0,
+            44.0
+          ],
+          "watts": [
+            59.02,
+            129.54500000000002,
+            130.08
+          ]
+        },
+        "complete_ns_day": 100396.80481046012,
+        "edr": 401,
+        "gpu_loop": {
+          "epochs": 80001,
+          "frames": 81,
+          "graphs": 4,
+          "prunes": 320001,
+          "replays": 79920,
+          "samples": 20001,
+          "searches": 80001,
+          "steps": 2000001
+        },
+        "log": 81,
+        "measured_s": 33.951,
+        "ns_day": 101538.958,
+        "process_s": 34.42340626800433,
+        "xtc": 81
+      }
+    ]
+  ],
+  "version": "v2026.4",
+  "worst_cross_ratio": 6.058155129815014
+}

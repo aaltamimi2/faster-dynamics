@@ -1,0 +1,43 @@
+        :-) GROMACS - gmx, 2028.0-dev-20261201-05a553d-dirty-unknown (-:
+
+Executable:   /workspace/gmx5x-lab/build/native/bin/gmx
+Data prefix:  /workspace/gmx5x-lab/upstream/native (source tree)
+Working dir:  /workspace/gmx5x-lab
+Command line:
+  gmx --version
+
+GROMACS version:     2028.0-dev-20261201-05a553d-dirty-unknown
+GIT SHA1 hash:       05a553da8ab70cec2657bb669adbc3927ba42d64 (dirty)
+Branched from:       unknown
+Precision:           mixed
+Memory model:        64 bit
+MPI library:         thread_mpi
+MPI version:         built in
+OpenMP support:      enabled (GMX_OPENMP_MAX_THREADS = 128)
+GPU support:         CUDA
+NBNxM GPU setup:     super-cluster 8 / cluster 8 (cluster-pair splitting on)
+SIMD instructions:   AVX2_256
+CPU FFT library:     fftw-3.3.10-sse2-avx
+GPU FFT library:     cuFFT
+Multi-GPU FFT:       none
+RDTSCP:              enabled
+TNG support:         disabled
+Hwloc support:       disabled
+Tracing support:     disabled
+Colvars support:     disabled
+CP2K support:        disabled
+Torch support:       disabled
+Plumed support:      disabled
+C compiler:          /usr/bin/cc GNU 13.3.0
+C compiler flags:    -Wno-array-bounds -fexcess-precision=fast -funroll-all-loops -mavx2 -mfma -Wall -Wno-unused -Wunused-value -Wunused-parameter -Wextra -Wno-sign-compare -Wpointer-arith -Wpedantic -Wundef -Werror=stringop-truncation -Wshadow -Wno-missing-field-initializers -O3 -DNDEBUG
+C++ compiler:        /usr/bin/c++ GNU 13.3.0
+C++ compiler flags:  -Wno-array-bounds -fexcess-precision=fast -funroll-all-loops -mavx2 -mfma -Wall -Wextra -Wpointer-arith -Wmissing-declarations -Wpedantic -Wundef -Wstringop-truncation -Wshadow -Wno-missing-field-initializers -Wno-cast-function-type-strict SHELL:-fopenmp -O3 -DNDEBUG
+BLAS library:        Internal
+LAPACK library:      Internal
+CUDA compiler:       /usr/local/cuda/bin/nvcc (NVIDIA 12.8.93)
+CUDA compiler flags:  -O3 -DNDEBUG -use_fast_math -static-global-template-stub=false -Xptxas=-warn-double-usage -Xptxas=-Werror -diag-suppress=177 -use_fast_math -static-global-template-stub=false -Xptxas=-warn-double-usage -Xptxas=-Werror -diag-suppress=177 -O3 -DNDEBUG
+CUDA targets:        89-real
+CUDA driver:         13.20
+CUDA runtime:        12.80
+NVSHMEM:             disabled
+

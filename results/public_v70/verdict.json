@@ -1,0 +1,242 @@
+{
+  "all_primary_ensemble_checks_passed": false,
+  "device": "GPU-REDACTED-RTX4070TIS",
+  "measured_speed_at_least_5x_both": true,
+  "membrane_50ns_failures": [
+    {
+      "primary": {
+        "structure": [],
+        "thermo": [
+          "Improper Dih."
+        ]
+      },
+      "seed": -211815044,
+      "tuned_diagnostic": {
+        "structure": [],
+        "thermo": [
+          "Temperature",
+          "Kinetic En.",
+          "T-SC_LIPID",
+          "T-W",
+          "conserved_drift_per_bead_ns",
+          "APL std"
+        ]
+      },
+      "version": "v2026.4"
+    },
+    {
+      "primary": {
+        "structure": [],
+        "thermo": []
+      },
+      "seed": -433132573,
+      "tuned_diagnostic": {
+        "structure": [],
+        "thermo": [
+          "Temperature",
+          "T-SC_LIPID",
+          "T-W",
+          "conserved_drift_per_bead_ns"
+        ]
+      },
+      "version": "main"
+    },
+    {
+      "primary": {
+        "structure": [],
+        "thermo": [
+          "Angle",
+          "Improper Dih."
+        ]
+      },
+      "seed": -273055765,
+      "tuned_diagnostic": {
+        "structure": [],
+        "thermo": [
+          "Temperature",
+          "T-SC_LIPID",
+          "T-W",
+          "Improper Dih.",
+          "conserved_drift_per_bead_ns"
+        ]
+      },
+      "version": "v2025.6"
+    }
+  ],
+  "membrane_four_step_diagnostics": [
+    {
+      "outer": {
+        "structure": [],
+        "thermo": []
+      },
+      "seed": -211815044,
+      "tuned": {
+        "structure": [],
+        "thermo": [
+          "Temperature",
+          "T-SC_LIPID",
+          "T-W",
+          "conserved_drift_per_bead_ns",
+          "APL std"
+        ]
+      },
+      "version": "v2026.4"
+    },
+    {
+      "outer": {
+        "structure": [],
+        "thermo": []
+      },
+      "seed": -433132573,
+      "tuned": {
+        "structure": [],
+        "thermo": [
+          "Temperature",
+          "T-W",
+          "conserved_drift_per_bead_ns"
+        ]
+      },
+      "version": "main"
+    },
+    {
+      "outer": {
+        "structure": [],
+        "thermo": [
+          "APL std"
+        ]
+      },
+      "seed": -273055765,
+      "tuned": {
+        "structure": [],
+        "thermo": [
+          "Temperature",
+          "T-SC_LIPID",
+          "T-W",
+          "conserved_drift_per_bead_ns",
+          "APL std"
+        ]
+      },
+      "version": "v2025.6"
+    }
+  ],
+  "membrane_refresh_every_step_diagnostic": {
+    "outer": {
+      "structure": [],
+      "thermo": [
+        "Box-Z"
+      ]
+    },
+    "tuned": {
+      "structure": [],
+      "thermo": [
+        "Temperature",
+        "T-SC_LIPID",
+        "T-W",
+        "conserved_drift_per_bead_ns",
+        "APL std"
+      ]
+    }
+  },
+  "primary_ensemble_trial_passes": {
+    "A": [
+      false,
+      true,
+      false
+    ],
+    "B": [
+      false,
+      true,
+      true,
+      true
+    ]
+  },
+  "references": {
+    "A": "Static-list stock for physics. Tuned-stock differences are retained.",
+    "B": "Tuned stock for physics. Fixed-seed numerical repeats, then a separate 50 ns pair.",
+    "timing": "Tuned stock. The paired and earlier best baselines must both clear 5x."
+  },
+  "source": {
+    "gmx_sha256": "26f313b66c277d3a55c720ee07b2744dbeaab4be1178e4a5db175c30af25bcc5",
+    "lib_sha256": "c1ca82ba2cce0159f1493952740b8cd87b64a6281eee95116ee1150b531baf69",
+    "new_files": 28,
+    "patch_sha256": "5fdd67b58d269fec334d0e72699ef0e71438717800ba2abb0ba202f0714096a7",
+    "pin": "05a553da8ab70cec2657bb669adbc3927ba42d64"
+  },
+  "speed_and_all_primary_checks_passed": false,
+  "surfactant_50ns_static_diagnostic": {
+    "structure": [],
+    "thermo": []
+  },
+  "surfactant_failures": [
+    {
+      "candidate": "native48",
+      "ns": 20,
+      "primary": {
+        "structure": [
+          "rdf_com_r2_rel_l2",
+          "tail06_N_agg_w",
+          "tail07_N_agg_w"
+        ],
+        "thermo": []
+      },
+      "stock": "stock-port",
+      "trial": 1
+    },
+    {
+      "candidate": "native48r2",
+      "ns": 20,
+      "primary": {
+        "structure": [],
+        "thermo": []
+      },
+      "stock": "stock-twin",
+      "trial": 2
+    },
+    {
+      "candidate": "native48r3",
+      "ns": 20,
+      "primary": {
+        "structure": [],
+        "thermo": []
+      },
+      "stock": "stock-rep3",
+      "trial": 3
+    },
+    {
+      "candidate": "native48x50",
+      "ns": 50,
+      "primary": {
+        "structure": [],
+        "thermo": []
+      },
+      "stock": "stock-port50",
+      "trial": 1
+    }
+  ],
+  "timings_ns_day": {
+    "A": {
+      "complete_process_ratio": 6.060874770012878,
+      "locked_ratio": 6.043978846673575,
+      "mdp_sha256": "835a997d97a6fccdd3e648fa72a738857ef895b7f2cbe373f75982f53ad96ca4",
+      "native": 101329.729,
+      "paired_ratio": 6.117525692408803,
+      "stock": 16563.842,
+      "timing_threshold_met": true,
+      "tpr_sha256": "6b62795f4f4fcc5c989c2b717f80f056d8f3217a834199f5a55e8c87a4adc7ec",
+      "version": "v2026.4",
+      "worst_cross_ratio": 6.058155129815014
+    },
+    "B": {
+      "complete_process_ratio": 5.23331253621429,
+      "locked_ratio": 5.117435664520891,
+      "mdp_sha256": "cd9a4395a3f0c615b18730b4736b9d59f82ed6b39b5a837c8a11d10e28488bda",
+      "native": 57902.715,
+      "paired_ratio": 5.2606435818524115,
+      "stock": 11006.774,
+      "timing_threshold_met": true,
+      "tpr_sha256": "025a9ae7afe12c72318f524e1f68152f039250638cb9da25049ee66cb99580ba",
+      "version": "main",
+      "worst_cross_ratio": 5.214496844909564
+    }
+  }
+}

@@ -1,0 +1,805 @@
+{
+  "archived_tpr": true,
+  "builds": [
+    {
+      "lib_sha256": "889cf3ba0b9b1e7cdf99d17e2a62455221e6bf5de30560e397f494e40e9fd5f8",
+      "version": "2026.4-dev-20261002-6c69f72-unknown"
+    },
+    {
+      "lib_sha256": "c1ca82ba2cce0159f1493952740b8cd87b64a6281eee95116ee1150b531baf69",
+      "version": "2028.0-dev-20261201-05a553d-dirty-unknown"
+    }
+  ],
+  "mdp_sha256": "835a997d97a6fccdd3e648fa72a738857ef895b7f2cbe373f75982f53ad96ca4",
+  "ok": true,
+  "resolved_seed": "-211815044",
+  "scope": "short RF diagnostics only",
+  "steps": {
+    "0": {
+      "atoms": 5259,
+      "candidate_max_asymmetry": 0.0,
+      "energy": {
+        "#Surf*SurfTen": {
+          "absolute_error": 0.10290527343795475,
+          "candidate": 570.001281738281,
+          "limit": 1.057010418701172,
+          "stock": 570.104187011719
+        },
+        "Angle": {
+          "absolute_error": 0.0006103515620452526,
+          "candidate": 1938.90234375,
+          "limit": 0.04377803466796876,
+          "stock": 1938.901733398438
+        },
+        "Bond": {
+          "absolute_error": 0.00048828125,
+          "candidate": 2595.86279296875,
+          "limit": 0.05691724609375,
+          "stock": 2595.8623046875
+        },
+        "Box-X": {
+          "absolute_error": 0.0,
+          "candidate": 6.913020133972,
+          "limit": 1e-06,
+          "stock": 6.913020133972
+        },
+        "Box-Y": {
+          "absolute_error": 0.0,
+          "candidate": 6.913020133972,
+          "limit": 1e-06,
+          "stock": 6.913020133972
+        },
+        "Box-Z": {
+          "absolute_error": 0.0,
+          "candidate": 11.294280052185,
+          "limit": 1e-06,
+          "stock": 11.294280052185
+        },
+        "Conserved En.": {
+          "absolute_error": 0.0078125,
+          "candidate": -77922.65625,
+          "limit": 1.56345296875,
+          "stock": -77922.6484375
+        },
+        "Constr. rmsd": {
+          "absolute_error": 5.441999999999977e-09,
+          "candidate": 3.67864e-07,
+          "limit": 1e-05,
+          "stock": 3.73306e-07
+        },
+        "Coulomb (SR)": {
+          "absolute_error": 0.0,
+          "candidate": 0.0,
+          "limit": 1e-05,
+          "stock": 0.0
+        },
+        "Density": {
+          "absolute_error": 0.0,
+          "candidate": 1085.16259765625,
+          "limit": 0.026703251953125003,
+          "stock": 1085.16259765625
+        },
+        "Enthalpy": {
+          "absolute_error": 0.0078125,
+          "candidate": -77901.0625,
+          "limit": 1.56302109375,
+          "stock": -77901.0546875
+        },
+        "Improper Dih.": {
+          "absolute_error": 7.629395000208206e-06,
+          "candidate": 53.054821014404,
+          "limit": 0.00606109657287598,
+          "stock": 53.054828643799
+        },
+        "Kinetic En.": {
+          "absolute_error": 0.001953125,
+          "candidate": 17656.021484375,
+          "limit": 0.1765601953125,
+          "stock": 17656.01953125
+        },
+        "LJ (SR)": {
+          "absolute_error": 0.015625,
+          "candidate": -100177.4140625,
+          "limit": 2.00854796875,
+          "stock": -100177.3984375
+        },
+        "Lamb-SC_LIPID": {
+          "absolute_error": 0.0,
+          "candidate": 1.0,
+          "limit": 1e-06,
+          "stock": 1.0
+        },
+        "Lamb-W": {
+          "absolute_error": 0.0,
+          "candidate": 1.0,
+          "limit": 1e-06,
+          "stock": 1.0
+        },
+        "Potential": {
+          "absolute_error": 0.015625,
+          "candidate": -95589.59375,
+          "limit": 1.9167915625,
+          "stock": -95589.578125
+        },
+        "Pres-XX": {
+          "absolute_error": 0.002871513365999334,
+          "candidate": 15.914968490601,
+          "limit": 0.05079589200019835,
+          "stock": 15.917840003967
+        },
+        "Pres-XY": {
+          "absolute_error": 0.001548051833999864,
+          "candidate": -2.157139539719,
+          "limit": 0.050107934379577654,
+          "stock": -2.158687591553
+        },
+        "Pres-XZ": {
+          "absolute_error": 0.004760742186999067,
+          "candidate": -30.582712173462,
+          "limit": 0.05152937364578245,
+          "stock": -30.587472915649
+        },
+        "Pres-YX": {
+          "absolute_error": 0.0017211437219999404,
+          "candidate": -2.157139539719,
+          "limit": 0.050107943034172056,
+          "stock": -2.158860683441
+        },
+        "Pres-YY": {
+          "absolute_error": 0.0015544891360015356,
+          "candidate": -14.248929023743,
+          "limit": 0.05071236872673035,
+          "stock": -14.247374534607
+        },
+        "Pres-YZ": {
+          "absolute_error": 0.0006809234620028803,
+          "candidate": -19.971441268921,
+          "limit": 0.05099853801727295,
+          "stock": -19.970760345459
+        },
+        "Pres-ZX": {
+          "absolute_error": 0.004085540771001206,
+          "candidate": -30.582712173462,
+          "limit": 0.05152933988571165,
+          "stock": -30.586797714233
+        },
+        "Pres-ZY": {
+          "absolute_error": 0.0002918243410015009,
+          "candidate": -19.971441268921,
+          "limit": 0.050998557472229006,
+          "stock": -19.97114944458
+        },
+        "Pres-ZZ": {
+          "absolute_error": 0.011325836181995896,
+          "candidate": 51.301155090332,
+          "limit": 0.052565624046325705,
+          "stock": 51.312480926514
+        },
+        "Pressure": {
+          "absolute_error": 0.005250930786001362,
+          "candidate": 17.655731201172,
+          "limit": 0.050883049106597904,
+          "stock": 17.660982131958
+        },
+        "T-SC_LIPID": {
+          "absolute_error": 3.0517578011313162e-05,
+          "candidate": 305.594268798828,
+          "limit": 0.0030559423828125003,
+          "stock": 305.59423828125
+        },
+        "T-W": {
+          "absolute_error": 6.1035156022626325e-05,
+          "candidate": 299.489959716797,
+          "limit": 0.00299490020751953,
+          "stock": 299.490020751953
+        },
+        "Temperature": {
+          "absolute_error": 0.0,
+          "candidate": 302.368103027344,
+          "limit": 0.00302368103027344,
+          "stock": 302.368103027344
+        },
+        "Total Energy": {
+          "absolute_error": 0.0078125,
+          "candidate": -77933.5703125,
+          "limit": 1.56367125,
+          "stock": -77933.5625
+        },
+        "Vir-XX": {
+          "absolute_error": 0.04638671875,
+          "candidate": 5772.166015625,
+          "limit": 0.38860598144531255,
+          "original_limit": 0.38860598144531255,
+          "signed_error": 0.04638671875,
+          "stock": 5772.11962890625,
+          "within_original_limit": true
+        },
+        "Vir-XY": {
+          "absolute_error": 0.025144577027003123,
+          "candidate": -25.416231155396,
+          "limit": 0.19491974756150773,
+          "original_limit": 0.10126955432891846,
+          "signed_error": -0.025144577027003123,
+          "stock": -25.391086578369,
+          "within_original_limit": true
+        },
+        "Vir-XZ": {
+          "absolute_error": 0.07727050781198841,
+          "candidate": 454.709838867188,
+          "limit": 0.19491974756150773,
+          "original_limit": 0.12273935546875,
+          "signed_error": -0.07727050781198841,
+          "stock": 454.787109375,
+          "within_original_limit": true
+        },
+        "Vir-YX": {
+          "absolute_error": 0.02795028686600176,
+          "candidate": -25.416231155396,
+          "limit": 0.19491974756150773,
+          "original_limit": 0.1012694140434265,
+          "signed_error": -0.02795028686600176,
+          "stock": -25.38828086853,
+          "within_original_limit": true
+        },
+        "Vir-YY": {
+          "absolute_error": 0.025390625,
+          "candidate": 5933.2177734375,
+          "limit": 0.396659619140625,
+          "original_limit": 0.396659619140625,
+          "signed_error": 0.025390625,
+          "stock": 5933.1923828125,
+          "within_original_limit": true
+        },
+        "Vir-YZ": {
+          "absolute_error": 0.010437011717954192,
+          "candidate": 269.295989990234,
+          "limit": 0.19491974756150773,
+          "original_limit": 0.1134642776489258,
+          "signed_error": 0.010437011717954192,
+          "stock": 269.285552978516,
+          "within_original_limit": true
+        },
+        "Vir-ZX": {
+          "absolute_error": 0.06628417968698841,
+          "candidate": 454.709838867188,
+          "limit": 0.19491974756150773,
+          "original_limit": 0.12273880615234375,
+          "signed_error": -0.06628417968698841,
+          "stock": 454.776123046875,
+          "within_original_limit": true
+        },
+        "Vir-ZY": {
+          "absolute_error": 0.004119873045965505,
+          "candidate": 269.295989990234,
+          "limit": 0.19491974756150773,
+          "original_limit": 0.11346459350585941,
+          "signed_error": 0.004119873045965505,
+          "stock": 269.291870117188,
+          "within_original_limit": true
+        },
+        "Vir-ZZ": {
+          "absolute_error": 0.18505859375,
+          "candidate": 5089.7978515625,
+          "limit": 0.35448063964843757,
+          "original_limit": 0.35448063964843757,
+          "signed_error": 0.18505859375,
+          "stock": 5089.61279296875,
+          "within_original_limit": true
+        },
+        "Volume": {
+          "absolute_error": 0.0,
+          "candidate": 539.751953125,
+          "limit": 0.015795039062500002,
+          "stock": 539.751953125
+        },
+        "pV": {
+          "absolute_error": 0.0,
+          "candidate": 32.504623413086,
+          "limit": 0.00565009246826172,
+          "stock": 32.504623413086
+        }
+      },
+      "force_max_abs": 0.001312255859375,
+      "force_max_atom": 0.0013426921559788532,
+      "force_rms_atom": 0.00013350789151776464,
+      "force_rms_component": 7.708081710672077e-05,
+      "native": {
+        "config": {
+          "cells": "1",
+          "ci": "4",
+          "full": "1",
+          "geometry": "1x1",
+          "inner": "1.22399998",
+          "mask": "atom",
+          "mode": "graph",
+          "n": "5259",
+          "nstlist": "25",
+          "outer": "1.41100001",
+          "p_loss": "0.49369809",
+          "prune": "8",
+          "q_all_zero": "1",
+          "rho": "10.3860855"
+        },
+        "counters": {
+          "epochs": 1,
+          "frames": 1,
+          "graphs": 0,
+          "prunes": 1,
+          "replays": 0,
+          "samples": 1,
+          "searches": 1,
+          "steps": 1
+        }
+      },
+      "relative_force_l2": 6.096001205369984e-07,
+      "stock_max_asymmetry": 0.010986328125,
+      "stock_virial_norm": 9745.987378075386,
+      "virial_asymmetry_limit": 0.19491974756150773,
+      "virial_relative_l2": 2.270054422267689e-05
+    },
+    "1": {
+      "end_frame_absolute_difference": {
+        "Box-X": 0.0,
+        "Box-Y": 0.0,
+        "Box-Z": 9.536740002147326e-07,
+        "Density": 0.00012207031295474735,
+        "Kinetic En.": 0.0390625,
+        "Potential": 0.0,
+        "Pressure": 0.10683155059799887,
+        "Temperature": 0.0006713867189773737
+      },
+      "energy_frames": 2,
+      "native": {
+        "config": {
+          "cells": "1",
+          "ci": "4",
+          "full": "1",
+          "geometry": "1x1",
+          "inner": "1.22399998",
+          "mask": "atom",
+          "mode": "graph",
+          "n": "5259",
+          "nstlist": "25",
+          "outer": "1.41100001",
+          "p_loss": "0.49369809",
+          "prune": "8",
+          "q_all_zero": "1",
+          "rho": "10.3860855"
+        },
+        "counters": {
+          "epochs": 2,
+          "frames": 1,
+          "graphs": 0,
+          "prunes": 1,
+          "replays": 0,
+          "samples": 2,
+          "searches": 1,
+          "steps": 2
+        }
+      },
+      "steps": 1,
+      "xtc_frames": 1
+    },
+    "5": {
+      "end_frame_absolute_difference": {
+        "Box-X": 0.0,
+        "Box-Y": 0.0,
+        "Box-Z": 9.536740002147326e-07,
+        "Density": 0.00012207031295474735,
+        "Kinetic En.": 0.9296875,
+        "Potential": 0.2109375,
+        "Pressure": 0.4329147338859993,
+        "Temperature": 0.015899658203011313
+      },
+      "energy_frames": 2,
+      "native": {
+        "config": {
+          "cells": "1",
+          "ci": "4",
+          "full": "1",
+          "geometry": "1x1",
+          "inner": "1.22399998",
+          "mask": "atom",
+          "mode": "graph",
+          "n": "5259",
+          "nstlist": "25",
+          "outer": "1.41100001",
+          "p_loss": "0.49369809",
+          "prune": "8",
+          "q_all_zero": "1",
+          "rho": "10.3860855"
+        },
+        "counters": {
+          "epochs": 2,
+          "frames": 1,
+          "graphs": 0,
+          "prunes": 1,
+          "replays": 0,
+          "samples": 2,
+          "searches": 1,
+          "steps": 6
+        }
+      },
+      "steps": 5,
+      "xtc_frames": 1
+    },
+    "10": {
+      "end_frame_absolute_difference": {
+        "Box-X": 0.0,
+        "Box-Y": 0.0,
+        "Box-Z": 9.536740002147326e-07,
+        "Density": 0.00012207031295474735,
+        "Kinetic En.": 2.1171875,
+        "Potential": 0.3515625,
+        "Pressure": 0.46554946899400207,
+        "Temperature": 0.03625488281301159
+      },
+      "energy_frames": 2,
+      "native": {
+        "config": {
+          "cells": "1",
+          "ci": "4",
+          "full": "1",
+          "geometry": "1x1",
+          "inner": "1.22399998",
+          "mask": "atom",
+          "mode": "graph",
+          "n": "5259",
+          "nstlist": "25",
+          "outer": "1.41100001",
+          "p_loss": "0.49369809",
+          "prune": "8",
+          "q_all_zero": "1",
+          "rho": "10.3860855"
+        },
+        "counters": {
+          "epochs": 2,
+          "frames": 1,
+          "graphs": 0,
+          "prunes": 2,
+          "replays": 0,
+          "samples": 2,
+          "searches": 1,
+          "steps": 11
+        }
+      },
+      "steps": 10,
+      "xtc_frames": 1
+    },
+    "100": {
+      "checkpoints": [
+        {
+          "box_nm": [
+            6.912914752960205,
+            6.912914752960205,
+            11.27614688873291
+          ],
+          "checks": {
+            "chol_constraints_le_1e-4": true,
+            "chol_vs3out_le_1e-4": true,
+            "v_cm_within_limit": true,
+            "xy_symmetry": true
+          },
+          "chol_constraint_limit_nm": 0.0001,
+          "max_chol_constraint_err_nm": 5.870259324192162e-07,
+          "max_chol_vs3out_err_nm": 8.384856983429129e-07,
+          "natoms": 5259,
+          "ok": true,
+          "post_pcouple_pre_lincs": false,
+          "post_stopcm": false,
+          "step": 100,
+          "system": "A",
+          "time_ps": 2.0,
+          "total_mass_amu": 352728.0,
+          "v_cm_limit_nm_ps": 0.0002,
+          "v_cm_nm_ps": [
+            6.9696217607830315e-06,
+            3.104057985901498e-06,
+            1.5826691457434875e-05
+          ],
+          "v_cm_norm_nm_ps": 1.756971729872343e-05,
+          "xy_rel_diff": 0.0,
+          "xz_rel_diff": 0.6311711183628164
+        },
+        {
+          "box_nm": [
+            6.912984848022461,
+            6.912984848022461,
+            11.276166915893555
+          ],
+          "checks": {
+            "chol_constraints_le_1e-4": true,
+            "chol_vs3out_le_1e-4": true,
+            "v_cm_within_limit": true,
+            "xy_symmetry": true
+          },
+          "chol_constraint_limit_nm": 0.0001,
+          "max_chol_constraint_err_nm": 5.969190162158355e-07,
+          "max_chol_vs3out_err_nm": 7.567531267892013e-07,
+          "natoms": 5259,
+          "ok": true,
+          "post_pcouple_pre_lincs": false,
+          "post_stopcm": false,
+          "step": 100,
+          "system": "A",
+          "time_ps": 2.0,
+          "total_mass_amu": 352728.0,
+          "v_cm_limit_nm_ps": 0.0002,
+          "v_cm_nm_ps": [
+            7.175508219548409e-06,
+            3.640835097177548e-06,
+            1.5973411323114523e-05
+          ],
+          "v_cm_norm_nm_ps": 1.7885565904132022e-05,
+          "xy_rel_diff": 0.0,
+          "xz_rel_diff": 0.6311574759373634
+        }
+      ],
+      "end_frame_absolute_difference": {
+        "Box-X": 7.009506200006399e-05,
+        "Box-Y": 7.009506200006399e-05,
+        "Box-Z": 2.0027160999802618e-05,
+        "Density": 0.024047851562045253,
+        "Kinetic En.": 9.677734375,
+        "Potential": 9.7265625,
+        "Pressure": 1.1730575561519885,
+        "Temperature": 0.16571044921903422
+      },
+      "energy_frames": 2,
+      "native": {
+        "config": {
+          "cells": "1",
+          "ci": "4",
+          "full": "1",
+          "geometry": "1x1",
+          "inner": "1.22399998",
+          "mask": "atom",
+          "mode": "graph",
+          "n": "5259",
+          "nstlist": "25",
+          "outer": "1.41100001",
+          "p_loss": "0.49369809",
+          "prune": "8",
+          "q_all_zero": "1",
+          "rho": "10.3860855"
+        },
+        "counters": {
+          "epochs": 5,
+          "frames": 1,
+          "graphs": 3,
+          "prunes": 17,
+          "replays": 3,
+          "samples": 2,
+          "searches": 5,
+          "steps": 101
+        }
+      },
+      "steps": 100,
+      "xtc_frames": 1
+    },
+    "101": {
+      "checkpoints": [
+        {
+          "box_nm": [
+            6.917614936828613,
+            6.917614936828613,
+            11.291829109191895
+          ],
+          "checks": {
+            "chol_constraints_le_1e-4": true,
+            "chol_vs3out_le_1e-4": true,
+            "v_cm_within_limit": true,
+            "xy_symmetry": true
+          },
+          "chol_constraint_limit_nm": 0.0025,
+          "max_chol_constraint_err_nm": 0.0010923701644081074,
+          "max_chol_vs3out_err_nm": 7.532474255900878e-07,
+          "natoms": 5259,
+          "ok": true,
+          "post_pcouple_pre_lincs": true,
+          "post_stopcm": true,
+          "step": 101,
+          "system": "A",
+          "time_ps": 2.0199999809265137,
+          "total_mass_amu": 352728.0,
+          "v_cm_limit_nm_ps": 1e-06,
+          "v_cm_nm_ps": [
+            2.00923958081911e-09,
+            -3.4437782155835907e-09,
+            3.051146926433795e-10
+          ],
+          "v_cm_norm_nm_ps": 3.998718177982179e-09,
+          "xy_rel_diff": 0.0,
+          "xz_rel_diff": 0.6323298148723848
+        },
+        {
+          "box_nm": [
+            6.917708873748779,
+            6.917708873748779,
+            11.2918701171875
+          ],
+          "checks": {
+            "chol_constraints_le_1e-4": true,
+            "chol_vs3out_le_1e-4": true,
+            "v_cm_within_limit": true,
+            "xy_symmetry": true
+          },
+          "chol_constraint_limit_nm": 0.0025,
+          "max_chol_constraint_err_nm": 0.001092715495227936,
+          "max_chol_vs3out_err_nm": 9.209908247071852e-07,
+          "natoms": 5259,
+          "ok": true,
+          "post_pcouple_pre_lincs": true,
+          "post_stopcm": true,
+          "step": 101,
+          "system": "A",
+          "time_ps": 2.0199999809265137,
+          "total_mass_amu": 352728.0,
+          "v_cm_limit_nm_ps": 1e-06,
+          "v_cm_nm_ps": [
+            -2.942099413378349e-10,
+            2.6820137611201263e-09,
+            -1.6588382684343485e-09
+          ],
+          "v_cm_norm_nm_ps": 3.1672546006347528e-09,
+          "xy_rel_diff": 0.0,
+          "xz_rel_diff": 0.6323135771205585
+        }
+      ],
+      "end_frame_absolute_difference": {
+        "Box-X": 9.393691999992626e-05,
+        "Box-Y": 9.393691999992626e-05,
+        "Box-Z": 4.100799599981997e-05,
+        "Density": 0.033447265625,
+        "Kinetic En.": 9.4140625,
+        "Potential": 9.1875,
+        "Pressure": 0.5292816162109943,
+        "Temperature": 0.16122436523500028
+      },
+      "energy_frames": 2,
+      "native": {
+        "config": {
+          "cells": "1",
+          "ci": "4",
+          "full": "1",
+          "geometry": "1x1",
+          "inner": "1.22399998",
+          "mask": "atom",
+          "mode": "graph",
+          "n": "5259",
+          "nstlist": "25",
+          "outer": "1.41100001",
+          "p_loss": "0.49369809",
+          "prune": "8",
+          "q_all_zero": "1",
+          "rho": "10.3860855"
+        },
+        "counters": {
+          "epochs": 5,
+          "frames": 1,
+          "graphs": 3,
+          "prunes": 17,
+          "replays": 3,
+          "samples": 3,
+          "searches": 5,
+          "steps": 102
+        }
+      },
+      "steps": 101,
+      "xtc_frames": 1
+    },
+    "25000": {
+      "checkpoints": [
+        {
+          "box_nm": [
+            6.922142505645752,
+            6.922142505645752,
+            11.295711517333984
+          ],
+          "checks": {
+            "chol_constraints_le_1e-4": true,
+            "chol_vs3out_le_1e-4": true,
+            "v_cm_within_limit": true,
+            "xy_symmetry": true
+          },
+          "chol_constraint_limit_nm": 0.0001,
+          "max_chol_constraint_err_nm": 5.629346855329231e-07,
+          "max_chol_vs3out_err_nm": 7.532018186501319e-07,
+          "natoms": 5259,
+          "ok": true,
+          "post_pcouple_pre_lincs": false,
+          "post_stopcm": false,
+          "step": 25000,
+          "system": "A",
+          "time_ps": 500.0,
+          "total_mass_amu": 352728.0,
+          "v_cm_limit_nm_ps": 0.0002,
+          "v_cm_nm_ps": [
+            -2.5463159279414707e-06,
+            -6.01814962021203e-07,
+            1.6129382238905873e-06
+          ],
+          "v_cm_norm_nm_ps": 3.0736746359184373e-06,
+          "xy_rel_diff": 0.0,
+          "xz_rel_diff": 0.6318230241751187
+        },
+        {
+          "box_nm": [
+            6.929200172424316,
+            6.929200172424316,
+            11.253942489624023
+          ],
+          "checks": {
+            "chol_constraints_le_1e-4": true,
+            "chol_vs3out_le_1e-4": true,
+            "v_cm_within_limit": true,
+            "xy_symmetry": true
+          },
+          "chol_constraint_limit_nm": 0.0001,
+          "max_chol_constraint_err_nm": 6.613276908318255e-07,
+          "max_chol_vs3out_err_nm": 8.729685835803324e-07,
+          "natoms": 5259,
+          "ok": true,
+          "post_pcouple_pre_lincs": false,
+          "post_stopcm": false,
+          "step": 25000,
+          "system": "A",
+          "time_ps": 500.0,
+          "total_mass_amu": 352728.0,
+          "v_cm_limit_nm_ps": 0.0002,
+          "v_cm_nm_ps": [
+            9.33784904401982e-06,
+            -1.4489714832204419e-05,
+            -1.1838259798550016e-05
+          ],
+          "v_cm_norm_nm_ps": 2.0911519690005124e-05,
+          "xy_rel_diff": 0.0,
+          "xz_rel_diff": 0.6241329748865678
+        }
+      ],
+      "end_frame_absolute_difference": {
+        "Box-X": 0.00705766677800046,
+        "Box-Y": 0.00705766677800046,
+        "Box-Z": 0.04176902771000002,
+        "Density": 1.8050537109379547,
+        "Kinetic En.": 128.7109375,
+        "Potential": 576.9296875,
+        "Pressure": 7.191199779511,
+        "Temperature": 2.204254150390966
+      },
+      "energy_frames": 6,
+      "native": {
+        "config": {
+          "cells": "1",
+          "ci": "4",
+          "full": "1",
+          "geometry": "1x1",
+          "inner": "1.22399998",
+          "mask": "atom",
+          "mode": "graph",
+          "n": "5259",
+          "nstlist": "25",
+          "outer": "1.41100001",
+          "p_loss": "0.49369809",
+          "prune": "8",
+          "q_all_zero": "1",
+          "rho": "10.3860855"
+        },
+        "counters": {
+          "epochs": 1001,
+          "frames": 2,
+          "graphs": 4,
+          "prunes": 4001,
+          "replays": 999,
+          "samples": 251,
+          "searches": 1001,
+          "steps": 25001
+        }
+      },
+      "steps": 25000,
+      "xtc_frames": 2
+    }
+  },
+  "system": "A",
+  "tpr_sha256": "6b62795f4f4fcc5c989c2b717f80f056d8f3217a834199f5a55e8c87a4adc7ec"
+}

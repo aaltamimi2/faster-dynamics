@@ -1,0 +1,16 @@
+define                   = -DFLEXIBLE -DPOSRES_Z_1000 -DPOSRES_W_Z
+integrator               = steep
+nsteps                   = 20000
+emtol                    = 100.0
+emstep                   = 0.01
+cutoff-scheme            = Verlet
+nstlist                  = 20
+rlist                    = 1.1
+coulombtype              = reaction-field
+rcoulomb                 = 1.1
+epsilon_r                = 15
+epsilon_rf               = 0
+vdw_type                 = cutoff
+vdw-modifier             = Potential-shift-verlet
+rvdw                     = 1.1
+pbc                      = xyz
