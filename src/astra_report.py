@@ -69,7 +69,7 @@ def check_long_arms(key, version, label, *, refresh=None):
         m = r["metrics"]
         eq.check_native_selection(r, m)
         eq.require(r["nsteps"] == n and r["resetstep"] == 0 and r["kind"] == "thermo"
-                   and r["device"]["uuid"] == audit.GPU and r["mdp_sha256"] == mdp
+                   and r["device"]["uuid"] == audit.reference_device()["uuid"] and r["mdp_sha256"] == mdp
                    and r["tpr_sha256"] == control["tpr_sha256"]
                    and r["command"][3] == tuned["command"][3] and not m["nstlist_changes"],
                    "Non-matching 50 ns conditions")
@@ -159,7 +159,7 @@ def collect(draft=False):
     for key, (primary, native) in audit.PRIMARY.items():
         base = audit.BASE / primary / key
         step0 = eq.read_json(base / f"step0_{native}.json")
-        eq.require(step0["ok"] and step0["device"]["uuid"] == audit.GPU
+        eq.require(step0["ok"] and step0["device"]["uuid"] == audit.reference_device()["uuid"]
                    and step0["mdp_sha256"] == eq.snapshot(key)["mdp_sha256"], "Invalid parity gate")
         f = step0["step0"]
         com = eq.read_json(eq.ROOT / f"results/astra_ablation/{key}/stopcm_{native}_spec3.json")
@@ -243,7 +243,7 @@ def verdict(data):
     timing_ok = all(tmp["timing_threshold_met"] for tmp in timings.values())
     physics_ok = all(all(results) for results in physics.values())
     return dict(
-        source=data["source"], device=audit.GPU, timings_ns_day=timings,
+        source=data["source"], device=audit.reference_device()["name"], timings_ns_day=timings,
         measured_speed_at_least_5x_both=timing_ok, all_primary_ensemble_checks_passed=physics_ok,
         speed_and_all_primary_checks_passed=timing_ok and physics_ok,
         primary_ensemble_trial_passes=physics, membrane_50ns_failures=membrane,

@@ -53,7 +53,7 @@ def verify_arm(folder,inp,count,native):
     seconds,rate=step["seconds"],step["ns_day"]
     eq.require(eq.MIN_SECONDS<=seconds<=run["process_seconds"]+.1 and
                abs(seconds-(count-RESET+1)*MAGIC/rate)<.002,"Incorrect timing interval")
-    clock=clock_stats(folder.parent/(folder.name+"-clocks.csv"),seconds)
+    clock=clock_stats(folder.parent/(folder.name+"-clocks.csv"),seconds,run["device"]["uuid"])
     metrics=dict(ns_day=rate,seconds=seconds,process_seconds=run["process_seconds"],
                  process_ns_day=count*MAGIC/run["process_seconds"],edr=step["energy_frames"],xtc=step["xtc_frames"],
                  clocks=clock,graph_replays=step.get("native",{}).get("counters",{}).get("replays"),
