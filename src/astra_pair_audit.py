@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Untimed B directed-contact and all-bead radial audit from checked GPU logs.
+"""Untimed B/C directed-contact and all-bead radial audit from checked GPU logs.
 
 Each unordered pair is counted in both directions. The independently binned
 1.08..1.12 nm shell densities omit topology exclusions and use N(N-1)/V as
@@ -41,19 +41,26 @@ def parse_rows(lines, nsteps, stride, atoms):
     return out
 
 
-def analyze(label):
+def analyze(label, system="B", version="main"):
     require(re.fullmatch(r"[a-zA-Z0-9_-]+", label), "Invalid label")
-    base = ROOT / "results/astra_gpu/main/B" / label / "cycles"
+    require(system in ("B", "C") and version in ("main", "v2025.6", "v2026.4"), "Unknown fixture")
+    parent = ROOT / ("results/astra_sysC" if system=="C" else "results/astra_gpu")
+    base = parent / version / system / label / "cycles"
     log = base / "console.txt"
     meta = read_json(base / "run.json")
     cmd = read_json(base / "command.json")
-    require(meta["label"] == label and meta["flags"]["audit_list"] and meta["system"] == "B"
+    require(meta["label"] == label and meta["flags"]["audit_list"] and meta["system"] == system
             and cmd == {key: meta[key] for key in cmd} and meta["sha256"]["console.txt"] == sha256(log),
             "Missing or altered audit record")
     check_native_selection(meta, meta["metrics"])
     config = meta["metrics"]["native"]["config"]
-    n = SYSTEMS["B"].atoms
-    require(int(config["n"]) == n and int(config["nstlist"]) == 50, "Bad B schedule")
+    n = SYSTEMS[system].atoms
+    require(int(config["n"]) == n and int(config["nstlist"]) == 50, "Wrong atom count or schedule")
+    if system=="C":
+        inp=read_json(parent/version/system/"input"/"input.json")
+        require(meta["kind"]=="cycles" and meta["mdp_sha256"]==SYSTEMS["C"].mdp_sha256 and
+                meta["tpr_sha256"]==inp["tpr_sha256"] and meta["nsteps"]>=5000,
+                "Incorrect C audit input")
     rows = parse_rows(log.read_text().splitlines(), meta["nsteps"], int(config["prune"]), n)
     total = sum(a["contacts"] for a in rows)
     missing = sum(a["missing"] for a in rows)
@@ -73,12 +80,16 @@ def analyze(label):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("labels", nargs="+")
+    parser.add_argument("--system", choices=("B","C"), default="B")
+    parser.add_argument("--version", choices=("main","v2025.6","v2026.4"), default="main")
     parser.add_argument("--save", action="store_true")
     args = parser.parse_args()
     for key in args.labels:
-        report = analyze(key)
+        report = analyze(key, args.system, args.version)
         if args.save:
-            dest = ROOT / "results/astra_list" / f"contacts_{key}.json"
-            dest.write_text(json.dumps(report, allow_nan=False, indent=2)+"\n")
+            dest = (ROOT / "results/astra_sysC" / args.version / "C" / key / "contacts.json"
+                    if args.system=="C" else ROOT / "results/astra_list" / f"contacts_{key}.json")
+            with dest.open("x") as f:
+                f.write(json.dumps(report, allow_nan=False, indent=2)+"\n")
         print(key, f"{report['missing']}/{report['directed']} directed, {report['ppm']:.4g} ppm, "
               f"RMS {report['rms_force']:.4g}, max {report['max_force']:.4g} kJ/mol/nm")

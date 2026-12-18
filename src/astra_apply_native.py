@@ -85,7 +85,10 @@ def main():
     p.add_argument("name", choices=("native", "native-ref", "native-a", "native-c"))
     p.add_argument("--list-version", type=int, choices=range(2, 71), default=70)
     p.add_argument("--fuse-prune", action="store_true")
+    p.add_argument("--reciprocal", choices=("v1", "v2"), default="v1")
     args = p.parse_args()
+    if args.reciprocal != "v1" and args.name != "native-c":
+        raise SystemExit("Reciprocal kernel selection is specific to System C")
     work = ROOT / "upstream" / args.name
     report = ROOT / "provenance" / args.name
     if work.is_symlink() or work.resolve() != work or not (work / ".git").is_dir():
@@ -122,6 +125,11 @@ def main():
         raise SystemExit("Scalar reference does not fuse list construction")
     files = {f"src/gromacs/gmx5x/{name}": (ROOT / "src" / name).read_bytes() for name in source}
     if args.name == "native-c":
+        # Keep the header path stable so the source manifest and Ninja
+        # dependency on the reciprocal implementation are both explicit.
+        if args.reciprocal != "v1":
+            files["src/gromacs/gmx5x/opus_ewald_recip.cuh"] = (
+                ROOT / "src" / f"opus_ewald_recip_{args.reciprocal}.cuh").read_bytes()
         # The CPU energy replay and the CUDA writer share RawEnergySample.
         # Both include astra_system.hpp before the coupling declarations.
         abi = "src/gromacs/gmx5x/astra_system.hpp"

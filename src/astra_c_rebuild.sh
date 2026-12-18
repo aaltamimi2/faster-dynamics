@@ -2,7 +2,9 @@
 # A separate fork and immutable, named iterations for sparse electrostatics.
 set -euo pipefail
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
-[[ "$root" == /workspace/gmx5x-lab && $# == 1 && $1 =~ ^c[0-9][a-zA-Z0-9_-]*$ ]] || exit 2
+[[ "$root" == /workspace/gmx5x-lab && $# -ge 1 && $# -le 2 && $1 =~ ^c[0-9][a-zA-Z0-9_-]*$ ]] || exit 2
+export ASTRA_RECIPROCAL="${2:-v1}"
+[[ "$ASTRA_RECIPROCAL" == v1 || "$ASTRA_RECIPROCAL" == v2 ]] || exit 2
 cd "$root"
 report=provenance/native-c
 archive=results/astra_sysC/builds/$1
@@ -11,7 +13,7 @@ mkdir "$archive"
 export PATH=/usr/local/cuda/bin:$PATH
 export CCACHE_DIR="$root/build/cache" CCACHE_BASEDIR="$root" CCACHE_MAXSIZE=4G CCACHE_COMPRESS=true
 date -u +"%FT%TZ" | tee "$archive/start"
-printf '%q ' "$0" "$1" >"$archive/rebuild.sh"
+printf '%q ' "$0" "$1" "$ASTRA_RECIPROCAL" >"$archive/rebuild.sh"
 printf '\n' >>"$archive/rebuild.sh"
 if [[ ! -e build/native-c/build.ninja || ! -e "$report"/sha256 ]]; then
     if [[ ! -d "$CCACHE_DIR" && -d restoreC/cuda/build/cache ]]; then
@@ -22,7 +24,7 @@ if [[ ! -e build/native-c/build.ninja || ! -e "$report"/sha256 ]]; then
         exit 6
     }
 else
-    python3 -B src/astra_apply_native.py native-c
+    python3 -B src/astra_apply_native.py native-c --reciprocal "$ASTRA_RECIPROCAL"
     ninja -C build/native-c -j16 gmx >"$archive/build.log" 2>&1 || {
         grep -E 'FAILED:|rror:|error #|fatal' "$archive/build.log"|cut -c1-230|head -24 || true
         tail -6 "$archive/build.log" |cut -c1-240

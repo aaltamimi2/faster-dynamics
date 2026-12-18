@@ -44,6 +44,8 @@ fi
 [[ "$(git -C "$source_dir" rev-parse HEAD)" == "$pin" ]] || exit 3
 if [[ "$name" == native ]]; then
     python3 -B "$root/src/astra_apply_native.py" "$name" --list-version 70
+elif [[ "$name" == native-c ]]; then
+    python3 -B "$root/src/astra_apply_native.py" "$name" --reciprocal "${ASTRA_RECIPROCAL:-v1}"
 elif [[ "$name" == native* ]]; then
     python3 -B "$root/src/astra_apply_native.py" "$name"
 elif [[ "$name" == neutral-* ]]; then

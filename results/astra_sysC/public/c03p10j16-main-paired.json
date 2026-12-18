@@ -1,0 +1,1311 @@
+{
+  "arms": {
+    "candidate": {
+      "build": {
+        "gmx_sha256": "26f313b66c277d3a55c720ee07b2744dbeaab4be1178e4a5db175c30af25bcc5",
+        "gpu_build": "CUDA",
+        "lib_sha256": "5262dc2ed126f1868370ecbfc9c7c6168055e9d79fce674c47b6548d9b660a14",
+        "mpi": "thread_mpi",
+        "version": "2028.0-dev-20261201-05a553d-dirty-unknown"
+      },
+      "flags": {
+        "bonded": "gpu",
+        "default_offload": false,
+        "device": "gpu",
+        "graph": false,
+        "native": {
+          "cells": 2,
+          "ci": 4,
+          "full": 1,
+          "mode": "graph",
+          "prune": 10,
+          "splitj": 16
+        },
+        "neutral_rf": false,
+        "ntomp": 8,
+        "pin": "on",
+        "pme": "cpu",
+        "tunepme": false,
+        "update": "cpu"
+      },
+      "mdrun": [
+        "-ntmpi",
+        "1",
+        "-ntomp",
+        "8",
+        "-pin",
+        "on",
+        "-nb",
+        "gpu",
+        "-bonded",
+        "gpu",
+        "-update",
+        "cpu",
+        "-pme",
+        "cpu",
+        "-notunepme"
+      ],
+      "median_ns_day": 26355.087,
+      "median_us_step": 65.56608976475776,
+      "native_environment": {
+        "GMX5X_CELLS": "2",
+        "GMX5X_CI": "4",
+        "GMX5X_EWALD_SPLITJ": "16",
+        "GMX5X_FULL": "1",
+        "GMX5X_NATIVE": "graph",
+        "GMX5X_PRUNE": "10",
+        "OMP_NUM_THREADS": "8"
+      },
+      "process_ns_day": 25507.039345340534,
+      "runs": [
+        {
+          "actual_ntomp": 8,
+          "edr": 41,
+          "graph": {
+            "epochs": 20001,
+            "frames": 101,
+            "graphs": 4,
+            "prunes": 100001,
+            "replays": 19900,
+            "samples": 1001,
+            "searches": 20001,
+            "steps": 1000001
+          },
+          "graph_replays": 19900,
+          "log_sha256": "3123b978c49c885fbd010605fa2e4290ee87f1aa1aa6cb1b34a0b89070345d97",
+          "mem_mhz_min_median_max": [
+            10251.0,
+            10251.0,
+            10251.0
+          ],
+          "ns_day": 26355.087,
+          "outputs_sha256": {
+            "md.cpt": "b07a98c7910ba27007a8201fd185be44d80c88788a87a756261cbde79d9b8d0a",
+            "md.edr": "4f7bfe741af0c240c0872927bbccbe5a3c353d48497eaf7163cf8d3c9540edc6",
+            "md.gro": "1817e7ba7cc70c6e3135b5ce22e66bd4b6fee9910ffc6713bd7f8a2ef0cd4a11",
+            "md.xtc": "178523628b8b032a41e53a81e6a97ee1198eec8cc81f0e907bda72b361e92f0a"
+          },
+          "pinning_disabled": true,
+          "process_ns_day": 25507.039345340534,
+          "process_seconds": 67.74600441096118,
+          "seconds": 64.255,
+          "sm_mhz_min_median_max": [
+            2760.0,
+            2775.0,
+            2805.0
+          ],
+          "temp_c_min_median_max": [
+            62.0,
+            69.0,
+            70.0
+          ],
+          "watts_min_median_max": [
+            120.84,
+            284.24,
+            285.09
+          ],
+          "xtc": 101
+        },
+        {
+          "actual_ntomp": 8,
+          "edr": 41,
+          "graph": {
+            "epochs": 20001,
+            "frames": 101,
+            "graphs": 4,
+            "prunes": 100001,
+            "replays": 19900,
+            "samples": 1001,
+            "searches": 20001,
+            "steps": 1000001
+          },
+          "graph_replays": 19900,
+          "log_sha256": "cab4e2488c1ba6afe0fcbe09e31e1014df90aeca0370768448d4926faaf3c2ca",
+          "mem_mhz_min_median_max": [
+            10251.0,
+            10251.0,
+            10251.0
+          ],
+          "ns_day": 26354.209,
+          "outputs_sha256": {
+            "md.cpt": "a1f6f9a5870984383f3ac5ade7074eb45102edaa09e999967e2d8ef8ae43bed8",
+            "md.edr": "ae62bfab536f5fab7a9bdb5cba4fa6191e55b9242d904aaa70476a7311c2ce19",
+            "md.gro": "b7aec1e563c3e848aebadbea941c9d760cb77aab6855b157186337ffda041be9",
+            "md.xtc": "85ea3963c0b7f8d79386b7c5f23787b95d5c119635cf2d1ed36115daa3e28285"
+          },
+          "pinning_disabled": true,
+          "process_ns_day": 25499.313803131514,
+          "process_seconds": 67.76652945805108,
+          "seconds": 64.257,
+          "sm_mhz_min_median_max": [
+            2640.0,
+            2775.0,
+            2790.0
+          ],
+          "temp_c_min_median_max": [
+            46.0,
+            69.0,
+            70.0
+          ],
+          "watts_min_median_max": [
+            57.49,
+            284.34,
+            285.0
+          ],
+          "xtc": 101
+        },
+        {
+          "actual_ntomp": 8,
+          "edr": 41,
+          "graph": {
+            "epochs": 20001,
+            "frames": 101,
+            "graphs": 4,
+            "prunes": 100001,
+            "replays": 19900,
+            "samples": 1001,
+            "searches": 20001,
+            "steps": 1000001
+          },
+          "graph_replays": 19900,
+          "log_sha256": "cbfe82efc08bf813eed2073d1c9de32ab220be5f396f46456e68e506845c38fa",
+          "mem_mhz_min_median_max": [
+            10251.0,
+            10251.0,
+            10501.0
+          ],
+          "ns_day": 26382.425,
+          "outputs_sha256": {
+            "md.cpt": "083ef742ce6ad181b0918493379ec293c89885740edcf624c84a9273f8fde606",
+            "md.edr": "2661f4b593a55230f16c52756f0f240b63156674c4040a8437d5522c6402934a",
+            "md.gro": "5dfa8c5a6c40c883641df4e282c1d0e94b71ffdc8b191526485e69f412771a0b",
+            "md.xtc": "2a88ef408b62ddb6b4a8208930713948d183ecf846b05d89c333d95e9fd6f173"
+          },
+          "pinning_disabled": true,
+          "process_ns_day": 25533.67629133144,
+          "process_seconds": 67.67533120902954,
+          "seconds": 64.188,
+          "sm_mhz_min_median_max": [
+            2760.0,
+            2775.0,
+            2805.0
+          ],
+          "temp_c_min_median_max": [
+            57.0,
+            68.0,
+            70.0
+          ],
+          "watts_min_median_max": [
+            116.45,
+            284.19,
+            284.97
+          ],
+          "xtc": 101
+        }
+      ]
+    },
+    "stock": {
+      "build": {
+        "gmx_sha256": "26f313b66c277d3a55c720ee07b2744dbeaab4be1178e4a5db175c30af25bcc5",
+        "gpu_build": "CUDA",
+        "lib_sha256": "504655061be39b6fa52b5fc96094fce150a89d1d29142a33ea81fceced2a372c",
+        "mpi": "thread_mpi",
+        "version": "2028.0-dev-20261201-05a553d-unknown"
+      },
+      "flags": {
+        "bonded": "auto",
+        "default_offload": true,
+        "device": "gpu",
+        "graph": false,
+        "neutral_rf": false,
+        "ntomp": 0,
+        "pin": "auto",
+        "update": "auto"
+      },
+      "mdrun": [
+        "-ntmpi",
+        "1",
+        "-pin",
+        "auto"
+      ],
+      "median_ns_day": 4150.469,
+      "median_us_step": 416.3384909030763,
+      "native_environment": {},
+      "process_ns_day": 4132.482907361143,
+      "runs": [
+        {
+          "actual_ntomp": 16,
+          "edr": 41,
+          "graph_replays": null,
+          "last_tuning_step": 9550,
+          "log_sha256": "9c8d9a9912a83e062c8bbc5faaaaf77d3dd4b24611a73cb24d62cb06409eab3c",
+          "mem_mhz_min_median_max": [
+            10251.0,
+            10251.0,
+            10251.0
+          ],
+          "ns_day": 4181.42,
+          "outputs_sha256": {
+            "md.cpt": "81450918e9e40a5cd03cd36a9ccc12b197f475ed94ef9cb98c5f7ebb6b2821dd",
+            "md.edr": "3681f3f9ee4ea2d423bc5d27c0818db639f1101f1a7a81b1563e76388e420edf",
+            "md.gro": "f3e9f122606a166362076b0291193d68f184a0ab817106356aa88a98c2ba3851",
+            "md.xtc": "f48ebc74f51d8af9a99a5d5f7bfb47dd37dccdb3c3eae90362d429799d836298"
+          },
+          "pinning_disabled": true,
+          "pme_after_tuning": [
+            "128",
+            "128",
+            "128",
+            "1.575"
+          ],
+          "process_ns_day": 4163.199955698433,
+          "process_seconds": 415.0653387749917,
+          "seconds": 404.992,
+          "sm_mhz_min_median_max": [
+            2805.0,
+            2805.0,
+            2820.0
+          ],
+          "temp_c_min_median_max": [
+            59.0,
+            60.0,
+            66.0
+          ],
+          "watts_min_median_max": [
+            57.81,
+            200.28,
+            274.34
+          ],
+          "xtc": 101
+        },
+        {
+          "actual_ntomp": 16,
+          "edr": 41,
+          "graph_replays": null,
+          "last_tuning_step": 10300,
+          "log_sha256": "6a1214b30695a9874265d459bd5e3c50dbd5a45f0a11bb0c358d1c04722b9b24",
+          "mem_mhz_min_median_max": [
+            10251.0,
+            10251.0,
+            10251.0
+          ],
+          "ns_day": 4141.725,
+          "outputs_sha256": {
+            "md.cpt": "4e464ffcf1e3ed3433554333fe4345d5195f650a430060c306e56a6eb83938f3",
+            "md.edr": "d22d9b6abc79998ca2f147a5b34e8aa3aabd0c2d5920155020d629978e3d057d",
+            "md.gro": "84d040c7d4ebda2f8e62aa8d4994ba52a1881ae2a217221931e147f7671d5ee1",
+            "md.xtc": "ba3c064a2ab1ddadf98196dd8c0348cb75bffa23bc44a6aa4704031809aa8b18"
+          },
+          "pinning_disabled": true,
+          "pme_after_tuning": [
+            "128",
+            "128",
+            "128",
+            "1.575"
+          ],
+          "process_ns_day": 4123.708971021939,
+          "process_seconds": 419.0402407500078,
+          "seconds": 408.874,
+          "sm_mhz_min_median_max": [
+            2805.0,
+            2805.0,
+            2805.0
+          ],
+          "temp_c_min_median_max": [
+            58.0,
+            59.0,
+            66.0
+          ],
+          "watts_min_median_max": [
+            111.87,
+            198.55,
+            273.97
+          ],
+          "xtc": 101
+        },
+        {
+          "actual_ntomp": 16,
+          "edr": 41,
+          "graph_replays": null,
+          "last_tuning_step": 9900,
+          "log_sha256": "d1fb2c9c809a758cb32e99f2daba39dfbdf95f05d62dd5b1c5c1c9f01d59116a",
+          "mem_mhz_min_median_max": [
+            10251.0,
+            10251.0,
+            10251.0
+          ],
+          "ns_day": 4150.469,
+          "outputs_sha256": {
+            "md.cpt": "3e070a1c8adb1e02ea3b2573db4c19e218a5fcc188b994b34fd897906b758eb2",
+            "md.edr": "1e7136adfebcce55c8e9aaf570720e45442e3ba183bc43e2a32589d4ed88927e",
+            "md.gro": "b92ff2be4cb164487efb28134b1efb4eab3f2753bce8f2d6eb5e76b91872c0d8",
+            "md.xtc": "8fd19a280bb1f70cf88e1648e9a7227f9905375ae2141f5f36741dc2f77a5277"
+          },
+          "pinning_disabled": true,
+          "pme_after_tuning": [
+            "128",
+            "128",
+            "128",
+            "1.575"
+          ],
+          "process_ns_day": 4132.482907361143,
+          "process_seconds": 418.15054985997267,
+          "seconds": 408.012,
+          "sm_mhz_min_median_max": [
+            2805.0,
+            2805.0,
+            2805.0
+          ],
+          "temp_c_min_median_max": [
+            58.0,
+            59.0,
+            66.0
+          ],
+          "watts_min_median_max": [
+            92.6,
+            199.365,
+            274.39
+          ],
+          "xtc": 101
+        }
+      ]
+    }
+  },
+  "driver": "595.112.07",
+  "gpu": "NVIDIA GeForce RTX 4070 Ti SUPER",
+  "label": "c03p10j16",
+  "locked_ns_day": 4148.021,
+  "locked_ratio": 6.353653224031412,
+  "mdp_sha256": "8f6bc5ac68f90911ac55089fe51c11ae67228e8b89e83ab65e2b745862fce1eb",
+  "order": [
+    "stock",
+    "candidate",
+    "stock",
+    "candidate",
+    "stock",
+    "candidate"
+  ],
+  "paired_ratio": 6.349905757638474,
+  "patch_sha256": "3010ae2f02ffeb8d776232279cb86fcfb1e588b1e2b6c68ab748ade84cdbb763",
+  "primary": true,
+  "private_report_sha256": "ba27ca535426e95630401165e57b131973975492da26e891a40bf3ce6117f6c5",
+  "process_ratio": 6.172327851593808,
+  "resetstep": 20000,
+  "scope": "System C experimental paired throughput. Validation results are reported separately.",
+  "step0": {
+    "locked-default": {
+      "continuum": {
+        "beta_reciprocal_including_real_tail": 6991.323057622747,
+        "charged_atoms": 1156,
+        "charged_candidate_minus_oracle": {
+          "max_atom": 0.0012552463252600051,
+          "max_component": 0.0011031939809669211,
+          "mean_xyz": [
+            -2.92170024094989e-06,
+            -1.6677965140561833e-06,
+            -6.718898060678078e-06
+          ],
+          "rel_l2": 3.88264801369862e-06,
+          "rms_atom": 0.000220123642046338,
+          "worst_axis": "x",
+          "worst_index": 1035,
+          "worst_over_component_limit": 0.08028280600993024
+        },
+        "charged_candidate_minus_stock": {
+          "max_atom": 0.15602572856330937,
+          "max_component": 0.1291046142578125,
+          "mean_xyz": [
+            0.0018410902457459987,
+            0.0002544310884904696,
+            0.0002551553738674078
+          ],
+          "rel_l2": 0.001527322026125567,
+          "rms_atom": 0.08658388231098328,
+          "worst_axis": "y",
+          "worst_index": 63,
+          "worst_over_component_limit": 11.457665717702726
+        },
+        "charged_stock_minus_oracle": {
+          "max_atom": 0.15558338477638467,
+          "max_component": 0.12896346368684508,
+          "mean_xyz": [
+            -0.0018440119459869496,
+            -0.0002560988850045258,
+            -0.00026187427192808557
+          ],
+          "rel_l2": 0.001527148088010525,
+          "rms_atom": 0.08658044661554307,
+          "worst_axis": "y",
+          "worst_index": 63,
+          "worst_over_component_limit": 11.436571981628157
+        },
+        "checks": {
+          "Coul. recip._oracle": {
+            "limit": 0.14482649195201128,
+            "ok": true,
+            "value": 0.00010943068627966568
+          },
+          "Coul. recip._vs_mesh_error": {
+            "limit": 0.23102480190318603,
+            "ok": true,
+            "value": 0.00010943068627966568
+          },
+          "Coul_tot_oracle": {
+            "limit": 0.22958949890840744,
+            "ok": true,
+            "value": 0.0008243266202043742
+          },
+          "Coul_tot_vs_mesh_error": {
+            "limit": 0.2328445258564898,
+            "ok": true,
+            "value": 0.0008243266202043742
+          },
+          "Coulomb (SR)_oracle": {
+            "limit": 0.3694159908604187,
+            "ok": true,
+            "value": 0.0007148959339247085
+          },
+          "Vir-XX_oracle": {
+            "limit": 5.651546291486072,
+            "ok": true,
+            "value": 0.08989222144009545
+          },
+          "Vir-XY_oracle": {
+            "limit": 3.8514655969252103,
+            "ok": true,
+            "value": 0.11762786184544893
+          },
+          "Vir-XZ_oracle": {
+            "limit": 3.8514655969252103,
+            "ok": true,
+            "value": 0.03279760669505549
+          },
+          "Vir-YX_oracle": {
+            "limit": 3.8514655969252103,
+            "ok": true,
+            "value": 0.11762786184567631
+          },
+          "Vir-YY_oracle": {
+            "limit": 5.710975081711423,
+            "ok": true,
+            "value": 0.3141342284507118
+          },
+          "Vir-YZ_oracle": {
+            "limit": 3.8514655969252103,
+            "ok": true,
+            "value": 0.07066091410433728
+          },
+          "Vir-ZX_oracle": {
+            "limit": 3.8514655969252103,
+            "ok": true,
+            "value": 0.03279760669516918
+          },
+          "Vir-ZY_oracle": {
+            "limit": 3.8514655969252103,
+            "ok": true,
+            "value": 0.07066091410456465
+          },
+          "Vir-ZZ_oracle": {
+            "limit": 5.613087603168175,
+            "ok": true,
+            "value": 0.07237586349947378
+          },
+          "charged_electrostatic_rel_l2": {
+            "limit": 0.0001,
+            "ok": true,
+            "value": 3.88264801369862e-06
+          },
+          "charged_electrostatic_rms_atom": {
+            "limit": 0.002,
+            "ok": true,
+            "value": 0.000220123642046338
+          },
+          "charged_vs_mesh_error": {
+            "limit": 0.004329022330777153,
+            "ok": true,
+            "value": 0.000220123642046338
+          },
+          "neutral_components": {
+            "limit": 1.0,
+            "ok": true,
+            "value": 0.23354892141326922
+          },
+          "neutral_max_atom": {
+            "limit": 1.1281998537132605,
+            "ok": true,
+            "value": 0.007114859354616333
+          },
+          "neutral_rel_l2": {
+            "limit": 5e-05,
+            "ok": true,
+            "value": 1.3307012318255771e-06
+          },
+          "neutral_rms_atom": {
+            "limit": 0.0005,
+            "ok": true,
+            "value": 0.00026870814441116785
+          },
+          "virial_oracle_rel_l2": {
+            "limit": 0.0001,
+            "ok": true,
+            "value": 2.0232655899028954e-06
+          },
+          "virial_symmetry": {
+            "limit": 3.8514655969252103,
+            "ok": true,
+            "value": 0.0
+          }
+        },
+        "convergence": {
+          "dE": 1.8189894035458565e-12,
+          "dF_rel_max": 8.216459906699927e-15,
+          "dF_rel_rms": 2.139804438395302e-15,
+          "dVir_abs_max": 3.6857272789347917e-10
+        },
+        "cutoff_edges": [
+          {
+            "candidate_minus_stock": [
+              [
+                -0.00067138671875,
+                -0.00016021728515625,
+                0.0001468658447265625
+              ],
+              [
+                -3.0517578125e-05,
+                -0.0001068115234375,
+                1.52587890625e-05
+              ]
+            ],
+            "edge": {
+              "d2_minus_rc2": "1.0888504675676813e-07",
+              "dx": "-0.21199989318847656",
+              "dy": "-0.72899997234344482",
+              "dz": "0.79599952697753906",
+              "fx": "0.023289170021014938",
+              "fy": "0.080084022901500768",
+              "fz": "-0.087444234247543634",
+              "i": "19095",
+              "j": "963"
+            },
+            "stock_minus_reference": [
+              [
+                0.0004178045476379566,
+                0.00012064824367996607,
+                -9.26304255166599e-06
+              ],
+              [
+                5.613815463334504e-05,
+                6.794771729801141e-05,
+                -5.4461936151994905e-06
+              ]
+            ]
+          },
+          {
+            "candidate_minus_stock": [
+              [
+                0.000213623046875,
+                0.0001316070556640625,
+                -1.52587890625e-05
+              ],
+              [
+                -2.288818359375e-05,
+                -4.9591064453125e-05,
+                -4.9591064453125e-05
+              ]
+            ],
+            "edge": {
+              "d2_minus_rc2": "-6.825906950780336e-08",
+              "dx": "0.42899894714355469",
+              "dy": "-0.97399997711181641",
+              "dz": "0.2779998779296875",
+              "fx": "-0.23782018215778264",
+              "fy": "0.53994736705238655",
+              "fz": "-0.15411222346649742",
+              "i": "82540",
+              "j": "21570"
+            },
+            "stock_minus_reference": [
+              [
+                0.23790475093531427,
+                -0.5398814435493193,
+                0.1540906673079121
+              ],
+              [
+                -0.23785564415209137,
+                0.53995638218408,
+                -0.15412082591008414
+              ]
+            ]
+          },
+          {
+            "candidate_minus_stock": [
+              [
+                0.0001983642578125,
+                6.103515625e-05,
+                -0.0003662109375
+              ],
+              [
+                -1.52587890625e-05,
+                0.0002498626708984375,
+                5.340576171875e-05
+              ]
+            ],
+            "edge": {
+              "d2_minus_rc2": "2.2165782809224766e-07",
+              "dx": "-0.18400001525878906",
+              "dy": "1.0839996337890625",
+              "dz": "-0.033000946044921875",
+              "fx": "0.020213246274519713",
+              "fy": "-0.11908233555551773",
+              "fz": "0.0036253054042411558",
+              "i": "90456",
+              "j": "4188"
+            },
+            "stock_minus_reference": [
+              [
+                -0.00012782156841240067,
+                -9.999485172329514e-06,
+                0.00024820642966005835
+              ],
+              [
+                0.0001080759065246184,
+                -4.1660153694778046e-05,
+                4.4171660249503475e-06
+              ]
+            ]
+          }
+        ],
+        "energies": {
+          "Coul. recip.": {
+            "candidate": 6991.32470703125,
+            "candidate_minus_oracle": 0.00010943068627966568,
+            "candidate_minus_stock": 4.62060546875,
+            "oracle": 6991.324597600564,
+            "stock": 6986.7041015625,
+            "stock_minus_oracle": -4.62049603806372
+          },
+          "Coul_tot": {
+            "candidate": -11229.47412109375,
+            "candidate_minus_oracle": 0.0008243266202043742,
+            "candidate_minus_stock": 4.65771484375,
+            "oracle": -11229.47494542037,
+            "stock": -11234.1318359375,
+            "stock_minus_oracle": -4.656890517129796
+          },
+          "Coulomb (SR)": {
+            "candidate": -18220.798828125,
+            "candidate_minus_oracle": 0.0007148959339247085,
+            "candidate_minus_stock": 0.037109375,
+            "oracle": -18220.799543020934,
+            "stock": -18220.8359375,
+            "stock_minus_oracle": -0.03639447906607529
+          }
+        },
+        "failures": [],
+        "hashes": {
+          "charged": "7c922409f8b06b312cda89aab579511952945e81b93887fc9ce1dd2eb8e4de21",
+          "edges": "9f6f9f44d8e80022422b990bf9bcd637eabeefab89dadda8dc7d936fe2b9f421",
+          "ewald": "74eea64ecaf760c2055e15969d88c395d43accff3062e5c2ec26c4f60742855f",
+          "forces": "aa6cbdc447e6272b8ec42c9587935915be646ae21f3864b7139a894aef984a32",
+          "listed": "3601f542c7eb24dc67fbce81d1770217bc1fa9c2e67b36f5148a13578dd5dcff",
+          "lj": "ddbadb36dc210c197eadc5377558167d4bead39ef9c2795b6e7386771dfb80ca",
+          "mesh": "c197ea39d39e684a5d999c051785d3255fa34163bd79194aa3cc6204c2f4bca9"
+        },
+        "mesh_144_minus_192": {
+          "delta_coul_recip": -2646.683853021046,
+          "delta_coul_sr_shifted": 2647.4849533242486,
+          "delta_e_tot_kj_mol": 0.8099572170031024,
+          "delta_e_tot_shifted": 0.8011003032024746,
+          "delta_virial_6": [
+            0.27401813857363777,
+            0.38017719005119943,
+            0.35139611549857364,
+            -0.015387129446310155,
+            0.0015631557662381113,
+            -0.00798055906291495
+          ],
+          "delta_virial_frob": 0.586264154757121,
+          "force_charged": {
+            "l2": 3.5029264271960554,
+            "max_atom": 0.2430521798167696,
+            "max_comp": 0.1987113375870564,
+            "mean_xyz": [
+              0.0026042559420399467,
+              0.002149712794320513,
+              0.000789896626949134
+            ],
+            "rel_l2_vs_all_atoms": 5.7433521112903524e-05,
+            "rel_l2_vs_ewald_charged": 0.001817244699165567,
+            "rms_atom_all_atoms": 0.011645215242025152,
+            "rms_atom_charged": 0.10302724785870754,
+            "std_xyz": [
+              0.05861178311352653,
+              0.05997213239002576,
+              0.05975440291220986
+            ]
+          },
+          "lhs": "pme_144_bisect_unshifted",
+          "rel_delta_e_tot": 7.209823001709015e-05,
+          "rel_delta_virial_vs_main9": 3.0444648165861414e-06,
+          "rhs": "pme_192_unshifted"
+        },
+        "neutral": {
+          "max_atom": 0.007114859354616333,
+          "max_component": 0.00696563720703125,
+          "mean_xyz": [
+            5.8774235375959616e-08,
+            7.64013346967864e-08,
+            7.666607148202083e-09
+          ],
+          "rel_l2": 1.3307012318255771e-06,
+          "rms_atom": 0.00026870814441116785,
+          "worst_axis": "z",
+          "worst_index": 3021,
+          "worst_orig_id": 3486,
+          "worst_over_component_limit": 0.23354892141326922
+        },
+        "ok": true,
+        "virial": {
+          "candidate_minus_oracle": [
+            [
+              -0.08989222144009545,
+              0.11762786184544893,
+              -0.03279760669505549
+            ],
+            [
+              0.11762786184567631,
+              -0.3141342284507118,
+              0.07066091410433728
+            ],
+            [
+              -0.03279760669516918,
+              0.07066091410456465,
+              -0.07237586349947378
+            ]
+          ],
+          "candidate_minus_stock": [
+            [
+              3.609375,
+              0.07861328125,
+              0.049560546875
+            ],
+            [
+              -0.29248046875,
+              3.453125,
+              0.260986328125
+            ],
+            [
+              -0.049072265625,
+              0.188232421875,
+              3.0546875
+            ]
+          ],
+          "oracle": [
+            [
+              111030.92582972144,
+              -1101.5646493462204,
+              -414.87287255932097
+            ],
+            [
+              -1101.5646493462207,
+              112219.50163422845,
+              -1216.5477116953543
+            ],
+            [
+              -414.87287255932085,
+              -1216.5477116953546,
+              110261.7520633635
+            ]
+          ],
+          "stock_minus_oracle": [
+            [
+              -3.6992672214400955,
+              0.03901458059544893,
+              -0.08235815357005549
+            ],
+            [
+              0.4101083305956763,
+              -3.767259228450712,
+              -0.19032541402066272
+            ],
+            [
+              0.01627465892983082,
+              -0.11757150777043535,
+              -3.127063363499474
+            ]
+          ]
+        }
+      },
+      "ok": true,
+      "raw_mesh_all_force": {
+        "above_component_limit": 2210,
+        "axis": "y",
+        "within_original_limits": false,
+        "worst_atom": 4780
+      },
+      "report_sha256": "ad357da3f0f3d7437e4f74073c7a4ccee2992ba54cd2c0d1fdffe39028c46657",
+      "stock_force_rel_l2": 4.828496793523892e-05
+    },
+    "stock-probe": {
+      "continuum": {
+        "beta_reciprocal_including_real_tail": 6991.323057622747,
+        "charged_atoms": 1156,
+        "charged_candidate_minus_oracle": {
+          "max_atom": 0.0012552463252600051,
+          "max_component": 0.0011031939809669211,
+          "mean_xyz": [
+            -2.92170024094989e-06,
+            -1.6677965140561833e-06,
+            -6.718898060678078e-06
+          ],
+          "rel_l2": 3.88264801369862e-06,
+          "rms_atom": 0.000220123642046338,
+          "worst_axis": "x",
+          "worst_index": 1035,
+          "worst_over_component_limit": 0.08028280600993024
+        },
+        "charged_candidate_minus_stock": {
+          "max_atom": 0.15602572856330937,
+          "max_component": 0.1291046142578125,
+          "mean_xyz": [
+            0.0018423784485531514,
+            0.00025501125411591313,
+            0.00025579225671538844
+          ],
+          "rel_l2": 0.0015273149996100032,
+          "rms_atom": 0.08658348909289561,
+          "worst_axis": "y",
+          "worst_index": 63,
+          "worst_over_component_limit": 11.450027096022342
+        },
+        "charged_stock_minus_oracle": {
+          "max_atom": 0.15558338477638467,
+          "max_component": 0.12896346368684508,
+          "mean_xyz": [
+            -0.001845300148794102,
+            -0.0002566790506299693,
+            -0.0002625111547760662
+          ],
+          "rel_l2": 0.0015271411635296285,
+          "rms_atom": 0.08658005403760437,
+          "worst_axis": "y",
+          "worst_index": 63,
+          "worst_over_component_limit": 11.428968244476396
+        },
+        "checks": {
+          "Coul. recip._oracle": {
+            "limit": 0.14482649195201128,
+            "ok": true,
+            "value": 0.00010943068627966568
+          },
+          "Coul. recip._vs_mesh_error": {
+            "limit": 0.23102480190318603,
+            "ok": true,
+            "value": 0.00010943068627966568
+          },
+          "Coul_tot_oracle": {
+            "limit": 0.22958949890840744,
+            "ok": true,
+            "value": 0.0008243266202043742
+          },
+          "Coul_tot_vs_mesh_error": {
+            "limit": 0.23255155710648978,
+            "ok": true,
+            "value": 0.0008243266202043742
+          },
+          "Coulomb (SR)_oracle": {
+            "limit": 0.3694159908604187,
+            "ok": true,
+            "value": 0.0007148959339247085
+          },
+          "Vir-XX_oracle": {
+            "limit": 5.651546291486072,
+            "ok": true,
+            "value": 0.08989222144009545
+          },
+          "Vir-XY_oracle": {
+            "limit": 3.8514655969252103,
+            "ok": true,
+            "value": 0.11762786184544893
+          },
+          "Vir-XZ_oracle": {
+            "limit": 3.8514655969252103,
+            "ok": true,
+            "value": 0.03279760669505549
+          },
+          "Vir-YX_oracle": {
+            "limit": 3.8514655969252103,
+            "ok": true,
+            "value": 0.11762786184567631
+          },
+          "Vir-YY_oracle": {
+            "limit": 5.710975081711423,
+            "ok": true,
+            "value": 0.3141342284507118
+          },
+          "Vir-YZ_oracle": {
+            "limit": 3.8514655969252103,
+            "ok": true,
+            "value": 0.07066091410433728
+          },
+          "Vir-ZX_oracle": {
+            "limit": 3.8514655969252103,
+            "ok": true,
+            "value": 0.03279760669516918
+          },
+          "Vir-ZY_oracle": {
+            "limit": 3.8514655969252103,
+            "ok": true,
+            "value": 0.07066091410456465
+          },
+          "Vir-ZZ_oracle": {
+            "limit": 5.613087603168175,
+            "ok": true,
+            "value": 0.07237586349947378
+          },
+          "charged_electrostatic_rel_l2": {
+            "limit": 0.0001,
+            "ok": true,
+            "value": 3.88264801369862e-06
+          },
+          "charged_electrostatic_rms_atom": {
+            "limit": 0.002,
+            "ok": true,
+            "value": 0.000220123642046338
+          },
+          "charged_vs_mesh_error": {
+            "limit": 0.004329002701880218,
+            "ok": true,
+            "value": 0.000220123642046338
+          },
+          "neutral_components": {
+            "limit": 1.0,
+            "ok": true,
+            "value": 0.17380692432248507
+          },
+          "neutral_max_atom": {
+            "limit": 1.1281998537132605,
+            "ok": true,
+            "value": 0.0035180030832938584
+          },
+          "neutral_rel_l2": {
+            "limit": 5e-05,
+            "ok": true,
+            "value": 1.3180804248225368e-06
+          },
+          "neutral_rms_atom": {
+            "limit": 0.0005,
+            "ok": true,
+            "value": 0.0002661596276105894
+          },
+          "virial_oracle_rel_l2": {
+            "limit": 0.0001,
+            "ok": true,
+            "value": 2.0232655899028954e-06
+          },
+          "virial_symmetry": {
+            "limit": 3.8514655969252103,
+            "ok": true,
+            "value": 0.0
+          }
+        },
+        "convergence": {
+          "dE": 1.8189894035458565e-12,
+          "dF_rel_max": 8.216459906699927e-15,
+          "dF_rel_rms": 2.139804438395302e-15,
+          "dVir_abs_max": 3.6857272789347917e-10
+        },
+        "cutoff_edges": [
+          {
+            "candidate_minus_stock": [
+              [
+                -0.00067138671875,
+                -0.00016021728515625,
+                0.0001468658447265625
+              ],
+              [
+                -4.57763671875e-05,
+                -1.52587890625e-05,
+                1.430511474609375e-05
+              ]
+            ],
+            "edge": {
+              "d2_minus_rc2": "1.0888504675676813e-07",
+              "dx": "-0.21199989318847656",
+              "dy": "-0.72899997234344482",
+              "dz": "0.79599952697753906",
+              "fx": "0.023289170021014938",
+              "fy": "0.080084022901500768",
+              "fz": "-0.087444234247543634",
+              "i": "19095",
+              "j": "963"
+            },
+            "stock_minus_reference": [
+              [
+                0.0004178045476379566,
+                0.00012064824367996607,
+                -9.26304255166599e-06
+              ],
+              [
+                7.139694369584504e-05,
+                -2.3605017076988588e-05,
+                -4.4925192987932405e-06
+              ]
+            ]
+          },
+          {
+            "candidate_minus_stock": [
+              [
+                0.000213623046875,
+                0.0001316070556640625,
+                -1.52587890625e-05
+              ],
+              [
+                -2.288818359375e-05,
+                -4.9591064453125e-05,
+                -4.9591064453125e-05
+              ]
+            ],
+            "edge": {
+              "d2_minus_rc2": "-6.825906950780336e-08",
+              "dx": "0.42899894714355469",
+              "dy": "-0.97399997711181641",
+              "dz": "0.2779998779296875",
+              "fx": "-0.23782018215778264",
+              "fy": "0.53994736705238655",
+              "fz": "-0.15411222346649742",
+              "i": "82540",
+              "j": "21570"
+            },
+            "stock_minus_reference": [
+              [
+                0.23790475093531427,
+                -0.5398814435493193,
+                0.1540906673079121
+              ],
+              [
+                -0.23785564415209137,
+                0.53995638218408,
+                -0.15412082591008414
+              ]
+            ]
+          },
+          {
+            "candidate_minus_stock": [
+              [
+                0.0001983642578125,
+                5.340576171875e-05,
+                -0.000335693359375
+              ],
+              [
+                -4.57763671875e-05,
+                0.0003643035888671875,
+                3.0517578125e-05
+              ]
+            ],
+            "edge": {
+              "d2_minus_rc2": "2.2165782809224766e-07",
+              "dx": "-0.18400001525878906",
+              "dy": "1.0839996337890625",
+              "dz": "-0.033000946044921875",
+              "fx": "0.020213246274519713",
+              "fy": "-0.11908233555551773",
+              "fz": "0.0036253054042411558",
+              "i": "90456",
+              "j": "4188"
+            },
+            "stock_minus_reference": [
+              [
+                -0.00012782156841240067,
+                -2.370090641079514e-06,
+                0.00021768885153505835
+              ],
+              [
+                0.0001385934846496184,
+                -0.00015610107166352805,
+                2.7305349618700347e-05
+              ]
+            ]
+          }
+        ],
+        "energies": {
+          "Coul. recip.": {
+            "candidate": 6991.32470703125,
+            "candidate_minus_oracle": 0.00010943068627966568,
+            "candidate_minus_stock": 4.62060546875,
+            "oracle": 6991.324597600564,
+            "stock": 6986.7041015625,
+            "stock_minus_oracle": -4.62049603806372
+          },
+          "Coul_tot": {
+            "candidate": -11229.47412109375,
+            "candidate_minus_oracle": 0.0008243266202043742,
+            "candidate_minus_stock": 4.65185546875,
+            "oracle": -11229.47494542037,
+            "stock": -11234.1259765625,
+            "stock_minus_oracle": -4.651031142129796
+          },
+          "Coulomb (SR)": {
+            "candidate": -18220.798828125,
+            "candidate_minus_oracle": 0.0007148959339247085,
+            "candidate_minus_stock": 0.03125,
+            "oracle": -18220.799543020934,
+            "stock": -18220.830078125,
+            "stock_minus_oracle": -0.03053510406607529
+          }
+        },
+        "failures": [],
+        "hashes": {
+          "charged": "7c922409f8b06b312cda89aab579511952945e81b93887fc9ce1dd2eb8e4de21",
+          "edges": "9f6f9f44d8e80022422b990bf9bcd637eabeefab89dadda8dc7d936fe2b9f421",
+          "ewald": "74eea64ecaf760c2055e15969d88c395d43accff3062e5c2ec26c4f60742855f",
+          "forces": "aa6cbdc447e6272b8ec42c9587935915be646ae21f3864b7139a894aef984a32",
+          "listed": "3601f542c7eb24dc67fbce81d1770217bc1fa9c2e67b36f5148a13578dd5dcff",
+          "lj": "ddbadb36dc210c197eadc5377558167d4bead39ef9c2795b6e7386771dfb80ca",
+          "mesh": "c197ea39d39e684a5d999c051785d3255fa34163bd79194aa3cc6204c2f4bca9"
+        },
+        "mesh_144_minus_192": {
+          "delta_coul_recip": -2646.683853021046,
+          "delta_coul_sr_shifted": 2647.4849533242486,
+          "delta_e_tot_kj_mol": 0.8099572170031024,
+          "delta_e_tot_shifted": 0.8011003032024746,
+          "delta_virial_6": [
+            0.27401813857363777,
+            0.38017719005119943,
+            0.35139611549857364,
+            -0.015387129446310155,
+            0.0015631557662381113,
+            -0.00798055906291495
+          ],
+          "delta_virial_frob": 0.586264154757121,
+          "force_charged": {
+            "l2": 3.5029264271960554,
+            "max_atom": 0.2430521798167696,
+            "max_comp": 0.1987113375870564,
+            "mean_xyz": [
+              0.0026042559420399467,
+              0.002149712794320513,
+              0.000789896626949134
+            ],
+            "rel_l2_vs_all_atoms": 5.7433521112903524e-05,
+            "rel_l2_vs_ewald_charged": 0.001817244699165567,
+            "rms_atom_all_atoms": 0.011645215242025152,
+            "rms_atom_charged": 0.10302724785870754,
+            "std_xyz": [
+              0.05861178311352653,
+              0.05997213239002576,
+              0.05975440291220986
+            ]
+          },
+          "lhs": "pme_144_bisect_unshifted",
+          "rel_delta_e_tot": 7.209823001709015e-05,
+          "rel_delta_virial_vs_main9": 3.0444648165861414e-06,
+          "rhs": "pme_192_unshifted"
+        },
+        "neutral": {
+          "max_atom": 0.0035180030832938584,
+          "max_component": 0.002838134765625,
+          "mean_xyz": [
+            7.34720480246272e-08,
+            8.922505445716397e-08,
+            1.8034505378633207e-08
+          ],
+          "rel_l2": 1.3180804248225368e-06,
+          "rms_atom": 0.0002661596276105894,
+          "worst_axis": "z",
+          "worst_index": 44108,
+          "worst_orig_id": 45264,
+          "worst_over_component_limit": 0.17380692432248507
+        },
+        "ok": true,
+        "virial": {
+          "candidate_minus_oracle": [
+            [
+              -0.08989222144009545,
+              0.11762786184544893,
+              -0.03279760669505549
+            ],
+            [
+              0.11762786184567631,
+              -0.3141342284507118,
+              0.07066091410433728
+            ],
+            [
+              -0.03279760669516918,
+              0.07066091410456465,
+              -0.07237586349947378
+            ]
+          ],
+          "candidate_minus_stock": [
+            [
+              3.6796875,
+              0.21923828125,
+              -0.053131103516022904
+            ],
+            [
+              -0.07568359375,
+              3.28125,
+              -0.212890625
+            ],
+            [
+              -0.3085021972660229,
+              -0.22607421875,
+              3.03125
+            ]
+          ],
+          "oracle": [
+            [
+              111030.92582972144,
+              -1101.5646493462204,
+              -414.87287255932097
+            ],
+            [
+              -1101.5646493462207,
+              112219.50163422845,
+              -1216.5477116953543
+            ],
+            [
+              -414.87287255932085,
+              -1216.5477116953546,
+              110261.7520633635
+            ]
+          ],
+          "stock_minus_oracle": [
+            [
+              -3.7695797214400955,
+              -0.10161041940455107,
+              0.02033349682096741
+            ],
+            [
+              0.1933114555956763,
+              -3.595384228450712,
+              0.2835515391043373
+            ],
+            [
+              0.2757045905708537,
+              0.29673513285456465,
+              -3.103625863499474
+            ]
+          ]
+        }
+      },
+      "ok": true,
+      "raw_mesh_all_force": {
+        "above_component_limit": 2207,
+        "axis": "y",
+        "within_original_limits": false,
+        "worst_atom": 4780
+      },
+      "report_sha256": "c6fb4f0d574d36a5381979266f4eb1d1d612b33eb2aab02c77e4ae72d1a900d2",
+      "stock_force_rel_l2": 4.828440996812747e-05
+    }
+  },
+  "steps": 1000000,
+  "target_ns_day": 20740.105,
+  "timing_pass": true,
+  "tpr_sha256": "be7cff486d915a9bab5b3d3ca8605f1c6257900d7665b8f03616d7f2afe6f435",
+  "upstream": "05a553da8ab70cec2657bb669adbc3927ba42d64",
+  "version": "main",
+  "worst_cross": 6.302693582562861,
+  "worst_locked": 6.353441556829148
+}
