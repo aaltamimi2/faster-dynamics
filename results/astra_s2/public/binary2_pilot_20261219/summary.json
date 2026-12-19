@@ -1,0 +1,286 @@
+{
+  "aggregate_definition": "Periodic tail contacts below 0.60 nm, connected components of at least five molecules. N_agg_mean is the sum of squared component sizes divided by the sum of sizes. f_monomer includes molecules outside those components.",
+  "coarsening": "N_agg_mean 74.15 coarsening 63.95→84.35 vs ref 156.88",
+  "coarsening_disclosure": "The neutral aggregate size increased across the two halves of this window. The 0.60 nm estimate is well below the external value, and 0.55–0.65 nm did not resolve this difference. At 250 ns the RF sizes were 84/82/41/32/31, and at 350 ns they were 115/79/77. The charged trajectory showed 168/61/59 at both endpoints. These observations cannot establish equilibrium, kinetics, causation, or suitability across K=150.",
+  "context": "The external summaries may use different definitions. The standard deviation across frames is descriptive. The two halves each contain 13 frames. Geometric row estimates at the input and final coordinates cannot bound intermediate GPU occupancy.",
+  "energy_samples_per_pair": 201,
+  "equilibrium_claim": false,
+  "pilots": {
+    "DTAB / SDS": {
+      "audit": {
+        "energies_checked": 701,
+        "frame_cutoff_checks": 78,
+        "raw_summary_sha256": "50a52aa2550c3e912ab2bb3b3c6aa6034d452bd4241d1d133cc82e1b9754916d",
+        "structure_sha256": "080891087e7ef447b5bfbeb4c1a8981d2b9161e3f0212bc2dccb7cdb5c3bfce5"
+      },
+      "beads": 88603,
+      "charged_beads": 576,
+      "cutoff_nm_sensitivity": {
+        "0.55": {
+          "N_agg_mean": 123.00694444444443,
+          "first_sizes": [
+            168,
+            61,
+            59
+          ],
+          "last_sizes": [
+            168,
+            61,
+            59
+          ]
+        },
+        "0.60": {
+          "N_agg_mean": 123.00694444444443,
+          "first_sizes": [
+            168,
+            61,
+            59
+          ],
+          "last_sizes": [
+            168,
+            61,
+            59
+          ]
+        },
+        "0.65": {
+          "N_agg_mean": 123.00694444444443,
+          "first_sizes": [
+            168,
+            61,
+            59
+          ],
+          "last_sizes": [
+            168,
+            61,
+            59
+          ]
+        }
+      },
+      "duration_ns": 350.0,
+      "edr_frames": 701,
+      "electrostatics": "Sparse Ewald with tuning disabled",
+      "endpoint_geometric_rows": {
+        "capacity": 192,
+        "inner_radius_nm": 1.27400005,
+        "peak_final_gro": 80,
+        "peak_start_tpr": 81
+      },
+      "engine": "C04-C",
+      "mdp_sha256": "c127890dba7e585fa6b49dd063570b0792ebf311936401eefb142a3b0f190ad6",
+      "process_return_code": 0,
+      "structure_060_nm": {
+        "L_eq_final_nm": {
+          "external_reference": 22.017304567190315,
+          "first13": 22.01771750816932,
+          "last13": 22.01847399198092,
+          "mean": 22.01809575007512,
+          "sd": 0.004141223477243362
+        },
+        "N_agg_max": {
+          "external_reference": 158.26923076923077,
+          "first13": 168.0,
+          "last13": 168.0,
+          "mean": 168.0,
+          "sd": 0.0
+        },
+        "N_agg_mean": {
+          "external_reference": 135.04620726495725,
+          "first13": 123.00694444444441,
+          "last13": 123.00694444444441,
+          "mean": 123.00694444444443,
+          "sd": 1.4492285099529412e-14
+        },
+        "Rg_nm": {
+          "external_reference": 1.9490507424419232,
+          "first13": 1.9854599736349359,
+          "last13": 1.985455932690091,
+          "mean": 1.9854579531625136,
+          "sd": 0.02559614568082352
+        },
+        "X_A_agg": {
+          "external_reference": 0.5,
+          "first13": 0.5,
+          "last13": 0.5,
+          "mean": 0.5,
+          "sd": 0.0
+        },
+        "f_monomer": {
+          "external_reference": 0.0,
+          "first13": 0.0,
+          "last13": 0.0,
+          "mean": 0.0,
+          "sd": 0.0
+        },
+        "n_clusters": {
+          "external_reference": 2.6538461538461537,
+          "first13": 3.0,
+          "last13": 3.0,
+          "mean": 3.0,
+          "sd": 0.0
+        }
+      },
+      "thermal_window": {
+        "conserved_drift_kj_mol_bead_ns": 0.06776848027688129,
+        "mean_K": 300.04224877808224,
+        "mean_bar": 1.0233214693375372
+      },
+      "throughput": {
+        "log_ns_day": 36113.38,
+        "process_ns_day": 36013.86942962339
+      },
+      "tpr_sha256": "d2399fd4d3a6712a4d57c63735063584755ebb4916bc04f46d6e888f28290ad0",
+      "xtc_frames": 1751,
+      "xtc_natoms": 1440
+    },
+    "SURF1345 / SURF1369": {
+      "audit": {
+        "energies_checked": 701,
+        "frame_cutoff_checks": 78,
+        "raw_summary_sha256": "d510e0181332e099b33d2392d443565676f49fbb25ecdc9b6b7de613d2a123d6",
+        "structure_sha256": "12a9c2864d69939e614a044b868be1a3aa4ccc5e28447a4daef5263464e68881"
+      },
+      "beads": 89194,
+      "charged_beads": 0,
+      "cutoff_nm_sensitivity": {
+        "0.55": {
+          "N_agg_mean": 73.93372050546064,
+          "first_sizes": [
+            84,
+            82,
+            41,
+            32,
+            31
+          ],
+          "last_sizes": [
+            112,
+            79,
+            76
+          ]
+        },
+        "0.60": {
+          "N_agg_mean": 74.15060368716864,
+          "first_sizes": [
+            84,
+            82,
+            41,
+            32,
+            31
+          ],
+          "last_sizes": [
+            115,
+            79,
+            77
+          ]
+        },
+        "0.65": {
+          "N_agg_mean": 74.19304352183545,
+          "first_sizes": [
+            84,
+            82,
+            41,
+            32,
+            31
+          ],
+          "last_sizes": [
+            115,
+            79,
+            77
+          ]
+        }
+      },
+      "duration_ns": 350.0,
+      "edr_frames": 701,
+      "electrostatics": "Reaction field",
+      "endpoint_geometric_rows": {
+        "capacity": 144,
+        "inner_radius_nm": 1.25800002,
+        "peak_final_gro": 108,
+        "peak_start_tpr": 105
+      },
+      "engine": "V71.3",
+      "initial_export": "The simulation completed. The first export returned 1 on a four-column performance line. An updated reader recovered the unchanged output without a rerun.",
+      "mdp_sha256": "e642e6c5cfdb241b399990b8f6264427994155cd6e1d0fe05bd938952bae4645",
+      "process_return_code": 0,
+      "structure_060_nm": {
+        "L_eq_final_nm": {
+          "external_reference": 22.031669323260967,
+          "first13": 22.032060329730694,
+          "last13": 22.031542998093826,
+          "mean": 22.03180166391226,
+          "sd": 0.004148584748097168
+        },
+        "N_agg_max": {
+          "external_reference": 190.8846153846154,
+          "first13": 84.38461538461539,
+          "last13": 101.15384615384616,
+          "mean": 92.76923076923077,
+          "sd": 14.148661257681427
+        },
+        "N_agg_mean": {
+          "external_reference": 156.8792408488864,
+          "first13": 63.94905589105828,
+          "last13": 84.35215148327899,
+          "mean": 74.15060368716864,
+          "sd": 13.093979707273972
+        },
+        "Rg_nm": {
+          "external_reference": 2.4571174958482094,
+          "first13": 1.764303421888865,
+          "last13": 1.9659639986457391,
+          "mean": 1.865133710267302,
+          "sd": 0.13472933858333705
+        },
+        "X_A_agg": {
+          "external_reference": 0.525409724332028,
+          "first13": 0.5170459902975055,
+          "last13": 0.5248231898333391,
+          "mean": 0.5209345900654223,
+          "sd": 0.005486582592058232
+        },
+        "f_monomer": {
+          "external_reference": 0.06129807692307692,
+          "first13": 0.059294871794871806,
+          "last13": 0.05795940170940172,
+          "mean": 0.05862713675213676,
+          "sd": 0.005754001147226084
+        },
+        "n_clusters": {
+          "external_reference": 2.1153846153846154,
+          "first13": 5.0,
+          "last13": 3.5384615384615383,
+          "mean": 4.269230769230769,
+          "sd": 0.8744228866031496
+        }
+      },
+      "thermal_window": {
+        "conserved_drift_kj_mol_bead_ns": 0.06185976782654229,
+        "mean_K": 299.9548227490477,
+        "mean_bar": 1.05356452135898
+      },
+      "throughput": {
+        "log_ns_day": 53549.426,
+        "process_ns_day": 53507.35018295834
+      },
+      "tpr_sha256": "51a759235ae615510b0216c0aed87a65bbfce75f2c94c8bddb3173c55292b3c8",
+      "xtc_frames": 1751,
+      "xtc_natoms": 2160
+    }
+  },
+  "schedule": {
+    "dt_ps": 0.02,
+    "mdp_files_unchanged": true,
+    "original_mdp_steps": 5000000,
+    "requested_steps": 17500000,
+    "start_step": 0,
+    "supplied_tpr_steps": 17500000,
+    "xtc_interval_ps": 200
+  },
+  "scope": "Two exploratory fresh starts from the supplied TPRs, one trajectory per pair, 144 molecules of each surfactant. No stock runs or restart attempts in these pilots. Rates are unpaired. No speedup, morphology or equivalence inference.",
+  "stock_mdrun": 0,
+  "structure_interval_ns": 4,
+  "structure_samples_per_pair": 26,
+  "window_ns": [
+    250,
+    350
+  ]
+}

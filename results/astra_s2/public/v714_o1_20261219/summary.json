@@ -1,0 +1,128 @@
+{
+  "base_commit": "05a553da8ab70cec2657bb669adbc3927ba42d64",
+  "cross_build_force_relative_l2": [
+    7.116571594024231e-09,
+    7.268422069547117e-09
+  ],
+  "energy_exact_comparisons": 6,
+  "force_exact_comparisons": 0,
+  "interpretation": "All four cross-build relative force errors were smaller than the observed V71.3 repeat error. The forces still failed bitwise equality. No tolerance was changed.",
+  "live_rows": {
+    "atoms": 67566,
+    "bitwise_equal": true,
+    "rows": [
+      {
+        "entries": 4541798,
+        "peak_row": 114,
+        "sample": 0
+      },
+      {
+        "entries": 4542636,
+        "peak_row": 111,
+        "sample": 1
+      },
+      {
+        "entries": 4544896,
+        "peak_row": 112,
+        "sample": 2
+      }
+    ],
+    "sha256": "29be82d344a96789cd64dfbb96e8c05143654bd18652348cf811ad9934fd0f7d",
+    "verified_states": 3
+  },
+  "mdp_sha256": "cd9a4395a3f0c615b18730b4736b9d59f82ed6b39b5a837c8a11d10e28488bda",
+  "patches": {
+    "v713": "bcbe3416bb76c370110caa9ee150eb266e9bd6abe0895e97ba2f5d4517e0ea7e",
+    "v714": "253249e93db1810c8692bd7171981f2e14032f0e73eed72965e99e765a2dcc26"
+  },
+  "scope": "System B, reaction field. O1 increases the inner-list row capacity from 144 to 192. This single pair compares two patched builds. No speedup or equivalence claim.",
+  "step0_bitwise": false,
+  "step0_pairs": {
+    "v713-0/v713-1": {
+      "energy_values_exact": true,
+      "force_exact": false,
+      "force_max_component": 4.57763671875e-05,
+      "force_unequal_atoms": 1075,
+      "force_unequal_components": 1583,
+      "relative_l2": 7.39445085843591e-09,
+      "same_arm": true
+    },
+    "v713-0/v714-0": {
+      "energy_values_exact": true,
+      "force_exact": false,
+      "force_max_component": 6.103515625e-05,
+      "force_unequal_atoms": 1047,
+      "force_unequal_components": 1546,
+      "relative_l2": 7.268422069547117e-09,
+      "same_arm": false
+    },
+    "v713-0/v714-1": {
+      "energy_values_exact": true,
+      "force_exact": false,
+      "force_max_component": 4.57763671875e-05,
+      "force_unequal_atoms": 984,
+      "force_unequal_components": 1444,
+      "relative_l2": 7.232480019300703e-09,
+      "same_arm": false
+    },
+    "v713-1/v714-1": {
+      "energy_values_exact": true,
+      "force_exact": false,
+      "force_max_component": 3.0517578125e-05,
+      "force_unequal_atoms": 1012,
+      "force_unequal_components": 1517,
+      "relative_l2": 7.116571594024231e-09,
+      "same_arm": false
+    },
+    "v714-0/v713-1": {
+      "energy_values_exact": true,
+      "force_exact": false,
+      "force_max_component": 6.103515625e-05,
+      "force_unequal_atoms": 1081,
+      "force_unequal_components": 1625,
+      "relative_l2": 7.1987126246573994e-09,
+      "same_arm": false
+    },
+    "v714-0/v714-1": {
+      "energy_values_exact": true,
+      "force_exact": false,
+      "force_max_component": 6.103515625e-05,
+      "force_unequal_atoms": 900,
+      "force_unequal_components": 1373,
+      "relative_l2": 6.791486902646336e-09,
+      "same_arm": true
+    }
+  },
+  "stock_mdrun": 0,
+  "timing": {
+    "measurements": {
+      "v713": {
+        "edr_frames": 49,
+        "legacy_resetstep": 5000,
+        "log_ns_day": 66396.112,
+        "process_ns_day": 65413.64800945741,
+        "seconds": 31.6998067391105,
+        "steps": 1200000,
+        "xtc_frames": 121
+      },
+      "v714": {
+        "edr_frames": 49,
+        "legacy_resetstep": 5000,
+        "log_ns_day": 65763.659,
+        "process_ns_day": 64799.472202771314,
+        "seconds": 32.0002606427297,
+        "steps": 1200000,
+        "xtc_frames": 121
+      }
+    },
+    "order": [
+      "v713",
+      "v714"
+    ],
+    "paired_trials": 1,
+    "ratio_v714_over_v713": 0.9904745476662852
+  },
+  "tpr_sha256": "025a9ae7afe12c72318f524e1f68152f039250638cb9da25049ee66cb99580ba",
+  "v713_repeat_force_relative_l2": 7.39445085843591e-09,
+  "verification_sha256": "7f8b2471b4b4b7e648b7bc5d2b85f23eb692071cf08fbfa9ad6ff05907a9589d"
+}

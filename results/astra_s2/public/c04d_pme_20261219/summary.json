@@ -1,0 +1,377 @@
+{
+  "base_commit": "05a553da8ab70cec2657bb669adbc3927ba42d64",
+  "patch_sha256": "b20cfb885d15993f5322cd96968f560150ca419709a51c9f771e93783e2b665c",
+  "scientific_pass": false,
+  "scope": "Experimental sparse Ewald, SURF762 and synthetic controls. Gate failures retained without waivers. No equilibrium, restart equivalence or speedup claim.",
+  "slot22ar": {
+    "control": "Both the original shrink test and the additional zero-velocity test ran. The step-7 preflight refusal and step-1 runtime growth check remain separate.",
+    "original_ok": false,
+    "original_passed": 22,
+    "original_total": 26,
+    "tested_rows": {
+      "F1": false,
+      "F1-input": true,
+      "F2": false,
+      "F2-input": true,
+      "F3-input": false,
+      "G1": true,
+      "G10": true,
+      "G11": true,
+      "G12": true,
+      "G12pre": true,
+      "G13": true,
+      "G14": true,
+      "G2": true,
+      "G2zero": true,
+      "G2zero-input": true,
+      "G3": true,
+      "G3-input": true,
+      "G4": true,
+      "G4-input": true,
+      "G5": true,
+      "G6": false,
+      "G7": true,
+      "G8": true,
+      "G9": true,
+      "seed1": true,
+      "seed7": true
+    },
+    "unresolved": [
+      "F3-input",
+      "F1",
+      "F2",
+      "G6"
+    ]
+  },
+  "slot22as": {
+    "guard_G6": true,
+    "ok": true,
+    "passed": 6,
+    "rows": [
+      "F1s",
+      "F1s-input",
+      "F2s",
+      "F2s-input",
+      "F3s-input",
+      "G6"
+    ],
+    "scope": "Supplemental water placements only. The invalid F3 input was used solely for a refusal check. The original failures stand.",
+    "step0": {
+      "F1": {
+        "force_peak": 0.00020888992710155208,
+        "full_pressure": 0.0021454107319414106,
+        "total_delta": -0.0009088564986541314
+      },
+      "F2": {
+        "force_peak": 0.0002300917729622931,
+        "full_pressure": 0.0022026679566806706,
+        "total_delta": -0.0007148307188344916
+      }
+    },
+    "total": 6
+  },
+  "slot22b": {
+    "decisions": 61,
+    "energy_endpoints": 2,
+    "failed": 15,
+    "failures": [
+      "C-floor-i7-append",
+      "C-floor-i7-noappend",
+      "C-floor-ns50-append",
+      "C-floor-ns50-noappend",
+      "C-floor-term-append",
+      "C-floor-term-noappend",
+      "C-terms8",
+      "F1-rel-gx1",
+      "F2-floor-i7-append",
+      "F2-floor-i7-noappend",
+      "F2-floor-ns50-append",
+      "F2-floor-ns50-noappend",
+      "F2-floor-term-append",
+      "F2-floor-term-noappend",
+      "F2-rel-gx1"
+    ],
+    "gx1": {
+      "F1s": {
+        "drift_kj_mol_bead_ns": 0.7407778587625526,
+        "drift_limit": 0.2251764696130765,
+        "drift_ok": false,
+        "end_coulomb_delta_kj_mol": -0.00016495881459377415,
+        "end_coulomb_limit_kj_mol": 0.011458149320431845,
+        "pressures_bar": [
+          -90.775382995605,
+          -2.026262521744
+        ],
+        "temperatures_K": [
+          312.494842529297,
+          300.6953125
+        ]
+      },
+      "F2s": {
+        "drift_kj_mol_bead_ns": 0.7427619857466796,
+        "drift_limit": 0.2251764696130765,
+        "drift_ok": false,
+        "end_coulomb_delta_kj_mol": -0.00039064627827656295,
+        "end_coulomb_limit_kj_mol": 0.008281331648401226,
+        "pressures_bar": [
+          -84.749725341797,
+          10.217798233032
+        ],
+        "temperatures_K": [
+          312.747619628906,
+          299.607482910156
+        ]
+      }
+    },
+    "gx2": {
+      "by_continuation": {
+        "C-floor-i7-append": [
+          34,
+          24,
+          46,
+          12,
+          66
+        ],
+        "C-floor-i7-noappend": [
+          50,
+          55,
+          38,
+          18,
+          82
+        ],
+        "C-floor-ns50-append": [
+          23,
+          41,
+          36,
+          10,
+          71
+        ],
+        "C-floor-ns50-noappend": [
+          46,
+          60,
+          44,
+          18,
+          90
+        ],
+        "C-floor-term-append": [
+          43,
+          50,
+          50,
+          18,
+          89
+        ],
+        "C-floor-term-noappend": [
+          16,
+          34,
+          35,
+          6,
+          60
+        ],
+        "F2-floor-i7-append": [
+          39,
+          33,
+          47,
+          9,
+          73
+        ],
+        "F2-floor-i7-noappend": [
+          30,
+          32,
+          24,
+          11,
+          58
+        ],
+        "F2-floor-ns50-append": [
+          26,
+          29,
+          26,
+          10,
+          50
+        ],
+        "F2-floor-ns50-noappend": [
+          19,
+          42,
+          31,
+          7,
+          66
+        ],
+        "F2-floor-term-append": [
+          48,
+          35,
+          35,
+          13,
+          69
+        ],
+        "F2-floor-term-noappend": [
+          39,
+          41,
+          53,
+          22,
+          67
+        ]
+      },
+      "columns": [
+        "registered",
+        "repeat2",
+        "repeat3",
+        "all_three",
+        "any_one"
+      ],
+      "definition": "Per term, compare the continuation to the first uninterrupted repeat. The tolerance is the range of the three uninterrupted values. Repeat 2 and repeat 3 are sensitivity checks only.",
+      "failed_decisions": 12,
+      "frame_terms": 1872,
+      "step8_failed": [
+        "Vir-XY",
+        "Vir-XZ",
+        "Vir-YX",
+        "Vir-ZX"
+      ],
+      "totals": [
+        413,
+        476,
+        465,
+        154,
+        841
+      ]
+    },
+    "observer": {
+      "boundaries": {
+        "C-50": {
+          "box_fp32_bits_equal": true,
+          "box_fp64_bits_equal": false,
+          "live_vs_resumed_u32": {
+            "different": 0,
+            "n": 271449,
+            "peak": 0.0
+          },
+          "peak_nm": 0.0,
+          "predicted_vs_resumed_components_changed": 0,
+          "same_order": false,
+          "velocity_components_changed": 0
+        },
+        "C-7": {
+          "box_fp32_bits_equal": true,
+          "box_fp64_bits_equal": false,
+          "live_vs_resumed_u32": {
+            "different": 267221,
+            "n": 271449,
+            "peak": 1258.0
+          },
+          "peak_nm": 6.44431363561182e-06,
+          "predicted_vs_resumed_components_changed": 0,
+          "same_order": false,
+          "velocity_components_changed": 0
+        },
+        "F2-50": {
+          "box_fp32_bits_equal": true,
+          "box_fp64_bits_equal": false,
+          "live_vs_resumed_u32": {
+            "different": 0,
+            "n": 111132,
+            "peak": 0.0
+          },
+          "peak_nm": 0.0,
+          "predicted_vs_resumed_components_changed": 0,
+          "same_order": false,
+          "velocity_components_changed": 0
+        },
+        "F2-7": {
+          "box_fp32_bits_equal": true,
+          "box_fp64_bits_equal": false,
+          "live_vs_resumed_u32": {
+            "different": 108444,
+            "n": 111132,
+            "peak": 661.0
+          },
+          "peak_nm": 2.4968265810443313e-06,
+          "predicted_vs_resumed_components_changed": 0,
+          "same_order": false,
+          "velocity_components_changed": 0
+        }
+      },
+      "frames": 76,
+      "ns_components": 1912905,
+      "ns_mismatches": 0,
+      "separate_runs": true
+    },
+    "ok": false,
+    "runs": 44,
+    "signal_checkpoints": {
+      "C": {
+        "end": 5600,
+        "signal_off_energy": true,
+        "signal_off_list": false
+      },
+      "F2": {
+        "end": 9000,
+        "signal_off_energy": true,
+        "signal_off_list": false
+      }
+    },
+    "step50_neighbor_search": true,
+    "step7_explicit": true,
+    "step7_to_8": {
+      "failed_terms": [
+        "Vir-XY",
+        "Vir-XZ",
+        "Vir-YX",
+        "Vir-ZX"
+      ],
+      "passed": 35,
+      "total": 39
+    },
+    "unresolved": []
+  },
+  "slot22c": {
+    "reason": "The first attempt stopped at a symbolic-link check before simulation.",
+    "timing_runs": 0,
+    "valid": false
+  },
+  "slot22cr": {
+    "nonunit_lambda": {
+      "C03": 120,
+      "C04D": 0
+    },
+    "pairs": 3,
+    "raw_clock_ratio": 0.995526167870482,
+    "raw_ns_per_day": {
+      "C03": [
+        30132.138,
+        30080.476,
+        30021.536
+      ],
+      "C04D": [
+        29945.901,
+        29893.652,
+        29950.209
+      ]
+    },
+    "reason": "The C03 Lamb-System field was stale on all 120 noninitial rows. Reported throughputs are diagnostic only. All three pairs are invalid.",
+    "resetstep": 20000,
+    "sampled_rows_each": 123,
+    "series_order": [
+      "C03",
+      "C04-D"
+    ],
+    "steps": 1000000,
+    "valid": false
+  },
+  "slot22dr": {
+    "members": 2765,
+    "proof_sha256": "0c5073c0c969d94c5ef27e91e8ffa18252b5b201417e42e8aa2089c7d55fae35",
+    "readback_verified": true,
+    "verified_receipts": 658,
+    "volumes": 13,
+    "xtc_frame_headers": 606
+  },
+  "stock_mdrun": 0,
+  "summary_sha256": {
+    "slot22ar": "8c5f6d4084e44e1c6a172e290ba8bd4392586928650bce13ba417ea064e6c4f6",
+    "slot22as": "25782ce448118a29787e7c7507810c630e3d471fc7ff9438efb4f64bf7073a23",
+    "slot22b": "527554c5d7859994397071b6d094515ecfabb017b59a94ad8e5f2268f2730d3b",
+    "slot22c": "63b46ed46721eb0f7e5844be92936250dfd89da7cff00ba133f4ff754ccb48d0",
+    "slot22cr": "05ff64cc2aeef9c1dc9bb91f269323075ea37e34c89c57115173fc161d04a11f"
+  },
+  "surf762_mdp_sha256": "8f6bc5ac68f90911ac55089fe51c11ae67228e8b89e83ab65e2b745862fce1eb",
+  "surf762_tpr_sha256": "be7cff486d915a9bab5b3d3ca8605f1c6257900d7665b8f03616d7f2afe6f435"
+}
