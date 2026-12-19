@@ -1,5 +1,4 @@
 """Twenty completed surfactant runs and four earlier row overflows."""
-
 import json
 from editorial import (
     Canvas,
@@ -21,7 +20,8 @@ from editorial import (
     INK,
 )
 from evidence import ROOT
-from comparisons import read, published_screen
+from stock_screen import read
+from statistics import median, geometric_mean
 
 
 def inputs(path):
@@ -37,9 +37,7 @@ def inputs(path):
     )
     check(
         all(
-            "row_overflow" in f["reasons"]
-            and f["list_flags"] == [4]
-            and f["fatal_block_tail_intact"]
+            "row_overflow" in f["reasons"] and f["list_flags"] == [4] and f["fatal_block_tail_intact"]
             for f in a["failures"].values()
         ),
         "overflow status",
@@ -64,10 +62,10 @@ def inputs(path):
         "prior attempts",
     )
     check(data == sorted(data, key=lambda r: float(r["ols_per_bead"])), "expected drift order")
-    return rows, published_screen(rows) if path is None else read(path, "screen", rows)
+    return rows, read(path, rows)
 
 
-def summary(c):
+def summary(c, controls):
     if c.mobile:
         c.head(15, 30, "a", "Four systems hit the row limit")
         c.text(15, 55, "RTX 4090  ·  12.35 µs in completed runs", BODY, MUTED)
@@ -79,6 +77,8 @@ def summary(c):
         c.text(123, 157, "192 slots per row", BODY, MUTED)
         c.badge(15, 187, "16/16 finished", SAGE, "pass")
         c.rule(15, 213, 345, 213)
+        if controls:
+            return
         c.head(15, 246, "b", "Drift in the 20 completed runs")
         c.text(15, 271, "Conserved slope in kJ/(mol · bead · ns)", BODY, MUTED)
     else:
@@ -94,129 +94,204 @@ def summary(c):
             else:
                 c.text(464, y, "Includes all four previous failures", BODY)
         c.rule(19, 125, 780, 125)
+        if controls:
+            return
         c.head(19, 155, "b", "Drift in the 20 completed runs")
         c.text(779, 155, "Conserved slope in kJ/(mol · bead · ns)", AXIS, MUTED, "end")
 
 
-def draw(args, narrow, prepared=None):
-    rows, pairs = prepared if prepared else inputs(args.screen_stock)
-    c = Canvas(
-        args,
-        (1660 if pairs else 1456) if narrow else (911 if pairs else 887),
-        "Surfactant stress test by conserved-energy drift",
-        "Four V71.3 runs exceeded row capacity. All four systems later finished with "
-        "V71.4 O1. The two builds have different workload sets.",
-        narrow,
-    )
-    summary(c)
-    x0, x1, y0, dy = (
-        (119, 254, 317, 61 if pairs else 53) if narrow else (220, 360 if pairs else 449, 207, 28)
-    )
+def explanation(c):
+    if c.mobile:
+        c.head(15, 246, "b", "Drift and logged throughput")
+        c.text(15, 271, "cross-host RTX 4090 ratio (descriptive)", BODY)
+        c.text(15, 293, "P / S uses different boards and durations.", BODY)
+        c.text(15, 319, "P = full patched run, 350–750 ns", BODY, RUST)
+        c.text(15, 340, "S = stock 2026.4, 9.8 ns after reset", BODY, NAVY)
+        c.text(15, 366, "Rates in µs/day. Stock checks start at 2 ns.", BODY, MUTED)
+        c.text(15, 387, "Conserved slope in kJ/(mol · bead · ns)", BODY, MUTED)
+    else:
+        c.head(19, 155, "b", "Drift and cross-host RTX 4090 ratio (descriptive)")
+        c.text(781, 155, "Rates in µs/day", BODY, MUTED, "end")
+        c.text(19, 181, "P = full patched run, 350–750 ns", BODY, RUST)
+        c.text(340, 181, "S = GROMACS 2026.4, 9.8 ns timed on a separate board", BODY, NAVY)
+        c.text(
+            19,
+            204,
+            "Conserved slope in kJ/(mol · bead · ns). End gives the last frame of the stock check starting at 2 ns.",
+            BODY,
+            MUTED,
+        )
 
-    def point(v):
+
+def group(c, top, build, rows, pairs):
+    m = c.mobile
+    data = [(s, r) for s, r in rows.items() if r["build"] == build]
+    first = build == "V71.3"
+    name = ("V71.3" if first else "V71.4 O1") + " P10"
+    x = 15 if m else 19
+    c.rule(x, top - 23, c.w - x, top - 23)
+    c.text(x, top, f"{name}  ·  n = {len(data)}", LABEL)
+    if pairs:
+        numbers = [pairs[s].ratio for s, _ in data]
+        stats = f"Median {median(numbers):.2f}×  ·  Geometric mean {geometric_mean(numbers):.2f}×"
+        if m:
+            c.text(345, top, f"{min(numbers):.2f}–{max(numbers):.2f}×", AXIS, NAVY, "end")
+            c.text(15, top + 22, stats, BODY, MUTED)
+        else:
+            c.text(781, top, f"{min(numbers):.2f}–{max(numbers):.2f}×  ·  " + stats, BODY, NAVY, "end")
+    if m:
+        lo, hi, edge = 115, 248, 345
+        dy = 74 if pairs else 51
+    else:
+        lo, hi, edge = (195, 312, 396) if pairs else (225, 512, 618)
+        dy = 29
+
+    def mark(v):
         check(0.06 <= v <= 0.11, "drift outside axis")
-        return x0 + (x1 - x0) * (v - 0.06) / 0.05
+        return lo + (hi - lo) * (v - 0.06) / 0.05
 
+    header = top + (47 if m and pairs else 27)
+    c.text(x, header, "System", SMALL, MUTED)
+    c.text(edge, header, "Slope", SMALL, MUTED, "end")
+    if not m:
+        c.text(109, header, "Prior abort", SMALL, MUTED)
+        headers = (
+            [
+                (452, "ns (P)"),
+                (512, "P"),
+                (568, "S"),
+                (630, "P / S"),
+                (699, "End (ns)"),
+                (780, "Stock test"),
+            ]
+            if pairs
+            else [(690, "ns"), (781, "µs/day")]
+        )
+        for end, label in headers:
+            c.text(end, header, label, SMALL, MUTED, "end")
     for v in (0.06, 0.08, 0.10):
-        x = point(v)
-        c.text(x, y0 - 16, f"{v:.2f}", SMALL, MUTED, "middle")
-        if not narrow:
-            c.rule(x, y0 - 9, x, y0 + 19 * dy + 9)
-    c.text(15 if narrow else 19, y0 - 16, "System", SMALL, MUTED)
-    c.text(345 if narrow else 447 if pairs else 551, y0 - 16, "Slope", SMALL, MUTED, "end")
-    if not narrow:
-        c.text(118, y0 - 16, "Build", SMALL, MUTED)
-        c.text(482 if pairs else 611, y0 - 16, "ns", SMALL, MUTED, "end")
-        c.text(548 if pairs else 683, y0 - 16, "Patch" if pairs else "µs/day", SMALL, MUTED, "end")
-        c.text(717 if pairs else 778, y0 - 16, "Prior abort", SMALL, MUTED, "end")
-        if pairs:
-            c.text(618, y0 - 16, "Stock", SMALL, NAVY, "end")
-            c.text(780, y0 - 16, "Ratio", SMALL, NAVY, "end")
-    for i, (s, r) in enumerate(rows.items()):
-        y = y0 + dy * i
-        first = r["build"] == "V71.3"
+        c.text(mark(v), header, f"{v:.2f}", SMALL, MUTED, "middle")
+    for i, (s, r) in enumerate(data):
+        y = header + 25 + dy * i
+        if i and (m or i % 4 == 0):
+            c.rule(x, y - 16, c.w - x, y - 16)
         marker = {"none": "", "matched": "Matched", "smoke": "Smoke"}[r["prior_overflow"]]
         drift = float(r["ols_per_bead"])
-        speed = float(r["log_ns_day"]) / 1000
-        build = "V71.3" if first else "V71.4 O1"
-        c.text(15 if narrow else 19, y + 5, s, BODY)
-        if narrow:
-            extra = "  ·  " + marker if marker else ""
-            c.text(
-                15,
-                y + 26,
-                f'{build}  ·  {r["ns"]} ns  ·  {speed:.2f} µs/day' + extra,
-                SMALL,
-                RUST if marker else MUTED,
-            )
-            if pairs:
-                c.text(15, y + 44, f"Stock {pairs[s].stock:.2f} µs/day", SMALL, NAVY)
-                c.text(345, y + 44, f"{pairs[s].ratio:.2f}×", SMALL, NAVY, "end")
-        else:
-            c.text(118, y + 5, build, BODY, NAVY if first else INK)
-            c.text(482 if pairs else 611, y + 5, r["ns"], BODY, align="end")
-            c.text(548 if pairs else 683, y + 5, f"{speed:.2f}", BODY, align="end")
-            if marker:
-                c.text(717 if pairs else 778, y + 5, marker, SMALL, RUST, "end")
-            if pairs:
-                c.text(618, y + 5, f"{pairs[s].stock:.2f}", BODY, NAVY, "end")
-                c.text(780, y + 5, f"{pairs[s].ratio:.2f}×", BODY, NAVY, "end")
-        c.rule(x0, y, x1, y)
-        if narrow:
-            for v in (0.06, 0.08, 0.10):
-                c.rule(point(v), y - 4, point(v), y + 4)
-        x = point(drift)
+        rate = float(r["log_ns_day"]) / 1000
+        c.text(x, y + 5, s, BODY)
+        c.rule(lo, y, hi, y)
+        for v in (0.06, 0.08, 0.10):
+            c.rule(mark(v), y - 4, mark(v), y + 4)
+        xx = mark(drift)
         if first:
-            c.rect(x - 4.5, y - 4.5, 9, 9, MIST)
+            c.rect(xx - 4.5, y - 4.5, 9, 9, MIST)
         else:
-            c.dot(x, y, 5, TERRA if marker else GOLD)
-        c.text(
-            345 if narrow else 447 if pairs else 551,
-            y + 5,
-            signed(drift),
-            BODY,
-            RUST if marker else INK,
-            "end",
+            c.dot(xx, y, 5, TERRA if marker else GOLD)
+        c.text(edge, y + 5, signed(drift), BODY, RUST if marker else INK, "end")
+        if not m and marker:
+            c.text(111, y + 5, marker, SMALL, RUST)
+        if not pairs:
+            if m:
+                label = f'{r["ns"]} ns  ·  {rate:.2f} µs/day'
+                c.text(x, y + 26, label, SMALL, MUTED)
+                if marker:
+                    c.text(345, y + 26, marker, SMALL, RUST, "end")
+            else:
+                c.text(690, y + 5, r["ns"], BODY, align="end")
+                c.text(781, y + 5, f"{rate:.2f}", BODY, align="end")
+            continue
+        p = pairs[s]
+        if m:
+            c.text(x, y + 26, f'{r["ns"]} ns  ·  P {rate:.2f}  /  S {p.stock:.2f}', BODY)
+            c.text(345, y + 26, f"{p.ratio:.2f}×", LABEL, NAVY, "end")
+            c.text(15, y + 48, f"Stock at {p.end} ns", SMALL, MUTED)
+            if marker:
+                c.text(345, y + 48, marker + " abort", SMALL, RUST, "end")
+        else:
+            c.text(452, y + 5, r["ns"], BODY, align="end")
+            c.text(512, y + 5, f"{rate:.2f}", BODY, RUST, "end")
+            c.text(568, y + 5, f"{p.stock:.2f}", BODY, NAVY, "end")
+            c.text(630, y + 5, f"{p.ratio:.2f}×", AXIS, align="end")
+            c.text(699, y + 5, p.end, BODY, MUTED, "end")
+        if p.stable:
+            c.badge(127 if m else 722, y + (47 if m else 4), "Met", SAGE, "pass")
+        else:
+            c.badge(127 if m else 722, y + (47 if m else 4), "Not met" if m else "Miss", PEACH, "fail")
+
+
+def notes(c, y, pairs):
+    x = 15 if c.mobile else 19
+    c.rule(x, y - 30, c.w - x, y - 30)
+    if pairs:
+        c.head(
+            x,
+            y,
+            "c",
+            "Nine stock tests missed the limit"
+            if c.mobile
+            else "Nine stock controls missed the stabilization threshold at 20 ns",
         )
-        if not narrow and i % 5 == 4 and i != 19:
-            c.rule(19, y + 14, 781, y + 14)
-    if narrow:
-        y = y0 + dy * 20
-        c.rule(15, y - 9, 345, y - 9)
-        c.text(15, y + 15, "Matched means the production TPR and", BODY, MUTED)
-        c.text(15, y + 36, "both MDPs agree. SURF2138 failed a", BODY, MUTED)
-        c.text(15, y + 57, "smoke test. System sets differ by build.", BODY, MUTED)
-        if pairs:
-            c.text(15, y + 80, "Different hosts. Stock ran for 10 ns", BODY, NAVY)
-            c.text(15, y + 101, "for timing. Patch rates cover full runs.", BODY, NAVY)
+        if c.mobile:
+            lines = [
+                "11/20 met the stock rule. The other nine",
+                "missed only bond or angle energy limits.",
+                "All 846 decisions reproduced. The value",
+                "audit returned BLOCK. See R-1, R-2, N-1.",
+            ]
+        else:
+            lines = [
+                "11/20 met the stock rule. Only bond or angle energy missed the half-window limits in the other nine.",
+                "All 846 decisions reproduced. The value audit returned BLOCK. See R-1, R-2 and N-1 below.",
+            ]
+        for j, label in enumerate(lines):
+            c.text(x, y + 26 + 22 * j, label, BODY, RUST if "BLOCK" in label else INK)
+        y += len(lines) * 22 + 14
+    if c.mobile:
+        c.text(x, y + 18, "Matched means the production inputs", BODY, MUTED)
+        c.text(x, y + 40, "agree. SURF2138 failed a smoke test.", BODY, MUTED)
+        c.text(x, y + 66, "V71.4 O1  ·  step0_bitwise = false", BODY, MUTED)
     else:
-        c.rule(19, 763, 781, 763)
         c.text(
-            19,
-            790,
-            "Matched means the production TPR and both MDPs agree with the earlier failed run.",
+            x,
+            y + 17,
+            "Matched means the production TPR and both MDPs agree. SURF2138 failed a smoke test.",
             BODY,
             MUTED,
         )
         c.text(
-            19,
-            814,
-            "SURF2138 failed a smoke test. Its production input identity remains unverified.",
+            x,
+            y + 42,
+            "V71.4 O1  ·  step0_bitwise = false. Completion alone cannot establish physical agreement.",
             BODY,
             MUTED,
         )
-        c.text(
-            19,
-            849,
-            "The builds ran different systems. Completion alone cannot establish physical agreement.",
-            AXIS,
-        )
-        if pairs:
-            c.text(
-                19,
-                882,
-                "Rates in µs/day on different 4090 hosts. Stock covers the first 10 ns. Patch covers the full run.",
-                BODY,
-                NAVY,
-            )
+
+
+def draw(args, narrow, prepared=None):
+    rows, pairs = prepared if prepared else inputs(args.screen_stock)
+    if pairs:
+        tops = (435, 828, 2107) if narrow else (249, 442, 987)
+        height = 2292 if narrow else 1110
+    else:
+        tops = (317, 604, 1502) if narrow else (204, 398, 942)
+        height = 1592 if narrow else 1005
+    c = Canvas(
+        args,
+        height,
+        "Surfactant stress test by build and signed drift",
+        "The four earlier overflows include three matched production inputs and one smoke failure. "
+        "The workload sets differ by build."
+        + (
+            " Stock rates are from a separate RTX 4090 board. Nine stock runs missed stabilization."
+            if pairs
+            else ""
+        ),
+        narrow,
+    )
+    summary(c, pairs)
+    if pairs:
+        explanation(c)
+    for y, build in zip(tops, ("V71.3", "V71.4")):
+        group(c, y, build, rows, pairs)
+    notes(c, tops[2], pairs)
     c.export("screen")

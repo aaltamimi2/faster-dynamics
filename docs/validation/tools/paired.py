@@ -1,5 +1,4 @@
-"""Stock comparison and original scientific decision panels, both responsive."""
-
+"""Same-host speed and science readouts plus the separate historical micelle panel."""
 from editorial import (
     Canvas,
     BODY,
@@ -15,122 +14,193 @@ from editorial import (
     PEACH,
     INK,
     signed,
+    EDGE,
 )
-from measurements import timings, long_rates, micelles, TERM
+from measurements import micelles, TERM
+from pilot_data import mixtures, physics
+from rate_figure import inputs as rates_input
+
+NAMES = {
+    "A": "A  Bilayer",
+    "B": "B  Neutral micelles",
+    "W32768": "W  Water",
+    "M": "M  DMSO",
+    "Y": "Y  Branched",
+}
+MATCHED = (("R1", ("A", "B", "W32768", "M", "Y")), ("K1", ("A", "B", "W32768", "Y")))
 
 
-def rates(opts, mobile):
-    rows = timings() + long_rates()
-    m = mobile
+def scale(m):
+    return (17, 237) if m else (174, 416)
+
+
+def forest(c, y, label, stock, patched, ratio, interval=None, outcome=None):
+    """One ratio mark per row. Interval whiskers only appear for repeated timings."""
+    m = c.mobile
+    x0, x1 = scale(m)
+
+    def coord(q):
+        return x0 + (x1 - x0) * q / 12
+
+    c.text(15 if m else 19, y, label, BODY)
+    if m:
+        c.text(345, y, f"{stock:.2f}  /  {patched:.2f}", BODY, MUTED, "end")
+    else:
+        c.text(485, y, f"{stock:.2f}", AXIS, NAVY, "end")
+        c.text(553, y, f"{patched:.2f}", AXIS, RUST, "end")
+    yy = y + 16 if m else y - 5
+    c.rule(x0, yy, x1, yy)
+    c.line(coord(1), yy - 4, coord(1), yy + 4, EDGE)
+    if interval:
+        lo, hi = interval
+        c.line(coord(lo), yy, coord(hi), yy, INK, 1.5)
+        for q in interval:
+            c.line(coord(q), yy - 5, coord(q), yy + 5, INK)
+        # A small central mark leaves the ends of short intervals visible.
+        c.dot(coord(ratio), yy, 3.3, TERRA)
+        if not m:
+            c.text(780, y, f"{lo:.3f} – {hi:.3f}", BODY, MUTED, "end")
+    else:
+        c.rect(coord(ratio) - 4, yy - 4, 8, 8, MIST)
+    xx = 345 if m else 634
+    if outcome is not None:
+        c.badge(
+            146 if m else 657,
+            y - 1,
+            outcome,
+            SAGE if outcome == "15/15" else PEACH,
+            "pass" if outcome == "15/15" else "fail",
+        )
+    elif not m and interval is None:
+        c.text(780, y, "Single pilot", BODY, MUTED, "end")
+    digits = 3 if interval else 2
+    c.text(xx, yy + 5, f"{ratio:.{digits}f}×", LABEL, INK, "end")
+
+
+def rates(opts, m, prepared=None, binary=None):
+    _, pairs = prepared if prepared is not None else rates_input(opts.rates_stock)
+    binary = binary if binary is not None else mixtures()
     c = Canvas(
         opts,
-        1041 if m else 713,
-        "Matched throughput by system",
-        "Three timing trials in a and b. One physics run in c. "
-        "The faster 4080 SUPER configuration failed temperature and drift.",
+        1209 if m else 786,
+        "Throughput against stock GROMACS 2026.4 on the same host",
+        "Eight complete RF comparisons, one five-pair estimate and two single-run binary pilots. "
+        "Both 1 µs bilayer configurations failed. The neutral micelle result is preliminary.",
         m,
     )
-    x, end = (15, 345) if m else (20, 780)
-    c.head(
-        x,
-        31,
-        None,
-        "Simulated microseconds per day" if m else "How much simulated time fits in one day?",
-    )
-    if not m:
-        c.text(end, 31, "20 fs steps  ·  Three trials in a and b", BODY, MUTED, "end")
-    c.rect(x, 50, 20, 11, MIST)
-    c.text(x + 29, 61, "Stock GROMACS 2026.4", BODY, NAVY)
-    c.rect(x + 213, 50, 20, 11, TERRA)
-    c.text(x + 242, 61, "Patched", BODY, RUST)
+    x, e = (15, 345) if m else (19, 781)
+    c.head(x, 30, "a", "Against GROMACS 2026.4" if m else "Throughput against stock GROMACS 2026.4")
     if m:
-        c.text(x, 87, "20 fs steps  ·  Three trials in a and b", BODY, MUTED)
+        c.text(x, 54, "Same host  ·  V71.4 RF family", AXIS, MUTED)
+        c.text(x, 77, "Stock / patch rates in µs/day", BODY)
+        c.text(x, 100, "V71.3 timings  ·  95% intervals", BODY, MUTED)
     else:
-        c.text(end, 61, "Throughput in µs/day", BODY, MUTED, "end")
-    left, right = (16, 277) if m else (204, 556)
-    k = (right - left) / 175
-    baseline = 130 if m else 108
-    for i in (0, 50, 100, 150):
-        v = left + i * k
-        c.line(v, baseline, v, baseline - 5)
-        c.text(v, baseline - 10, str(i), SMALL, MUTED, "middle")
-    c.line(left, baseline, right, baseline)
-    if m:
-        c.text(end, baseline - 10, "µs/day", SMALL, MUTED, "end")
-    else:
-        for pos, word, color in [(635, "Stock", NAVY), (712, "Patched", RUST), (780, "Ratio", INK)]:
-            c.text(pos, baseline - 10, word, BODY, color, "end")
-    for i, (s, patch, gpu, a, b, q, _) in enumerate(rows):
-        name = s + "  ·  " + {"A": "Bilayer", "B": "Neutral micelles", "C": "Ionic micelles"}[s]
-        y = (
-            (186 if m else 161)
-            + (94 if m else 61) * i
-            + (37 if i == 3 else (113 if m else 83) if i >= 4 else 0)
-        )
-        if i in (0, 3, 4):
-            if i:
-                c.rule(x, y - 61, end, y - 61)
-            c.head(x, y - 27, {0: "a", 3: "b", 4: "c"}[i], "RTX " + gpu)
-            if i == 4 and m:
-                c.text(end, y - 27, "1 µs runs", BODY, MUTED, "end")
-            if not m:
-                c.text(
-                    end,
-                    y - 27,
-                    {
-                        0: "Ratio of medians",
-                        3: "Median of paired ratios",
-                        4: "1 µs physics runs  ·  One full process per arm",
-                    }[i],
-                    BODY,
-                    MUTED,
-                    "end",
-                )
-        if m:
-            c.text(x, y, name, AXIS)
-            c.text(end, y, patch, BODY, RUST, "end")
-            c.text(end, y + 24, f"{q:.2f}×", LABEL, INK, "end")
-            yy = y + 15
-        else:
-            c.text(x, y + 6, name, LABEL)
-            c.text(x, y + 28, patch, BODY, MUTED)
-            c.text(end, y + 18, f"{q:.2f}×", LABEL, INK, "end")
-            yy = y + 2
-        for j, (rate, fill, txt) in enumerate(((a, MIST, NAVY), (b, TERRA, RUST))):
-            line = yy + j * (22 if m else 17)
-            tip = left + k * rate
-            c.rect(left, line, k * rate, 13, fill)
-            c.text(
-                tip + 8 if m else 635 + 77 * j,
-                line + 12 if m else y + 18,
-                f"{rate:.2f}",
-                BODY,
-                txt,
-                "start" if m else "end",
-            )
-        if not m and i in (0, 1, 4, 5):
-            c.rule(x, y + 47, end, y + 47)
-    if m:
-        c.rule(x, 938, end, 938)
-        c.text(x, 962, "a  Ratio of medians.  b  Median pair ratio.", BODY, MUTED)
-        c.text(x, 985, "c  One run per arm. A shares one control.", BODY, MUTED)
-        c.text(x, 1015, "V72D-slim failed temperature and drift.", BODY, RUST)
-    else:
-        c.rule(x, 650, end, 650)
+        c.text(e, 29, "Same host  ·  Rates in µs/day", AXIS, MUTED, "end")
         c.text(
             x,
-            677,
-            "V72D-slim failed the temperature and drift tests in all three pairs.",
+            57,
+            "V71.4 RF family  ·  V71.3 timings  ·  Six blocks except for five on RTX 4090 Y",
             AXIS,
-            RUST,
+            MUTED,
         )
+    axis = 133 if m else 96
+    x0, x1 = scale(m)
+    c.line(x0, axis, x1, axis)
+    for t in (0, 1, 4, 8, 12):
+        u = x0 + (x1 - x0) * t / 12
+        c.line(u, axis, u, axis - 4)
+        c.text(u, axis - 9, f"{t}×", SMALL, MUTED, "middle")
+    if m:
+        c.text(345, axis - 6, "Patch / stock", SMALL, INK, "end")
+    else:
+        for xx, word, col in [
+            (485, "Stock", NAVY),
+            (553, "Patch", RUST),
+            (634, "Ratio", INK),
+            (780, "95% interval", MUTED),
+        ]:
+            c.text(xx, axis - 4, word, BODY, col, "end")
+        c.text(x, axis - 4, "Workload", BODY, MUTED)
+    for idx, (host, systems) in enumerate(MATCHED):
+        y = (163, 456)[idx] if m else (127, 300)[idx]
+        if idx:
+            c.rule(x, y - 24, e, y - 24)
+        c.text(x, y, ("RTX 4090", "RTX 5090")[idx], LABEL)
+        c.text(
+            e,
+            y,
+            ("RF  ·  6 pairs, Y uses 5" if idx == 0 else "V71.3 RF  ·  6 pairs")
+            if m
+            else (
+                "Y uses 5 pairs and is provisional" if idx == 0 else "All four estimates use 6 pairs"
+            ),
+            SMALL,
+            MUTED,
+            "end",
+        )
+        for j, s in enumerate(systems):
+            q = pairs[host, s]
+            forest(
+                c, y + 29 + j * (51 if m else 26), NAMES[s], q.stock, q.patch, q.ratio, (q.low, q.high)
+            )
+    y = 698 if m else 455
+    c.rule(x, y - 24, e, y - 24)
+    c.text(x, y, "RTX 4080 SUPER", LABEL)
+    c.text(
+        e,
+        y,
+        "Binary mixtures" if m else "One 350 ns run per mixture against a short stock control",
+        BODY,
+        MUTED,
+        "end",
+    )
+    for j, r in enumerate(binary):
+        name = ("1345 / 1369  ·  RF", "DTAB / SDS  ·  C04-C")[j]
+        forest(c, y + 30 + j * (52 if m else 29), name, r.stock, r.patch, r.ratio)
+    if m:
+        c.text(x, 834, "DTAB / SDS used sparse Ewald against", BODY, MUTED)
+        c.text(x, 855, "tuned PME. Both are single pilots.", BODY, MUTED)
+    else:
         c.text(
             x,
-            699,
-            "In c the two bilayer runs share a tuned stock control. Both failed the long-run comparison.",
+            544,
+            "DTAB / SDS used the C04-C sparse-Ewald build against stock PME with tuning enabled.",
             BODY,
             MUTED,
         )
+    y = 912 if m else 595
+    c.rule(x, y - 28, e, y - 28)
+    c.head(x, y, "b", "The bilayer failed at 1 µs" if m else "The bilayer failed both 1 µs checks")
+    if m:
+        c.text(x, y + 25, "RTX 4070 Ti SUPER  ·  One run per arm", BODY, MUTED)
+    else:
+        c.text(e, y, "RTX 4070 Ti SUPER  ·  Full-run rates", BODY, MUTED, "end")
+    for j, (system, arm, _, s, p, q, _) in enumerate(physics()):
+        name = ("A  Bilayer  ·  P4", "A  Bilayer  ·  P8", "B  Neutral  ·  P10")[j]
+        forest(
+            c,
+            y + (55 if m else 36) + j * (55 if m else 31),
+            name,
+            s,
+            p,
+            q,
+            outcome="FAIL" if system == "A" else "15/15",
+        )
+    if m:
+        c.rule(x, 1121, e, 1121)
+        lines = (
+            "B passed 15 required checks, provisionally.",
+            "C04-D failed drift and restart tests.",
+            "Other hosts and earlier builds in AUDIT.md.",
+        )
+    else:
+        c.rule(x, 713, e, 713)
+        lines = (
+            "B passed 15 checks provisionally. C04-D failed synthetic drift and restart tests.",
+            "See AUDIT.md for fallback hosts, earlier builds and the limits of each comparison.",
+        )
+    for j, text in enumerate(lines):
+        c.text(x, (1147 if m else 740) + 22 * j, text, BODY, RUST if j == len(lines) - 2 else MUTED)
     c.export("paired")
 
 

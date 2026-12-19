@@ -9,10 +9,11 @@ import sys
 import boxes
 import charts
 from editorial import arguments
-from evidence import ROOT, FIG, DATA, check, energy_rows, rate_rows
+from evidence import ROOT, FIG, DATA, check, energy_rows, rate_rows, verify_inputs
 from PIL import Image, ImageChops
 from systems import gallery, load_systems
 from tables import control, screen
+from measurements import timings
 from verify_figures import verify, CHARTS, PLATES
 
 
@@ -38,9 +39,12 @@ def render(args):
             "views",
         ):
             check((DATA / (table + ".csv")).is_file(), f"missing {table}.csv")
+    counts = verify_inputs()
+    print(f"Verified {sum(counts.values())} files in {len(counts)} public manifests.")
     # A changed table stops the run, preserving the existing file.
     energy_rows()
     rate_rows()
+    timings()  # Keep the historical timing table independently reproducible.
     control()
     screen()
     sets = load_systems()

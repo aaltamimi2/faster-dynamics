@@ -2,7 +2,7 @@
 
 # Redesign the Faster Dynamics landing page
 
-**Published layout.** The [root README](../../README.md) and [validation copy](README.md) share one six-figure narrative. The root also carries the technical index. This revision adds paired stock throughput, the micelle tests and a step-by-step engine guide. Retain the original article order and keep the timing cohorts and scientific verdicts distinct when adding new evidence.
+The [validation copy](README.md) uses six figures. The [root page](../../README.md) also carries the technical index. Keep V71.4 RF and its charged counterpart C04-D together in the opening. Label V71.3 and C04-C wherever those builds supplied the data. Separate older profiling experiments from the lead timing comparisons.
 
 ## Editorial brief
 
@@ -25,13 +25,13 @@ Use the pacing of the [NVIDIA cuPotential technical article](https://developer.n
 
 | Position | Reader question | Content and implementation | Exit link |
 |---|---|---|---|
-| Opening, about 100 words | What does this accelerate? | Single-GPU Martini 3, three historical comparisons, then a provisional pass and the failed checks. No unqualified speedup badge. | [Historical comparison](AUDIT.md#historical-comparisons-with-stock) |
+| Opening | Which builds and workloads? | Single-GPU Martini 3. Explain the neutral capacity change, the charged solver, the eight timing comparisons and the 1 µs outcomes. | [Hardware and controls](AUDIT.md#single-gpu-throughput) |
 | Figure 1 | What actually ran? | [Three full cells](figures/systems.png), [portrait](figures/systems-narrow.png). Include water, ions, box lengths, time and counts. | [System atlas](SYSTEMS.md) |
 | Figure 2 | Why did it help? | [Device work](figures/engine.png), [portrait](figures/engine-narrow.png). Follow with the three-row bottleneck table and the failed shortcut experiment. | [Engine guide](ENGINE.md) |
-| Figure 3 | What does unmodified GROMACS deliver? | [Stock and patch](figures/paired.png), [portrait](figures/paired-narrow.png). Pair rates on a common zero baseline. Separate repeated trials from full-process 1 µs observations. Keep the [four-host survey](AUDIT.md#single-gpu-throughput) independent. | [Matched data](data/paired-timing.csv) |
-| Stress paragraph | Can it finish a long run? | 20 systems, four prior failures, capacity change and residual risk. Use the [sorted plot](figures/screen.png) and its [phone layout](figures/screen-narrow.png) in the audit. | [Stress audit](AUDIT.md#twenty-surfactant-systems) |
+| Figure 3 | What does unmodified GROMACS deliver? | [Ratios and intervals](figures/paired.png), [portrait](figures/paired-narrow.png). Circles show paired estimates and squares show single-run comparisons. Keep fallback hosts and [historical comparisons](AUDIT.md#historical-comparisons-with-stock) in the audit. | [Timing table](../../release/tables/table2_performance.csv) |
+| Pilot paragraph | Does throughput carry over to new surfactants? | Compare 20 pure systems across hosts and two mixtures on the same board. Keep the [stress plot](figures/screen.png) and its [phone layout](figures/screen-narrow.png) in the audit. | [Solubilization pilot](SOLUBILIZATION.md) |
 | Figure 4 | What is drifting? | [Raw EDR traces](figures/drift.png), [portrait](figures/drift-narrow.png). Show conserved and total energy separately, full windows and signed slopes. | [Drift and density](DRIFT.md) |
-| Figure 5 | Does the speed survive a controlled comparison? | [Bilayer comparison](figures/controls.png), [portrait](figures/controls-narrow.png). Three pairs and the one shared diagnostic. Name both failed endpoints. | [Per-pair results](DRIFT.md#the-64-ns-bilayer-comparison) |
+| Figure 5 | How sensitive is drift to neighbor lists? | [V72D-slim diagnostic](figures/controls.png), [portrait](figures/controls-narrow.png). Three pairs and one shared static-list diagnostic. Name both failed endpoints. | [Per-pair results](DRIFT.md#the-64-ns-bilayer-comparison) |
 | Figure 6 | What does a passing comparison mean? | [Micelles](figures/micelles.png), [portrait](figures/micelles-narrow.png). Show the signed difference, original tolerance and status for each estimator. Retain the negative control result. | [Micelle criteria](DRIFT.md#micelle-comparisons) |
 | Close | How can I verify or extend it? | Three links for eligibility, CPU reproduction and the evidence review. Put cautions above execution guidance. | [Reproduction](REPRODUCE.md) |
 
@@ -40,6 +40,7 @@ Use the pacing of the [NVIDIA cuPotential technical article](https://developer.n
 - **Engine guide.** Lead with the [neutral](figures/stepcost.png) and [charged](figures/charged.png) profiles. Separate CPU clocks from kernel sums and elapsed times. Use [geometry and replay](figures/layout.png) and [sparse Ewald](figures/sparse.png) as explanatory drawings. Retain the neutral and charged branches as separate narratives. Give each optimization a bottleneck, a mechanism, a measured example and a failure mode. Keep patch links and source identifiers close to the relevant paragraph. Preserve the negative ablation result.
 - **System atlas.** Keep a composition table and three full-time views per system. Include the starting fixtures in a separate section. New systems need an ID, exact bead count, topology, ensemble, solver, run identifier, actual frame time, source coordinate file, visible selection and camera record.
 - **Energy guide.** Preserve the distinction between full-run fit, interval increments, reference differences and the absolute two-endpoint stress check. Keep density and pressure means with sampling details. Do not turn a synthetic fixture into a claim about a full micelle.
+- **Solubilization.** Use one system order across [rates](figures/solubilization-speed.png), [matched-window energies](figures/solubilization-energies.png) and [prior structural comparisons](figures/solubilization-structure.png). Show the changing neutral aggregates beside the near-identical box lengths. Expose failed criteria and missing morphology scores.
 - **Audit and reproduction.** Retain every failed or excluded comparison. Distinguish direct recalculation from an archived summary, a commit statement and an unexecuted plan. Link the raw data or the strongest public record available. Keep private identifiers out of all examples.
 
 ## Visual specifications
@@ -68,7 +69,7 @@ Use the pacing of the [NVIDIA cuPotential technical article](https://developer.n
 
 #### Editorial and print exports
 
-All 15 figures use an 800-unit desktop artboard and a separately composed 360-unit phone artboard. The breakpoint is inclusive at 660 px. The [shared renderer](tools/editorial.py) defaults to editorial paper. Use `--mode print` for a pure white canvas with the same marks, typography and scales.
+All 18 figures use an 800-unit desktop artboard and a separately composed 360-unit phone artboard. The breakpoint is inclusive at 660 px. The [shared renderer](tools/editorial.py) defaults to editorial paper. Use `--mode print` for a pure white canvas with the same marks, typography and scales.
 
 | Role | Solid colors |
 |---|---|
@@ -97,16 +98,14 @@ These are display requirements for the documentation. Preserve the underlying ve
 | Scaling | Size × GPU count × concurrency mode | Wall time, per-trajectory latency, aggregate completed work, efficiency, energy and memory. Separate a single distributed trajectory from independent replicas. |
 | External reference | One published observation | Exact source, original figure, workload identity, system size, solver, device, reference denominator, units, uncertainty and extraction method. |
 
-## What to do when the stock plan arrives
+## How to present stock comparisons
 
-This design places no new GPU orders. Let the forthcoming plan set the affordable run count, pairing and scope. The following rules describe how to display its results.
-
-1. Identify the latest stable unmodified GROMACS at the campaign freeze. Record the literal version, precision, CUDA stack, compiler, execution path and achieved offload. The old plan specified 2026.4. A patch’s parent revision supplies a diagnostic comparison only.
-2. Preserve **S**, the fastest valid built-in GPU configuration for the workload, and **Smax**, the most complete supported GPU offload. Show both when they differ. A requested GPU flag is insufficient proof of placement. A CPU operation forced by the topology is part of the measured baseline.
-3. Add a speedup row only for a matched device, input, timestep, physical settings, output cadence, measured work and approved pairing design. An old trial on another rental cannot be turned into an interleaved pair by sharing a GPU name. If the revised design permits independent groups, label and analyze them separately.
-4. Use the estimator and interval from the adopted protocol. The original six-block design used the geometric mean of paired ratios with a 95% interval. The historical three-pair slim test used a median. Print the actual estimator in the caption. Do not pool the two designs.
-5. Keep performance and science separate. An excluded timing stays excluded. With missing controls retain the absolute rate. With signal but inadequate equivalence evidence use “inconclusive” or “screen.” A timing result beside a failed scientific check must stay explicitly qualified.
-6. Replace the waiting paragraph with one sentence giving the system, actual GPU, ratio, interval and scientific verdict. If the result is slower or the interval includes one, publish it. Add one paired figure below the absolute-rate panel and keep the earlier evidence available.
+1. Record the unmodified release, precision, CUDA stack, compiler, device, CPU, timing window and achieved placement. The current survey uses GROMACS 2026.4.
+2. Preserve **S**, the fastest verified built-in configuration, and **Smax**, the most complete legal offload. Mark missing Smax data explicitly. A command-line request alone cannot establish placement.
+3. Pair by physical device, input, timestep, settings and block. Include the reset step and actual measured interval. Preserve stock and patched durations separately.
+4. The [four-GPU survey](AUDIT.md#single-gpu-throughput) uses geometric means of paired ratios and 95% intervals for repeated same-host timings. Give the incomplete five-pair estimate its own label. The earlier diagnostic used a median of three ratios.
+5. The [survey plot](figures/throughput.png) uses outlined bars for stock on other hosts. Retain the CPU-update qualification for the H100 bilayer and identify both supplemental DMSO trials.
+6. Treat single runs of unequal length as observations. Display the scientific verdict separately. Keep every failed comparison and excluded timing visible in the linked audit.
 
 ## How to use the NVIDIA layout honestly
 

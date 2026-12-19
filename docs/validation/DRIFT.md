@@ -88,11 +88,11 @@ In [VAL-S2-A](../../results/public_val_s2_a_20261219/score_long_A.json), the ver
 
 ## The 64 ns bilayer comparison
 
-**Different data set.** The [V72D-slim receipt](../../results/astra_s2/public/v72d_slim_a_20261218/v72d-slim-p9.json) contains three paired 64 ns timing trials on one RTX 4080 SUPER and one reused static-list stock control. The test used the same starting TPR across the timed legs. The stock arm used six OpenMP threads, the candidate eight, on a Ryzen 9 5950X. Both requested `-bonded gpu -update cpu`. The candidate performed the update in its own GPU loop. The command line alone therefore does not establish where integration ran. These are timing repetitions with shared starting conditions. The 100 ns A trace above belongs to V71.3.
+**V72D-slim diagnostic, separate from the V71.4 RF line.** The [V72D-slim receipt](../../results/astra_s2/public/v72d_slim_a_20261218/v72d-slim-p9.json) contains three paired 64 ns timing trials on one RTX 4080 SUPER and one reused static-list stock control. The test used the same starting TPR across the timed legs. The stock arm used six OpenMP threads, the candidate eight, on a Ryzen 9 5950X. Both requested `-bonded gpu -update cpu`. The candidate performed the update in its own GPU loop. The command line alone therefore does not establish where integration ran. These are timing repetitions with shared starting conditions. The 100 ns A trace above belongs to V71.3.
 
 <picture>
   <source media="(max-width: 660px)" srcset="figures/controls-narrow.png">
-  <img src="figures/controls.png" alt="The paired V72D-slim median is 10.89×. All three pairs fail the temperature and conserved-increment limits. Dynamic stock has negative mean drift. The candidate and shared static diagnostic have positive drift.">
+  <img src="figures/controls.png" alt="In the V72D-slim neighbor-list diagnostic the paired median is 10.89×. All three pairs fail the temperature and conserved-increment limits. Dynamic stock has negative mean drift. The candidate and shared static diagnostic have positive drift.">
 </picture>
 
 **a** *Each line connects one timed pair.* **b** *Bars show the mean conserved-energy increment rates, with the single static-list diagnostic below the divider.* **c** *All three paired differences exceed both registered limits. [Seven trial records](data/bilayer-control.csv).*

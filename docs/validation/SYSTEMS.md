@@ -58,7 +58,7 @@ The input settings request PME. The recorded C04-D path uses the sparse Ewald im
 | B · V71.3 P10 · `ensemble.R1.B.01.01.P10.1g` | 201 every 500 ps | 501 every 200 ps | `system_B_100ns_nonwater.gro`, 2,387 sites |
 | C · C04-D · `C04D-03r/trials/1-C04D` | 41 every 500 ps | 101 every 200 ps | `system_C_21ns_nonwater.gro`, 4,913 sites |
 
-The two neutral records correspond to valid ensemble rows in the [ledger](../../release/ledger.csv). C comes from the separate [charged diagnostics](../../results/astra_s2/public/c04d_pme_20261219/summary.json). Its filename says 21 ns. The recorded final step is 1,000,000 at 20 fs, or **20.000 ns**. There is no extra nanosecond in the plots. The reference MDPs describe baseline settings. Their default step counts can differ from the executed lengths.
+The two neutral records correspond to valid ensemble rows in the [ledger](../../release/ledger.csv). C comes from the separate [charged diagnostics](../../results/astra_s2/public/c04d_pme_20261219/summary.json). The [sample description](../../results/public_samples_abc/README.md) reports a 21 ns run. Its final saved EDR and XTC frames are at step 1,000,000, or **20.000 ns** at 20 fs. The plots end there. The reference MDPs describe baseline settings. Their default step counts can differ from the executed lengths.
 
 All three inputs use a 20 fs step, 1.1 nm real-space cutoffs, V-rescale and C-rescale, with a 1 bar target. A targets 303.15 K and uses a 25-step outer list. B and C target 300 K with isotropic pressure coupling and a 50-step outer list. The B and C trajectories store only `NONWATER`. Use the full GRO for the endpoint solvent view and the matching reduced GRO for trajectory analysis. The energy normalization always includes the full system.
 

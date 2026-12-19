@@ -10,6 +10,9 @@ from editorial import (
     MUTED,
     INK,
     MIST,
+    PEACH,
+    WHITE,
+    EDGE,
     TERRA,
     RUST,
     NAVY,
@@ -37,150 +40,151 @@ def inputs(path):
             and r["arm"] == ("P4" if s == "A" else "P10"),
             "invalid rate cell",
         )
-    return rows, read(path, "rates", rows)
+    return rows, read(path, rows)
 
 
-def bar(c, x, y, w, r, best):
-    """Actual linear extent plus min–max whisker. Small ranges can be subpixel."""
-    lo, v, hi = (float(r[k + "_us_day"]) for k in ("min", "median", "max"))
+def bar(c, x, y, w, q, record, other):
+    """Short upper bar for stock, lower bar for the patch. One scale in both designs."""
     k = w / 150
-    c.rect(x, y - 6, k * v, 12, TERRA if best else MIST)
-    c.line(x + k * lo, y, x + k * hi, y, INK)
-    c.line(x + k * lo, y - 3, x + k * lo, y + 3, INK)
-    c.line(x + k * hi, y - 3, x + k * hi, y + 3, INK)
+    c.rect(x, y - 10, q.stock * k, 7, WHITE if other else MIST, NAVY)
+    v = float(record["median_us_day"]) if record else q.patch
+    c.rect(x, y, k * v, 12 if record else 9, TERRA if record else PEACH)
+    if record:
+        lo, hi = (float(record[k + "_us_day"]) for k in ("min", "max"))
+        c.line(x + k * lo, y + 6, x + k * hi, y + 6, INK)
+        for z in (lo, hi):
+            c.line(x + k * z, y + 3, x + k * z, y + 9, INK)
 
 
-def axis(c, x, y, w):
-    c.line(x, y, x + w, y)
-    for tick in range(0, 151, 50):
-        xx = x + tick * w / 150
-        c.line(xx, y, xx, y - 4)
-        c.text(xx, y - 9, tick, SMALL, MUTED, "middle")
+def position(m):
+    return (117, 224) if m else (131, 333)
+
+
+def host_note(key):
+    if key == ("R1", "Y"):
+        return "Same · 5"
+    if key == ("K1", "M"):
+        return "Same · extra"
+    if key == ("G1", "M"):
+        return "Other · extra"
+    if key == ("H1", "A"):
+        return "Other · CPU"
+    return "Same · 6" if key[0] in ("K1", "R1") else "Other"
 
 
 def draw(args, narrow, prepared=None):
     rows, pairs = prepared if prepared else inputs(args.rates_stock)
+    m = narrow
     c = Canvas(
         args,
-        1030 if narrow else 762,
-        "Single-GPU V71.3 throughput varies by host and workload",
-        "Median simulated microseconds per day from six timed intervals per cell. "
-        "Both unscheduled DMSO cells are empty. Hardware and inputs vary.",
-        narrow,
+        1572 if m else 1026,
+        "Four GPU models, two comparison designs",
+        "Stock GROMACS 2026.4 and V71.3. Filled blue bars use the same machine. "
+        "Outline bars use another board of the same model. Two DMSO trials are supplemental.",
+        m,
     )
-    if narrow:
-        c.head(15, 29, None, "Throughput varies by workload")
-        c.text(15, 55, "V71.3  ·  108 timings on four hosts", AXIS, MUTED)
-        c.text(15, 78, "Six trials per median. Values in µs/day.", BODY, MUTED)
-        c.rect(15, 94, 20, 11, TERRA)
-        c.text(44, 105, "Highest median in each group", BODY)
-        x, w = (115, 101) if pairs else (122, 151)
-        c.text(15, 139, "GPU", BODY, MUTED)
-        axis(c, x, 145, w)
-        c.text(277 if pairs else 345, 139, "Median", SMALL, MUTED, "end")
-        if pairs:
-            c.text(345, 139, "P / S", SMALL, NAVY, "end")
-        top, spacing, step = 177, 151, 26
+    x, e = (15, 345) if m else (19, 781)
+    l, r = position(m)
+    c.head(x, 30, None, "Four GPUs, two designs" if m else "How fast was each workload on each GPU?")
+    if not m:
+        c.text(e, 29, "Simulated µs/day", LABEL, MUTED, "end")
+    c.rect(x, 48, 17, 9, MIST, NAVY)
+    c.text(x + 25, 58, "Stock 2026.4" if m else "Stock 2026.4 on the same host", BODY, NAVY)
+    off = 146 if m else 289
+    c.rect(off, 48, 17, 9, WHITE, NAVY)
+    c.text(off + 25, 58, "Other host" if m else "Stock on another host", BODY, NAVY)
+    off = 250 if m else 520
+    c.rect(off, 48, 17, 9, TERRA)
+    c.text(off + 25, 58, "V71.3" if m else "V71.3 RF with trial range", BODY, RUST)
+    axis = 121 if m else 101
+    if m:
+        c.text(x, 84, "Rates in µs/day  ·  Stock / patch", BODY, MUTED)
+    c.line(l, axis, r, axis, EDGE)
+    for v in range(0, 151, 50):
+        u = l + (r - l) * v / 150
+        c.line(u, axis, u, axis - 5)
+        c.text(u, axis - 10, v, SMALL, MUTED, "middle")
+    c.text(x, axis - 6, "GPU", BODY, MUTED)
+    if m:
+        c.text(e, axis - 6, "Rates", BODY, MUTED, "end")
     else:
-        c.head(
-            19,
-            31,
-            "a" if pairs else None,
-            "The fastest host depends on the workload" if not pairs else "V71.3 throughput",
+        for u, txt, col in (
+            (397, "Stock", NAVY),
+            (465, "Patch", RUST),
+            (542, "Ratio", INK),
+            (670, "Patch range", MUTED),
+            (781, "Stock host", MUTED),
+        ):
+            c.text(u, axis - 6, txt, BODY, col, "end")
+    for j, s in enumerate(ORDER):
+        top = (150 if m else 130) + j * (247 if m else 157)
+        if j:
+            c.rule(x, top - 20, e, top - 20)
+        code = "W" if s == "W32768" else s
+        c.text(x, top, code + "  ·  " + WORKLOADS[s], LABEL)
+        c.text(e, top, "P4" if s == "A" else "P10", BODY, MUTED, "end")
+        for i, (h, device) in enumerate(GPU.items()):
+            key = h, s
+            q = pairs[key]
+            row = rows.get(key)
+            other = h in ("G1", "H1")
+            y = top + 28 + (51 if m else 29) * i
+            c.text(x, y + 5, device, BODY)
+            bar(c, l, y, r - l, q, row, other)
+            p = float(row["median_us_day"]) if row else q.patch
+            ratio = f"{q.ratio:.3f}×" if q.low is not None else f"{q.ratio:.2f}×"
+            if m:
+                c.text(e, y + 5, f"{q.stock:.2f} / {p:.2f}", BODY, INK, "end")
+                c.text(x, y + 26, host_note(key), SMALL, NAVY if not other else MUTED)
+                if row:
+                    c.text(
+                        l,
+                        y + 26,
+                        f'{float(row["min_us_day"]):.2f} – {float(row["max_us_day"]):.2f}',
+                        SMALL,
+                        MUTED,
+                    )
+                else:
+                    c.text(l, y + 26, "Unscheduled", SMALL, MUTED)
+                c.text(e, y + 26, ratio, AXIS, RUST if q.matched else MUTED, "end")
+            else:
+                c.text(397, y + 5, f"{q.stock:.2f}", BODY, NAVY, "end")
+                c.text(465, y + 5, f"{p:.2f}", AXIS, RUST, "end")
+                c.text(542, y + 5, ratio, AXIS, INK if q.matched else MUTED, "end")
+                limits = (
+                    f'{float(row["min_us_day"]):.2f} – {float(row["max_us_day"]):.2f}'
+                    if row
+                    else "Unscheduled"
+                )
+                c.text(670, y + 5, limits, BODY, MUTED, "end")
+                c.text(e, y + 5, host_note(key), BODY, NAVY if not other else MUTED, "end")
+    foot = 1365 if m else 893
+    c.rule(x, foot, e, foot)
+    notes = (
+        (
+            "Same · 6 means six paired blocks.",
+            "Y on the 4090 has five. Other boards",
+            "give descriptive ratios. Both extra",
+            "DMSO rows compare one 100 ns patch",
+            "run with 10 ns of stock.",
+            "* H100 NVL ran in place of planned SXM.",
+            "A uses CPU updates on a faster stock",
+            "host. Its 3.68× ratio is a lower bound.",
         )
-        if pairs:
-            c.head(624, 31, "b", "Patch / stock")
-        else:
-            c.rect(543, 20, 23, 11, TERRA)
-            c.text(576, 31, "Highest median per group", BODY)
-        c.text(19, 58, "V71.3  ·  108 intervals  ·  Six per median  ·  Rates in µs/day", AXIS, MUTED)
-        x, w = (230, 186) if pairs else (247, 299)
-        c.text(19, 96, "Workload", BODY, MUTED)
-        c.text(135, 96, "GPU", BODY, MUTED)
-        axis(c, x, 103, w)
-        c.text(488 if pairs else 623, 96, "Median", BODY, MUTED, "end")
-        c.text(615 if pairs else 780, 96, "Min – max", BODY, MUTED, "end")
-        if pairs:
-            c.rule(630, 58, 630, 685)
-            c.text(697, 96, "Stock", BODY, NAVY, "end")
-            c.text(780, 96, "P / S", BODY, NAVY, "end")
-        top, spacing, step = 127, 113, 24
-    for i, s in enumerate(ORDER):
-        y = top + spacing * i
-        group = [float(r["median_us_day"]) for (h, ss), r in rows.items() if ss == s]
-        code = s if s != "W32768" else "W"
-        arm = next(r["arm"] for (h, ss), r in rows.items() if ss == s)
-        if i:
-            c.rule(
-                15 if narrow else 19, y - (23 if narrow else 15), c.w - 18, y - (23 if narrow else 15)
-            )
-        if narrow:
-            c.text(15, y, code + "  ·  " + WORKLOADS[s], LABEL)
-            c.text(345, y, arm, BODY, MUTED, "end")
-            y += 28
-        else:
-            c.text(19, y + 22, code + "  " + WORKLOADS[s], AXIS)
-            c.text(19, y + 46, arm, BODY, MUTED)
-        for j, (h, dev) in enumerate(GPU.items()):
-            key = (h, s)
-            yy = y + j * step
-            c.text(15 if narrow else 135, yy + 5, dev, BODY)
-            if key not in rows:
-                c.text(x, yy + 5, "Unscheduled", BODY, MUTED)
-                if pairs:
-                    c.text(345 if narrow else 780, yy + 5, "—", BODY, MUTED, "end")
-                continue
-            r = rows[key]
-            v = float(r["median_us_day"])
-            best = v == max(group)
-            bar(c, x, yy, w, r, best)
-            xval = (277 if pairs else 345) if narrow else (488 if pairs else 623)
-            c.text(xval, yy + 5, f"{v:.2f}", AXIS, RUST if best else INK, "end")
-            if not narrow:
-                a, b = (float(r[k + "_us_day"]) for k in ("min", "max"))
-                c.text(615 if pairs else 780, yy + 5, f"{a:.2f} – {b:.2f}", BODY, MUTED, "end")
-            if pairs:
-                if not narrow:
-                    c.text(697, yy + 5, f"{pairs[key].stock:.2f}", BODY, NAVY, "end")
-                c.text(345 if narrow else 780, yy + 5, f"{pairs[key].ratio:.2f}×", BODY, NAVY, "end")
-    if narrow:
-        c.rule(15, 913, 345, 913)
-        c.text(15, 940, "* Reported as H100 NVL. Plan lists SXM.", BODY, MUTED)
-        c.text(15, 962, "Host configurations and inputs vary.", BODY, MUTED)
-        c.text(
-            15,
-            990,
-            "P / S uses separate stock controls." if pairs else "Whiskers span the minimum to maximum.",
-            BODY,
-            NAVY if pairs else MUTED,
+        if m
+        else (
+            "Same · 6 means six matched blocks. Y on the 4090 has five. Other hosts give descriptive ratios.",
+            "Patch ranges span six trials. Unscheduled DMSO cells use extra 100 ns runs versus 10 ns stock.",
+            "* The execution report identifies H100 NVL. The plan names SXM. The CPUs also differ.",
+            "H100 bilayer stock used a faster CPU for updates. Treat 3.68× as a lower bound.",
         )
+    )
+    for j, t in enumerate(notes):
         c.text(
-            15,
-            1012,
-            "See the audit for the comparison scope."
-            if pairs
-            else "The narrowest ranges overlap the marks.",
+            x,
+            foot + 26 + j * (23 if m else 27),
+            t,
             BODY,
-            MUTED,
-        )
-    else:
-        c.rule(19, 685, 781, 685)
-        c.text(
-            19,
-            711,
-            "* H100 NVL in the execution report, SXM in the plan. Host configurations and inputs vary.",
-            BODY,
-            MUTED,
-        )
-        c.text(
-            19,
-            737,
-            (
-                "P / S uses separate stock controls. See the audit for comparison scope."
-                if pairs
-                else "Whiskers show the six-trial range. The narrowest ranges fit inside the bar outlines."
-            ),
-            BODY,
-            MUTED,
+            RUST if j >= len(notes) - (2 if m else 1) else MUTED,
         )
     c.export("throughput")

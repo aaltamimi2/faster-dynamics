@@ -1,14 +1,16 @@
 """Read the rendered artwork back, cross-check its labels and enforce figure styles."""
 
 from collections import Counter
-from statistics import mean, median
+from statistics import geometric_mean, mean, median
+import check_comparisons as plots
+import pilot_data
 import measurements
 import xml.etree.ElementTree as ET
 
 from PIL import Image, ImageColor
 
-from editorial import PALETTE, PAPER, WHITE, SCALE, DPI, signed, records, arguments
-from evidence import check, GPU, ORDER
+from editorial import GOLD, MIST, TERRA, PALETTE, PAPER, WHITE, SCALE, DPI, signed, records, arguments
+from evidence import check
 from rate_figure import inputs as rates
 from screen_figure import inputs as stress
 
@@ -19,6 +21,9 @@ CHARTS = (
     "controls",
     "screen",
     "paired",
+    "solubilization-speed",
+    "solubilization-energies",
+    "solubilization-structure",
     "micelles",
     "stepcost",
     "charged",
@@ -93,49 +98,117 @@ def expect(root, items):
     check(not missing, f"labels missing or changed: {list(missing)}")
 
 
-def label_checks(xml, narrow, rate_data, screen_data):
-    rows, pairs = rate_data
-    chart = xml["throughput"]
-    expect(chart, ["Unscheduled"] * 2 + [f'{float(r["median_us_day"]):.2f}' for r in rows.values()])
-    if not narrow:
-        expect(
-            chart,
-            [f'{float(r["min_us_day"]):.2f} – {float(r["max_us_day"]):.2f}' for r in rows.values()],
-        )
-    if pairs:
-        expect(chart, [f"{p.ratio:.2f}×" for p in pairs.values()])
-    bars = [r for r in chart.findall(NS + "rect") if r.get("height") == "12"]
-    # Join every plotted bar back to its cell in display order.
-    lengths = [float(r.get("width")) for r in bars]
-    displayed = [rows[h, s] for s in ORDER for h in GPU if (h, s) in rows]
-    medians = [float(r["median_us_day"]) for r in displayed]
-    fields = {
-        n.text: float(n.get("x"))
-        for n in chart.findall(NS + "text")
-        if n.text in ("0", "50", "100", "150")
-    }
-    scale = (fields["150"] - fields["0"]) / 150
-    check(
-        scale > 0
-        and all(abs(fields[str(i)] - fields["0"] - i * scale) < 0.0001 for i in (50, 100)),
-        "throughput tick positions",
+def screen_checks(xml, narrow, screen_data):
+    rows, pairs = screen_data
+    nodes = xml["screen"].findall(NS + "text")
+    expect(
+        xml["screen"],
+        [
+            "4 RowOverflow aborts",
+            "16/16 finished",
+            *rows.keys(),
+            *(signed(r["ols_per_bead"]) for r in rows.values()),
+        ],
     )
+    order = [n.text for n in nodes if n.text in rows]
     check(
-        len(lengths) == len(medians) == 18 and len({r.get("x") for r in bars}) == 1,
-        "common throughput baseline",
+        order == sorted(rows, key=lambda s: (rows[s]["build"], float(rows[s]["ols_per_bead"]))),
+        "build groups and drift order",
     )
-    check(
-        float(bars[0].get("x")) == fields["0"]
-        and all(abs(a - b * scale) < 0.0001 for a, b in zip(lengths, medians)),
-        "bar scale or cell assignment",
-    )
-    for bar, cell in zip(bars, displayed):
-        y = float(bar.get("y")) + 11
-        at_y = [n.text for n in chart.findall(NS + "text") if float(n.get("y")) == y]
+    # Validate each panel's slope axis independently of the renderer. A square
+    # denotes V71.3 and a circle V71.4. Text also identifies each old failure.
+    plot = xml["screen"]
+    markers = {}
+    for shape in plot.findall(NS + "rect"):
+        if shape.get("height") == "9" and shape.get("width") == "9":
+            markers[float(shape.get("y")) + 4.5] = (
+                "V71.3",
+                float(shape.get("x")) + 4.5,
+                shape.get("fill"),
+            )
+    for shape in plot.findall(NS + "circle"):
+        if shape.get("r") == "5":
+            markers[float(shape.get("cy"))] = ("V71.4", float(shape.get("cx")), shape.get("fill"))
+    check(len(markers) == 20, "stress marker count")
+    for build in ("V71.3", "V71.4"):
+        group = [s for s in order if rows[s]["build"] == build]
+        name = "V71.3" if build == "V71.3" else "V71.4 O1"
+        expect(plot, [f"{name} P10  ·  n = {len(group)}"])
+        if pairs:
+            ratios = [pairs[s].ratio for s in group]
+            limits = f"{min(ratios):.2f}–{max(ratios):.2f}×"
+            stats = f"Median {median(ratios):.2f}×  ·  Geometric mean {geometric_mean(ratios):.2f}×"
+            expect(plot, [limits, stats] if narrow else [limits + "  ·  " + stats])
+    for s in order:
+        r = rows[s]
+        y = next(float(n.get("y")) for n in nodes if n.text == s)
+        values = [
+            n.text
+            for n in nodes
+            if 0 <= float(n.get("y")) - y <= (44 if narrow and pairs else 21 if narrow else 0)
+        ]
+        duration = r["ns"]
+        rate = float(r["log_ns_day"]) / 1000
+        label = {"matched": "Matched", "smoke": "Smoke", "none": ""}[r["prior_overflow"]]
+        wanted = [signed(r["ols_per_bead"])]
+        if label:
+            wanted.append(label + (" abort" if narrow and pairs else ""))
+        ticks = {
+            n.text: float(n.get("x"))
+            for n in nodes
+            if n.text in ("0.06", "0.08", "0.10") and float(n.get("y")) < y
+        }
         check(
-            cell["device"] in at_y and f'{float(cell["median_us_day"]):.2f}' in at_y,
-            "misassigned GPU timing",
+            len(ticks) == 3
+            and ticks["0.10"] > ticks["0.06"]
+            and abs(ticks["0.06"] + ticks["0.10"] - 2 * ticks["0.08"]) < 0.0002,
+            "stress ticks",
         )
+        x = ticks["0.06"] + (float(r["ols_per_bead"]) - 0.06) * (ticks["0.10"] - ticks["0.06"]) / 0.04
+        b, cx, color = markers[y - 5]
+        check(
+            b == r["build"]
+            and abs(x - cx) < 0.0003
+            and color == (MIST if b == "V71.3" else TERRA if label else GOLD),
+            f"{s} stress marker",
+        )
+        if pairs:
+            p = pairs[s]
+            wanted.append(f"{p.ratio:.2f}×")
+            if narrow:
+                wanted.extend(
+                    [
+                        f"{duration} ns  ·  P {rate:.2f}  /  S {p.stock:.2f}",
+                        f"Stock at {p.end} ns",
+                        "Met" if p.stable else "Not met",
+                    ]
+                )
+            else:
+                wanted.extend(
+                    [
+                        duration,
+                        f"{rate:.2f}",
+                        f"{p.stock:.2f}",
+                        str(p.end),
+                        "Met" if p.stable else "Miss",
+                    ]
+                )
+        elif narrow:
+            wanted.append(f"{duration} ns  ·  {rate:.2f} µs/day")
+        else:
+            wanted.extend([duration, f"{rate:.2f}"])
+        check(set(wanted) <= set(values), f"{s} mismatched stress result")
+    if pairs:
+        check(
+            any("cross-host RTX 4090 ratio (descriptive)" in n.text for n in nodes)
+            and any("BLOCK" in n.text for n in nodes)
+            and any("step0_bitwise = false" in n.text for n in nodes),
+            "stress caveats",
+        )
+
+
+def label_checks(xml, narrow, rate_data, screen_data):
+    plots.throughput(xml["throughput"], narrow, rate_data)
     drift = xml["drift"]
     expect(
         drift,
@@ -186,61 +259,19 @@ def label_checks(xml, narrow, rate_data, screen_data):
         ),
         "incorrect paired median",
     )
-    rows, pairs = screen_data
-    if narrow:
-        summary = [n.text for n in xml["screen"].findall(NS + "text") if "µs/day" in n.text]
-        for r in rows.values():
-            label = f'{r["ns"]} ns  ·  {float(r["log_ns_day"])/1000:.2f} µs/day'
-            check(any(label in t for t in summary), "stress duration or rate")
-    else:
-        expect(
-            xml["screen"],
-            [r["ns"] for r in rows.values()]
-            + [f'{float(r["log_ns_day"])/1000:.2f}' for r in rows.values()],
-        )
-    expect(
-        xml["screen"],
-        [
-            "4 RowOverflow aborts",
-            "16/16 finished",
-            *rows.keys(),
-            *(signed(r["ols_per_bead"]) for r in rows.values()),
-        ],
-    )
-    if pairs:
-        expect(xml["screen"], [f"{p.ratio:.2f}×" for p in pairs.values()])
-        expect(
-            xml["screen"],
-            [f"Stock {p.stock:.2f} µs/day" if narrow else f"{p.stock:.2f}" for p in pairs.values()],
-        )
+    check(any("Diagnostic" in t.text for t in xml["controls"].findall(NS + "text")), "diagnostic label")
+    screen_checks(xml, narrow, screen_data)
     expect(
         xml["engine"],
-        ["RF terms vanish", "Stock PME", "Sparse Ewald", "6.58× timed", "Mesh force test failed"],
+        ["RF terms vanish", "Stock PME", "Sparse Ewald", "C04-D", "Drift and restart tests failed"],
     )
     expect(xml["layout"], ["Morton order", "1.1 nm cutoff", "GPU replay"])
     expect(xml["sparse"], ["1,156 / 90,483", "1,300 modes", "16 partitions", "4 partitions"])
-    matched = measurements.timings() + measurements.long_rates()
-    expected = [rate for row in matched for rate in row[3:5]]
-    expect(
-        xml["paired"],
-        [f"{rate:.2f}" for rate in expected]
-        + [f"{row[5]:.2f}×" for row in matched]
-        + ["Stock GROMACS 2026.4"],
-    )
-    bars = [r for r in xml["paired"].findall(NS + "rect") if r.get("height") == "13"]
-    left, span = (16, 261) if narrow else (204, 352)
-    check(
-        len(bars) == len(expected) == 14
-        and all(
-            float(r.get("x")) == left and abs(float(r.get("width")) - rate * span / 175) < 0.0001
-            for r, rate in zip(bars, expected)
-        ),
-        "paired rate or assignment",
-    )
+    binary = pilot_data.mixtures()
+    plots.paired(xml["paired"], narrow, rate_data[1], binary)
+    plots.pilots(xml, narrow, pilot_data.pure(screen_data), binary)
     drift_checks = [
-        r
-        for r in measurements.micelles()
-        if r["term"] == measurements.TERM and r["limit"] is not None
+        r for r in measurements.micelles() if r["term"] == measurements.TERM and r["limit"] is not None
     ]
     expect(xml["micelles"], ["PASS"] * 3 + ["FAIL"])
     for i, r in enumerate(drift_checks):

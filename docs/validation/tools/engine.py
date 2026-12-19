@@ -206,10 +206,10 @@ def routes(c):
     c.text(x + 47, y + 47, "Stock PME", BODY, NAVY)
     ions(c, x + 165, y + 42)
     c.text(x + 205, y + 47, "Sparse Ewald", BODY, RUST)
-    c.text(x, y + 89, "C03 replaces the PME grid with", AXIS)
+    c.text(x, y + 89, "Sparse Ewald replaces the grid with", AXIS)
     c.text(x, y + 111, "explicit sums over charged sites.", AXIS)
-    stop = c.badge(x, y + 140, "6.58× timed", PEACH)
-    c.text(stop + 10, y + 141, "Mesh force test failed", BODY, RUST)
+    stop = c.badge(x, y + 140, "C04-D", PEACH)
+    c.text(stop + 10, y + 141, "Drift and restart tests failed", BODY, RUST)
 
 
 def draw(args, narrow):

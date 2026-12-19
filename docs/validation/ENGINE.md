@@ -2,9 +2,11 @@
 
 # Why these coarse-grained simulations can run faster
 
+**The current neutral line is V71.4 RF.** The [four-GPU comparison](AUDIT.md#single-gpu-throughput) timed its V71.3 predecessor. V71.4 changes the capacity of a packed neighbor-list row from 144 to 192 entries. For charged systems the corresponding sparse-Ewald revision is C04-D. Its synthetic drift and restart failures remain open. The [solubilization pilot](SOLUBILIZATION.md) identifies the actual build used for each run.
+
 ## Where each step goes
 
-Start with stock GROMACS on one RTX 4070 Ti SUPER. The bilayer spends much of its time waiting for a CPU update. The larger neutral micelle system already updates on the GPU, but spends **38.89 µs per step** on pair forces alone. The ionic system adds a mesh calculation that covers the entire periodic cell. The first two figures show what changed on the same workloads.
+The historical profiles below explain the changes using stock GROMACS on one RTX 4070 Ti SUPER. The bilayer spends much of its time waiting for a CPU update. The larger neutral micelle system already updates on the GPU, but spends **38.89 µs per step** on pair forces alone. The ionic system adds a mesh calculation that covers the entire periodic cell. The first two figures show what changed on the same workloads.
 
 <picture>
   <source media="(max-width: 660px)" srcset="figures/stepcost-narrow.png">
@@ -134,7 +136,7 @@ The next table follows the [RTX 4080 SUPER experiments](../../notes/astra_s3_a_k
 
 In this table “reciprocal” in the LJ kernel means an arithmetic operation on distance. It has no relation to reciprocal-space electrostatics. The LJ test evaluates the cutoff before using the approximation. Another search experiment saved at most a fraction of a microsecond per search in its best median and lost on other inputs. A force variant changed force words on 4,499 of 5,259 sites when the compiler reordered the squared-distance arithmetic. It stopped before timing. These rejected variants matter because fused multiply-add order, box wrapping and constraint reduction order can all move a long trajectory.
 
-The [slim verification](../../notes/astra_v72d_slim_formal.md) retained 168 kernel comparisons and a separate compiler-resource failure. The [64 ns study](DRIFT.md#the-64-ns-bilayer-comparison) passed 30/30 structural checks and failed 18/72 thermodynamic checks. The older [improper-dihedral audit](../../notes/neon_a_improper_audit_20261217.md) also found slow cholesterol relaxation. It could not rule out a systematic offset. The [proposed 2×1 test](drift-study/README.md) can probe size and sampling effects. A larger box alone gives no guarantee of improved conservation.
+The [slim verification](../../notes/astra_v72d_slim_formal.md) retained 168 kernel comparisons and a separate compiler-resource failure. The [64 ns study](DRIFT.md#the-64-ns-bilayer-comparison) passed 30/30 structural checks and failed 18/72 thermodynamic checks. The older [improper-dihedral audit](../../notes/neon_a_improper_audit_20261217.md) also found slow cholesterol relaxation. It could not rule out a systematic offset. The [proposed drift experiments](drift-study/README.md) describe controls for size and sampling effects. A larger box alone gives no guarantee of improved conservation.
 
 ## B · Why a mostly water box behaves differently
 
@@ -265,11 +267,11 @@ To follow the neutral code, search the patch for `optionsFor` and `scheduleFor`,
 | Build | Scope of the evidence | Limit on interpretation |
 |---|---|---|
 | V70 | Historical neutral timing and kernel profiles | Periodic-boundary defect, thermostat output issue and restart hazards. Keep historical results labeled. |
-| V71.3 | Four-host measurements, A/B samples and 1 µs validation | Boundary corrected. Dense rows overflowed. Both A settings failed. B passed 15 required checks provisionally. |
+| V71.3 | Four-GPU survey, A/B samples, 1 µs validation and the neutral mixture | Eight formal timing results. Dense rows overflowed on four pure systems. Both A settings failed at 1 µs. B passed 15 required checks provisionally. |
 | V71.4 O1 | Sixteen completed stress runs and one timing pair | Increased capacity. Bitwise force equality failed. |
-| V72D-slim | One optimized bilayer configuration | Failed against the timed dynamic-list control. |
+| V72D-slim | Separate bilayer diagnostic | Failed against the timed dynamic-list control. |
 | C03 | Historical charged solver comparison | Different solver, boundary and output defects. |
-| C04-C | Binary ionic pilot | One exploratory trajectory. |
+| C04-C | [DTAB / SDS pilot](SOLUBILIZATION.md) | One 350 ns run at 9.15× tuned stock PME on the same board. Stock reached 14/16 stabilization checks. Solver and timing windows differ. |
 | C04-D | Charged endpoint, guard tests and restart diagnostics | Scientific acceptance failed. |
 
 ### Before trying a new topology

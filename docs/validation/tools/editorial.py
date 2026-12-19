@@ -62,8 +62,30 @@ def arguments(description, *, fixtures=False, charts=False, verify=False):
         "--masters", action="store_true", help="Also write PDF and plate-embedded molecular SVG files"
     )
     if charts:
-        p.add_argument("--rates-stock", type=Path, help="Verified host comparison CSV")
-        p.add_argument("--screen-stock", type=Path, help="Verified surfactant comparison CSV")
+        from comparisons import DEFAULT as STOCK_TABLE
+
+        p.add_argument(
+            "--rates-stock",
+            type=Path,
+            default=STOCK_TABLE,
+            help="Reviewed tables/table2_performance.csv within its release bundle",
+        )
+        from stock_screen import DEFAULT as S5_STOCK
+
+        screen = p.add_mutually_exclusive_group()
+        screen.add_argument(
+            "--screen-stock",
+            type=Path,
+            default=S5_STOCK,
+            help="Reviewed paired_20.tsv with sibling manifest",
+        )
+        screen.add_argument(
+            "--no-screen-stock",
+            dest="screen_stock",
+            action="store_const",
+            const=None,
+            help="Render absolute stress rates only",
+        )
     if verify:
         p.add_argument(
             "--check",

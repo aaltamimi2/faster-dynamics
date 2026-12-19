@@ -1,8 +1,12 @@
 # Faster Dynamics for GROMACS
 
-Faster Dynamics is a set of experimental CUDA patches for **Martini 3 molecular dynamics on one NVIDIA GPU**. A small lipid bilayer, neutral micelles and ionic micelles each exposed a different bottleneck in GROMACS.
+[Engine changes](docs/validation/ENGINE.md) · [Systems](docs/validation/SYSTEMS.md) · [Solubilization pilot](docs/validation/SOLUBILIZATION.md) · [Energy and density](docs/validation/DRIFT.md) · [Benchmark audit](docs/validation/AUDIT.md) · [Reproduce the figures](docs/validation/REPRODUCE.md)
 
-On an RTX 4070 Ti SUPER, historical builds ran **6.12×, 5.24× and 6.58×** as fast as their respective GROMACS 2026.4 controls. The most useful comparison for a long run comes from the neutral micelles. In a separate 1 µs test, V71.3 simulated **57.27 µs/day** against **11.26** for stock and passed all 15 required checks. That result is preliminary. Both bilayer variants failed the long test, and the ionic solver changed how electrostatics were computed.
+Faster Dynamics runs **Martini 3 molecular dynamics on one NVIDIA GPU**. The neutral reaction-field (RF) line is **V71.4**. Its predecessor V71.3 supplied the four-GPU timings. The two builds differ by one neighbor-list capacity limit. The charged counterpart, **C04-D**, uses sparse Ewald summation and failed its synthetic drift and restart tests.
+
+Eight complete timing comparisons against tuned GROMACS 2026.4 gave **8.21–10.08× on the RTX 4090** and **9.34–11.37× on the RTX 5090**. In separate 1 µs runs, neutral micelles ran at **5.08×** the stock rate and passed 15 required checks provisionally. The bilayer ran at **3.50× and 3.65×** the stock rate and failed both long comparisons.
+
+The [solubilization pilot](docs/validation/SOLUBILIZATION.md) adds 20 pure surfactants and two mixtures. On a single RTX 4080 SUPER, the neutral mixture reached **6.89×** with V71.3 and the charged mixture reached **9.15×** with the earlier C04-C solver against tuned particle mesh Ewald (PME). Both mixtures need more sampling.
 
 <picture>
   <source media="(max-width: 660px)" srcset="docs/validation/figures/systems-narrow.png">
@@ -11,9 +15,7 @@ On an RTX 4070 Ti SUPER, historical builds ran **6.12×, 5.24× and 6.58×** as 
 
 *Figure 1. The final saved frame is at 100 ns for* **a** *the bilayer and* **b** *neutral micelles, and at 20 ns for* **c** *ionic micelles. Each projection has its own scale. Pale blue marks water, warm gray marks tails and gold marks cholesterol. Terracotta and navy distinguish positive sites and chloride. [Coordinates](results/public_samples_abc/) · [Color key and trajectories](docs/validation/SYSTEMS.md).*
 
-[Engine changes](docs/validation/ENGINE.md) · [Systems](docs/validation/SYSTEMS.md) · [Energy and density](docs/validation/DRIFT.md) · [Benchmark audit](docs/validation/AUDIT.md) · [Reproduce the figures](docs/validation/REPRODUCE.md)
-
-[Proposed drift experiments](docs/validation/drift-study/README.md) compare the original bilayer with the production 2×1 system and separate the Martini and rigid-water controls.
+The next comparison targets the original bilayer and the **production 2×2 bilayer system**. The [earlier drift-study plan](docs/validation/drift-study/README.md) describes the size and neighbor-list controls, including separate Martini and rigid-water tests. Its membrane dimensions predate this target.
 
 ## Keeping the next step on the GPU
 
@@ -21,10 +23,10 @@ One nanosecond takes 50,000 steps at a 20 fs timestep. Saving just 10 µs of coo
 
 <picture>
   <source media="(max-width: 660px)" srcset="docs/validation/figures/engine-narrow.png">
-  <img src="docs/validation/figures/engine.png" alt="The host checks the input and writes scheduled output. CUDA graphs replay neighbor, force and update work. C03 uses explicit Ewald sums and fails direct force agreement with fixed-mesh PME.">
+  <img src="docs/validation/figures/engine.png" alt="The host checks inputs and writes output. The GPU replays neighbor search, force and update work. Neutral systems have no charged sites. Sparse Ewald replaces the grid for charged sites, with drift and restart failures in C04-D.">
 </picture>
 
-*Figure 2.* **a** *The GPU replays steps between outer searches, 25 for A and 50 for B, with more frequent pruning.* **b** *Zero charge on every site removes the reaction-field terms.* **c** *C03 replaces the PME mesh with explicit Ewald sums. Its 6.58× timing includes the change of solver. [What each path computes](docs/validation/ENGINE.md#what-runs-where).*
+*Figure 2.* **a** *The GPU replays steps between outer searches, 25 for A and 50 for B, with more frequent pruning.* **b** *Every site has zero charge, so reaction-field forces vanish.* **c** *Sparse Ewald replaces the PME mesh with explicit sums over charged sites. [What each path computes](docs/validation/ENGINE.md#what-runs-where).*
 
 | Workload | What took time | What changed |
 |---|---|---|
@@ -34,26 +36,26 @@ One nanosecond takes 50,000 steps at a 20 fs timestep. Saving just 10 µs of coo
 
 Skipping zero-charge arithmetic alone actually slowed the measured force kernel on both neutral systems. The [illustrated engine walkthrough](docs/validation/ENGINE.md) starts with stock and patched timings in **µs per step**, then follows the work from neighbor search through output.
 
-### Why the ionic case sped up
+### Why sparsity matters
 
-Only **1.28% of the beads** in C carry charge. Stock particle mesh Ewald (PME) spreads those charges onto a tuned 128³ grid, transforms the grid, solves for the long-range field and interpolates forces back. C03 gathers just the 578 positive sites and 578 chloride ions. It computes screened interactions between charged sites and sums 1,300 reciprocal modes to recover the long-range forces. All 90,483 beads still participate in the short-range Lennard-Jones calculation.
+Only **1.28% of the beads** in C carry charge. Stock PME spreads those charges onto a grid, transforms the grid, solves for the long-range field and interpolates forces back. Sparse Ewald gathers 578 positive sites and 578 chloride ions for the electrostatic calculation. All 90,483 beads still participate in the short-range Lennard-Jones calculation.
 
-In a separate profile against stock `main`, the mesh kernels cost **217.06 µs/step**. The two explicit Ewald groups cost **30.11 µs/step**. Those times overlap with other work. Keeping the integration loop on the GPU also reduced transfers and idle time. **C03 failed the direct force comparison to fixed-mesh PME**, even though its charged-site forces were closer to an independent, converged Ewald calculation on the starting configuration. [See both algorithms and both accuracy tests](docs/validation/ENGINE.md#how-c03-computes-electrostatics).
+The solver change requires its own accuracy tests. The [historical profile and accuracy comparison](docs/validation/ENGINE.md#how-c03-computes-electrostatics) explains why closer agreement with a converged Ewald calculation can coexist with a failed force comparison to fixed-mesh PME. The [charged audit](docs/validation/AUDIT.md#charged-systems-and-exploratory-mixtures) tracks the later failures separately.
 
 ## Throughput against stock GROMACS
 
 <picture>
   <source media="(max-width: 660px)" srcset="docs/validation/figures/paired-narrow.png">
-  <img src="docs/validation/figures/paired.png" alt="Stock 2026.4 and patched rates in µs/day. The paired RTX 4070 Ti SUPER ratios are 6.12× for A, 5.24× for B and 6.58× for C. A separate RTX 4080 SUPER test gave 10.89×. Single 1 µs runs gave 3.50× and 3.65× on A and 5.08× on B.">
+  <img src="docs/validation/figures/paired.png" alt="Eight same-host timing estimates span 8.207 to 11.366 times stock. RTX 4090 branched micelles have only five pairs. Single mixture pilots reached 6.89 and 9.15 times stock. In 1 µs tests the bilayer failed twice and neutral micelles passed 15 required checks provisionally.">
 </picture>
 
-*Figure 3. Longer bars mean more simulated time per day.* **a** *Three trials per engine, ratio of median rates.* **b** *Median of three within-pair ratios on another GPU.* **c** *Complete wall time of one 1 µs run per configuration, including both segments where applicable. The two A settings share a tuned stock control. The number after P gives the inner-list refresh interval in steps.* [Timing data](docs/validation/data/paired-timing.csv) · [1 µs runs](results/public_val_s2_a_20261219/throughput.json) · [Stock configurations](docs/validation/AUDIT.md#historical-comparisons-with-stock)
+*Figure 3. Each mark shows patched throughput divided by stock throughput.* **a** *Circles show the geometric mean of block ratios with 95% intervals. Each has six pairs except the provisional five-pair 4090 result for Y. The rate columns give separate medians. Squares show single runs, including two 350 ns mixture pilots against short controls.* **b** *The 1 µs ratios use complete wall times. The two bilayer settings share a stock control. P gives the inner-list refresh interval in steps.* [Timing table](release/tables/table2_performance.csv) · [Mixture rates](results/public_binary2_stock_20261219/rates.tsv) · [Long runs](results/public_val_s2_a_20261219/throughput.json)
 
-The [four-host survey](docs/validation/AUDIT.md#single-gpu-throughput) answers a separate question. It measured V71.3 on the RTX 3090, 4090, 5090 and H100, with six trials in each of 18 configurations. Its stock runs are still missing. The 4090 host led on A, while the 5090 host led on B and used [about 67% more GPU energy per simulated nanosecond](docs/validation/AUDIT.md#time-and-electricity-can-favor-different-hosts) on that workload.
+The [four-GPU survey](docs/validation/AUDIT.md#single-gpu-throughput) includes fallback hosts for the RTX 3090 and H100 NVL. Those ratios are descriptive. The eight complete same-host comparisons carry the label **TIMING ONLY**. Their short thermodynamic screens cannot establish long-run equivalence. The 4090 led on A. The 5090 led on B and used [about 67% more GPU energy per simulated nanosecond](docs/validation/AUDIT.md#time-and-electricity-can-favor-different-hosts) on that workload.
 
 **The 1 µs bilayer check failed for both V71.3 variants.** P4 and P8 both failed the Lennard-Jones energy test against the two stock controls. P4 also failed on two box lengths, and P8 on angle energy and chain order. [VAL-S2-A scores](results/public_val_s2_a_20261219/score_long_A.json) · [Per-observable verdicts](results/public_val_s2_a_20261219/rows_A.tsv).
 
-The [20-surfactant comparison](docs/validation/AUDIT.md#twenty-surfactant-systems) spans **12.35 µs** of patched simulation. Four systems that exceeded the original neighbor-list capacity completed after the limit increased from 144 to 192 entries per bead. The median of the 20 patched/stock rate ratios was **9.14×**. Different RTX 4090 hosts and timing windows make this a descriptive comparison. The stock audit remains blocked on reproducibility checks.
+The [solubilization pilot](docs/validation/SOLUBILIZATION.md) spans **12.35 µs** for pure surfactants and **700 ns** for mixtures. Four systems that overflowed a neighbor-list row finished after V71.4 raised the limit from 144 to 192 entries. The 20 pure systems had a **9.14×** median rate ratio across different RTX 4090 hosts. Short stock controls and earlier reference trajectories answer different questions. The neutral mixture matched the earlier box length while its aggregates were still growing.
 
 ## What the energy files reveal
 
@@ -68,16 +70,16 @@ The ordinary total energy fluctuates around a narrow range in these temperature-
 
 The bilayer’s slope per bead is about **14.5 times** that of the neutral surfactant. Their whole-box slopes are much closer. Water makes up 96% of B’s beads and 47% of A’s, so per-bead normalization alone cannot tell us which molecular interaction causes the drift.
 
-## How fast was the fastest bilayer run?
+## A diagnostic test of the bilayer neighbor list
 
-On one RTX 4080 SUPER, the experimental V72D-slim patch reduced the median step time from **117.55 to 10.75 µs** against tuned GROMACS 2026.4. All 30 structural checks passed. Only 54 of 72 thermodynamic checks passed. Changing the stock neighbor-list policy also changed the sign of the drift.
+The **V72D-slim diagnostic** used a separate experimental build on an RTX 4080 SUPER. It reduced median step time from **117.55 to 10.75 µs** against tuned GROMACS 2026.4. All 30 structural checks passed. Only 54 of 72 thermodynamic checks passed. Changing the stock neighbor-list policy also changed the sign of the drift.
 
 <picture>
   <source media="(max-width: 660px)" srcset="docs/validation/figures/controls-narrow.png">
   <img src="docs/validation/figures/controls.png" alt="V72D-slim reached a median 10.89×. Compared with dynamic stock, temperature and mean conserved-energy increments exceeded both limits in each pair. Only dynamic stock had negative drift.">
 </picture>
 
-*Figure 5.* **a** *The median of three paired throughput ratios is 10.89×.* **b** *Mean increments change sign between dynamic stock and V72D-slim. The single static-list run provides a diagnostic.* **c** *Temperature and drift exceed their limits in every 64 ns pair. [Inspect each comparison](docs/validation/DRIFT.md#the-64-ns-bilayer-comparison).*
+*Figure 5. V72D-slim neighbor-list diagnostic, separate from the V71.4 RF line.* **a** *The median of three paired throughput ratios is 10.89×.* **b** *Mean increments change sign between dynamic stock and V72D-slim. The single static-list run provides a diagnostic.* **c** *Temperature and drift exceed their limits in every 64 ns pair. [Inspect each comparison](docs/validation/DRIFT.md#the-64-ns-bilayer-comparison).*
 
 ## What a passing micelle comparison looks like
 
@@ -98,7 +100,7 @@ Both micelles show positive drift. The tests ask how far the patch moved a parti
 
 - **Evaluating a system?** Check the [input restrictions and patch history](docs/validation/ENGINE.md#which-build-applies). Current evidence covers selected single-GPU coarse-grained systems. All-atom performance, million-particle scaling and multi-GPU acceleration remain open.
 - **Checking the results?** [Regenerate the figures](docs/validation/REPRODUCE.md) from the deposited files on a CPU. The original benchmark starts are incomplete, so a fresh production rerun has additional prerequisites.
-- **Planning comparisons?** See the [audit and open questions](docs/validation/AUDIT.md). Historical results have their own controls. The four-host experiment has no measured speedup against stock.
+- **Planning comparisons?** Review the [timing classes](docs/validation/AUDIT.md#single-gpu-throughput) and [historical controls](docs/validation/AUDIT.md#historical-comparisons-with-stock). Each ratio belongs to a specific input, hardware configuration and timing window.
 
 > [!CAUTION]
 > Use isolated working directories. Older V70 and C03 have a known periodic-boundary defect and restart hazards. C04-D failed its restart comparisons. No build here has established general production equivalence.
@@ -109,7 +111,7 @@ Both micelles show positive drift. The tests ask how far the patch moved a parti
 
 - **Patches (apply one to unmodified GROMACS `05a553da8ab70cec2657bb669adbc3927ba42d64`; never stack):**
   - [V71.4 O1 (`splitCap=192`, neutral RF)](patches/gromacs-05a553da8a-gmx5x-v71.4-rf.patch) · [V71.3 (neutral RF, four single-GPU hosts)](patches/gromacs-05a553da8a-gmx5x-v71.3-rf.patch) · [C04-D (experimental sparse Ewald)](patches/gromacs-05a553da8a-gmx5x-c04d-sparse-ewald.patch) · [V72D-slim (experimental System A `10×` RF)](patches/gromacs-05a553da8a-gmx5x-v72d-slim-rf.patch) · [Frozen V70](patches/gromacs-05a553da8a-gmx5x-v70-rf.patch) · [Frozen C03](patches/gromacs-05a553da8a-gmx5x-c03-sparse-ewald.patch)
-- **Guides & archived reports:** [RF walkthrough](docs/RF_CHANGES_EXPLAINED.md) · [Build & run RF](docs/RF_SPEEDUP.md) · [RF validation report](FINAL_REPORT.md) · [C03 build](notes/astra_c03_build.md) · [C03 validation report](FINAL_REPORT_SYSC.md) · [Validation plan](docs/validation/GROMACS-validation.md) · [Benchmark matrix](docs/validation/benchmark-matrix.json)
+- **Guides & archived reports:** [Solubilization pilot](docs/validation/SOLUBILIZATION.md) · [Four-GPU comparisons](results/public_4arch_stock_20261219/) · [RF walkthrough](docs/RF_CHANGES_EXPLAINED.md) · [Build & run RF](docs/RF_SPEEDUP.md) · [RF validation report](FINAL_REPORT.md) · [C03 build](notes/astra_c03_build.md) · [C03 validation report](FINAL_REPORT_SYSC.md) · [Validation plan](docs/validation/GROMACS-validation.md) · [Benchmark matrix](docs/validation/benchmark-matrix.json)
 - **Verify figures & public receipts on CPU:**
   ```bash
   OPENBLAS_NUM_THREADS=1 python3 -B docs/validation/tools/render.py --check

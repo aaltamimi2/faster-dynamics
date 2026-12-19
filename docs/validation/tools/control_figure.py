@@ -80,9 +80,9 @@ def timing(c, pairs):
     )
     if m:
         c.text(15, 56, "RTX 4080 SUPER  ·  64 ns per trial", BODY, MUTED)
-        c.text(15, 78, "Stock 2026.4 vs V72D-slim P9", BODY, MUTED)
+        c.text(15, 78, "Diagnostic · Stock 2026.4 vs V72D-slim P9", BODY, MUTED)
     else:
-        c.text(779, 31, "RTX 4080 SUPER", AXIS, MUTED, "end")
+        c.text(779, 31, "Diagnostic  ·  RTX 4080 SUPER", AXIS, MUTED, "end")
     x0, x1 = (54, 269) if m else (86, 468)
 
     def pos(rate):
