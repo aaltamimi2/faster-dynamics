@@ -1,0 +1,4056 @@
+{
+ "code_plan": {
+  "harness_diff": {
+   "added": 39,
+   "hunks": 16,
+   "removed": 19,
+   "sha256": "ea5529547a69a4997cfdc58ab706faa8b8ffbb49b1dabd78b8699f6736d0274d"
+  },
+  "mdrun_builders": {
+   "builders": {
+    "argv_v713": {
+     "passes_nsteps": true,
+     "uses_engine_flags": true,
+     "uses_stock_flags": false
+    },
+    "argv_zero_step": {
+     "passes_nsteps": false,
+     "uses_engine_flags": false,
+     "uses_stock_flags": true
+    }
+   },
+   "call_first_args": {
+    "argv_v713": [
+     "self.engine",
+     "self.engine",
+     "self.engine",
+     "self.engine"
+    ],
+    "argv_zero_step": [
+     "stock"
+    ]
+   }
+  },
+  "old_name_needles": {
+   "src/val_s5b_dedicated.py": [
+    "frozen_ok"
+   ],
+   "src/val_sp2_bench20_v714.py": [
+    "cmd_launch",
+    "cmd_stage"
+   ]
+  },
+  "plan": {
+   "amendment": {
+    "authority": "NEON VAL-S5B-V714-GO-01 (2026-12-19 04:04 CST), GO note sha256 a81209d60999b676...",
+    "changed_run_fields": {
+     "cpi_check": "true for rank 9 only"
+    },
+    "excluded_v713_done": [
+     "SP2_SURF1492_v21",
+     "SP2_SURF1257_v21",
+     "SP2_SURF1314_v21",
+     "SP2_SURF2130_v21"
+    ],
+    "order": "the 4 V71.3-aborted systems first (2138, 1363, 1553, 1307), then the 12 unrun systems in parent rank order",
+    "parent_plan_sha256": "d083ca164db67fbc1e750c91d6b6ff08b9f7ac5879b27c280bedec3a6e68a76d"
+   },
+   "cpi_runs": [
+    "SP2_SURF2138_v21"
+   ],
+   "fields_checked": 17,
+   "ns": {
+    "total": 12350,
+    "v713_done": 1800,
+    "v714": 10550
+   },
+   "order_ok": true,
+   "other_fields_equal": true,
+   "runs": 16,
+   "spec_changed": [
+    "cpi_rank",
+    "r_dest",
+    "remote_root"
+   ],
+   "stock_build_role": "prep/dump/check + 0-step veldraw only",
+   "top_level_changed": [
+    "amendment",
+    "builds",
+    "created_utc",
+    "dispatch",
+    "engine",
+    "engine_label",
+    "harness_sha256",
+    "projection",
+    "provenance",
+    "schema",
+    "spec",
+    "stage",
+    "tool",
+    "totals"
+   ]
+  }
+ },
+ "dispatch": "VAL-S5-AUDIT-FINAL",
+ "findings": [
+  {
+   "area": "privacy_v714",
+   "msg": "17 raw GROMACS log line(s) 'Hardware detected on host' keep the container hostname verbatim (value never copied; same as every V71.3/VAL-P1 raw log)",
+   "sev": "NIT"
+  }
+ ],
+ "frozen": {
+  "changed": [],
+  "frozen16_ok": 16,
+  "frozen16_total": 16,
+  "s5b_code": {
+   ".work/val/sp2_bench20/plan_v714_16.json": {
+    "ok": true,
+    "sha256": "a8e232b325a11cdf4f59a7c9775ce57eb4928592ef63277c521b93fb4656761e"
+   },
+   "src/val_s5b_dedicated.py": {
+    "ok": true,
+    "sha256": "113e316e462a0ddcd1e6f9945385faab651c7df0501a2bec32616b54100c1a54"
+   },
+   "src/val_sp2_bench20_v714.py": {
+    "ok": true,
+    "sha256": "63a4609d72ebb246f63e83e550e569b2bb2459e007b240dee6f4f8549b33fdd8"
+   }
+  },
+  "s5b_test_sha256": "089a5fd2e51198c7a7b9d126b7ab19db221ed0ef384ac87b03a1205f43894a4a"
+ },
+ "frozen_after": {
+  "frozen16_ok": 16
+ },
+ "mode": "final",
+ "own_output_privacy": {
+  "gpu_uuid_raw": 0,
+  "home_path": 0,
+  "host_line_tokens": 0,
+  "ipv4_nonversion": 0,
+  "pci_bus_id": 0,
+  "uuid_raw": 0
+ },
+ "screens": {
+  "P_bar": [
+   10.0,
+   50.0
+  ],
+  "T_K": [
+   1.0,
+   5.0
+  ],
+  "box_rel_L_eq": [
+   0.015,
+   0.05
+  ],
+  "iso_nm": [
+   0.001,
+   0.01
+  ],
+  "note": "LYRA sanity screens (NIT, BLOCK) - descriptive, not protocol gates"
+ },
+ "seconds": 48.7,
+ "started_utc": "2026-12-19T13:47:59Z",
+ "tool": "lyra_val_s5_final_audit",
+ "tool_sha256": "3165beb3f35167dad1a8f239f1509e98dd7beb8c0ce81538c251032688bb55af",
+ "v713_archive": {
+  "bad_readback_rows": 0,
+  "dup_readback": [],
+  "dup_sums": [],
+  "failures": {
+   "SP2_SURF1307_v21": {
+    "abort_step": [
+     17840000
+    ],
+    "dir": "failed/20261219T080616Z_run_SP2_SURF1307_v21",
+    "fatal_block_tail_intact": true,
+    "files": [
+     "console.txt",
+     "receipt.json",
+     "rep_prod.log",
+     "segments.json"
+    ],
+    "first_line": "gmx5x unsafe epoch ending before 17840000 list flags 4 force/LINCS flags 0 pressure warnings 0 RNG misses 0",
+    "list_flags": [
+     4
+    ],
+    "reasons": [
+     "frames_edr_mismatch",
+     "frames_xtc_mismatch",
+     "frames_log_mismatch",
+     "row_overflow",
+     "fatal_or_lincs",
+     "not_finished",
+     "not_one_rank",
+     "native_not_complete",
+     "mdrun_rc",
+     "final_gro",
+     "missing_rep_prod.gro"
+    ],
+    "receipt_files16": {
+     "rep_prod.cpt": "3d7c0deef37bc182",
+     "rep_prod.edr": "b0e22ac0e83fb7f3",
+     "rep_prod.log": "9c95a860feb3bb4c",
+     "rep_prod.mdp": "39f862c301ff05c0",
+     "rep_prod.tpr": "7257f6ab6289b108",
+     "rep_prod.xtc": "4205931830daffb8",
+     "veldraw.mdp": "c21b2f258e894957"
+    },
+    "record_sha256": "f45d7dcc7fe034490cacb35a8868e3d52bd64b32d689a5fe959572b80eb63e1d",
+    "verbatim_lines_per_file": {
+     "console.txt": 1,
+     "rep_prod.log": 1
+    }
+   },
+   "SP2_SURF1363_v21": {
+    "abort_step": [
+     2670400
+    ],
+    "dir": "failed/20261219T084904Z_run_SP2_SURF1363_v21",
+    "fatal_block_tail_intact": true,
+    "files": [
+     "console.txt",
+     "receipt.json",
+     "rep_prod.log",
+     "segments.json"
+    ],
+    "first_line": "gmx5x unsafe epoch ending before 2670400 list flags 4 force/LINCS flags 0 pressure warnings 0 RNG misses 0",
+    "list_flags": [
+     4
+    ],
+    "reasons": [
+     "frames_edr_mismatch",
+     "frames_xtc_mismatch",
+     "frames_log_mismatch",
+     "row_overflow",
+     "fatal_or_lincs",
+     "not_finished",
+     "not_one_rank",
+     "native_not_complete",
+     "mdrun_rc",
+     "final_gro",
+     "missing_rep_prod.gro+rep_prod.cpt"
+    ],
+    "receipt_files16": {
+     "rep_prod.edr": "9183cd11166d9397",
+     "rep_prod.log": "25af4883e8fb1004",
+     "rep_prod.mdp": "80814a2c03606fcf",
+     "rep_prod.tpr": "887b50b28ab29db6",
+     "rep_prod.xtc": "750b03cb3eafe488",
+     "veldraw.mdp": "6b7c9fbad1aa0468"
+    },
+    "record_sha256": "26a9d2cab013e07534427a73522e1d5697e43ffc35a6e1b40127e2895d2952a2",
+    "verbatim_lines_per_file": {
+     "console.txt": 1,
+     "rep_prod.log": 1
+    }
+   },
+   "SP2_SURF1553_v21": {
+    "abort_step": [
+     15652800
+    ],
+    "dir": "failed/20261219T091618Z_run_SP2_SURF1553_v21",
+    "fatal_block_tail_intact": true,
+    "files": [
+     "console.txt",
+     "receipt.json",
+     "rep_prod.log",
+     "segments.json"
+    ],
+    "first_line": "gmx5x unsafe epoch ending before 15652800 list flags 4 force/LINCS flags 0 pressure warnings 0 RNG misses 0",
+    "list_flags": [
+     4
+    ],
+    "reasons": [
+     "frames_edr_mismatch",
+     "frames_xtc_mismatch",
+     "frames_log_mismatch",
+     "row_overflow",
+     "fatal_or_lincs",
+     "not_finished",
+     "not_one_rank",
+     "native_not_complete",
+     "mdrun_rc",
+     "final_gro",
+     "missing_rep_prod.gro"
+    ],
+    "receipt_files16": {
+     "rep_prod.cpt": "2e3a2f2de4758432",
+     "rep_prod.edr": "051082a386262e7a",
+     "rep_prod.log": "1b55710158eab89b",
+     "rep_prod.mdp": "d8563262b069bf66",
+     "rep_prod.tpr": "25165520d50c5158",
+     "rep_prod.xtc": "df8263e8a90118c8",
+     "veldraw.mdp": "8d5139d7888113ba"
+    },
+    "record_sha256": "bfa9866d9cd7f849237b9426d6c0df7b091bc342f3d822ff5a520a18cd45a038",
+    "verbatim_lines_per_file": {
+     "console.txt": 1,
+     "rep_prod.log": 1
+    }
+   },
+   "SP2_SURF2138_v21": {
+    "abort_step": [
+     50
+    ],
+    "dir": "failed/20261219T073305Z_smoke_SP2_SURF2138_v21",
+    "fatal_block_tail_intact": true,
+    "files": [
+     "console.txt",
+     "smoke.json"
+    ],
+    "first_line": "gmx5x unsafe epoch ending before 50 list flags 4 force/LINCS flags 0 pressure warnings 0 RNG misses 0",
+    "list_flags": [
+     4
+    ],
+    "reasons": [
+     "frames_edr_mismatch",
+     "frames_xtc_mismatch",
+     "frames_log_mismatch",
+     "row_overflow",
+     "fatal_or_lincs",
+     "not_finished",
+     "not_one_rank",
+     "gpu_not_selected",
+     "native_active_mismatch",
+     "native_not_complete",
+     "mdrun_rc"
+    ],
+    "receipt_files16": {},
+    "record_sha256": "06ee3b5afee654378dd45bb17e43385c191b0a8e141ceadf062f32d359b7ee3f",
+    "verbatim_lines_per_file": {
+     "console.txt": 1
+    }
+   }
+  },
+  "files_on_disk": 111,
+  "listed": {
+   "bad": [],
+   "checked": 106,
+   "ok": 106
+  },
+  "newest_mtime_utc": "2026-12-19T09:17:58Z",
+  "other_failed_retained": {
+   "failed/20261219T070637Z_prep_SP2_SURF1492_v21": [
+    "prep.json",
+    "prep_console.txt"
+   ],
+   "failed/20261219T073305Z_phaseA_all": [
+    "phaseA.json"
+   ]
+  },
+  "privacy": {
+   "gpu_uuid_raw": 0,
+   "hits": [],
+   "home_path": 0,
+   "host_line_files": 8,
+   "host_line_tokens": 8,
+   "host_tokens_distinct": 1,
+   "ipv4_nonversion": 0,
+   "ipv4_versionlike": 0,
+   "pci_bus_id": 0,
+   "uuid_raw": 0
+  },
+  "readback_rows": 106,
+  "readback_sha256": "bb41ad574a79f6212fe9ae59c55fc237cdc768974494fc1bb2e7aa1fc620ad93",
+  "runs": [
+   {
+    "digests16": {
+     "receipt.json": "3b3a92005bb2f5c0",
+     "rep_prod.cpt": "56998f475b286ade",
+     "rep_prod.edr": "e8157cbeffac8706",
+     "rep_prod.gro": "008b053dc0b36faa",
+     "rep_prod.log": "69db85fc599d8935",
+     "rep_prod.mdp": "f0d2576d4d176751",
+     "rep_prod.tpr": "936cc2ce08c53343",
+     "rep_prod.xtc": "4b62c7ae25e1168e",
+     "veldraw.mdp": "007ee55fec9a38f1"
+    },
+    "engine": "v713",
+    "engine_label": "v713_p10",
+    "finished_utc": "2026-12-19T08:00:16Z",
+    "frames": {
+     "edr": {
+      "count": 1501,
+      "exact": true,
+      "version": 5
+     },
+     "log": {
+      "count": 751,
+      "exact": true
+     },
+     "xtc": {
+      "atoms": [
+       1736
+      ],
+      "count": 3751,
+      "exact": true,
+      "max_time_err_f32_ulp": 0.0
+     }
+    },
+    "gpu": {
+     "name": "NVIDIA GeForce RTX 4090",
+     "uuid_sha12": "726cbc8cbd8a"
+    },
+    "gro_box": [
+     20.13938,
+     20.13938,
+     20.13938
+    ],
+    "log": {
+     "energy_blocks": 752,
+     "error_lines": 0,
+     "exe_build": "build/v713",
+     "finished": 1,
+     "host_line_tokens": 1,
+     "nan_tokens": 0,
+     "native_active": {
+      "cells": "2",
+      "ci": "4",
+      "full": "1",
+      "geometry": "1x1",
+      "inner": "1.25999999",
+      "mask": "atom",
+      "mode": "graph",
+      "n": "68414",
+      "nstlist": "50",
+      "outer": "1.84200001",
+      "p_loss": "0.489057541",
+      "pad": "12288",
+      "prune": "10",
+      "q_all_zero": "1",
+      "rho": "8.54760647"
+     },
+     "native_complete_steps": "37500001",
+     "ns_day_log": 85998.898,
+     "stats_frames": 37501,
+     "stats_steps": 37500001,
+     "unsafe_lines": 0,
+     "version": "2028.0-dev-20261201-05a553d-dirty-unknown"
+    },
+    "ns_day_log": 85998.898,
+    "ns_day_wall": 85947.914,
+    "receipt_sha256": "3b3a92005bb2f5c082354aa285a7907227c45e3a4747ad2af9809282480d6ea2",
+    "run_id": "SP2_SURF1492_v21",
+    "thermo": {
+     "L_eq_nm": 20.147,
+     "P": {
+      "first": 8.49998,
+      "last": 13.08347,
+      "max": 39.44355,
+      "mean": 0.76198,
+      "mean_2nd_half": 0.81225,
+      "min": -35.38141,
+      "sd": 12.39565
+     },
+     "T": {
+      "first": 304.50177,
+      "last": 300.03934,
+      "max": 303.57428,
+      "mean": 300.03528,
+      "mean_2nd_half": 300.05532,
+      "min": 297.32202,
+      "sd": 0.95871
+     },
+     "box0_minus_t0_box_nm": 0.0,
+     "box_extreme_rel_to_L_eq": 0.00093,
+     "box_mean_rel_to_L_eq": 2.2e-05,
+     "box_x": {
+      "first": 20.149,
+      "last": 20.13938,
+      "max": 20.16574,
+      "mean": 20.14745,
+      "mean_2nd_half": 20.14703,
+      "min": 20.13146,
+      "sd": 0.00502
+     },
+     "box_y": {
+      "first": 20.149,
+      "last": 20.13938,
+      "max": 20.16574,
+      "mean": 20.14745,
+      "mean_2nd_half": 20.14703,
+      "min": 20.13146,
+      "sd": 0.00502
+     },
+     "box_z": {
+      "first": 20.149,
+      "last": 20.13938,
+      "max": 20.16574,
+      "mean": 20.14745,
+      "mean_2nd_half": 20.14703,
+      "min": 20.13146,
+      "sd": 0.00502
+     },
+     "conserved_drift_kJmol_per_ns_per_atom": 0.083597,
+     "density": {
+      "first": 993.57861,
+      "last": 995.00385,
+      "max": 996.17767,
+      "mean": 993.80883,
+      "mean_2nd_half": 993.86997,
+      "min": 991.10681,
+      "sd": 0.74349
+     },
+     "gro_minus_last_edr_box_nm": 0.0,
+     "iso_max_dev_nm": 0.0,
+     "nframes": 1501,
+     "nonfinite_values": 0,
+     "pcoupl": "C-rescale",
+     "pcoupltype": "isotropic",
+     "ref_p": 1.0,
+     "ref_t": 300.0,
+     "t0_box_nm": 20.149,
+     "tcoupl": "V-rescale",
+     "terms": 38,
+     "volume": {
+      "first": 8180.13574,
+      "last": 8168.41895,
+      "max": 8200.53711,
+      "mean": 8178.24555,
+      "mean_2nd_half": 8177.74239,
+      "min": 8158.79346,
+      "sd": 6.11834
+     }
+    },
+    "total_ns": 750,
+    "wall_s": 753.945
+   },
+   {
+    "digests16": {
+     "receipt.json": "c220fc8001fd41f0",
+     "rep_prod.cpt": "f9f448150e55e22d",
+     "rep_prod.edr": "67f9cf0df98f8b0e",
+     "rep_prod.gro": "bdd50a73846e7e2f",
+     "rep_prod.log": "c358d2a3ea981a04",
+     "rep_prod.mdp": "b64bc5b6c006470f",
+     "rep_prod.tpr": "ef57b9535d1304de",
+     "rep_prod.xtc": "639dc3986f1e528f",
+     "veldraw.mdp": "0255542561477997"
+    },
+    "engine": "v713",
+    "engine_label": "v713_p10",
+    "finished_utc": "2026-12-19T08:36:29Z",
+    "frames": {
+     "edr": {
+      "count": 701,
+      "exact": true,
+      "version": 5
+     },
+     "log": {
+      "count": 351,
+      "exact": true
+     },
+     "xtc": {
+      "atoms": [
+       2387
+      ],
+      "count": 1751,
+      "exact": true,
+      "max_time_err_f32_ulp": 0.0
+     }
+    },
+    "gpu": {
+     "name": "NVIDIA GeForce RTX 4090",
+     "uuid_sha12": "726cbc8cbd8a"
+    },
+    "gro_box": [
+     20.10223,
+     20.10223,
+     20.10223
+    ],
+    "log": {
+     "energy_blocks": 352,
+     "error_lines": 0,
+     "exe_build": "build/v713",
+     "finished": 1,
+     "host_line_tokens": 1,
+     "nan_tokens": 0,
+     "native_active": {
+      "cells": "2",
+      "ci": "4",
+      "full": "1",
+      "geometry": "1x1",
+      "inner": "1.25600004",
+      "mask": "atom",
+      "mode": "graph",
+      "n": "68317",
+      "nstlist": "50",
+      "outer": "1.84399998",
+      "p_loss": "0.485011637",
+      "pad": "12288",
+      "prune": "10",
+      "q_all_zero": "1",
+      "rho": "8.61255932"
+     },
+     "native_complete_steps": "17500001",
+     "ns_day_log": 84588.418,
+     "stats_frames": 17501,
+     "stats_steps": 17500001,
+     "unsafe_lines": 0,
+     "version": "2028.0-dev-20261201-05a553d-dirty-unknown"
+    },
+    "ns_day_log": 84588.418,
+    "ns_day_wall": 84485.793,
+    "receipt_sha256": "c220fc8001fd41f086df2ab94d6cc93142e72ae475b9e8974050c69b344687bb",
+    "run_id": "SP2_SURF1257_v21",
+    "thermo": {
+     "L_eq_nm": 20.102,
+     "P": {
+      "first": 22.34083,
+      "last": 15.85491,
+      "max": 45.47067,
+      "mean": 1.56872,
+      "mean_2nd_half": 2.27085,
+      "min": -32.69904,
+      "sd": 11.99406
+     },
+     "T": {
+      "first": 304.6709,
+      "last": 301.64929,
+      "max": 302.93137,
+      "mean": 300.00364,
+      "mean_2nd_half": 299.9543,
+      "min": 297.00323,
+      "sd": 0.91516
+     },
+     "box0_minus_t0_box_nm": 0.0,
+     "box_extreme_rel_to_L_eq": 0.000943,
+     "box_mean_rel_to_L_eq": 0.000153,
+     "box_x": {
+      "first": 20.10543,
+      "last": 20.10223,
+      "max": 20.12096,
+      "mean": 20.10507,
+      "mean_2nd_half": 20.10422,
+      "min": 20.0877,
+      "sd": 0.00514
+     },
+     "box_y": {
+      "first": 20.10543,
+      "last": 20.10223,
+      "max": 20.12096,
+      "mean": 20.10507,
+      "mean_2nd_half": 20.10422,
+      "min": 20.0877,
+      "sd": 0.00514
+     },
+     "box_z": {
+      "first": 20.10543,
+      "last": 20.10223,
+      "max": 20.12096,
+      "mean": 20.10507,
+      "mean_2nd_half": 20.10422,
+      "min": 20.0877,
+      "sd": 0.00514
+     },
+     "conserved_drift_kJmol_per_ns_per_atom": 0.080738,
+     "density": {
+      "first": 993.83673,
+      "last": 994.31207,
+      "max": 996.4707,
+      "mean": 993.89111,
+      "mean_2nd_half": 994.01732,
+      "min": 991.5379,
+      "sd": 0.76304
+     },
+     "gro_minus_last_edr_box_nm": 0.0,
+     "iso_max_dev_nm": 0.0,
+     "nframes": 701,
+     "nonfinite_values": 0,
+     "pcoupl": "C-rescale",
+     "pcoupltype": "isotropic",
+     "ref_p": 1.0,
+     "ref_t": 300.0,
+     "t0_box_nm": 20.10543,
+     "tcoupl": "V-rescale",
+     "terms": 38,
+     "volume": {
+      "first": 8127.18457,
+      "last": 8123.29932,
+      "max": 8146.02686,
+      "mean": 8126.74464,
+      "mean_2nd_half": 8125.71254,
+      "min": 8105.70215,
+      "sd": 6.23887
+     }
+    },
+    "total_ns": 350,
+    "wall_s": 357.93
+   },
+   {
+    "digests16": {
+     "receipt.json": "c7b11317f22eaf68",
+     "rep_prod.cpt": "27e5313708756db7",
+     "rep_prod.edr": "05d67e382b282b44",
+     "rep_prod.gro": "0bc47ab834160288",
+     "rep_prod.log": "6a81ae4a35e9b7c2",
+     "rep_prod.mdp": "58cc85a8f469e29c",
+     "rep_prod.tpr": "fe168f2a1e77eb25",
+     "rep_prod.xtc": "089a96e5c9d6620f",
+     "veldraw.mdp": "cf7044c9ae8e8712"
+    },
+    "engine": "v713",
+    "engine_label": "v713_p10",
+    "finished_utc": "2026-12-19T08:42:14Z",
+    "frames": {
+     "edr": {
+      "count": 701,
+      "exact": true,
+      "version": 5
+     },
+     "log": {
+      "count": 351,
+      "exact": true
+     },
+     "xtc": {
+      "atoms": [
+       1519
+      ],
+      "count": 1751,
+      "exact": true,
+      "max_time_err_f32_ulp": 0.0
+     }
+    },
+    "gpu": {
+     "name": "NVIDIA GeForce RTX 4090",
+     "uuid_sha12": "726cbc8cbd8a"
+    },
+    "gro_box": [
+     20.12894,
+     20.12894,
+     20.12894
+    ],
+    "log": {
+     "energy_blocks": 352,
+     "error_lines": 0,
+     "exe_build": "build/v713",
+     "finished": 1,
+     "host_line_tokens": 1,
+     "nan_tokens": 0,
+     "native_active": {
+      "cells": "2",
+      "ci": "4",
+      "full": "1",
+      "geometry": "1x1",
+      "inner": "1.25999999",
+      "mask": "atom",
+      "mode": "graph",
+      "n": "67872",
+      "nstlist": "50",
+      "outer": "1.84000003",
+      "p_loss": "0.488968492",
+      "pad": "12288",
+      "prune": "10",
+      "q_all_zero": "1",
+      "rho": "8.50154877"
+     },
+     "native_complete_steps": "17500001",
+     "ns_day_log": 87743.027,
+     "stats_frames": 17501,
+     "stats_steps": 17500001,
+     "unsafe_lines": 0,
+     "version": "2028.0-dev-20261201-05a553d-dirty-unknown"
+    },
+    "ns_day_log": 87743.027,
+    "ns_day_wall": 87645.061,
+    "receipt_sha256": "c7b11317f22eaf6855f15fd370765119701c024c73acd1de13026bdb83558a9b",
+    "run_id": "SP2_SURF1314_v21",
+    "thermo": {
+     "L_eq_nm": 20.122,
+     "P": {
+      "first": -5.8284,
+      "last": -3.62583,
+      "max": 40.4871,
+      "mean": 1.06328,
+      "mean_2nd_half": 0.51673,
+      "min": -32.96492,
+      "sd": 12.82665
+     },
+     "T": {
+      "first": 304.34384,
+      "last": 301.56229,
+      "max": 302.58044,
+      "mean": 299.99493,
+      "mean_2nd_half": 299.99549,
+      "min": 297.24927,
+      "sd": 0.96462
+     },
+     "box0_minus_t0_box_nm": 0.0,
+     "box_extreme_rel_to_L_eq": 0.001012,
+     "box_mean_rel_to_L_eq": 5.5e-05,
+     "box_x": {
+      "first": 20.12473,
+      "last": 20.12894,
+      "max": 20.14236,
+      "mean": 20.1231,
+      "mean_2nd_half": 20.12279,
+      "min": 20.10869,
+      "sd": 0.00517
+     },
+     "box_y": {
+      "first": 20.12473,
+      "last": 20.12894,
+      "max": 20.14236,
+      "mean": 20.1231,
+      "mean_2nd_half": 20.12279,
+      "min": 20.10869,
+      "sd": 0.00517
+     },
+     "box_z": {
+      "first": 20.12473,
+      "last": 20.12894,
+      "max": 20.14236,
+      "mean": 20.1231,
+      "mean_2nd_half": 20.12279,
+      "min": 20.10869,
+      "sd": 0.00517
+     },
+     "conserved_drift_kJmol_per_ns_per_atom": 0.082937,
+     "density": {
+      "first": 990.81897,
+      "last": 990.19745,
+      "max": 993.1922,
+      "mean": 991.05938,
+      "mean_2nd_half": 991.10628,
+      "min": 988.21899,
+      "sd": 0.76435
+     },
+     "gro_minus_last_edr_box_nm": 0.0,
+     "iso_max_dev_nm": 0.0,
+     "nframes": 701,
+     "nonfinite_values": 0,
+     "pcoupl": "C-rescale",
+     "pcoupltype": "isotropic",
+     "ref_p": 1.0,
+     "ref_t": 300.0,
+     "t0_box_nm": 20.12473,
+     "tcoupl": "V-rescale",
+     "terms": 38,
+     "volume": {
+      "first": 8150.61035,
+      "last": 8155.72607,
+      "max": 8172.0542,
+      "mean": 8148.638,
+      "mean_2nd_half": 8148.25219,
+      "min": 8131.13428,
+      "sd": 6.28492
+     }
+    },
+    "total_ns": 350,
+    "wall_s": 345.028
+   },
+   {
+    "digests16": {
+     "receipt.json": "14e7bba74178f0ee",
+     "rep_prod.cpt": "1090cb1d9092f4ab",
+     "rep_prod.edr": "3a2bde4bc18efb7f",
+     "rep_prod.gro": "b975221850efd3a7",
+     "rep_prod.log": "0191f025fb336070",
+     "rep_prod.mdp": "76270692882ec771",
+     "rep_prod.tpr": "e9a2a47fbef39e41",
+     "rep_prod.xtc": "0b3a1e94305b5ad0",
+     "veldraw.mdp": "5a52aae7f97d129b"
+    },
+    "engine": "v713",
+    "engine_label": "v713_p10",
+    "finished_utc": "2026-12-19T08:47:54Z",
+    "frames": {
+     "edr": {
+      "count": 701,
+      "exact": true,
+      "version": 5
+     },
+     "log": {
+      "count": 351,
+      "exact": true
+     },
+     "xtc": {
+      "atoms": [
+       1302
+      ],
+      "count": 1751,
+      "exact": true,
+      "max_time_err_f32_ulp": 0.0
+     }
+    },
+    "gpu": {
+     "name": "NVIDIA GeForce RTX 4090",
+     "uuid_sha12": "726cbc8cbd8a"
+    },
+    "gro_box": [
+     20.12346,
+     20.12346,
+     20.12346
+    ],
+    "log": {
+     "energy_blocks": 352,
+     "error_lines": 0,
+     "exe_build": "build/v713",
+     "finished": 1,
+     "host_line_tokens": 1,
+     "nan_tokens": 0,
+     "native_active": {
+      "cells": "2",
+      "ci": "4",
+      "full": "1",
+      "geometry": "1x1",
+      "inner": "1.25900006",
+      "mask": "atom",
+      "mode": "graph",
+      "n": "67812",
+      "nstlist": "50",
+      "outer": "1.83899999",
+      "p_loss": "0.4883627",
+      "pad": "12288",
+      "prune": "10",
+      "q_all_zero": "1",
+      "rho": "8.46516705"
+     },
+     "native_complete_steps": "17500001",
+     "ns_day_log": 89061.018,
+     "stats_frames": 17501,
+     "stats_steps": 17500001,
+     "unsafe_lines": 0,
+     "version": "2028.0-dev-20261201-05a553d-dirty-unknown"
+    },
+    "ns_day_log": 89061.018,
+    "ns_day_wall": 88959.753,
+    "receipt_sha256": "14e7bba74178f0eebe9515d383ec4c893d52f5fb38faa514d13c193912810282",
+    "run_id": "SP2_SURF2130_v21",
+    "thermo": {
+     "L_eq_nm": 20.127,
+     "P": {
+      "first": -1.13938,
+      "last": 14.13458,
+      "max": 36.75223,
+      "mean": 0.87712,
+      "mean_2nd_half": 0.66063,
+      "min": -32.70127,
+      "sd": 11.78174
+     },
+     "T": {
+      "first": 304.46277,
+      "last": 298.72543,
+      "max": 303.35242,
+      "mean": 299.9829,
+      "mean_2nd_half": 300.04098,
+      "min": 296.94745,
+      "sd": 0.97641
+     },
+     "box0_minus_t0_box_nm": 0.0,
+     "box_extreme_rel_to_L_eq": 0.000945,
+     "box_mean_rel_to_L_eq": 1.2e-05,
+     "box_x": {
+      "first": 20.14415,
+      "last": 20.12346,
+      "max": 20.14601,
+      "mean": 20.12724,
+      "mean_2nd_half": 20.12672,
+      "min": 20.10879,
+      "sd": 0.0051
+     },
+     "box_y": {
+      "first": 20.14415,
+      "last": 20.12346,
+      "max": 20.14601,
+      "mean": 20.12724,
+      "mean_2nd_half": 20.12672,
+      "min": 20.10879,
+      "sd": 0.0051
+     },
+     "box_z": {
+      "first": 20.14415,
+      "last": 20.12346,
+      "max": 20.14601,
+      "mean": 20.12724,
+      "mean_2nd_half": 20.12672,
+      "min": 20.10879,
+      "sd": 0.0051
+     },
+     "conserved_drift_kJmol_per_ns_per_atom": 0.082544,
+     "density": {
+      "first": 987.87195,
+      "last": 990.92249,
+      "max": 993.09308,
+      "mean": 990.36358,
+      "mean_2nd_half": 990.44043,
+      "min": 987.59784,
+      "sd": 0.75222
+     },
+     "gro_minus_last_edr_box_nm": 0.0,
+     "iso_max_dev_nm": 0.0,
+     "nframes": 701,
+     "nonfinite_values": 0,
+     "pcoupl": "C-rescale",
+     "pcoupltype": "isotropic",
+     "ref_p": 1.0,
+     "ref_t": 300.0,
+     "t0_box_nm": 20.14415,
+     "tcoupl": "V-rescale",
+     "terms": 38,
+     "volume": {
+      "first": 8174.22949,
+      "last": 8149.06494,
+      "max": 8176.49805,
+      "mean": 8153.66875,
+      "mean_2nd_half": 8153.03585,
+      "min": 8131.25391,
+      "sd": 6.19269
+     }
+    },
+    "total_ns": 350,
+    "wall_s": 339.929
+   }
+  ],
+  "seconds": 16.5,
+  "sums_lines": 106,
+  "sums_sha256": "134cd3752f11abae04f0528e0d5bf0b4e748e77fed23986829b4d5eba587b88c",
+  "symlinks": 0,
+  "tree_digest": "f7976f39ec6f7c5c15fdee2b56366ad84a6da9db08694702c2447435c80b6ea3",
+  "witness": {
+   "absent_by_manifest": [
+    "rep_prod_prev.cpt"
+   ],
+   "manifest_step": 14902200,
+   "members": {
+    "rep_prod.cpt": "3d7c0deef37bc182",
+    "rep_prod.tpr": "7257f6ab6289b108",
+    "segments.json": "33c8bb719e7f0560"
+   }
+  }
+ },
+ "v714_archive": {
+  "files": [
+   "01_v714_01.tar.zst",
+   "SHA256SUMS.txt",
+   "archive_receipt.json",
+   "verification.json"
+  ],
+  "members": {
+   "gmx": "26f313b66c277d3a",
+   "lib": "7f20d1b7ef1ed6e6",
+   "patch": [
+    "provenance/s2/v714/rendered/gromacs-05a553da8a-gmx5x-v71.4-rf.patch"
+   ],
+   "symlinks": {
+    "build/v714/lib/libgromacs.so": "libgromacs.so.13",
+    "build/v714/lib/libgromacs.so.13": "libgromacs.so.13.0.0",
+    "build/v714/lib/libmuparser.so": "libmuparser.so.2",
+    "build/v714/lib/libmuparser.so.2": "libmuparser.so.2.3.4"
+   },
+   "top_files": 510,
+   "total": 1111
+  },
+  "step0_bitwise": [
+   false
+  ],
+  "sums_ok": true
+ },
+ "v714_root": {
+  "baseline_files_rechecked": 77,
+  "cpi_check": {
+   "log_finished": 1,
+   "log_restart_lines": 1,
+   "ok": true,
+   "restart_steps": [
+    50
+   ],
+   "seg2_has_cpi_append": true,
+   "split": [
+    50,
+    50
+   ],
+   "step0_bitwise": false
+  },
+  "dirs_present": [
+   "SP2_SURF1184_v21",
+   "SP2_SURF1204_v21",
+   "SP2_SURF1205_v21",
+   "SP2_SURF1208_v21",
+   "SP2_SURF1209_v21",
+   "SP2_SURF1307_v21",
+   "SP2_SURF1363_v21",
+   "SP2_SURF1369_v21",
+   "SP2_SURF1474_v21",
+   "SP2_SURF1499_v21",
+   "SP2_SURF1553_v21",
+   "SP2_SURF2138_v21",
+   "SP2_SURF2158_v21",
+   "SP2_SURF2179_v21",
+   "SP2_SURF2194_v21",
+   "SP2_SURF2203_v21"
+  ],
+  "failed_entries": [],
+  "in_flight_dirs_not_read": [],
+  "input_identity_prep_16": 16,
+  "input_identity_vs_v713_failed_receipts": {
+   "SP2_SURF1307_v21": {
+    "rep_prod.mdp": true,
+    "rep_prod.tpr": true,
+    "veldraw.mdp": true
+   },
+   "SP2_SURF1363_v21": {
+    "rep_prod.mdp": true,
+    "rep_prod.tpr": true,
+    "veldraw.mdp": true
+   },
+   "SP2_SURF1553_v21": {
+    "rep_prod.mdp": true,
+    "rep_prod.tpr": true,
+    "veldraw.mdp": true
+   }
+  },
+  "landed_complete": [
+   "SP2_SURF2138_v21",
+   "SP2_SURF1363_v21",
+   "SP2_SURF1553_v21",
+   "SP2_SURF1307_v21",
+   "SP2_SURF1204_v21",
+   "SP2_SURF1208_v21",
+   "SP2_SURF2179_v21",
+   "SP2_SURF1499_v21",
+   "SP2_SURF1205_v21",
+   "SP2_SURF1209_v21",
+   "SP2_SURF1474_v21",
+   "SP2_SURF1184_v21",
+   "SP2_SURF1369_v21",
+   "SP2_SURF2194_v21",
+   "SP2_SURF2158_v21",
+   "SP2_SURF2203_v21"
+  ],
+  "listed": {
+   "bad": [],
+   "checked": 185,
+   "ok": 185
+  },
+  "listed_digests": {
+   "phaseA/cpi_check.json": "59443e01b8e6d4a9d4642337a10462b4fd698418ce1abb2f1b53a305fbb2fea6",
+   "phaseA/cpi_check.log": "80d19bbdca5af14813eb7697522790637cba37705f4609efe425ef6a4d880c66",
+   "phaseA/phaseA.json": "2d4618b5186c086acf7ba0a31232973832ccea17307007f4b115dc9a1d82eda2",
+   "phaseA/prep_SP2_SURF1184_v21.json": "4736b6204b3128d1039dcd2f4bb174b439730b71ea6c28f577a7c0fab7eb5392",
+   "phaseA/prep_SP2_SURF1204_v21.json": "3686131f2cada8e9f76a81b3746db5edefa3bf5d285d159609fbd31ae22bc2e6",
+   "phaseA/prep_SP2_SURF1205_v21.json": "42a9689bc1410d5ad5efe1b911d225a9a0eda49b6d38518b9ffd17320e6d1771",
+   "phaseA/prep_SP2_SURF1208_v21.json": "5d75f617995a60b6a3509c38e06eeae59c90fcf0b404409e9b25e938618d4dc3",
+   "phaseA/prep_SP2_SURF1209_v21.json": "a0ee6e0ffcf54e4747d9b3fb996814e036270dd6e0323ee91233ac64412f97d9",
+   "phaseA/prep_SP2_SURF1307_v21.json": "6cdec33a65e986697d560bb25b01ac5f2f0ade5d08e6840457b984b326f90a82",
+   "phaseA/prep_SP2_SURF1363_v21.json": "d8339f1213b38eb0942a4ed99435db3e992c92b33e53a69c96135ab8d76167f1",
+   "phaseA/prep_SP2_SURF1369_v21.json": "729a11a5cdb6d5fc1bb05283ab58a3cf46e5efb6669192a98dda0c824c68c8af",
+   "phaseA/prep_SP2_SURF1474_v21.json": "2454b8f8bb550585d5a0c3c983f6c701462cf7bb2170d4915c3dc545152bbed9",
+   "phaseA/prep_SP2_SURF1499_v21.json": "852aa3f33eabc628713c5e3f237f43873df55f194ec480b54c2c5ffac6d3ab4d",
+   "phaseA/prep_SP2_SURF1553_v21.json": "2076313682f331cb96ddbf754cce4bb3cdc4f92f0040a34b23b462a7a42ace01",
+   "phaseA/prep_SP2_SURF2138_v21.json": "b3846261d48f656ebbad1e1906c608c3a78abac0ed55e1e030c5b3c01947cffa",
+   "phaseA/prep_SP2_SURF2158_v21.json": "52df3b63275a7068ff7698db23b1a6bec952dab61e9f7479392f8829c0b6130b",
+   "phaseA/prep_SP2_SURF2179_v21.json": "916205a0d1f5bbee8087d462632961208be1742aa3ea6c57379922aabaa62329",
+   "phaseA/prep_SP2_SURF2194_v21.json": "e6cca5fdadbf40585842e69ef766d3466710fb6dc006b2f18a3569688a0d2241",
+   "phaseA/prep_SP2_SURF2203_v21.json": "6aa5869f4f1fb05dcb435fdea99801e94666d9c387e734cd4be09c102ba4091f",
+   "phaseA/smoke_SP2_SURF1184_v21.json": "e92078ba1df3c0139db6d9b6a0041de7c01cbbf8c35481d4a57ef11ca70b907a",
+   "phaseA/smoke_SP2_SURF1204_v21.json": "ae3057a829482ca1fc55ee7bfbab7cbdb46f8dd7ccf84d6cd62dd2c147cbdba4",
+   "phaseA/smoke_SP2_SURF1205_v21.json": "b5af7171f8581df1f0f9f5aef29b601c132fbc58cadcfd7318a818bc75ad55ab",
+   "phaseA/smoke_SP2_SURF1208_v21.json": "dde3ac0b465bfec10e1b5f59153223629414fc3f9d6484306c45867276a2e056",
+   "phaseA/smoke_SP2_SURF1209_v21.json": "6717bd8b96425ab21c7f59241795ee624d041f44f6401a2852409a6baaf1cadd",
+   "phaseA/smoke_SP2_SURF1307_v21.json": "79112a81a7f4ceac443e2873c76e157033b6532a852125164b4c170f03bca671",
+   "phaseA/smoke_SP2_SURF1363_v21.json": "5c97998f20ebcabbb63b681ca23b40558e7cb03bbca9faa39e60944c5bfa4d05",
+   "phaseA/smoke_SP2_SURF1369_v21.json": "3680e0097f26cf57300b9000dd48b604afeecb193e7d603aa53e20c70b16cccf",
+   "phaseA/smoke_SP2_SURF1474_v21.json": "da558200a5d1858d149e32b8eb0403a21e9be7146696403b1a67619e064303f1",
+   "phaseA/smoke_SP2_SURF1499_v21.json": "1173f5b5694e05451dff003b3af82261007b6b2664d4d90b085076138d62a972",
+   "phaseA/smoke_SP2_SURF1553_v21.json": "d14df19ed0899870a71274bd6cfc3228ec254f65542b963aa04f4a4d82da66a3",
+   "phaseA/smoke_SP2_SURF2138_v21.json": "b86c87e29eddddec0557c4e4291e773c69b52d340d2532476224641cf3eb2eaa",
+   "phaseA/smoke_SP2_SURF2158_v21.json": "70d9bbcec101c2009fb8ee66aecdb474af46186fd32e509b239184752bc0f0e8",
+   "phaseA/smoke_SP2_SURF2179_v21.json": "a2204f0a65d015c8b239b5cc47864e629fd9f0663310ca61b6f61e3350990ce4",
+   "phaseA/smoke_SP2_SURF2194_v21.json": "abdd1a26c907e72409c469560ba8741c281193a190e4247562f99e7b510fe760",
+   "phaseA/smoke_SP2_SURF2203_v21.json": "e4654cda013768b96c8ed42243c15223bf56bbccf96bdc290cc822295bca8013",
+   "plan/plan.json": "d083ca164db67fbc1e750c91d6b6ff08b9f7ac5879b27c280bedec3a6e68a76d",
+   "plan/plan_v714_16.a8e232b325a1.json": "a8e232b325a11cdf4f59a7c9775ce57eb4928592ef63277c521b93fb4656761e",
+   "plan/v714_archive_receipt.json": "d33ea123a6e4e3f5352b355943b09bb5d67e8f38d56bd10989adb788aa01347a",
+   "plan/v714_verification.json": "7f8b2471b4b4b7e648b7bc5d2b85f23eb692071cf08fbfa9ad6ff05907a9589d",
+   "plan/val_s5b_dedicated.py": "113e316e462a0ddcd1e6f9945385faab651c7df0501a2bec32616b54100c1a54",
+   "plan/val_sp2_bench20_v714.py": "63a4609d72ebb246f63e83e550e569b2bb2459e007b240dee6f4f8549b33fdd8",
+   "runs/SP2_SURF1184_v21/receipt.json": "63ff2c13553caaa4440610a19f023be11e6be593341c559e3cc3c592d7aa9a45",
+   "runs/SP2_SURF1184_v21/rep_prod.cpt": "0702b7331639e44c24b26a8d1aa2d010126233e83319a8c9734286d92727d7e2",
+   "runs/SP2_SURF1184_v21/rep_prod.edr": "b0848e3a8a997b0d45e085e9604614cfbb566b92bb761645e51c20a45d1fb97e",
+   "runs/SP2_SURF1184_v21/rep_prod.gro": "0c84c8b33b6c5e37bd239ea389977d6a0468727b2b797080a6217d7816c12a02",
+   "runs/SP2_SURF1184_v21/rep_prod.log": "18df91b8b3c19d0344e6c724cc03d09da3776aa5bb1de7b0c300e1b69aa34fa3",
+   "runs/SP2_SURF1184_v21/rep_prod.mdp": "aef90e56469611327be90346e103e981fd752621ac899333bd135fa2b8295b19",
+   "runs/SP2_SURF1184_v21/rep_prod.tpr": "8ce79bf467a8a937d75256841eb90c2b4426fc92fe13ee34f481f6367efb1b88",
+   "runs/SP2_SURF1184_v21/rep_prod.xtc": "4cc75aca36b83bf490b0d3c97d582660327b0e0c35f7f707d6c480925f4eb3e6",
+   "runs/SP2_SURF1184_v21/veldraw.mdp": "80657daecd671c046f770d6e3144923827088793dc1277ad43955243560d50e0",
+   "runs/SP2_SURF1204_v21/receipt.json": "8b8cd3d090a9b96e45a4143307cd2256c7443cb5096d6a639cf02f294fee17f4",
+   "runs/SP2_SURF1204_v21/rep_prod.cpt": "2ff489b89e6227bf28d800026d7c808e8f7b48befea6b4b9566a98ce9aca5b14",
+   "runs/SP2_SURF1204_v21/rep_prod.edr": "0054901afe235c8068373f4a0b2d6e1b0f2f654b412264892368e356ff07b6c6",
+   "runs/SP2_SURF1204_v21/rep_prod.gro": "5392b87638ef9cce9619d47009804a89f6230426b83d774e5515fc95efc5ef16",
+   "runs/SP2_SURF1204_v21/rep_prod.log": "509f7ecf83b5ffe1283dfd6a395c0577db23b3961f5378f0ca2ab0fd3f1c8253",
+   "runs/SP2_SURF1204_v21/rep_prod.mdp": "a496ad9a108ba1948c995ab902468426a9842baf252aebe4d870616a9b6216f2",
+   "runs/SP2_SURF1204_v21/rep_prod.tpr": "840526afef0ace126d8085508066d5604ce0fd4b45cb3e20484a7ef3a14c24ef",
+   "runs/SP2_SURF1204_v21/rep_prod.xtc": "8b47b9d3e08abfe3759a0f648b42cdea17f338fe9ed132f4b5f2c6a1db1a279d",
+   "runs/SP2_SURF1204_v21/veldraw.mdp": "ccbb4e974a75ee1f8f739a00374ae1a35d33f6878e0aa6101119d9fbe4fcddf5",
+   "runs/SP2_SURF1205_v21/receipt.json": "6bd9ac8fdc429e9be96ff9635424f5bdaf7254e0e8c63378aa67a24bbb0241ab",
+   "runs/SP2_SURF1205_v21/rep_prod.cpt": "ff9954d048fd759e3e4d678b213b02c40ba74bb30dfeb82ba556d4f1c56fc66f",
+   "runs/SP2_SURF1205_v21/rep_prod.edr": "f70f987ab72b5aed0e1be1293c423d0299b8e6f59db2ff3fd6c34fa93600c85f",
+   "runs/SP2_SURF1205_v21/rep_prod.gro": "a3f981dd135e54a3cfca82d678bccda3d2a9024e387f539ce33ddd563a514641",
+   "runs/SP2_SURF1205_v21/rep_prod.log": "6b431d9e3c8f62d9f9bbef04fed4d16c1352549ceb7e6d44fd49502ed858cb0d",
+   "runs/SP2_SURF1205_v21/rep_prod.mdp": "8ae30f3d32fddccdc5acba6ffda59f078e43100d12c40c870dcec85fb3ae7a6f",
+   "runs/SP2_SURF1205_v21/rep_prod.tpr": "fee86aa6fc8a4abafb94da631cd000ced1ad45f00c5e6d9b67774ff700867018",
+   "runs/SP2_SURF1205_v21/rep_prod.xtc": "9dc3fef38ee3a2d3ae87b675a7b6ee607748aed451e4c4d676852a801728e113",
+   "runs/SP2_SURF1205_v21/veldraw.mdp": "c20b3d034f660190b4c750434bdfb1ed6818c4d53a10ff8a83f4613ab7a489cd",
+   "runs/SP2_SURF1208_v21/receipt.json": "3d003449a2600ef08dee646be8877b50365c676273dcfc0012841a31dc3afac6",
+   "runs/SP2_SURF1208_v21/rep_prod.cpt": "659232358cdd84b0048885aa0d360c18deeda9d3baaf7465c7348d9929c89e87",
+   "runs/SP2_SURF1208_v21/rep_prod.edr": "f04047fe356bcf0574d8b40cf0fba339a7a89eb48f658610d67d0b80da05f801",
+   "runs/SP2_SURF1208_v21/rep_prod.gro": "8f6d625a0a6d9d163979bd0227f2af18eee0e57507a34a0eb9980833ffe77b6d",
+   "runs/SP2_SURF1208_v21/rep_prod.log": "de01af64bcd33eaadffbb8bca8ef84d0f7660ca9b839aef68d9445474aab0f2a",
+   "runs/SP2_SURF1208_v21/rep_prod.mdp": "415f6473cab9b474e374ec5117af6cbb3fbc4d90a8d01fc94cda1d9c097d9701",
+   "runs/SP2_SURF1208_v21/rep_prod.tpr": "aeeb0dd42fd91f24af2e6a3cd3a5e9102e429aa22dab539d369e10bd541c2805",
+   "runs/SP2_SURF1208_v21/rep_prod.xtc": "ccb5b787e508f67667d111f4864976daabf6d60814244b9f2be95dd2fe634b80",
+   "runs/SP2_SURF1208_v21/veldraw.mdp": "654a5d0fdc4ac9276591573fe99e36480359888c1a0b22e176e0037b6b4d925b",
+   "runs/SP2_SURF1209_v21/receipt.json": "e6b89a89ddeb8c4d66830515e48d614055bc7005a44bef8f84270b8b87a3789c",
+   "runs/SP2_SURF1209_v21/rep_prod.cpt": "3551afe9c48a79c16fd94b81391b7e6dd210a7e4c9a4798e14e65f9d9c7ce549",
+   "runs/SP2_SURF1209_v21/rep_prod.edr": "b214bc435373448a6176e175e99c870e2b1048599540c14aec3340c9360584b9",
+   "runs/SP2_SURF1209_v21/rep_prod.gro": "1187e39ec3996c9037fe76e4166e67265696bc7d0bb91e5490ed5a664e2f04b7",
+   "runs/SP2_SURF1209_v21/rep_prod.log": "bfdefd662911ad408291622121d18bbe75e302147beeed2538011cd94ba9e4d6",
+   "runs/SP2_SURF1209_v21/rep_prod.mdp": "c1f1d5a355dc52f6d8cc77b0de63b4504a1ffdb7b7da105cd0a504d45cae5d41",
+   "runs/SP2_SURF1209_v21/rep_prod.tpr": "150278b6c8150adaec8bb573df693bb8ee1c70716c6d1d119a575a8b044f2fe6",
+   "runs/SP2_SURF1209_v21/rep_prod.xtc": "be1037463bbf0880a7039d20061bd4f5d5811548fa2e662f6d1e4aceba2803a6",
+   "runs/SP2_SURF1209_v21/veldraw.mdp": "a8b121bd8e95a7540fbbf8fe70872eafd96516c4fc03c52d8f3c860ec1d93b00",
+   "runs/SP2_SURF1307_v21/receipt.json": "cefc21c4edb10f700698b1fa6734a6fd14ef6446c9a555edd1cead5d686c0e84",
+   "runs/SP2_SURF1307_v21/rep_prod.cpt": "11c5efda921a6d037ca9d0800a3e9b181596e80c2b5fd19625df15ace8c9c07b",
+   "runs/SP2_SURF1307_v21/rep_prod.edr": "f39d35eb7dcaced943780a9a05ca6e087c796fc9ff6c23c2b00e72971f801f0e",
+   "runs/SP2_SURF1307_v21/rep_prod.gro": "e1e2ef16a9cff0f0f8585e001a741dcbdb40f0399a0aecafd17cae81437842a8",
+   "runs/SP2_SURF1307_v21/rep_prod.log": "96380c6c8cd703ab981cac5f1435171f3b91aaaccbd5751574ce77646d23d29c",
+   "runs/SP2_SURF1307_v21/rep_prod.mdp": "39f862c301ff05c00c93b3fbc9663eae3bfa6906bc378ade43082d755d926f15",
+   "runs/SP2_SURF1307_v21/rep_prod.tpr": "7257f6ab6289b108ea99d7ff5b883566917fbff630ff7e30aab5b10a7326cb77",
+   "runs/SP2_SURF1307_v21/rep_prod.xtc": "52c30e261abaf24e508ec328e4e5a54fd8d7fb03ea89aeecc72d58b94412da2b",
+   "runs/SP2_SURF1307_v21/veldraw.mdp": "c21b2f258e8949576c63fce93a815d0bbd1eb86051c765d63a2523a943a87e4a",
+   "runs/SP2_SURF1363_v21/receipt.json": "09507dc0d4615c97516653a0b089c3c011f06548d6b103ec3dabc36dc5301f80",
+   "runs/SP2_SURF1363_v21/rep_prod.cpt": "425ac522f384a56a398ef83d198b5cd98c81dad055f8a6a4df3b7ed9fad7c939",
+   "runs/SP2_SURF1363_v21/rep_prod.edr": "9795b2fc424b2f092a6c6ec51707950b41f6d3d330446c3c3e99ddff4636efdf",
+   "runs/SP2_SURF1363_v21/rep_prod.gro": "84dcf526c80e4e7f41c286ebe0afa02bac18be6b03f0c184aabb15dae6ed7e20",
+   "runs/SP2_SURF1363_v21/rep_prod.log": "6b36cfba6c1cb19244ce05b173862bdb0a549f3d04f73292e66a29d10cd8bbc9",
+   "runs/SP2_SURF1363_v21/rep_prod.mdp": "80814a2c03606fcfaed6124d18f02aab874f7be4738c8cc73c4df9802d40ff45",
+   "runs/SP2_SURF1363_v21/rep_prod.tpr": "887b50b28ab29db6ec836ee4fa87a74f1b3e881f6082f1f1c0f68fa177bf6bbd",
+   "runs/SP2_SURF1363_v21/rep_prod.xtc": "5539994cae7bd9f094e19ef28d3014a62ee2dd9dfb62bcf19eb937821d22a856",
+   "runs/SP2_SURF1363_v21/veldraw.mdp": "6b7c9fbad1aa04683a1af0c089829f584da02736e5501cfb675085d23e56d40a",
+   "runs/SP2_SURF1369_v21/receipt.json": "bed7ae46fc6a5b7dce745fa244be839c85026694136a1e858992a3bdce893247",
+   "runs/SP2_SURF1369_v21/rep_prod.cpt": "a2a2f062a326ee42f8c11f2648db751cf1e3a3e39b013dab7c94d0b13feb8963",
+   "runs/SP2_SURF1369_v21/rep_prod.edr": "e662519ff39c8816e08ff9ada5b58ea269366204bc1b6d84de3c3edc7158e1f3",
+   "runs/SP2_SURF1369_v21/rep_prod.gro": "5a32a5e18cf300f6c196c37c9f1c9e610fc92878028740d10924fe3871cd7d73",
+   "runs/SP2_SURF1369_v21/rep_prod.log": "c142893e65368c14befd86101043a67abf5ef0f923f0d7de18a014acca7d4bd4",
+   "runs/SP2_SURF1369_v21/rep_prod.mdp": "f41e00808ff0bc3e2c7713432365bbc69fd79bceaef3dc8c83685727525750fd",
+   "runs/SP2_SURF1369_v21/rep_prod.tpr": "a199ebf69df2f9c0aaae731292ff687ff9a8ebecd761a7fad35e3a7509643fc7",
+   "runs/SP2_SURF1369_v21/rep_prod.xtc": "991f41e6b6ea0c1a3c982fc1228fd90607f97f568f27cb94eef2b617595184ec",
+   "runs/SP2_SURF1369_v21/veldraw.mdp": "03d366ab05749e1bbdcc77e2a92eb95edd6e9197db5d35a22290596c6a4263a0",
+   "runs/SP2_SURF1474_v21/receipt.json": "75392945e0c473c55ebc81678814bd1c7807de16307fa3ed73659da4fd4afdb0",
+   "runs/SP2_SURF1474_v21/rep_prod.cpt": "eaa8a3beea90911269432453c915459fd7d536fa717690d1966a6830b2cb91cd",
+   "runs/SP2_SURF1474_v21/rep_prod.edr": "9b9a9994a2ef4986d3904c4a09ac069d83359cd0a92a247850fd7ee279b330ae",
+   "runs/SP2_SURF1474_v21/rep_prod.gro": "7342e5cfc40b20b1368986a2e359ca58eaffbd27da632dd4288097b37690e399",
+   "runs/SP2_SURF1474_v21/rep_prod.log": "fbfd630b91a959d732f3522f9a5265b7fe2d098742dc1a3aebd1188f6e9dc5b0",
+   "runs/SP2_SURF1474_v21/rep_prod.mdp": "2fe94bdc4d7d45a79d8a5cbd1f71360072655d8bd68299dc4cecb4418b49cb7e",
+   "runs/SP2_SURF1474_v21/rep_prod.tpr": "521540b3ae4cff1138bf2c960314e786b98029a653b890079d3a09ab3b6ea52a",
+   "runs/SP2_SURF1474_v21/rep_prod.xtc": "2b29b0b5cb777261db404e3cd8986e6bd5dad06e78107540c50fde42fa483b6a",
+   "runs/SP2_SURF1474_v21/veldraw.mdp": "74daa308b89dac906f4f7dfcba0f5b1af2663393bdc5452a31f13ceea0aad9c8",
+   "runs/SP2_SURF1499_v21/receipt.json": "9e612264778dea9a71a958d0619a04ecd08617fc92e064694537192b9fc9a4a6",
+   "runs/SP2_SURF1499_v21/rep_prod.cpt": "5c9b1915bbf503deaf2bbfce2d424803a63623a541581c5780ed6f38c4a2361d",
+   "runs/SP2_SURF1499_v21/rep_prod.edr": "83922fcc384f4b6f8530f78ee7c71acbe9456f33d5454b485ae9926c62523077",
+   "runs/SP2_SURF1499_v21/rep_prod.gro": "01828d399b6f0da59a83ad8cb46ba26279ed9aa69233b0ac78c0cf9aa9d1b4b0",
+   "runs/SP2_SURF1499_v21/rep_prod.log": "e6229abb40fc523ae01cc1ddb9e91ab4bf1355fc84ee77342913faf316fcb493",
+   "runs/SP2_SURF1499_v21/rep_prod.mdp": "f457b2dafc02ed10801360b54253d1485eb69229d0edbb4e231a483affe9bec7",
+   "runs/SP2_SURF1499_v21/rep_prod.tpr": "2e3f4237c938ab2c10f7865e1886fe90728fd28709481b0c00f9b8608a210e0a",
+   "runs/SP2_SURF1499_v21/rep_prod.xtc": "7302a570157a11025063aebc51605e606a8d042ce6cd02424ff6c1383029e3a3",
+   "runs/SP2_SURF1499_v21/veldraw.mdp": "618a8c35a76cd1c7677e7b1b8f5bd6703491eb96c3583a45cfbb8ca566c823a3",
+   "runs/SP2_SURF1553_v21/receipt.json": "d3c0cb1d95020768ffa4beb0a79bfb425df3ddc6cc3bb26a14df5fc98863a3a9",
+   "runs/SP2_SURF1553_v21/rep_prod.cpt": "c489b8b2f522bb0fe22fe3cf3f6c7d5fbe7fbf731255662ed572c724ea8ce96b",
+   "runs/SP2_SURF1553_v21/rep_prod.edr": "ff7cd917e71c2eb71cee39a34428c1dbd15d307940097bcc66b7f48621830252",
+   "runs/SP2_SURF1553_v21/rep_prod.gro": "5ed4479830672f96743312e8e4e9d68c86b59d2b0550a48f7acc67f35f306c0f",
+   "runs/SP2_SURF1553_v21/rep_prod.log": "b0e2db91f5e26a19d107de8bb78acb5593015e0eec7429c6f5c7bd57a2268be3",
+   "runs/SP2_SURF1553_v21/rep_prod.mdp": "d8563262b069bf662843b157841a965c2d0a9bd9b4447df7e725b3da9d4ad23a",
+   "runs/SP2_SURF1553_v21/rep_prod.tpr": "25165520d50c5158dad23f034392ea260a1b3c6c46d7f2c9cb72144e9730859d",
+   "runs/SP2_SURF1553_v21/rep_prod.xtc": "7d6f6d880502970a7703e3c5e5def99cdd2ff9b4f73c532eac61f42fff431e54",
+   "runs/SP2_SURF1553_v21/veldraw.mdp": "8d5139d7888113ba88fe4263d5bd4de24af470c5205c66d44dbd96d10ba7168e",
+   "runs/SP2_SURF2138_v21/receipt.json": "3d014835b177f534d27297ad7fad8bc41e97a1bfe628bf050f3a577fbdcd931b",
+   "runs/SP2_SURF2138_v21/rep_prod.cpt": "9be7bcf1ce5f21b3e80bf21c66c9d950466f43d2d2da4a542b98d32464352d1f",
+   "runs/SP2_SURF2138_v21/rep_prod.edr": "51c583240fd28fb3241e3c3804661f69ed00cd351716f4e10a048af49fedb8d9",
+   "runs/SP2_SURF2138_v21/rep_prod.gro": "f6321cefba10a7e919c703cd37f9eaa7967bb485728790dfa09212611fd04155",
+   "runs/SP2_SURF2138_v21/rep_prod.log": "3cacb70564f1df76c0007c76dacaa1fe56c90225a1ba7d63573592d274887fe6",
+   "runs/SP2_SURF2138_v21/rep_prod.mdp": "863dc69133b23e4c782919c44f69c7ccb33011ef1b5afd3e8c63e453b02d5ee4",
+   "runs/SP2_SURF2138_v21/rep_prod.tpr": "6a33b13cfa862e858e430af9de788ef363df64a8029c253ace22755082c388ce",
+   "runs/SP2_SURF2138_v21/rep_prod.xtc": "26e28c7d3321ca7d42cd36f87a9645bfc292570df299e90fea1ec8ac378868ea",
+   "runs/SP2_SURF2138_v21/veldraw.mdp": "1ff79f735775fc5467b1e69a9e98f1bceb1a5df29c364e7b7552826c6bb6425d",
+   "runs/SP2_SURF2158_v21/receipt.json": "bf1921129480569ab6052c2c22d93d8adc7cb22cc3fb8cace3ae93362d9af5f1",
+   "runs/SP2_SURF2158_v21/rep_prod.cpt": "9303819dc68a6152361e133dcf0e9666f7853ea71825f55bf86021eba6ed497a",
+   "runs/SP2_SURF2158_v21/rep_prod.edr": "34c0db44cac2caa5b1e89b30eb79150273334286451495e60ddbe9af0a8fcfeb",
+   "runs/SP2_SURF2158_v21/rep_prod.gro": "d6460c3eb98ad1a3ac0a8498c96b26d5a8bfe11f2c05b183c60541996cf50b54",
+   "runs/SP2_SURF2158_v21/rep_prod.log": "e1f4c2de1665a9f415ebd6e8685f989b3671aad4a7859ebbf7ec90ad2beecf67",
+   "runs/SP2_SURF2158_v21/rep_prod.mdp": "ec7834db588cae9b4fbb30fea3c80554607a4ef5b3e7c8ded530a372f505d3ed",
+   "runs/SP2_SURF2158_v21/rep_prod.tpr": "fa49f5013040ffee5b7b53e27fd3f907a62faf333201f655b8f44ddf411dcd08",
+   "runs/SP2_SURF2158_v21/rep_prod.xtc": "e21cb96bc3e1fe73d930b3dc952b797a168ed6083f2a9fe753f8fe60d4c6759c",
+   "runs/SP2_SURF2158_v21/veldraw.mdp": "cc444d09f4c1c9485f919c2886714026c833b1c0bbfe3f05e81fbf829b2bcc1c",
+   "runs/SP2_SURF2179_v21/receipt.json": "d0be8af9c5ef0aeee83394caa523d545994b1ca372347b8f8fee47b5f80f7cf7",
+   "runs/SP2_SURF2179_v21/rep_prod.cpt": "333553ee8c6e08aad001601df53cf768ecb2269c8c4a003afeb78f9e0259b20c",
+   "runs/SP2_SURF2179_v21/rep_prod.edr": "cdab97aa5234c5332e665ceb88a9c769881349f9bf0215c08f7b3db9eae3397c",
+   "runs/SP2_SURF2179_v21/rep_prod.gro": "c0afddf8647b8922d1109f425167588e1a7fdb4efab83d78982fc1d92bc24458",
+   "runs/SP2_SURF2179_v21/rep_prod.log": "e5f026825fcbd800a6aef929d771f2c13bcde792ef3b7a31b19db4c44090771c",
+   "runs/SP2_SURF2179_v21/rep_prod.mdp": "4484af844ab6dd9f1cec91ce7bb4067047da2b253eb44d190140e73d710e1718",
+   "runs/SP2_SURF2179_v21/rep_prod.tpr": "b14f4ca24572cdab09da80a819e25c098bd1a63313a99276bd643452d02bbc41",
+   "runs/SP2_SURF2179_v21/rep_prod.xtc": "cbcc640225f62bffd2ce6aa70f629fecf5366d0535856927b3c76bc8ad3e1f6d",
+   "runs/SP2_SURF2179_v21/veldraw.mdp": "2a19cc7269282751589254fef6b24283f3ad73602982ec5c876984011ab48da0",
+   "runs/SP2_SURF2194_v21/receipt.json": "5e91741d57a9bbfca2047b11e8d70d0ff6c4b383e54cfe3dd416060c8cb93b2c",
+   "runs/SP2_SURF2194_v21/rep_prod.cpt": "54e2083d9b3abbf27b49b0a3bf60a3709334cabcf4be42d2892c5c9c2f491f5a",
+   "runs/SP2_SURF2194_v21/rep_prod.edr": "fe0f2ff782f5a5f792c53bf08dbc657023222ac497518667b00c052e23ae474e",
+   "runs/SP2_SURF2194_v21/rep_prod.gro": "de2519c7e36de0a95fad69782ad3aec7b825da4bc07109acbcdec700eec379ab",
+   "runs/SP2_SURF2194_v21/rep_prod.log": "1f5c07a6b581f61f5040afb7689da441e739f739c7a15ef5de684f5d03430f84",
+   "runs/SP2_SURF2194_v21/rep_prod.mdp": "7a77b00824d77b8f4e7783ea261c5923928434b566304a746b56a4aa058ca373",
+   "runs/SP2_SURF2194_v21/rep_prod.tpr": "6678e97dafeb284f9db720110c506b35a7120bd2e4cafb1b9cfdfa307be5fb50",
+   "runs/SP2_SURF2194_v21/rep_prod.xtc": "d1f8f8a9980ab700c22ac0c14dbc0e825b8c24cf954aa062654f97c21d7490a0",
+   "runs/SP2_SURF2194_v21/veldraw.mdp": "a8d4b9ed3bb12e49cd490602371a2aa0b4b97090cb1b0f424fc26a7216a1eaa2",
+   "runs/SP2_SURF2203_v21/receipt.json": "4bcc57b58f18ce273f829f8f78e61d9c20412ce5ebf7ee4cf043f09ea45e72f7",
+   "runs/SP2_SURF2203_v21/rep_prod.cpt": "bc1c07d171c2d5c9d553d53389c116f618335f752935b663e0382939573f0c93",
+   "runs/SP2_SURF2203_v21/rep_prod.edr": "7ce8288c20b0b49cd8dbafe5deea006a96d3067df1b0282da72ff9bbbd90530a",
+   "runs/SP2_SURF2203_v21/rep_prod.gro": "d6244e37505f33e181f240b9d7a50eebcc4cb53b5dcee4dcf97f58bc21d47230",
+   "runs/SP2_SURF2203_v21/rep_prod.log": "8bd15aa84a31094b0df2bb63d02a301caccd5450f9b2b8e927f67667f21c9b09",
+   "runs/SP2_SURF2203_v21/rep_prod.mdp": "7841467833390f71bc371462ca9eb9feb8a4df08a73df578630d6bfb39325b09",
+   "runs/SP2_SURF2203_v21/rep_prod.tpr": "fcf993a050dabab63ed6547471936d1ade086aca99ce17519a97299d119e3445",
+   "runs/SP2_SURF2203_v21/rep_prod.xtc": "77614531996032b4bb374aaa5ea9e24bb137deba50dceaad6add70537a9991a2",
+   "runs/SP2_SURF2203_v21/veldraw.mdp": "54a5974c00ae6cda6217f080dfb14401db6317049d7918e10f7e20a91d503d4a"
+  },
+  "ns_audited": 10550,
+  "ns_landed": 10550,
+  "phaseA": {
+   "smoke_ok": 16,
+   "smokes": {
+    "SP2_SURF1184_v21": {
+     "inner": "1.25800002",
+     "ok": true,
+     "p_loss": "0.487072259",
+     "split_cap_implied": 192
+    },
+    "SP2_SURF1204_v21": {
+     "inner": "1.255",
+     "ok": true,
+     "p_loss": "0.484002471",
+     "split_cap_implied": 192
+    },
+    "SP2_SURF1205_v21": {
+     "inner": "1.25699997",
+     "ok": true,
+     "p_loss": "0.485962778",
+     "split_cap_implied": 192
+    },
+    "SP2_SURF1208_v21": {
+     "inner": "1.25800002",
+     "ok": true,
+     "p_loss": "0.486803263",
+     "split_cap_implied": 192
+    },
+    "SP2_SURF1209_v21": {
+     "inner": "1.25800002",
+     "ok": true,
+     "p_loss": "0.487529397",
+     "split_cap_implied": 192
+    },
+    "SP2_SURF1307_v21": {
+     "inner": "1.25600004",
+     "ok": true,
+     "p_loss": "0.484491259",
+     "split_cap_implied": 192
+    },
+    "SP2_SURF1363_v21": {
+     "inner": "1.25600004",
+     "ok": true,
+     "p_loss": "0.484053254",
+     "split_cap_implied": 192
+    },
+    "SP2_SURF1369_v21": {
+     "inner": "1.25800002",
+     "ok": true,
+     "p_loss": "0.486734807",
+     "split_cap_implied": 192
+    },
+    "SP2_SURF1474_v21": {
+     "inner": "1.25699997",
+     "ok": true,
+     "p_loss": "0.486015469",
+     "split_cap_implied": 192
+    },
+    "SP2_SURF1499_v21": {
+     "inner": "1.26100004",
+     "ok": true,
+     "p_loss": "0.489234626",
+     "split_cap_implied": 192
+    },
+    "SP2_SURF1553_v21": {
+     "inner": "1.25999999",
+     "ok": true,
+     "p_loss": "0.488449126",
+     "split_cap_implied": 192
+    },
+    "SP2_SURF2138_v21": {
+     "inner": "1.25999999",
+     "ok": true,
+     "p_loss": "0.488848269",
+     "split_cap_implied": 192
+    },
+    "SP2_SURF2158_v21": {
+     "inner": "1.25999999",
+     "ok": true,
+     "p_loss": "0.48935464",
+     "split_cap_implied": 192
+    },
+    "SP2_SURF2179_v21": {
+     "inner": "1.25600004",
+     "ok": true,
+     "p_loss": "0.483845741",
+     "split_cap_implied": 192
+    },
+    "SP2_SURF2194_v21": {
+     "inner": "1.25900006",
+     "ok": true,
+     "p_loss": "0.485808432",
+     "split_cap_implied": 192
+    },
+    "SP2_SURF2203_v21": {
+     "inner": "1.25800002",
+     "ok": true,
+     "p_loss": "0.48567757",
+     "split_cap_implied": 192
+    }
+   }
+  },
+  "privacy": {
+   "gpu_uuid_raw": 0,
+   "hits": [],
+   "home_path": 0,
+   "host_line_files": 17,
+   "host_line_tokens": 17,
+   "host_tokens_distinct": 1,
+   "ipv4_nonversion": 0,
+   "ipv4_versionlike": 0,
+   "pci_bus_id": 0,
+   "uuid_raw": 0
+  },
+  "runs": [
+   {
+    "digests16": {
+     "receipt.json": "3d014835b177f534",
+     "rep_prod.cpt": "9be7bcf1ce5f21b3",
+     "rep_prod.edr": "51c583240fd28fb3",
+     "rep_prod.gro": "f6321cefba10a7e9",
+     "rep_prod.log": "3cacb70564f1df76",
+     "rep_prod.mdp": "863dc69133b23e4c",
+     "rep_prod.tpr": "6a33b13cfa862e85",
+     "rep_prod.xtc": "26e28c7d3321ca7d",
+     "veldraw.mdp": "1ff79f735775fc54"
+    },
+    "engine": "v714",
+    "engine_label": "v714_p10",
+    "finished_utc": "2026-12-19T10:40:13Z",
+    "frames": {
+     "edr": {
+      "count": 701,
+      "exact": true,
+      "version": 5
+     },
+     "log": {
+      "count": 351,
+      "exact": true
+     },
+     "xtc": {
+      "atoms": [
+       1953
+      ],
+      "count": 1751,
+      "exact": true,
+      "max_time_err_f32_ulp": 0.0
+     }
+    },
+    "gpu": {
+     "name": "NVIDIA GeForce RTX 4090",
+     "uuid_sha12": "d421a075e393"
+    },
+    "gro_box": [
+     20.08022,
+     20.08022,
+     20.08022
+    ],
+    "log": {
+     "energy_blocks": 352,
+     "error_lines": 0,
+     "exe_build": "build/v714",
+     "finished": 1,
+     "host_line_tokens": 1,
+     "nan_tokens": 0,
+     "native_active": {
+      "cells": "2",
+      "ci": "4",
+      "full": "1",
+      "geometry": "1x1",
+      "inner": "1.25999999",
+      "mask": "atom",
+      "mode": "graph",
+      "n": "68030",
+      "nstlist": "50",
+      "outer": "1.84300005",
+      "p_loss": "0.488848269",
+      "pad": "12288",
+      "prune": "10",
+      "q_all_zero": "1",
+      "rho": "8.63166523"
+     },
+     "native_complete_steps": "17500001",
+     "ns_day_log": 81247.503,
+     "stats_frames": 17501,
+     "stats_steps": 17500001,
+     "unsafe_lines": 0,
+     "version": "2028.0-dev-20261201-05a553d-dirty-unknown"
+    },
+    "ns_day_log": 81247.503,
+    "ns_day_wall": 81164.213,
+    "receipt_sha256": "3d014835b177f534d27297ad7fad8bc41e97a1bfe628bf050f3a577fbdcd931b",
+    "run_id": "SP2_SURF2138_v21",
+    "thermo": {
+     "L_eq_nm": 20.084,
+     "P": {
+      "first": 5.94186,
+      "last": 3.70493,
+      "max": 38.53006,
+      "mean": 1.68258,
+      "mean_2nd_half": 1.88959,
+      "min": -34.48261,
+      "sd": 12.70016
+     },
+     "T": {
+      "first": 304.42905,
+      "last": 300.20981,
+      "max": 303.31451,
+      "mean": 300.03537,
+      "mean_2nd_half": 300.07455,
+      "min": 297.31812,
+      "sd": 0.93456
+     },
+     "box0_minus_t0_box_nm": 0.0,
+     "box_extreme_rel_to_L_eq": 0.000873,
+     "box_mean_rel_to_L_eq": 7e-06,
+     "box_x": {
+      "first": 20.08945,
+      "last": 20.08022,
+      "max": 20.0996,
+      "mean": 20.08415,
+      "mean_2nd_half": 20.08365,
+      "min": 20.06646,
+      "sd": 0.00522
+     },
+     "box_y": {
+      "first": 20.08945,
+      "last": 20.08022,
+      "max": 20.0996,
+      "mean": 20.08415,
+      "mean_2nd_half": 20.08365,
+      "min": 20.06646,
+      "sd": 0.00522
+     },
+     "box_z": {
+      "first": 20.08945,
+      "last": 20.08022,
+      "max": 20.0996,
+      "mean": 20.08415,
+      "mean_2nd_half": 20.08365,
+      "min": 20.06646,
+      "sd": 0.00522
+     },
+     "conserved_drift_kJmol_per_ns_per_atom": 0.088673,
+     "density": {
+      "first": 991.97803,
+      "last": 993.34711,
+      "max": 995.3916,
+      "mean": 992.76367,
+      "mean_2nd_half": 992.83859,
+      "min": 990.47589,
+      "sd": 0.77346
+     },
+     "gro_minus_last_edr_box_nm": 0.0,
+     "iso_max_dev_nm": 0.0,
+     "nframes": 701,
+     "nonfinite_values": 0,
+     "pcoupl": "C-rescale",
+     "pcoupltype": "isotropic",
+     "ref_p": 1.0,
+     "ref_t": 300.0,
+     "t0_box_nm": 20.08945,
+     "tcoupl": "V-rescale",
+     "terms": 38,
+     "volume": {
+      "first": 8107.82178,
+      "last": 8096.64746,
+      "max": 8120.11816,
+      "mean": 8101.41047,
+      "mean_2nd_half": 8100.79898,
+      "min": 8080.01709,
+      "sd": 6.31208
+     }
+    },
+    "total_ns": 350,
+    "wall_s": 372.578
+   },
+   {
+    "digests16": {
+     "receipt.json": "09507dc0d4615c97",
+     "rep_prod.cpt": "425ac522f384a56a",
+     "rep_prod.edr": "9795b2fc424b2f09",
+     "rep_prod.gro": "84dcf526c80e4e7f",
+     "rep_prod.log": "6b36cfba6c1cb192",
+     "rep_prod.mdp": "80814a2c03606fcf",
+     "rep_prod.tpr": "887b50b28ab29db6",
+     "rep_prod.xtc": "5539994cae7bd9f0",
+     "veldraw.mdp": "6b7c9fbad1aa0468"
+    },
+    "engine": "v714",
+    "engine_label": "v714_p10",
+    "finished_utc": "2026-12-19T10:56:51Z",
+    "frames": {
+     "edr": {
+      "count": 1501,
+      "exact": true,
+      "version": 5
+     },
+     "log": {
+      "count": 751,
+      "exact": true
+     },
+     "xtc": {
+      "atoms": [
+       5202
+      ],
+      "count": 3751,
+      "exact": true,
+      "max_time_err_f32_ulp": 0.0
+     }
+    },
+    "gpu": {
+     "name": "NVIDIA GeForce RTX 4090",
+     "uuid_sha12": "d421a075e393"
+    },
+    "gro_box": [
+     22.02984,
+     22.02984,
+     22.02984
+    ],
+    "log": {
+     "energy_blocks": 752,
+     "error_lines": 0,
+     "exe_build": "build/v714",
+     "finished": 1,
+     "host_line_tokens": 1,
+     "nan_tokens": 0,
+     "native_active": {
+      "cells": "2",
+      "ci": "4",
+      "full": "1",
+      "geometry": "1x1",
+      "inner": "1.25600004",
+      "mask": "atom",
+      "mode": "graph",
+      "n": "90894",
+      "nstlist": "50",
+      "outer": "1.847",
+      "p_loss": "0.484053254",
+      "pad": "24576",
+      "prune": "10",
+      "q_all_zero": "1",
+      "rho": "8.77575588"
+     },
+     "native_complete_steps": "37500001",
+     "ns_day_log": 64988.539,
+     "stats_frames": 37501,
+     "stats_steps": 37500001,
+     "unsafe_lines": 0,
+     "version": "2028.0-dev-20261201-05a553d-dirty-unknown"
+    },
+    "ns_day_log": 64988.539,
+    "ns_day_wall": 64962.211,
+    "receipt_sha256": "09507dc0d4615c97516653a0b089c3c011f06548d6b103ec3dabc36dc5301f80",
+    "run_id": "SP2_SURF1363_v21",
+    "thermo": {
+     "L_eq_nm": 22.025,
+     "P": {
+      "first": 4.03979,
+      "last": -4.25389,
+      "max": 43.67807,
+      "mean": 0.51686,
+      "mean_2nd_half": 0.72642,
+      "min": -35.71704,
+      "sd": 11.04358
+     },
+     "T": {
+      "first": 304.64362,
+      "last": 301.21524,
+      "max": 303.17029,
+      "mean": 299.95728,
+      "mean_2nd_half": 299.9507,
+      "min": 297.10321,
+      "sd": 0.80044
+     },
+     "box0_minus_t0_box_nm": 0.0,
+     "box_extreme_rel_to_L_eq": 0.000877,
+     "box_mean_rel_to_L_eq": 6.9e-05,
+     "box_x": {
+      "first": 22.02689,
+      "last": 22.02984,
+      "max": 22.04431,
+      "mean": 22.02651,
+      "mean_2nd_half": 22.02685,
+      "min": 22.01012,
+      "sd": 0.00477
+     },
+     "box_y": {
+      "first": 22.02689,
+      "last": 22.02984,
+      "max": 22.04431,
+      "mean": 22.02651,
+      "mean_2nd_half": 22.02685,
+      "min": 22.01012,
+      "sd": 0.00477
+     },
+     "box_z": {
+      "first": 22.02689,
+      "last": 22.02984,
+      "max": 22.04431,
+      "mean": 22.02651,
+      "mean_2nd_half": 22.02685,
+      "min": 22.01012,
+      "sd": 0.00477
+     },
+     "conserved_drift_kJmol_per_ns_per_atom": 0.061338,
+     "density": {
+      "first": 1000.68536,
+      "last": 1000.28339,
+      "max": 1002.974,
+      "mean": 1000.7371,
+      "mean_2nd_half": 1000.69045,
+      "min": 998.31488,
+      "sd": 0.64969
+     },
+     "gro_minus_last_edr_box_nm": 0.0,
+     "iso_max_dev_nm": 0.0,
+     "nframes": 1501,
+     "nonfinite_values": 0,
+     "pcoupl": "C-rescale",
+     "pcoupltype": "isotropic",
+     "ref_p": 1.0,
+     "ref_t": 300.0,
+     "t0_box_nm": 22.02689,
+     "tcoupl": "V-rescale",
+     "terms": 38,
+     "volume": {
+      "first": 10687.0918,
+      "last": 10691.38672,
+      "max": 10712.46777,
+      "mean": 10686.54365,
+      "mean_2nd_half": 10687.04195,
+      "min": 10662.70508,
+      "sd": 6.93778
+     }
+    },
+    "total_ns": 750,
+    "wall_s": 997.503
+   },
+   {
+    "digests16": {
+     "receipt.json": "d3c0cb1d95020768",
+     "rep_prod.cpt": "c489b8b2f522bb0f",
+     "rep_prod.edr": "ff7cd917e71c2eb7",
+     "rep_prod.gro": "5ed4479830672f96",
+     "rep_prod.log": "b0e2db91f5e26a19",
+     "rep_prod.mdp": "d8563262b069bf66",
+     "rep_prod.tpr": "25165520d50c5158",
+     "rep_prod.xtc": "7d6f6d880502970a",
+     "veldraw.mdp": "8d5139d7888113ba"
+    },
+    "engine": "v714",
+    "engine_label": "v714_p10",
+    "finished_utc": "2026-12-19T11:09:38Z",
+    "frames": {
+     "edr": {
+      "count": 1501,
+      "exact": true,
+      "version": 5
+     },
+     "log": {
+      "count": 751,
+      "exact": true
+     },
+     "xtc": {
+      "atoms": [
+       1519
+      ],
+      "count": 3751,
+      "exact": true,
+      "max_time_err_f32_ulp": 0.0
+     }
+    },
+    "gpu": {
+     "name": "NVIDIA GeForce RTX 4090",
+     "uuid_sha12": "d421a075e393"
+    },
+    "gro_box": [
+     20.13983,
+     20.13983,
+     20.13983
+    ],
+    "log": {
+     "energy_blocks": 752,
+     "error_lines": 0,
+     "exe_build": "build/v714",
+     "finished": 1,
+     "host_line_tokens": 1,
+     "nan_tokens": 0,
+     "native_active": {
+      "cells": "2",
+      "ci": "4",
+      "full": "1",
+      "geometry": "1x1",
+      "inner": "1.25999999",
+      "mask": "atom",
+      "mode": "graph",
+      "n": "68339",
+      "nstlist": "50",
+      "outer": "1.84500003",
+      "p_loss": "0.488449126",
+      "pad": "12288",
+      "prune": "10",
+      "q_all_zero": "1",
+      "rho": "8.55364227"
+     },
+     "native_complete_steps": "37500001",
+     "ns_day_log": 84522.208,
+     "stats_frames": 37501,
+     "stats_steps": 37500001,
+     "unsafe_lines": 0,
+     "version": "2028.0-dev-20261201-05a553d-dirty-unknown"
+    },
+    "ns_day_log": 84522.208,
+    "ns_day_wall": 84480.16,
+    "receipt_sha256": "d3c0cb1d95020768ffa4beb0a79bfb425df3ddc6cc3bb26a14df5fc98863a3a9",
+    "run_id": "SP2_SURF1553_v21",
+    "thermo": {
+     "L_eq_nm": 20.14,
+     "P": {
+      "first": 21.63965,
+      "last": 4.09701,
+      "max": 47.00523,
+      "mean": 1.18367,
+      "mean_2nd_half": 1.32599,
+      "min": -42.05672,
+      "sd": 11.90817
+     },
+     "T": {
+      "first": 304.3866,
+      "last": 299.00131,
+      "max": 303.01184,
+      "mean": 300.00214,
+      "mean_2nd_half": 299.96149,
+      "min": 296.67413,
+      "sd": 0.93858
+     },
+     "box0_minus_t0_box_nm": 0.0,
+     "box_extreme_rel_to_L_eq": 0.000854,
+     "box_mean_rel_to_L_eq": 4.2e-05,
+     "box_x": {
+      "first": 20.13667,
+      "last": 20.13983,
+      "max": 20.1572,
+      "mean": 20.14085,
+      "mean_2nd_half": 20.14063,
+      "min": 20.12333,
+      "sd": 0.00512
+     },
+     "box_y": {
+      "first": 20.13667,
+      "last": 20.13983,
+      "max": 20.1572,
+      "mean": 20.14085,
+      "mean_2nd_half": 20.14063,
+      "min": 20.12333,
+      "sd": 0.00512
+     },
+     "box_z": {
+      "first": 20.13667,
+      "last": 20.13983,
+      "max": 20.1572,
+      "mean": 20.14085,
+      "mean_2nd_half": 20.14063,
+      "min": 20.12333,
+      "sd": 0.00512
+     },
+     "conserved_drift_kJmol_per_ns_per_atom": 0.082886,
+     "density": {
+      "first": 992.7182,
+      "last": 992.25092,
+      "max": 994.69397,
+      "mean": 992.10074,
+      "mean_2nd_half": 992.13331,
+      "min": 989.68793,
+      "sd": 0.75604
+     },
+     "gro_minus_last_edr_box_nm": 0.0,
+     "iso_max_dev_nm": 0.0,
+     "nframes": 1501,
+     "nonfinite_values": 0,
+     "pcoupl": "C-rescale",
+     "pcoupltype": "isotropic",
+     "ref_p": 1.0,
+     "ref_t": 300.0,
+     "t0_box_nm": 20.13667,
+     "tcoupl": "V-rescale",
+     "terms": 38,
+     "volume": {
+      "first": 8165.12598,
+      "last": 8168.97119,
+      "max": 8190.12646,
+      "mean": 8170.21236,
+      "mean_2nd_half": 8169.94418,
+      "min": 8148.90723,
+      "sd": 6.22593
+     }
+    },
+    "total_ns": 750,
+    "wall_s": 767.044
+   },
+   {
+    "digests16": {
+     "receipt.json": "cefc21c4edb10f70",
+     "rep_prod.cpt": "11c5efda921a6d03",
+     "rep_prod.edr": "f39d35eb7dcaced9",
+     "rep_prod.gro": "e1e2ef16a9cff0f0",
+     "rep_prod.log": "96380c6c8cd703ab",
+     "rep_prod.mdp": "39f862c301ff05c0",
+     "rep_prod.tpr": "7257f6ab6289b108",
+     "rep_prod.xtc": "52c30e261abaf24e",
+     "veldraw.mdp": "c21b2f258e894957"
+    },
+    "engine": "v714",
+    "engine_label": "v714_p10",
+    "finished_utc": "2026-12-19T11:22:33Z",
+    "frames": {
+     "edr": {
+      "count": 1501,
+      "exact": true,
+      "version": 5
+     },
+     "log": {
+      "count": 751,
+      "exact": true
+     },
+     "xtc": {
+      "atoms": [
+       1953
+      ],
+      "count": 3751,
+      "exact": true,
+      "max_time_err_f32_ulp": 0.0
+     }
+    },
+    "gpu": {
+     "name": "NVIDIA GeForce RTX 4090",
+     "uuid_sha12": "d421a075e393"
+    },
+    "gro_box": [
+     20.1026,
+     20.1026,
+     20.1026
+    ],
+    "log": {
+     "energy_blocks": 752,
+     "error_lines": 0,
+     "exe_build": "build/v714",
+     "finished": 1,
+     "host_line_tokens": 1,
+     "nan_tokens": 0,
+     "native_active": {
+      "cells": "2",
+      "ci": "4",
+      "full": "1",
+      "geometry": "1x1",
+      "inner": "1.25600004",
+      "mask": "atom",
+      "mode": "graph",
+      "n": "68144",
+      "nstlist": "50",
+      "outer": "1.84300005",
+      "p_loss": "0.484491259",
+      "pad": "12288",
+      "prune": "10",
+      "q_all_zero": "1",
+      "rho": "8.58824635"
+     },
+     "native_complete_steps": "37500001",
+     "ns_day_log": 83678.525,
+     "stats_frames": 37501,
+     "stats_steps": 37500001,
+     "unsafe_lines": 0,
+     "version": "2028.0-dev-20261201-05a553d-dirty-unknown"
+    },
+    "ns_day_log": 83678.525,
+    "ns_day_wall": 83635.134,
+    "receipt_sha256": "cefc21c4edb10f700698b1fa6734a6fd14ef6446c9a555edd1cead5d686c0e84",
+    "run_id": "SP2_SURF1307_v21",
+    "thermo": {
+     "L_eq_nm": 20.104,
+     "P": {
+      "first": 21.62582,
+      "last": 10.68995,
+      "max": 45.0673,
+      "mean": 0.91756,
+      "mean_2nd_half": 0.99965,
+      "min": -41.90547,
+      "sd": 12.36747
+     },
+     "T": {
+      "first": 304.58054,
+      "last": 298.2883,
+      "max": 302.89392,
+      "mean": 299.98261,
+      "mean_2nd_half": 299.97847,
+      "min": 296.90192,
+      "sd": 0.91164
+     },
+     "box0_minus_t0_box_nm": 0.0,
+     "box_extreme_rel_to_L_eq": 0.000998,
+     "box_mean_rel_to_L_eq": 9.8e-05,
+     "box_x": {
+      "first": 20.1077,
+      "last": 20.1026,
+      "max": 20.12406,
+      "mean": 20.10597,
+      "mean_2nd_half": 20.10557,
+      "min": 20.09011,
+      "sd": 0.00501
+     },
+     "box_y": {
+      "first": 20.1077,
+      "last": 20.1026,
+      "max": 20.12406,
+      "mean": 20.10597,
+      "mean_2nd_half": 20.10557,
+      "min": 20.09011,
+      "sd": 0.00501
+     },
+     "box_z": {
+      "first": 20.1077,
+      "last": 20.1026,
+      "max": 20.12406,
+      "mean": 20.10597,
+      "mean_2nd_half": 20.10557,
+      "min": 20.09011,
+      "sd": 0.00501
+     },
+     "conserved_drift_kJmol_per_ns_per_atom": 0.080738,
+     "density": {
+      "first": 992.55164,
+      "last": 993.30731,
+      "max": 995.16064,
+      "mean": 992.809,
+      "mean_2nd_half": 992.86718,
+      "min": 990.13354,
+      "sd": 0.7421
+     },
+     "gro_minus_last_edr_box_nm": 0.0,
+     "iso_max_dev_nm": 0.0,
+     "nframes": 1501,
+     "nonfinite_values": 0,
+     "pcoupl": "C-rescale",
+     "pcoupltype": "isotropic",
+     "ref_p": 1.0,
+     "ref_t": 300.0,
+     "t0_box_nm": 20.1077,
+     "tcoupl": "V-rescale",
+     "terms": 38,
+     "volume": {
+      "first": 8129.9375,
+      "last": 8123.75293,
+      "max": 8149.79248,
+      "mean": 8127.83468,
+      "mean_2nd_half": 8127.35855,
+      "min": 8108.62354,
+      "sd": 6.07568
+     }
+    },
+    "total_ns": 750,
+    "wall_s": 774.794
+   },
+   {
+    "digests16": {
+     "receipt.json": "8b8cd3d090a9b96e",
+     "rep_prod.cpt": "2ff489b89e6227bf",
+     "rep_prod.edr": "0054901afe235c80",
+     "rep_prod.gro": "5392b87638ef9cce",
+     "rep_prod.log": "509f7ecf83b5ffe1",
+     "rep_prod.mdp": "a496ad9a108ba194",
+     "rep_prod.tpr": "840526afef0ace12",
+     "rep_prod.xtc": "8b47b9d3e08abfe3",
+     "veldraw.mdp": "ccbb4e974a75ee1f"
+    },
+    "engine": "v714",
+    "engine_label": "v714_p10",
+    "finished_utc": "2026-12-19T11:34:51Z",
+    "frames": {
+     "edr": {
+      "count": 1501,
+      "exact": true,
+      "version": 5
+     },
+     "log": {
+      "count": 751,
+      "exact": true
+     },
+     "xtc": {
+      "atoms": [
+       1085
+      ],
+      "count": 3751,
+      "exact": true,
+      "max_time_err_f32_ulp": 0.0
+     }
+    },
+    "gpu": {
+     "name": "NVIDIA GeForce RTX 4090",
+     "uuid_sha12": "d421a075e393"
+    },
+    "gro_box": [
+     20.1599,
+     20.1599,
+     20.1599
+    ],
+    "log": {
+     "energy_blocks": 752,
+     "error_lines": 0,
+     "exe_build": "build/v714",
+     "finished": 1,
+     "host_line_tokens": 1,
+     "nan_tokens": 0,
+     "native_active": {
+      "cells": "2",
+      "ci": "4",
+      "full": "1",
+      "geometry": "1x1",
+      "inner": "1.255",
+      "mask": "atom",
+      "mode": "graph",
+      "n": "68078",
+      "nstlist": "50",
+      "outer": "1.84000003",
+      "p_loss": "0.484002471",
+      "pad": "12288",
+      "prune": "10",
+      "q_all_zero": "1",
+      "rho": "8.47593212"
+     },
+     "native_complete_steps": "37500001",
+     "ns_day_log": 87905.403,
+     "stats_frames": 37501,
+     "stats_steps": 37500001,
+     "unsafe_lines": 0,
+     "version": "2028.0-dev-20261201-05a553d-dirty-unknown"
+    },
+    "ns_day_log": 87905.403,
+    "ns_day_wall": 87859.284,
+    "receipt_sha256": "8b8cd3d090a9b96e45a4143307cd2256c7443cb5096d6a639cf02f294fee17f4",
+    "run_id": "SP2_SURF1204_v21",
+    "thermo": {
+     "L_eq_nm": 20.154,
+     "P": {
+      "first": 7.10205,
+      "last": -6.87115,
+      "max": 46.13212,
+      "mean": 1.10907,
+      "mean_2nd_half": 1.33276,
+      "min": -40.69061,
+      "sd": 12.55039
+     },
+     "T": {
+      "first": 304.43076,
+      "last": 300.56589,
+      "max": 303.21848,
+      "mean": 299.99304,
+      "mean_2nd_half": 299.99531,
+      "min": 297.14264,
+      "sd": 0.91512
+     },
+     "box0_minus_t0_box_nm": 0.0,
+     "box_extreme_rel_to_L_eq": 0.000827,
+     "box_mean_rel_to_L_eq": 6.2e-05,
+     "box_x": {
+      "first": 20.16224,
+      "last": 20.1599,
+      "max": 20.17067,
+      "mean": 20.15525,
+      "mean_2nd_half": 20.15478,
+      "min": 20.13822,
+      "sd": 0.00518
+     },
+     "box_y": {
+      "first": 20.16224,
+      "last": 20.1599,
+      "max": 20.17067,
+      "mean": 20.15525,
+      "mean_2nd_half": 20.15478,
+      "min": 20.13822,
+      "sd": 0.00518
+     },
+     "box_z": {
+      "first": 20.16224,
+      "last": 20.1599,
+      "max": 20.17067,
+      "mean": 20.15525,
+      "mean_2nd_half": 20.15478,
+      "min": 20.13822,
+      "sd": 0.00518
+     },
+     "conserved_drift_kJmol_per_ns_per_atom": 0.080014,
+     "density": {
+      "first": 989.09552,
+      "last": 989.44012,
+      "max": 992.63922,
+      "mean": 990.12479,
+      "mean_2nd_half": 990.19438,
+      "min": 987.8559,
+      "sd": 0.7632
+     },
+     "gro_minus_last_edr_box_nm": 0.0,
+     "iso_max_dev_nm": 0.0,
+     "nframes": 1501,
+     "nonfinite_values": 0,
+     "pcoupl": "C-rescale",
+     "pcoupltype": "isotropic",
+     "ref_p": 1.0,
+     "ref_t": 300.0,
+     "t0_box_nm": 20.16224,
+     "tcoupl": "V-rescale",
+     "terms": 38,
+     "volume": {
+      "first": 8196.27051,
+      "last": 8193.41602,
+      "max": 8206.55566,
+      "mean": 8187.75519,
+      "mean_2nd_half": 8187.17978,
+      "min": 8167.01025,
+      "sd": 6.311
+     }
+    },
+    "total_ns": 750,
+    "wall_s": 737.543
+   },
+   {
+    "digests16": {
+     "receipt.json": "3d003449a2600ef0",
+     "rep_prod.cpt": "659232358cdd84b0",
+     "rep_prod.edr": "f04047fe356bcf05",
+     "rep_prod.gro": "8f6d625a0a6d9d16",
+     "rep_prod.log": "de01af64bcd33eaa",
+     "rep_prod.mdp": "415f6473cab9b474",
+     "rep_prod.tpr": "aeeb0dd42fd91f24",
+     "rep_prod.xtc": "ccb5b787e508f676",
+     "veldraw.mdp": "654a5d0fdc4ac927"
+    },
+    "engine": "v714",
+    "engine_label": "v714_p10",
+    "finished_utc": "2026-12-19T11:47:37Z",
+    "frames": {
+     "edr": {
+      "count": 1501,
+      "exact": true,
+      "version": 5
+     },
+     "log": {
+      "count": 751,
+      "exact": true
+     },
+     "xtc": {
+      "atoms": [
+       1519
+      ],
+      "count": 3751,
+      "exact": true,
+      "max_time_err_f32_ulp": 0.0
+     }
+    },
+    "gpu": {
+     "name": "NVIDIA GeForce RTX 4090",
+     "uuid_sha12": "d421a075e393"
+    },
+    "gro_box": [
+     20.16247,
+     20.16247,
+     20.16247
+    ],
+    "log": {
+     "energy_blocks": 752,
+     "error_lines": 0,
+     "exe_build": "build/v714",
+     "finished": 1,
+     "host_line_tokens": 1,
+     "nan_tokens": 0,
+     "native_active": {
+      "cells": "2",
+      "ci": "4",
+      "full": "1",
+      "geometry": "1x1",
+      "inner": "1.25800002",
+      "mask": "atom",
+      "mode": "graph",
+      "n": "68361",
+      "nstlist": "50",
+      "outer": "1.84500003",
+      "p_loss": "0.486803263",
+      "pad": "12288",
+      "prune": "10",
+      "q_all_zero": "1",
+      "rho": "8.53914642"
+     },
+     "native_complete_steps": "37500001",
+     "ns_day_log": 84568.605,
+     "stats_frames": 37501,
+     "stats_steps": 37500001,
+     "unsafe_lines": 0,
+     "version": "2028.0-dev-20261201-05a553d-dirty-unknown"
+    },
+    "ns_day_log": 84568.605,
+    "ns_day_wall": 84524.238,
+    "receipt_sha256": "3d003449a2600ef08dee646be8877b50365c676273dcfc0012841a31dc3afac6",
+    "run_id": "SP2_SURF1208_v21",
+    "thermo": {
+     "L_eq_nm": 20.156,
+     "P": {
+      "first": 12.52904,
+      "last": -3.98274,
+      "max": 37.35488,
+      "mean": 0.43223,
+      "mean_2nd_half": 0.24791,
+      "min": -37.505,
+      "sd": 12.16041
+     },
+     "T": {
+      "first": 304.41223,
+      "last": 301.00589,
+      "max": 303.26352,
+      "mean": 299.98382,
+      "mean_2nd_half": 299.97275,
+      "min": 296.95676,
+      "sd": 0.92518
+     },
+     "box0_minus_t0_box_nm": 0.0,
+     "box_extreme_rel_to_L_eq": 0.000853,
+     "box_mean_rel_to_L_eq": 3.5e-05,
+     "box_x": {
+      "first": 20.156,
+      "last": 20.16247,
+      "max": 20.1732,
+      "mean": 20.15671,
+      "mean_2nd_half": 20.15636,
+      "min": 20.14256,
+      "sd": 0.00501
+     },
+     "box_y": {
+      "first": 20.156,
+      "last": 20.16247,
+      "max": 20.1732,
+      "mean": 20.15671,
+      "mean_2nd_half": 20.15636,
+      "min": 20.14256,
+      "sd": 0.00501
+     },
+     "box_z": {
+      "first": 20.156,
+      "last": 20.16247,
+      "max": 20.1732,
+      "mean": 20.15671,
+      "mean_2nd_half": 20.15636,
+      "min": 20.14256,
+      "sd": 0.00501
+     },
+     "conserved_drift_kJmol_per_ns_per_atom": 0.081894,
+     "density": {
+      "first": 991.77002,
+      "last": 990.81561,
+      "max": 993.75677,
+      "mean": 991.66581,
+      "mean_2nd_half": 991.71775,
+      "min": 989.23535,
+      "sd": 0.73935
+     },
+     "gro_minus_last_edr_box_nm": 0.0,
+     "iso_max_dev_nm": 0.0,
+     "nframes": 1501,
+     "nonfinite_values": 0,
+     "pcoupl": "C-rescale",
+     "pcoupltype": "isotropic",
+     "ref_p": 1.0,
+     "ref_t": 300.0,
+     "t0_box_nm": 20.156,
+     "tcoupl": "V-rescale",
+     "terms": 38,
+     "volume": {
+      "first": 8188.66406,
+      "last": 8196.55176,
+      "max": 8209.64551,
+      "mean": 8189.52911,
+      "mean_2nd_half": 8189.09994,
+      "min": 8172.29297,
+      "sd": 6.10629
+     }
+    },
+    "total_ns": 750,
+    "wall_s": 766.644
+   },
+   {
+    "digests16": {
+     "receipt.json": "d0be8af9c5ef0aee",
+     "rep_prod.cpt": "333553ee8c6e08aa",
+     "rep_prod.edr": "cdab97aa5234c533",
+     "rep_prod.gro": "c0afddf8647b8922",
+     "rep_prod.log": "e5f026825fcbd800",
+     "rep_prod.mdp": "4484af844ab6dd9f",
+     "rep_prod.tpr": "b14f4ca24572cdab",
+     "rep_prod.xtc": "cbcc640225f62bff",
+     "veldraw.mdp": "2a19cc7269282751"
+    },
+    "engine": "v714",
+    "engine_label": "v714_p10",
+    "finished_utc": "2026-12-19T12:01:13Z",
+    "frames": {
+     "edr": {
+      "count": 1501,
+      "exact": true,
+      "version": 5
+     },
+     "log": {
+      "count": 751,
+      "exact": true
+     },
+     "xtc": {
+      "atoms": [
+       2604
+      ],
+      "count": 3751,
+      "exact": true,
+      "max_time_err_f32_ulp": 0.0
+     }
+    },
+    "gpu": {
+     "name": "NVIDIA GeForce RTX 4090",
+     "uuid_sha12": "d421a075e393"
+    },
+    "gro_box": [
+     20.11581,
+     20.11581,
+     20.11581
+    ],
+    "log": {
+     "energy_blocks": 752,
+     "error_lines": 0,
+     "exe_build": "build/v714",
+     "finished": 1,
+     "host_line_tokens": 1,
+     "nan_tokens": 0,
+     "native_active": {
+      "cells": "2",
+      "ci": "4",
+      "full": "1",
+      "geometry": "1x1",
+      "inner": "1.25600004",
+      "mask": "atom",
+      "mode": "graph",
+      "n": "68762",
+      "nstlist": "50",
+      "outer": "1.85000002",
+      "p_loss": "0.483845741",
+      "pad": "12288",
+      "prune": "10",
+      "q_all_zero": "1",
+      "rho": "8.67399216"
+     },
+     "native_complete_steps": "37500001",
+     "ns_day_log": 79531.287,
+     "stats_frames": 37501,
+     "stats_steps": 37500001,
+     "unsafe_lines": 0,
+     "version": "2028.0-dev-20261201-05a553d-dirty-unknown"
+    },
+    "ns_day_log": 79531.287,
+    "ns_day_wall": 79489.988,
+    "receipt_sha256": "d0be8af9c5ef0aeee83394caa523d545994b1ca372347b8f8fee47b5f80f7cf7",
+    "run_id": "SP2_SURF2179_v21",
+    "thermo": {
+     "L_eq_nm": 20.121,
+     "P": {
+      "first": 17.57948,
+      "last": -5.4154,
+      "max": 41.29663,
+      "mean": 0.59471,
+      "mean_2nd_half": 1.16115,
+      "min": -38.02734,
+      "sd": 12.26968
+     },
+     "T": {
+      "first": 305.13638,
+      "last": 301.10928,
+      "max": 302.93466,
+      "mean": 299.9888,
+      "mean_2nd_half": 300.00944,
+      "min": 297.18402,
+      "sd": 0.96401
+     },
+     "box0_minus_t0_box_nm": 0.0,
+     "box_extreme_rel_to_L_eq": 0.000934,
+     "box_mean_rel_to_L_eq": -3.2e-05,
+     "box_x": {
+      "first": 20.11505,
+      "last": 20.11581,
+      "max": 20.13804,
+      "mean": 20.12035,
+      "mean_2nd_half": 20.11976,
+      "min": 20.1022,
+      "sd": 0.0051
+     },
+     "box_y": {
+      "first": 20.11505,
+      "last": 20.11581,
+      "max": 20.13804,
+      "mean": 20.12035,
+      "mean_2nd_half": 20.11976,
+      "min": 20.1022,
+      "sd": 0.0051
+     },
+     "box_z": {
+      "first": 20.11505,
+      "last": 20.11581,
+      "max": 20.13804,
+      "mean": 20.12035,
+      "mean_2nd_half": 20.11976,
+      "min": 20.1022,
+      "sd": 0.0051
+     },
+     "conserved_drift_kJmol_per_ns_per_atom": 0.081903,
+     "density": {
+      "first": 996.55786,
+      "last": 996.44482,
+      "max": 998.47015,
+      "mean": 995.77107,
+      "mean_2nd_half": 995.85771,
+      "min": 993.14856,
+      "sd": 0.7567
+     },
+     "gro_minus_last_edr_box_nm": 0.0,
+     "iso_max_dev_nm": 0.0,
+     "nframes": 1501,
+     "nonfinite_values": 0,
+     "pcoupl": "C-rescale",
+     "pcoupltype": "isotropic",
+     "ref_p": 1.0,
+     "ref_t": 300.0,
+     "t0_box_nm": 20.11505,
+     "tcoupl": "V-rescale",
+     "terms": 38,
+     "volume": {
+      "first": 8138.85498,
+      "last": 8139.77832,
+      "max": 8166.79443,
+      "mean": 8145.29056,
+      "mean_2nd_half": 8144.5819,
+      "min": 8123.26709,
+      "sd": 6.18973
+     }
+    },
+    "total_ns": 750,
+    "wall_s": 815.197
+   },
+   {
+    "digests16": {
+     "receipt.json": "9e612264778dea9a",
+     "rep_prod.cpt": "5c9b1915bbf503de",
+     "rep_prod.edr": "83922fcc384f4b6f",
+     "rep_prod.gro": "01828d399b6f0da5",
+     "rep_prod.log": "e6229abb40fc523a",
+     "rep_prod.mdp": "f457b2dafc02ed10",
+     "rep_prod.tpr": "2e3f4237c938ab2c",
+     "rep_prod.xtc": "7302a570157a1102",
+     "veldraw.mdp": "618a8c35a76cd1c7"
+    },
+    "engine": "v714",
+    "engine_label": "v714_p10",
+    "finished_utc": "2026-12-19T12:07:06Z",
+    "frames": {
+     "edr": {
+      "count": 701,
+      "exact": true,
+      "version": 5
+     },
+     "log": {
+      "count": 351,
+      "exact": true
+     },
+     "xtc": {
+      "atoms": [
+       1519
+      ],
+      "count": 1751,
+      "exact": true,
+      "max_time_err_f32_ulp": 0.0
+     }
+    },
+    "gpu": {
+     "name": "NVIDIA GeForce RTX 4090",
+     "uuid_sha12": "d421a075e393"
+    },
+    "gro_box": [
+     20.14808,
+     20.14808,
+     20.14808
+    ],
+    "log": {
+     "energy_blocks": 352,
+     "error_lines": 0,
+     "exe_build": "build/v714",
+     "finished": 1,
+     "host_line_tokens": 1,
+     "nan_tokens": 0,
+     "native_active": {
+      "cells": "2",
+      "ci": "4",
+      "full": "1",
+      "geometry": "1x1",
+      "inner": "1.26100004",
+      "mask": "atom",
+      "mode": "graph",
+      "n": "68267",
+      "nstlist": "50",
+      "outer": "1.84500003",
+      "p_loss": "0.489234626",
+      "pad": "12288",
+      "prune": "10",
+      "q_all_zero": "1",
+      "rho": "8.54406738"
+     },
+     "native_complete_steps": "17500001",
+     "ns_day_log": 85655.368,
+     "stats_frames": 17501,
+     "stats_steps": 17500001,
+     "unsafe_lines": 0,
+     "version": "2028.0-dev-20261201-05a553d-dirty-unknown"
+    },
+    "ns_day_log": 85655.368,
+    "ns_day_wall": 85561.739,
+    "receipt_sha256": "9e612264778dea9a71a958d0619a04ecd08617fc92e064694537192b9fc9a4a6",
+    "run_id": "SP2_SURF1499_v21",
+    "thermo": {
+     "L_eq_nm": 20.142,
+     "P": {
+      "first": 14.0726,
+      "last": -6.1798,
+      "max": 40.16637,
+      "mean": 1.74122,
+      "mean_2nd_half": 1.80859,
+      "min": -32.74686,
+      "sd": 12.1286
+     },
+     "T": {
+      "first": 304.41336,
+      "last": 299.08008,
+      "max": 302.49661,
+      "mean": 300.01168,
+      "mean_2nd_half": 300.09971,
+      "min": 297.13559,
+      "sd": 0.95606
+     },
+     "box0_minus_t0_box_nm": 0.0,
+     "box_extreme_rel_to_L_eq": 0.000805,
+     "box_mean_rel_to_L_eq": 1.6e-05,
+     "box_x": {
+      "first": 20.13898,
+      "last": 20.14808,
+      "max": 20.15822,
+      "mean": 20.14233,
+      "mean_2nd_half": 20.1423,
+      "min": 20.12623,
+      "sd": 0.00494
+     },
+     "box_y": {
+      "first": 20.13898,
+      "last": 20.14808,
+      "max": 20.15822,
+      "mean": 20.14233,
+      "mean_2nd_half": 20.1423,
+      "min": 20.12623,
+      "sd": 0.00494
+     },
+     "box_z": {
+      "first": 20.13898,
+      "last": 20.14808,
+      "max": 20.15822,
+      "mean": 20.14233,
+      "mean_2nd_half": 20.1423,
+      "min": 20.12623,
+      "sd": 0.00494
+     },
+     "conserved_drift_kJmol_per_ns_per_atom": 0.083076,
+     "density": {
+      "first": 992.91064,
+      "last": 991.56671,
+      "max": 994.79834,
+      "mean": 992.41633,
+      "mean_2nd_half": 992.42064,
+      "min": 990.07092,
+      "sd": 0.73057
+     },
+     "gro_minus_last_edr_box_nm": 0.0,
+     "iso_max_dev_nm": 0.0,
+     "nframes": 701,
+     "nonfinite_values": 0,
+     "pcoupl": "C-rescale",
+     "pcoupltype": "isotropic",
+     "ref_p": 1.0,
+     "ref_t": 300.0,
+     "t0_box_nm": 20.13898,
+     "tcoupl": "V-rescale",
+     "terms": 38,
+     "volume": {
+      "first": 8167.93848,
+      "last": 8179.00879,
+      "max": 8191.36572,
+      "mean": 8172.01119,
+      "mean_2nd_half": 8171.97518,
+      "min": 8152.43896,
+      "sd": 6.01611
+     }
+    },
+    "total_ns": 350,
+    "wall_s": 353.429
+   },
+   {
+    "digests16": {
+     "receipt.json": "6bd9ac8fdc429e9b",
+     "rep_prod.cpt": "ff9954d048fd759e",
+     "rep_prod.edr": "f70f987ab72b5aed",
+     "rep_prod.gro": "a3f981dd135e54a3",
+     "rep_prod.log": "6b431d9e3c8f62d9",
+     "rep_prod.mdp": "8ae30f3d32fddccd",
+     "rep_prod.tpr": "fee86aa6fc8a4aba",
+     "rep_prod.xtc": "9dc3fef38ee3a2d3",
+     "veldraw.mdp": "c20b3d034f660190"
+    },
+    "engine": "v714",
+    "engine_label": "v714_p10",
+    "finished_utc": "2026-12-19T12:19:35Z",
+    "frames": {
+     "edr": {
+      "count": 1501,
+      "exact": true,
+      "version": 5
+     },
+     "log": {
+      "count": 751,
+      "exact": true
+     },
+     "xtc": {
+      "atoms": [
+       1085
+      ],
+      "count": 3751,
+      "exact": true,
+      "max_time_err_f32_ulp": 0.0
+     }
+    },
+    "gpu": {
+     "name": "NVIDIA GeForce RTX 4090",
+     "uuid_sha12": "d421a075e393"
+    },
+    "gro_box": [
+     20.15623,
+     20.15623,
+     20.15623
+    ],
+    "log": {
+     "energy_blocks": 752,
+     "error_lines": 0,
+     "exe_build": "build/v714",
+     "finished": 1,
+     "host_line_tokens": 1,
+     "nan_tokens": 0,
+     "native_active": {
+      "cells": "2",
+      "ci": "4",
+      "full": "1",
+      "geometry": "1x1",
+      "inner": "1.25699997",
+      "mask": "atom",
+      "mode": "graph",
+      "n": "68118",
+      "nstlist": "50",
+      "outer": "1.84200001",
+      "p_loss": "0.485962778",
+      "pad": "12288",
+      "prune": "10",
+      "q_all_zero": "1",
+      "rho": "8.49009132"
+     },
+     "native_complete_steps": "37500001",
+     "ns_day_log": 86618.331,
+     "stats_frames": 37501,
+     "stats_steps": 37500001,
+     "unsafe_lines": 0,
+     "version": "2028.0-dev-20261201-05a553d-dirty-unknown"
+    },
+    "ns_day_log": 86618.331,
+    "ns_day_wall": 86574.072,
+    "receipt_sha256": "6bd9ac8fdc429e9be96ff9635424f5bdaf7254e0e8c63378aa67a24bbb0241ab",
+    "run_id": "SP2_SURF1205_v21",
+    "thermo": {
+     "L_eq_nm": 20.152,
+     "P": {
+      "first": 15.86971,
+      "last": 6.85008,
+      "max": 37.56095,
+      "mean": 1.53583,
+      "mean_2nd_half": 1.17355,
+      "min": -37.29314,
+      "sd": 12.34251
+     },
+     "T": {
+      "first": 304.30051,
+      "last": 299.43948,
+      "max": 302.80612,
+      "mean": 299.99557,
+      "mean_2nd_half": 299.95267,
+      "min": 297.10187,
+      "sd": 0.92826
+     },
+     "box0_minus_t0_box_nm": 0.0,
+     "box_extreme_rel_to_L_eq": 0.000921,
+     "box_mean_rel_to_L_eq": 7.7e-05,
+     "box_x": {
+      "first": 20.15678,
+      "last": 20.15623,
+      "max": 20.17056,
+      "mean": 20.15356,
+      "mean_2nd_half": 20.15348,
+      "min": 20.13694,
+      "sd": 0.00498
+     },
+     "box_y": {
+      "first": 20.15678,
+      "last": 20.15623,
+      "max": 20.17056,
+      "mean": 20.15356,
+      "mean_2nd_half": 20.15348,
+      "min": 20.13694,
+      "sd": 0.00498
+     },
+     "box_z": {
+      "first": 20.15678,
+      "last": 20.15623,
+      "max": 20.17056,
+      "mean": 20.15356,
+      "mean_2nd_half": 20.15348,
+      "min": 20.13694,
+      "sd": 0.00498
+     },
+     "conserved_drift_kJmol_per_ns_per_atom": 0.081097,
+     "density": {
+      "first": 989.69135,
+      "last": 989.77307,
+      "max": 992.61896,
+      "mean": 990.16617,
+      "mean_2nd_half": 990.17784,
+      "min": 987.66418,
+      "sd": 0.73469
+     },
+     "gro_minus_last_edr_box_nm": 0.0,
+     "iso_max_dev_nm": 0.0,
+     "nframes": 1501,
+     "nonfinite_values": 0,
+     "pcoupl": "C-rescale",
+     "pcoupltype": "isotropic",
+     "ref_p": 1.0,
+     "ref_t": 300.0,
+     "t0_box_nm": 20.15678,
+     "tcoupl": "V-rescale",
+     "terms": 38,
+     "volume": {
+      "first": 8189.61475,
+      "last": 8188.93848,
+      "max": 8206.42383,
+      "mean": 8185.69198,
+      "mean_2nd_half": 8185.59556,
+      "min": 8165.46045,
+      "sd": 6.07384
+     }
+    },
+    "total_ns": 750,
+    "wall_s": 748.492
+   },
+   {
+    "digests16": {
+     "receipt.json": "e6b89a89ddeb8c4d",
+     "rep_prod.cpt": "3551afe9c48a79c1",
+     "rep_prod.edr": "b214bc435373448a",
+     "rep_prod.gro": "1187e39ec3996c90",
+     "rep_prod.log": "bfdefd662911ad40",
+     "rep_prod.mdp": "c1f1d5a355dc52f6",
+     "rep_prod.tpr": "150278b6c8150ada",
+     "rep_prod.xtc": "be1037463bbf0880",
+     "veldraw.mdp": "a8b121bd8e95a754"
+    },
+    "engine": "v714",
+    "engine_label": "v714_p10",
+    "finished_utc": "2026-12-19T12:32:34Z",
+    "frames": {
+     "edr": {
+      "count": 1501,
+      "exact": true,
+      "version": 5
+     },
+     "log": {
+      "count": 751,
+      "exact": true
+     },
+     "xtc": {
+      "atoms": [
+       1953
+      ],
+      "count": 3751,
+      "exact": true,
+      "max_time_err_f32_ulp": 0.0
+     }
+    },
+    "gpu": {
+     "name": "NVIDIA GeForce RTX 4090",
+     "uuid_sha12": "d421a075e393"
+    },
+    "gro_box": [
+     20.09616,
+     20.09616,
+     20.09616
+    ],
+    "log": {
+     "energy_blocks": 752,
+     "error_lines": 0,
+     "exe_build": "build/v714",
+     "finished": 1,
+     "host_line_tokens": 1,
+     "nan_tokens": 0,
+     "native_active": {
+      "cells": "2",
+      "ci": "4",
+      "full": "1",
+      "geometry": "1x1",
+      "inner": "1.25800002",
+      "mask": "atom",
+      "mode": "graph",
+      "n": "68037",
+      "nstlist": "50",
+      "outer": "1.84200001",
+      "p_loss": "0.487529397",
+      "pad": "12288",
+      "prune": "10",
+      "q_all_zero": "1",
+      "rho": "8.58032131"
+     },
+     "native_complete_steps": "37500001",
+     "ns_day_log": 83243.094,
+     "stats_frames": 37501,
+     "stats_steps": 37500001,
+     "unsafe_lines": 0,
+     "version": "2028.0-dev-20261201-05a553d-dirty-unknown"
+    },
+    "ns_day_log": 83243.094,
+    "ns_day_wall": 83205.465,
+    "receipt_sha256": "e6b89a89ddeb8c4d66830515e48d614055bc7005a44bef8f84270b8b87a3789c",
+    "run_id": "SP2_SURF1209_v21",
+    "thermo": {
+     "L_eq_nm": 20.098,
+     "P": {
+      "first": 8.42065,
+      "last": 7.81791,
+      "max": 38.40588,
+      "mean": 0.71511,
+      "mean_2nd_half": -0.10639,
+      "min": -42.66969,
+      "sd": 12.67709
+     },
+     "T": {
+      "first": 304.49133,
+      "last": 299.70255,
+      "max": 302.80966,
+      "mean": 299.97286,
+      "mean_2nd_half": 299.98332,
+      "min": 296.70428,
+      "sd": 0.93036
+     },
+     "box0_minus_t0_box_nm": 0.0,
+     "box_extreme_rel_to_L_eq": 0.000959,
+     "box_mean_rel_to_L_eq": 0.000123,
+     "box_x": {
+      "first": 20.10175,
+      "last": 20.09616,
+      "max": 20.11728,
+      "mean": 20.10047,
+      "mean_2nd_half": 20.10055,
+      "min": 20.0855,
+      "sd": 0.00508
+     },
+     "box_y": {
+      "first": 20.10175,
+      "last": 20.09616,
+      "max": 20.11728,
+      "mean": 20.10047,
+      "mean_2nd_half": 20.10055,
+      "min": 20.0855,
+      "sd": 0.00508
+     },
+     "box_z": {
+      "first": 20.10175,
+      "last": 20.09616,
+      "max": 20.11728,
+      "mean": 20.10047,
+      "mean_2nd_half": 20.10055,
+      "min": 20.0855,
+      "sd": 0.00508
+     },
+     "conserved_drift_kJmol_per_ns_per_atom": 0.081923,
+     "density": {
+      "first": 993.45551,
+      "last": 994.2854,
+      "max": 995.86823,
+      "mean": 993.64561,
+      "mean_2nd_half": 993.63412,
+      "min": 991.15686,
+      "sd": 0.75299
+     },
+     "gro_minus_last_edr_box_nm": 0.0,
+     "iso_max_dev_nm": 0.0,
+     "nframes": 1501,
+     "nonfinite_values": 0,
+     "pcoupl": "C-rescale",
+     "pcoupltype": "isotropic",
+     "ref_p": 1.0,
+     "ref_t": 300.0,
+     "t0_box_nm": 20.10175,
+     "tcoupl": "V-rescale",
+     "terms": 38,
+     "volume": {
+      "first": 8122.72119,
+      "last": 8115.94141,
+      "max": 8141.55908,
+      "mean": 8121.17201,
+      "mean_2nd_half": 8121.26561,
+      "min": 8103.04248,
+      "sd": 6.15409
+     }
+    },
+    "total_ns": 750,
+    "wall_s": 778.795
+   },
+   {
+    "digests16": {
+     "receipt.json": "75392945e0c473c5",
+     "rep_prod.cpt": "eaa8a3beea909112",
+     "rep_prod.edr": "9b9a9994a2ef4986",
+     "rep_prod.gro": "7342e5cfc40b20b1",
+     "rep_prod.log": "fbfd630b91a959d7",
+     "rep_prod.mdp": "2fe94bdc4d7d45a7",
+     "rep_prod.tpr": "521540b3ae4cff11",
+     "rep_prod.xtc": "2b29b0b5cb777261",
+     "veldraw.mdp": "74daa308b89dac90"
+    },
+    "engine": "v714",
+    "engine_label": "v714_p10",
+    "finished_utc": "2026-12-19T12:46:20Z",
+    "frames": {
+     "edr": {
+      "count": 1501,
+      "exact": true,
+      "version": 5
+     },
+     "log": {
+      "count": 751,
+      "exact": true
+     },
+     "xtc": {
+      "atoms": [
+       2400
+      ],
+      "count": 3751,
+      "exact": true,
+      "max_time_err_f32_ulp": 0.0
+     }
+    },
+    "gpu": {
+     "name": "NVIDIA GeForce RTX 4090",
+     "uuid_sha12": "d421a075e393"
+    },
+    "gro_box": [
+     20.07329,
+     20.07329,
+     20.07329
+    ],
+    "log": {
+     "energy_blocks": 752,
+     "error_lines": 0,
+     "exe_build": "build/v714",
+     "finished": 1,
+     "host_line_tokens": 1,
+     "nan_tokens": 0,
+     "native_active": {
+      "cells": "2",
+      "ci": "4",
+      "full": "1",
+      "geometry": "1x1",
+      "inner": "1.25699997",
+      "mask": "atom",
+      "mode": "graph",
+      "n": "68038",
+      "nstlist": "50",
+      "outer": "1.84399998",
+      "p_loss": "0.486015469",
+      "pad": "12288",
+      "prune": "10",
+      "q_all_zero": "1",
+      "rho": "8.63755035"
+     },
+     "native_complete_steps": "37500001",
+     "ns_day_log": 78477.412,
+     "stats_frames": 37501,
+     "stats_steps": 37500001,
+     "unsafe_lines": 0,
+     "version": "2028.0-dev-20261201-05a553d-dirty-unknown"
+    },
+    "ns_day_log": 78477.412,
+    "ns_day_wall": 78441.341,
+    "receipt_sha256": "75392945e0c473c55ebc81678814bd1c7807de16307fa3ed73659da4fd4afdb0",
+    "run_id": "SP2_SURF1474_v21",
+    "thermo": {
+     "L_eq_nm": 20.07,
+     "P": {
+      "first": -5.03365,
+      "last": -8.64454,
+      "max": 45.60597,
+      "mean": 0.94329,
+      "mean_2nd_half": 1.08711,
+      "min": -45.86542,
+      "sd": 12.3657
+     },
+     "T": {
+      "first": 304.51932,
+      "last": 299.479,
+      "max": 303.0863,
+      "mean": 300.03593,
+      "mean_2nd_half": 300.03031,
+      "min": 296.53629,
+      "sd": 0.93027
+     },
+     "box0_minus_t0_box_nm": 0.0,
+     "box_extreme_rel_to_L_eq": 0.000838,
+     "box_mean_rel_to_L_eq": 0.000129,
+     "box_x": {
+      "first": 20.07565,
+      "last": 20.07329,
+      "max": 20.08681,
+      "mean": 20.07259,
+      "mean_2nd_half": 20.07234,
+      "min": 20.05423,
+      "sd": 0.00508
+     },
+     "box_y": {
+      "first": 20.07565,
+      "last": 20.07329,
+      "max": 20.08681,
+      "mean": 20.07259,
+      "mean_2nd_half": 20.07234,
+      "min": 20.05423,
+      "sd": 0.00508
+     },
+     "box_z": {
+      "first": 20.07565,
+      "last": 20.07329,
+      "max": 20.08681,
+      "mean": 20.07259,
+      "mean_2nd_half": 20.07234,
+      "min": 20.05423,
+      "sd": 0.00508
+     },
+     "conserved_drift_kJmol_per_ns_per_atom": 0.104728,
+     "density": {
+      "first": 995.02271,
+      "last": 995.3736,
+      "max": 998.21472,
+      "mean": 995.47844,
+      "mean_2nd_half": 995.51496,
+      "min": 993.36523,
+      "sd": 0.75555
+     },
+     "gro_minus_last_edr_box_nm": 0.0,
+     "iso_max_dev_nm": 0.0,
+     "nframes": 1501,
+     "nonfinite_values": 0,
+     "pcoupl": "C-rescale",
+     "pcoupltype": "isotropic",
+     "ref_p": 1.0,
+     "ref_t": 300.0,
+     "t0_box_nm": 20.07565,
+     "tcoupl": "V-rescale",
+     "terms": 38,
+     "volume": {
+      "first": 8091.12305,
+      "last": 8088.271,
+      "max": 8104.62354,
+      "mean": 8087.42376,
+      "mean_2nd_half": 8087.12706,
+      "min": 8065.25,
+      "sd": 6.13758
+     }
+    },
+    "total_ns": 750,
+    "wall_s": 826.095
+   },
+   {
+    "digests16": {
+     "receipt.json": "63ff2c13553caaa4",
+     "rep_prod.cpt": "0702b7331639e44c",
+     "rep_prod.edr": "b0848e3a8a997b0d",
+     "rep_prod.gro": "0c84c8b33b6c5e37",
+     "rep_prod.log": "18df91b8b3c19d03",
+     "rep_prod.mdp": "aef90e5646961132",
+     "rep_prod.tpr": "8ce79bf467a8a937",
+     "rep_prod.xtc": "4cc75aca36b83bf4",
+     "veldraw.mdp": "80657daecd671c04"
+    },
+    "engine": "v714",
+    "engine_label": "v714_p10",
+    "finished_utc": "2026-12-19T12:59:23Z",
+    "frames": {
+     "edr": {
+      "count": 1501,
+      "exact": true,
+      "version": 5
+     },
+     "log": {
+      "count": 751,
+      "exact": true
+     },
+     "xtc": {
+      "atoms": [
+       1953
+      ],
+      "count": 3751,
+      "exact": true,
+      "max_time_err_f32_ulp": 0.0
+     }
+    },
+    "gpu": {
+     "name": "NVIDIA GeForce RTX 4090",
+     "uuid_sha12": "d421a075e393"
+    },
+    "gro_box": [
+     20.14122,
+     20.14122,
+     20.14122
+    ],
+    "log": {
+     "energy_blocks": 752,
+     "error_lines": 0,
+     "exe_build": "build/v714",
+     "finished": 1,
+     "host_line_tokens": 1,
+     "nan_tokens": 0,
+     "native_active": {
+      "cells": "2",
+      "ci": "4",
+      "full": "1",
+      "geometry": "1x1",
+      "inner": "1.25800002",
+      "mask": "atom",
+      "mode": "graph",
+      "n": "68461",
+      "nstlist": "50",
+      "outer": "1.84200001",
+      "p_loss": "0.487072259",
+      "pad": "12288",
+      "prune": "10",
+      "q_all_zero": "1",
+      "rho": "8.57618618"
+     },
+     "native_complete_steps": "37500001",
+     "ns_day_log": 82809.606,
+     "stats_frames": 37501,
+     "stats_steps": 37500001,
+     "unsafe_lines": 0,
+     "version": "2028.0-dev-20261201-05a553d-dirty-unknown"
+    },
+    "ns_day_log": 82809.606,
+    "ns_day_wall": 82769.72,
+    "receipt_sha256": "63ff2c13553caaa4440610a19f023be11e6be593341c559e3cc3c592d7aa9a45",
+    "run_id": "SP2_SURF1184_v21",
+    "thermo": {
+     "L_eq_nm": 20.144,
+     "P": {
+      "first": 15.99211,
+      "last": 20.76262,
+      "max": 46.92965,
+      "mean": 1.05064,
+      "mean_2nd_half": 1.64502,
+      "min": -42.54947,
+      "sd": 12.94505
+     },
+     "T": {
+      "first": 304.49271,
+      "last": 302.01144,
+      "max": 303.05133,
+      "mean": 300.01412,
+      "mean_2nd_half": 300.00423,
+      "min": 297.16644,
+      "sd": 0.92408
+     },
+     "box0_minus_t0_box_nm": 0.0,
+     "box_extreme_rel_to_L_eq": 0.000929,
+     "box_mean_rel_to_L_eq": 1.8e-05,
+     "box_x": {
+      "first": 20.14387,
+      "last": 20.14122,
+      "max": 20.16272,
+      "mean": 20.14437,
+      "mean_2nd_half": 20.14434,
+      "min": 20.12918,
+      "sd": 0.00514
+     },
+     "box_y": {
+      "first": 20.14387,
+      "last": 20.14122,
+      "max": 20.16272,
+      "mean": 20.14437,
+      "mean_2nd_half": 20.14434,
+      "min": 20.12918,
+      "sd": 0.00514
+     },
+     "box_z": {
+      "first": 20.14387,
+      "last": 20.14122,
+      "max": 20.16272,
+      "mean": 20.14437,
+      "mean_2nd_half": 20.14434,
+      "min": 20.12918,
+      "sd": 0.00514
+     },
+     "conserved_drift_kJmol_per_ns_per_atom": 0.084257,
+     "density": {
+      "first": 993.43848,
+      "last": 993.83026,
+      "max": 995.61487,
+      "mean": 993.3648,
+      "mean_2nd_half": 993.36927,
+      "min": 990.65503,
+      "sd": 0.76017
+     },
+     "gro_minus_last_edr_box_nm": 0.0,
+     "iso_max_dev_nm": 0.0,
+     "nframes": 1501,
+     "nonfinite_values": 0,
+     "pcoupl": "C-rescale",
+     "pcoupltype": "isotropic",
+     "ref_p": 1.0,
+     "ref_t": 300.0,
+     "t0_box_nm": 20.14387,
+     "tcoupl": "V-rescale",
+     "terms": 38,
+     "volume": {
+      "first": 8173.88818,
+      "last": 8170.66602,
+      "max": 8196.85449,
+      "mean": 8174.49945,
+      "mean_2nd_half": 8174.46268,
+      "min": 8156.02051,
+      "sd": 6.25577
+     }
+    },
+    "total_ns": 750,
+    "wall_s": 782.895
+   },
+   {
+    "digests16": {
+     "receipt.json": "bed7ae46fc6a5b7d",
+     "rep_prod.cpt": "a2a2f062a326ee42",
+     "rep_prod.edr": "e662519ff39c8816",
+     "rep_prod.gro": "5a32a5e18cf300f6",
+     "rep_prod.log": "c142893e65368c14",
+     "rep_prod.mdp": "f41e00808ff0bc3e",
+     "rep_prod.tpr": "a199ebf69df2f9c0",
+     "rep_prod.xtc": "991f41e6b6ea0c1a",
+     "veldraw.mdp": "03d366ab05749e1b"
+    },
+    "engine": "v714",
+    "engine_label": "v714_p10",
+    "finished_utc": "2026-12-19T13:13:00Z",
+    "frames": {
+     "edr": {
+      "count": 1501,
+      "exact": true,
+      "version": 5
+     },
+     "log": {
+      "count": 751,
+      "exact": true
+     },
+     "xtc": {
+      "atoms": [
+       4046
+      ],
+      "count": 3751,
+      "exact": true,
+      "max_time_err_f32_ulp": 0.0
+     }
+    },
+    "gpu": {
+     "name": "NVIDIA GeForce RTX 4090",
+     "uuid_sha12": "d421a075e393"
+    },
+    "gro_box": [
+     19.94333,
+     19.94333,
+     19.94333
+    ],
+    "log": {
+     "energy_blocks": 752,
+     "error_lines": 0,
+     "exe_build": "build/v714",
+     "finished": 1,
+     "host_line_tokens": 1,
+     "nan_tokens": 0,
+     "native_active": {
+      "cells": "2",
+      "ci": "4",
+      "full": "1",
+      "geometry": "1x1",
+      "inner": "1.25800002",
+      "mask": "atom",
+      "mode": "graph",
+      "n": "67325",
+      "nstlist": "50",
+      "outer": "1.84600008",
+      "p_loss": "0.486734807",
+      "pad": "12288",
+      "prune": "10",
+      "q_all_zero": "1",
+      "rho": "8.73845387"
+     },
+     "native_complete_steps": "37500001",
+     "ns_day_log": 79390.531,
+     "stats_frames": 37501,
+     "stats_steps": 37500001,
+     "unsafe_lines": 0,
+     "version": "2028.0-dev-20261201-05a553d-dirty-unknown"
+    },
+    "ns_day_log": 79390.531,
+    "ns_day_wall": 79349.044,
+    "receipt_sha256": "bed7ae46fc6a5b7dce745fa244be839c85026694136a1e858992a3bdce893247",
+    "run_id": "SP2_SURF1369_v21",
+    "thermo": {
+     "L_eq_nm": 19.949,
+     "P": {
+      "first": 10.91172,
+      "last": -4.1629,
+      "max": 40.05548,
+      "mean": 1.16433,
+      "mean_2nd_half": 0.84894,
+      "min": -39.09941,
+      "sd": 12.42456
+     },
+     "T": {
+      "first": 304.45959,
+      "last": 300.17065,
+      "max": 303.39359,
+      "mean": 300.00618,
+      "mean_2nd_half": 299.98147,
+      "min": 296.97495,
+      "sd": 0.94553
+     },
+     "box0_minus_t0_box_nm": 0.0,
+     "box_extreme_rel_to_L_eq": 0.000887,
+     "box_mean_rel_to_L_eq": -1e-05,
+     "box_x": {
+      "first": 19.94201,
+      "last": 19.94333,
+      "max": 19.96561,
+      "mean": 19.94881,
+      "mean_2nd_half": 19.94927,
+      "min": 19.9313,
+      "sd": 0.00512
+     },
+     "box_y": {
+      "first": 19.94201,
+      "last": 19.94333,
+      "max": 19.96561,
+      "mean": 19.94881,
+      "mean_2nd_half": 19.94927,
+      "min": 19.9313,
+      "sd": 0.00512
+     },
+     "box_z": {
+      "first": 19.94201,
+      "last": 19.94333,
+      "max": 19.96561,
+      "mean": 19.94881,
+      "mean_2nd_half": 19.94927,
+      "min": 19.9313,
+      "sd": 0.00512
+     },
+     "conserved_drift_kJmol_per_ns_per_atom": 0.083186,
+     "density": {
+      "first": 999.71613,
+      "last": 999.51764,
+      "max": 1001.3291,
+      "mean": 998.69409,
+      "mean_2nd_half": 998.62597,
+      "min": 996.17578,
+      "sd": 0.76945
+     },
+     "gro_minus_last_edr_box_nm": 0.0,
+     "iso_max_dev_nm": 0.0,
+     "nframes": 1501,
+     "nonfinite_values": 0,
+     "pcoupl": "C-rescale",
+     "pcoupltype": "isotropic",
+     "ref_p": 1.0,
+     "ref_t": 300.0,
+     "t0_box_nm": 19.94201,
+     "tcoupl": "V-rescale",
+     "terms": 38,
+     "volume": {
+      "first": 7930.61475,
+      "last": 7932.18945,
+      "max": 7958.79932,
+      "mean": 7938.73529,
+      "mean_2nd_half": 7939.27694,
+      "min": 7917.83984,
+      "sd": 6.11673
+     }
+    },
+    "total_ns": 750,
+    "wall_s": 816.645
+   },
+   {
+    "digests16": {
+     "receipt.json": "5e91741d57a9bbfc",
+     "rep_prod.cpt": "54e2083d9b3abbf2",
+     "rep_prod.edr": "fe0f2ff782f5a5f7",
+     "rep_prod.gro": "de2519c7e36de0a9",
+     "rep_prod.log": "1f5c07a6b581f61f",
+     "rep_prod.mdp": "7a77b00824d77b8f",
+     "rep_prod.tpr": "6678e97dafeb284f",
+     "rep_prod.xtc": "d1f8f8a9980ab700",
+     "veldraw.mdp": "a8d4b9ed3bb12e49"
+    },
+    "engine": "v714",
+    "engine_label": "v714_p10",
+    "finished_utc": "2026-12-19T13:21:12Z",
+    "frames": {
+     "edr": {
+      "count": 701,
+      "exact": true,
+      "version": 5
+     },
+     "log": {
+      "count": 351,
+      "exact": true
+     },
+     "xtc": {
+      "atoms": [
+       5491
+      ],
+      "count": 1751,
+      "exact": true,
+      "max_time_err_f32_ulp": 0.0
+     }
+    },
+    "gpu": {
+     "name": "NVIDIA GeForce RTX 4090",
+     "uuid_sha12": "d421a075e393"
+    },
+    "gro_box": [
+     22.00844,
+     22.00844,
+     22.00844
+    ],
+    "log": {
+     "energy_blocks": 352,
+     "error_lines": 0,
+     "exe_build": "build/v714",
+     "finished": 1,
+     "host_line_tokens": 1,
+     "nan_tokens": 0,
+     "native_active": {
+      "cells": "2",
+      "ci": "4",
+      "full": "1",
+      "geometry": "1x1",
+      "inner": "1.25900006",
+      "mask": "atom",
+      "mode": "graph",
+      "n": "91677",
+      "nstlist": "50",
+      "outer": "1.85399997",
+      "p_loss": "0.485808432",
+      "pad": "24576",
+      "prune": "10",
+      "q_all_zero": "1",
+      "rho": "8.95197392"
+     },
+     "native_complete_steps": "17500001",
+     "ns_day_log": 61473.327,
+     "stats_frames": 17501,
+     "stats_steps": 17500001,
+     "unsafe_lines": 0,
+     "version": "2028.0-dev-20261201-05a553d-dirty-unknown"
+    },
+    "ns_day_log": 61473.327,
+    "ns_day_wall": 61428.081,
+    "receipt_sha256": "5e91741d57a9bbfca2047b11e8d70d0ff6c4b383e54cfe3dd416060c8cb93b2c",
+    "run_id": "SP2_SURF2194_v21",
+    "thermo": {
+     "L_eq_nm": 22.004,
+     "P": {
+      "first": -6.23586,
+      "last": 5.69956,
+      "max": 35.76296,
+      "mean": 1.75054,
+      "mean_2nd_half": 1.97717,
+      "min": -30.30955,
+      "sd": 10.93291
+     },
+     "T": {
+      "first": 305.16275,
+      "last": 300.82501,
+      "max": 302.13422,
+      "mean": 300.06565,
+      "mean_2nd_half": 300.08743,
+      "min": 297.72012,
+      "sd": 0.78073
+     },
+     "box0_minus_t0_box_nm": 0.0,
+     "box_extreme_rel_to_L_eq": 0.000707,
+     "box_mean_rel_to_L_eq": 3.8e-05,
+     "box_x": {
+      "first": 22.01125,
+      "last": 22.00844,
+      "max": 22.01955,
+      "mean": 22.00483,
+      "mean_2nd_half": 22.00463,
+      "min": 21.98935,
+      "sd": 0.0048
+     },
+     "box_y": {
+      "first": 22.01125,
+      "last": 22.00844,
+      "max": 22.01955,
+      "mean": 22.00483,
+      "mean_2nd_half": 22.00463,
+      "min": 21.98935,
+      "sd": 0.0048
+     },
+     "box_z": {
+      "first": 22.01125,
+      "last": 22.00844,
+      "max": 22.01955,
+      "mean": 22.00483,
+      "mean_2nd_half": 22.00463,
+      "min": 21.98935,
+      "sd": 0.0048
+     },
+     "conserved_drift_kJmol_per_ns_per_atom": 0.104592,
+     "density": {
+      "first": 1002.68829,
+      "last": 1003.07178,
+      "max": 1005.68738,
+      "mean": 1003.56651,
+      "mean_2nd_half": 1003.59351,
+      "min": 1001.55475,
+      "sd": 0.65669
+     },
+     "gro_minus_last_edr_box_nm": 0.0,
+     "iso_max_dev_nm": 0.0,
+     "nframes": 701,
+     "nonfinite_values": 0,
+     "pcoupl": "C-rescale",
+     "pcoupltype": "isotropic",
+     "ref_p": 1.0,
+     "ref_t": 300.0,
+     "t0_box_nm": 22.01125,
+     "tcoupl": "V-rescale",
+     "terms": 38,
+     "volume": {
+      "first": 10664.34277,
+      "last": 10660.26562,
+      "max": 10676.41211,
+      "mean": 10655.01479,
+      "mean_2nd_half": 10654.72808,
+      "min": 10632.54004,
+      "sd": 6.97181
+     }
+    },
+    "total_ns": 350,
+    "wall_s": 492.283
+   },
+   {
+    "digests16": {
+     "receipt.json": "bf1921129480569a",
+     "rep_prod.cpt": "9303819dc68a6152",
+     "rep_prod.edr": "34c0db44cac2caa5",
+     "rep_prod.gro": "d6460c3eb98ad1a3",
+     "rep_prod.log": "e1f4c2de1665a9f4",
+     "rep_prod.mdp": "ec7834db588cae9b",
+     "rep_prod.tpr": "fa49f5013040ffee",
+     "rep_prod.xtc": "e21cb96bc3e1fe73",
+     "veldraw.mdp": "cc444d09f4c1c948"
+    },
+    "engine": "v714",
+    "engine_label": "v714_p10",
+    "finished_utc": "2026-12-19T13:29:47Z",
+    "frames": {
+     "edr": {
+      "count": 1001,
+      "exact": true,
+      "version": 5
+     },
+     "log": {
+      "count": 501,
+      "exact": true
+     },
+     "xtc": {
+      "atoms": [
+       1953
+      ],
+      "count": 2501,
+      "exact": true,
+      "max_time_err_f32_ulp": 0.0
+     }
+    },
+    "gpu": {
+     "name": "NVIDIA GeForce RTX 4090",
+     "uuid_sha12": "d421a075e393"
+    },
+    "gro_box": [
+     20.10828,
+     20.10828,
+     20.10828
+    ],
+    "log": {
+     "energy_blocks": 502,
+     "error_lines": 0,
+     "exe_build": "build/v714",
+     "finished": 1,
+     "host_line_tokens": 1,
+     "nan_tokens": 0,
+     "native_active": {
+      "cells": "2",
+      "ci": "4",
+      "full": "1",
+      "geometry": "1x1",
+      "inner": "1.25999999",
+      "mask": "atom",
+      "mode": "graph",
+      "n": "68051",
+      "nstlist": "50",
+      "outer": "1.84100008",
+      "p_loss": "0.48935464",
+      "pad": "12288",
+      "prune": "10",
+      "q_all_zero": "1",
+      "rho": "8.57177067"
+     },
+     "native_complete_steps": "25000001",
+     "ns_day_log": 84053.286,
+     "stats_frames": 25001,
+     "stats_steps": 25000001,
+     "unsafe_lines": 0,
+     "version": "2028.0-dev-20261201-05a553d-dirty-unknown"
+    },
+    "ns_day_log": 84053.286,
+    "ns_day_wall": 83992.277,
+    "receipt_sha256": "bf1921129480569ab6052c2c22d93d8adc7cb22cc3fb8cace3ae93362d9af5f1",
+    "run_id": "SP2_SURF2158_v21",
+    "thermo": {
+     "L_eq_nm": 20.108,
+     "P": {
+      "first": -6.302,
+      "last": 10.08159,
+      "max": 40.39793,
+      "mean": 1.0377,
+      "mean_2nd_half": 1.49467,
+      "min": -51.52144,
+      "sd": 12.34572
+     },
+     "T": {
+      "first": 304.30191,
+      "last": 299.89587,
+      "max": 302.69684,
+      "mean": 299.95812,
+      "mean_2nd_half": 299.97592,
+      "min": 297.00388,
+      "sd": 0.92919
+     },
+     "box0_minus_t0_box_nm": 0.0,
+     "box_extreme_rel_to_L_eq": 0.001033,
+     "box_mean_rel_to_L_eq": 0.000133,
+     "box_x": {
+      "first": 20.11127,
+      "last": 20.10828,
+      "max": 20.12877,
+      "mean": 20.11068,
+      "mean_2nd_half": 20.11026,
+      "min": 20.09472,
+      "sd": 0.00483
+     },
+     "box_y": {
+      "first": 20.11127,
+      "last": 20.10828,
+      "max": 20.12877,
+      "mean": 20.11068,
+      "mean_2nd_half": 20.11026,
+      "min": 20.09472,
+      "sd": 0.00483
+     },
+     "box_z": {
+      "first": 20.11127,
+      "last": 20.10828,
+      "max": 20.12877,
+      "mean": 20.11068,
+      "mean_2nd_half": 20.11026,
+      "min": 20.09472,
+      "sd": 0.00483
+     },
+     "conserved_drift_kJmol_per_ns_per_atom": 0.08307,
+     "density": {
+      "first": 993.04828,
+      "last": 993.492,
+      "max": 995.50476,
+      "mean": 993.13645,
+      "mean_2nd_half": 993.1977,
+      "min": 990.46027,
+      "sd": 0.71499
+     },
+     "gro_minus_last_edr_box_nm": 0.0,
+     "iso_max_dev_nm": 0.0,
+     "nframes": 1001,
+     "nonfinite_values": 0,
+     "pcoupl": "C-rescale",
+     "pcoupltype": "isotropic",
+     "ref_p": 1.0,
+     "ref_t": 300.0,
+     "t0_box_nm": 20.11127,
+     "tcoupl": "V-rescale",
+     "terms": 38,
+     "volume": {
+      "first": 8134.26953,
+      "last": 8130.63623,
+      "max": 8155.52393,
+      "mean": 8133.55138,
+      "mean_2nd_half": 8133.04966,
+      "min": 8114.19727,
+      "sd": 5.85619
+     }
+    },
+    "total_ns": 500,
+    "wall_s": 514.333
+   },
+   {
+    "digests16": {
+     "receipt.json": "4bcc57b58f18ce27",
+     "rep_prod.cpt": "bc1c07d171c2d5c9",
+     "rep_prod.edr": "7ce8288c20b0b49c",
+     "rep_prod.gro": "d6244e37505f33e1",
+     "rep_prod.log": "8bd15aa84a31094b",
+     "rep_prod.mdp": "7841467833390f71",
+     "rep_prod.tpr": "fcf993a050dabab6",
+     "rep_prod.xtc": "77614531996032b4",
+     "veldraw.mdp": "54a5974c00ae6cda"
+    },
+    "engine": "v714",
+    "engine_label": "v714_p10",
+    "finished_utc": "2026-12-19T13:43:40Z",
+    "frames": {
+     "edr": {
+      "count": 1501,
+      "exact": true,
+      "version": 5
+     },
+     "log": {
+      "count": 751,
+      "exact": true
+     },
+     "xtc": {
+      "atoms": [
+       2604
+      ],
+      "count": 3751,
+      "exact": true,
+      "max_time_err_f32_ulp": 0.0
+     }
+    },
+    "gpu": {
+     "name": "NVIDIA GeForce RTX 4090",
+     "uuid_sha12": "d421a075e393"
+    },
+    "gro_box": [
+     20.1073,
+     20.1073,
+     20.1073
+    ],
+    "log": {
+     "energy_blocks": 752,
+     "error_lines": 0,
+     "exe_build": "build/v714",
+     "finished": 1,
+     "host_line_tokens": 1,
+     "nan_tokens": 0,
+     "native_active": {
+      "cells": "2",
+      "ci": "4",
+      "full": "1",
+      "geometry": "1x1",
+      "inner": "1.25800002",
+      "mask": "atom",
+      "mode": "graph",
+      "n": "68656",
+      "nstlist": "50",
+      "outer": "1.84899998",
+      "p_loss": "0.48567757",
+      "pad": "12288",
+      "prune": "10",
+      "q_all_zero": "1",
+      "rho": "8.71342087"
+     },
+     "native_complete_steps": "37500001",
+     "ns_day_log": 77829.719,
+     "stats_frames": 37501,
+     "stats_steps": 37500001,
+     "unsafe_lines": 0,
+     "version": "2028.0-dev-20261201-05a553d-dirty-unknown"
+    },
+    "ns_day_log": 77829.719,
+    "ns_day_wall": 77791.49,
+    "receipt_sha256": "4bcc57b58f18ce273f829f8f78e61d9c20412ce5ebf7ee4cf043f09ea45e72f7",
+    "run_id": "SP2_SURF2203_v21",
+    "thermo": {
+     "L_eq_nm": 20.101,
+     "P": {
+      "first": 14.5572,
+      "last": -9.20933,
+      "max": 42.95928,
+      "mean": 0.97362,
+      "mean_2nd_half": 1.23185,
+      "min": -33.12447,
+      "sd": 12.02402
+     },
+     "T": {
+      "first": 304.58069,
+      "last": 299.02405,
+      "max": 302.83902,
+      "mean": 300.04061,
+      "mean_2nd_half": 300.06284,
+      "min": 296.8385,
+      "sd": 0.93841
+     },
+     "box0_minus_t0_box_nm": -1e-05,
+     "box_extreme_rel_to_L_eq": 0.000886,
+     "box_mean_rel_to_L_eq": 0.000115,
+     "box_x": {
+      "first": 20.10254,
+      "last": 20.1073,
+      "max": 20.11881,
+      "mean": 20.10332,
+      "mean_2nd_half": 20.10264,
+      "min": 20.08613,
+      "sd": 0.00508
+     },
+     "box_y": {
+      "first": 20.10254,
+      "last": 20.1073,
+      "max": 20.11881,
+      "mean": 20.10332,
+      "mean_2nd_half": 20.10264,
+      "min": 20.08613,
+      "sd": 0.00508
+     },
+     "box_z": {
+      "first": 20.10254,
+      "last": 20.1073,
+      "max": 20.11881,
+      "mean": 20.10332,
+      "mean_2nd_half": 20.10264,
+      "min": 20.08613,
+      "sd": 0.00508
+     },
+     "conserved_drift_kJmol_per_ns_per_atom": 0.082352,
+     "density": {
+      "first": 996.0611,
+      "last": 995.35406,
+      "max": 998.50458,
+      "mean": 995.94551,
+      "mean_2nd_half": 996.04709,
+      "min": 993.646,
+      "sd": 0.75438
+     },
+     "gro_minus_last_edr_box_nm": 0.0,
+     "iso_max_dev_nm": 0.0,
+     "nframes": 1501,
+     "nonfinite_values": 0,
+     "pcoupl": "C-rescale",
+     "pcoupltype": "isotropic",
+     "ref_p": 1.0,
+     "ref_t": 300.0,
+     "t0_box_nm": 20.10255,
+     "tcoupl": "V-rescale",
+     "terms": 38,
+     "volume": {
+      "first": 8123.6792,
+      "last": 8129.44971,
+      "max": 8143.42383,
+      "mean": 8124.62651,
+      "mean_2nd_half": 8123.79771,
+      "min": 8103.79932,
+      "sd": 6.15385
+     }
+    },
+    "total_ns": 750,
+    "wall_s": 832.996
+   }
+  ],
+  "seconds": 30.2,
+  "selected": [
+   "SP2_SURF2138_v21",
+   "SP2_SURF1363_v21",
+   "SP2_SURF1553_v21",
+   "SP2_SURF1307_v21",
+   "SP2_SURF1204_v21",
+   "SP2_SURF1208_v21",
+   "SP2_SURF2179_v21",
+   "SP2_SURF1499_v21",
+   "SP2_SURF1205_v21",
+   "SP2_SURF1209_v21",
+   "SP2_SURF1474_v21",
+   "SP2_SURF1184_v21",
+   "SP2_SURF1369_v21",
+   "SP2_SURF2194_v21",
+   "SP2_SURF2158_v21",
+   "SP2_SURF2203_v21"
+  ],
+  "snapshot": {
+   "readback_partial_tail_ignored": false,
+   "readback_rows": 185,
+   "readback_sha256": "7fccc0d307356faf05dbcfc63768d85e08a21b1a20941724668099e5465f6b5a",
+   "sums_bytes": 18565,
+   "sums_lines": 185,
+   "sums_partial_tail_ignored": false,
+   "sums_sha256": "8e8f9d535b31b22912095c587cbbbdbcd49e1c0ff704e1154eed7afae1bb0fd7"
+  },
+  "symlinks": 0,
+  "v713_witness_surf1553_present": false
+ },
+ "verdict": "PASS_WITH_NITS"
+}
