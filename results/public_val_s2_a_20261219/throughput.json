@@ -1,0 +1,123 @@
+{
+ "label": "single-replicate (n = 1) P1us physics runs; NOT the formal paired timing suites (TA/TB/TIME)",
+ "runs": {
+  "P1us-A-v713_p8-s200101": {
+   "arm": "v713_p8",
+   "ns_day_log": 98272.309,
+   "log_wall_s": 439.595,
+   "wall_s": 880.013,
+   "segments_wall_s": [
+    440.131,
+    439.882
+   ],
+   "ns_day_wall": 98180.3677900213,
+   "env_prune": "8",
+   "env_cells": "1",
+   "flags": "-ntmpi 1 -ntomp 8 -pin off -nb gpu -bonded gpu -update cpu",
+   "started_utc": "2026-12-19T00:35:53Z",
+   "finished_utc": "2026-12-19T00:50:33Z"
+  },
+  "P1us-A-v713_p4-s200101": {
+   "arm": "v713_p4",
+   "ns_day_log": 94210.756,
+   "log_wall_s": 917.093,
+   "wall_s": 917.398,
+   "segments_wall_s": [
+    917.398
+   ],
+   "ns_day_wall": 94179.40741096014,
+   "env_prune": "4",
+   "env_cells": "1",
+   "flags": "-ntmpi 1 -ntomp 8 -pin off -nb gpu -bonded gpu -update cpu",
+   "started_utc": "2026-12-19T00:50:33Z",
+   "finished_utc": "2026-12-19T01:05:50Z"
+  },
+  "P1us-A-stock_tuned@v2026.4-s200101": {
+   "arm": "stock_tuned@v2026.4",
+   "ns_day_log": 26934.142,
+   "log_wall_s": 3207.825,
+   "wall_s": 3208.121,
+   "segments_wall_s": [
+    3208.121
+   ],
+   "ns_day_wall": 26931.652515600254,
+   "env_prune": null,
+   "env_cells": null,
+   "flags": "-ntmpi 1 -ntomp 6 -pin off -nb gpu -bonded gpu -update cpu",
+   "started_utc": "2026-12-19T01:31:00Z",
+   "finished_utc": "2026-12-19T02:24:28Z"
+  },
+  "P1us-A-stock_static@v2026.4-s200101": {
+   "arm": "stock_static@v2026.4",
+   "ns_day_log": 27514.527,
+   "log_wall_s": 3140.159,
+   "wall_s": 3140.456,
+   "segments_wall_s": [
+    3140.456
+   ],
+   "ns_day_wall": 27511.928204056985,
+   "env_prune": null,
+   "env_cells": null,
+   "flags": "-ntmpi 1 -ntomp 6 -pin off -nb gpu -bonded gpu -update cpu",
+   "started_utc": "2026-12-19T02:24:28Z",
+   "finished_utc": "2026-12-19T03:16:49Z"
+  },
+  "P1us-B-v713_p10-s200101": {
+   "arm": "v713_p10",
+   "ns_day_log": 57306.718,
+   "log_wall_s": 753.838,
+   "wall_s": 1508.686,
+   "segments_wall_s": [
+    754.493,
+    754.193
+   ],
+   "ns_day_wall": 57268.37791296532,
+   "env_prune": "10",
+   "env_cells": "2",
+   "flags": "-ntmpi 1 -ntomp 8 -pin off -nb gpu -bonded gpu -update cpu",
+   "started_utc": "2026-12-19T01:05:51Z",
+   "finished_utc": "2026-12-19T01:30:59Z"
+  },
+  "P1us-B-stock_tuned@v2026.4-s200101": {
+   "arm": "stock_tuned@v2026.4",
+   "ns_day_log": 11263.757,
+   "log_wall_s": 7670.62,
+   "wall_s": 7670.926,
+   "segments_wall_s": [
+    7670.926
+   ],
+   "ns_day_wall": 11263.307715391857,
+   "env_prune": null,
+   "env_cells": null,
+   "flags": "-ntmpi 1 -ntomp 16 -pin off -nb gpu -bonded gpu -update gpu",
+   "started_utc": "2026-12-19T03:16:49Z",
+   "finished_utc": "2026-12-19T05:24:40Z"
+  }
+ },
+ "ratios": {
+  "A: v713_p8 / stock_tuned@v2026.4": {
+   "ns_day_log": 3.648614795303299,
+   "ns_day_wall": 3.645538190913089
+  },
+  "A: v713_p8 / stock_static@v2026.4": {
+   "ns_day_log": 3.571651767809783,
+   "ns_day_wall": 3.568647281346981
+  },
+  "A: v713_p4 / stock_tuned@v2026.4": {
+   "ns_day_log": 3.4978190877585775,
+   "ns_day_wall": 3.4969784106788984
+  },
+  "A: v713_p4 / stock_static@v2026.4": {
+   "ns_day_log": 3.4240369096659378,
+   "ns_day_wall": 3.4232208921318783
+  },
+  "A: stock_static@v2026.4 / stock_tuned@v2026.4": {
+   "ns_day_log": 1.021548301037397,
+   "ns_day_wall": 1.0215462340500867
+  },
+  "B: v713_p10 / stock_tuned@v2026.4": {
+   "ns_day_log": 5.087709012188385,
+   "ns_day_wall": 5.084507975814716
+  }
+ }
+}

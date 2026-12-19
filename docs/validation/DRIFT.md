@@ -4,9 +4,12 @@
 
 **All three saved trajectories have a positive slope in `Conserved En.`** The bilayer’s fitted slope is +1.187500 kJ mol⁻¹ bead⁻¹ ns⁻¹. B and C show +0.082060 and +0.074774 in the same units. These are observations from three particular trajectories. Estimating a systematic bias introduced by a patch requires matched stock trajectories and independent starts.
 
-![The conserved-energy traces rise throughout the sampled intervals, whereas total energy fluctuates. Separate axes allow the 20 ns charged run and the two 100 ns neutral runs to be examined.](figures/drift.png)
+<picture>
+  <source media="(max-width: 660px)" srcset="figures/drift-narrow.png">
+  <img src="figures/drift.png" alt="The conserved quantity rises throughout the two 100 ns neutral runs and the 20 ns ionic run. The signed per-bead slopes are +1.187500, +0.082060 and +0.074774 kJ/mol per ns. Total energy fluctuates on smaller scales.">
+</picture>
 
-*The plotted ordinate is the change from the first saved value divided by the full number of beads. Each column and row uses its own vertical scale. The figures beside each trace give a slope per nanosecond. The dashed lines in the lower panels are least-squares fits.*
+*Each plot shows change from the first saved value divided by all topology sites. Vertical scales differ. The labels give signed least-squares slopes per nanosecond for* **a** *the bilayer,* **b** *neutral micelles and* **c** *ionic micelles. Dashed lines show the total-energy fits. [All 1,243 energy samples](data/energy-samples.csv).*
 
 ## Three ways to report the same trajectory
 
@@ -70,11 +73,18 @@ The target pressure was 1 bar. Each density is total box mass divided by instant
 
 For a bulk-water claim, publish the water model, thermodynamic state, equilibration exclusion, density and volume traces, effective sample size and paired uncertainty. Validate Martini W against its own stock reference. Keep rigid all-atom TIP3P density and NVE drift in a distinct experiment.
 
+**Separate 1 µs check.** In [VAL-S2-A](../../results/public_val_s2_a_20261219/score_long_A.json), the verdict was **FAIL** for both V71.3 P4 and P8. Conserved energy and temperature received the category `STOCK-ALGORITHM-SENSITIVE`. The decisive failures were other observables, including Lennard-Jones energy in both runs. [Observable-level results](../../results/public_val_s2_a_20261219/rows_A.tsv).
+
 ## The 64 ns bilayer comparison
 
 **Different data set.** The [V72D-slim receipt](../../results/astra_s2/public/v72d_slim_a_20261218/v72d-slim-p9.json) contains three paired 64 ns timing trials on one RTX 4080 SUPER and one reused static-list stock control. The test used the same starting TPR across the timed legs. The stock arm used six OpenMP threads, the candidate eight, on a Ryzen 9 5950X. Both requested `-bonded gpu -update cpu`. The candidate performed the update in its own GPU loop. The command line alone therefore does not establish where integration ran. These are timing repetitions with shared starting conditions. The 100 ns A trace above belongs to V71.3.
 
-![At 64 ns the timed dynamic stock control has a negative mean increment rate, V72D-slim a positive one and the shared static stock control a positive one.](figures/controls.png)
+<picture>
+  <source media="(max-width: 660px)" srcset="figures/controls-narrow.png">
+  <img src="figures/controls.png" alt="The paired V72D-slim median is 10.89×. All three pairs fail the temperature and conserved-increment limits. Dynamic stock has negative mean drift. The candidate and shared static diagnostic have positive drift.">
+</picture>
+
+**a** *Each line connects one timed pair.* **b** *Bars show the mean conserved-energy increment rates, with the single static-list diagnostic below the divider.* **c** *All three paired differences exceed both registered limits. [Seven trial records](data/bilayer-control.csv).*
 
 | Arm | Timed legs | Mean T, K | Mean fitted drift | Mean increment rate |
 |---|---:|---:|---:|---:|

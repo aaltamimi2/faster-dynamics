@@ -23,27 +23,43 @@ The [ABC manifest](../../results/public_samples_abc/SHA256SUMS.txt) covers the R
 
 ## Generate the tables and figures
 
-The numerical extraction needs Python and NumPy. Rendering adds SciPy, Matplotlib and Pillow. The reference rendering used Python 3.12.16, NumPy 2.3.5, SciPy 1.17.0, Matplotlib 3.10.8, Pillow 13.0.0 and DejaVu Sans. Use an environment with those dependencies installed. No generated molecular artwork is used.
+Use Python 3.10 or newer with NumPy, SciPy, Pillow, CairoSVG, the system Cairo library, fontconfig and Liberation Sans regular and bold. The CPU readback used Python 3.11.9, NumPy 2.4.6, SciPy 1.17.0, Pillow 12.1.0, CairoSVG 2.8.2 and Cairo 1.18.0. Install the dependencies before the offline run.
+
+From the repository root, check the existing pictures without replacing any files. The first command exercises the guard checks. The second regenerates the artwork in temporary storage and checks every published PNG pixel, dimension and resolution tag. Use the reference environment for this exact comparison.
+
+~~~bash
+python3 -B docs/validation/tools/test_figures.py
+OPENBLAS_NUM_THREADS=1 python3 -B docs/validation/tools/render.py --check
+~~~
+
+To regenerate the two layouts of all nine figures in place, run the following command.
+
+~~~bash
+OPENBLAS_NUM_THREADS=1 python3 -B docs/validation/tools/render.py
+~~~
+
+The [build script](tools/render.py) checks the public evidence, regenerates any missing tables and compares existing CSVs byte for byte. A mismatch stops the build and leaves that file intact. The script creates W32768, M and Y in a temporary directory using [seed 317101](../../validation/inputs/build_cg_fixtures.py), checks all three coordinate hashes and verifies the selected XTC frames against the GRO endpoints. No MD run is involved.
+
+By default, PNGs and vector chart SVGs go to `docs/validation/figures/`. The checked-in pictures are PNGs. To keep all outputs separate, including PDF and SVG masters, use fresh output directories.
 
 ~~~bash
 set -eu
-export MPLBACKEND=Agg OPENBLAS_NUM_THREADS=1
+export OPENBLAS_NUM_THREADS=1
 v=docs/validation
-python3 -B "$v/tools/evidence.py"
-python3 -B "$v/tools/tables.py"
-python3 -B "$v/tools/frames.py"
-python3 -B "$v/tools/charts.py"
-python3 -B "$v/tools/systems.py"
 work=$(mktemp -d)
-python3 -B validation/inputs/build_cg_fixtures.py \
-  --fixtures W32768 M Y --seeds 317101 --out "$work/input"
-python3 -B "$v/tools/boxes.py" "$work/input"
-python3 -B "$v/tools/mobile.py"
+for mode in editorial print
+do
+  python3 -B "$v/tools/render.py" --mode "$mode" --masters --out "$work/$mode"
+  python3 -B "$v/tools/verify_figures.py" --mode "$mode" --masters --out "$work/$mode"
+done
+printf 'Artwork in %s\n' "$work"
 ~~~
 
-Only files below `docs/validation/data` and `docs/validation/figures` are regenerated in this repository. The fixture builder writes to the fresh work directory. Running `boxes.py` without a directory skips the W/M/Y picture. Image bytes may vary across font, graphics and compression libraries. Check the values and visible geometry after any environment change.
+The default editorial background is `#FAF9F5`. With `--mode print` the background is `#FFFFFF` and the default output directory is `figures/print/`. The 800- and 360-unit layouts produce RGB PNGs at 3× resolution and 300 dpi. Molecular SVG and PDF files embed opaque depth-tested raster plates. Labels and plot marks remain vector objects. Encoded files can vary across graphics libraries. The [readback](tools/verify_figures.py) checks the palette, labels, bar scale, point counts, canvas dimensions and resolution.
 
-| Output | Source and method | Expected result |
+To reuse a fixture root, pass its path as the positional argument to `render.py`. The directory must contain `W32768`, `M` and `Y` with their `seed_317101/init.gro` files. The optional `--rates-stock` and `--screen-stock` inputs require a data source approved by the [comparison reader](tools/comparisons.py). Unknown sources are rejected before the figures are published. The default build uses the published absolute rates.
+
+| Output | Source| Output | Source and method | Expected result |
 |---|---|---|
 | [drift.csv](data/drift.csv), [energy-samples.csv](data/energy-samples.csv), [drift-windows.csv](data/drift-windows.csv) | [EDR extraction](tools/evidence.py) | Three runs, 1,243 samples, 15 windows. Signed slopes +1.187500, +0.082060, +0.074774. |
 | [rates.csv](data/rates.csv), [long-runs.csv](data/long-runs.csv) | [Ledger](../../release/ledger.csv) joined by ID to [the plan](benchmark-matrix.json) | 18 timing medians and 18 longer runs. Six transfer duration differences. |
@@ -52,7 +68,9 @@ Only files below `docs/validation/data` and `docs/validation/figures` are regene
 | [views.csv](data/views.csv), [systems.png](figures/systems.png), [timepoints.png](figures/timepoints.png) | [Frame decoder](tools/frames.py) and [box renderer](tools/boxes.py) | Full boxes and nine trajectory views. Endpoint agreement within 0.001 nm per coordinate after periodic wrapping. |
 | [closeup-selection.csv](data/closeup-selection.csv), [closeups.png](figures/closeups.png) | [Minimum-image tail graph](tools/systems.py) | Secondary display of 146 B and 31 C molecules. |
 | [fixtures.png](figures/fixtures.png) | Fresh seed-317101 coordinates checked against three SHA-256 values in the renderer | Three complete starting boxes. |
-| [Engine diagram](figures/engine.png), [throughput](figures/throughput.png), [drift](figures/drift.png), [controls](figures/controls.png), [stress screen](figures/screen.png) | [Desktop plots](tools/charts.py) and [narrow layouts](tools/mobile.py) | Nine desktop figures total and five narrow versions for the landing page. |
+| [Engine diagram](figures/engine.png), [throughput](figures/throughput.png), [drift](figures/drift.png), [controls](figures/controls.png), [stress screen](figures/screen.png) | [Chart entry point](tools/charts.py) and [phone layouts](tools/mobile.py) | Five charts and four molecular figures. Each has its own portrait layout through 660 px. |
+
+The additional [VAL-S2-A verdicts](../../results/public_val_s2_a_20261219/score_long_A.json) cited in the captions come from a separate 1 µs assessment. Verify that deposit with `(cd results/public_val_s2_a_20261219 && sha256sum -c SHA256SUMS.txt)`. The scoring categories are in [rows_A.tsv](../../results/public_val_s2_a_20261219/rows_A.tsv). No result from the preliminary B comparison is used to declare a pass.
 
 ### Numerical details
 

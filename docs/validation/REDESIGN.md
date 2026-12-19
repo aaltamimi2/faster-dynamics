@@ -29,7 +29,7 @@ Use the pacing of the [NVIDIA cuPotential technical article](https://developer.n
 | Figure 1 | What actually ran? | [Three full cells](figures/systems.png), [portrait](figures/systems-narrow.png). Include water, ions, box lengths, time and counts. | [System atlas](SYSTEMS.md) |
 | Figure 2 | Why did it help? | [Device work](figures/engine.png), [portrait](figures/engine-narrow.png). Follow with the three-row bottleneck table and the failed shortcut experiment. | [Engine guide](ENGINE.md) |
 | Figure 3 | How fast on hardware I recognize? | [Four hosts](figures/throughput.png), [portrait](figures/throughput-narrow.png). Start with absolute throughput. Put stock availability, sample count and the H100 note beside the graphic. | [Rates and ranges](data/rates.csv) |
-| Stress paragraph | Can it finish a long run? | 20 systems, four prior failures, capacity change and residual risk. Use a separate [sorted plot](figures/screen.png) in the audit. | [Stress audit](AUDIT.md#twenty-surfactant-systems) |
+| Stress paragraph | Can it finish a long run? | 20 systems, four prior failures, capacity change and residual risk. Use the [sorted plot](figures/screen.png) and its [phone layout](figures/screen-narrow.png) in the audit. | [Stress audit](AUDIT.md#twenty-surfactant-systems) |
 | Figure 4 | What is drifting? | [Raw EDR traces](figures/drift.png), [portrait](figures/drift-narrow.png). Show conserved and total energy separately, full windows and signed slopes. | [Drift and density](DRIFT.md) |
 | Figure 5 | Does the speed survive a controlled comparison? | [Bilayer comparison](figures/controls.png), [portrait](figures/controls-narrow.png). Three pairs and the one shared diagnostic. Name both failed endpoints. | [Per-pair results](DRIFT.md#the-64-ns-bilayer-comparison) |
 | Close | How can I verify or extend it? | Three links for eligibility, CPU reproduction and the evidence review. Put cautions above execution guidance. | [Reproduction](REPRODUCE.md) |
@@ -46,7 +46,7 @@ Use the pacing of the [NVIDIA cuPotential technical article](https://developer.n
 ### Molecular imagery
 
 1. Use actual coordinates. Each lead panel contains one full unit cell. Draw edges at the measured box lengths, using solid near edges and dashed hidden edges. Include every molecule and ion. Render every water position as a faint blue contribution. Never place molecular art over a fictitious cube.
-2. Use orthographic projection, a consistent light direction and a white background. Make the bilayer normal visible. Use modest oblique views for the cubic cells. Apply one documented periodic translation to the whole cell if a boundary obscures an aggregate. Never translate aggregates independently in an overview.
+2. Use orthographic projection, a consistent upper-left light direction and white cell interiors. The surrounding canvas follows the export mode. Make the bilayer normal visible. Use modest oblique views for the cubic cells. Apply one documented periodic translation to the whole cell if a boundary obscures an aggregate. Never translate aggregates independently in an overview.
 3. Print dimensions and time directly with each image. A panel can fill the available space if its physical scale is explicit. Keep scale and box length separate from display radius. Displayed sphere size has no force-field interpretation.
 4. For time series, choose first, midpoint and last saved frames before inspecting them. Hold the fractional origin and camera fixed in each row. If solvent is hidden, say so above the panel. Do not infer aggregate fusion from projection overlap. Include a source link and explain how a selection was made.
 5. A detailed molecular image is supplementary. If shown, print the subset size, frame time and scale bar. Share the precise index list and periodic contact definition. Use the full cell when introducing each newly benchmarked system.
@@ -57,13 +57,30 @@ Use the pacing of the [NVIDIA cuPotential technical article](https://developer.n
 |---|---|
 | GitHub surface | One H1, descriptive H2s, short paragraphs and plain Markdown navigation. Keep diagrams as repository assets. Avoid external scripts, embedded dashboards and remote image dependencies. |
 | Responsive behavior | Use `<picture>` with a narrow source through 660 px. Each desktop fallback has useful alt text. The phone version stacks the three boxes and retains numerical labels. Ensure the page remains understandable when pictures are disabled. |
-| Typography | Inherit GitHub’s text. Use DejaVu Sans in the figures, bold for headings, regular for labels. Place title and units outside the plot region. Review at actual display size and full resolution. |
-| Palette | Navy `#112B41` for text, teal `#007A73` for the main series, blue `#2167A3` for stock or total energy, violet `#6554AB` for a distinct build or diagnostic, rust `#BB4923` for failed checks. Label every series directly. Colors have local meanings in the molecular key. |
+| Typography | Inherit GitHub’s text. The figure renderer uses Liberation Sans with Arial and sans-serif fallbacks. Only lowercase panel letters are bold (21 px). Set claim headings at 19 px, prominent labels at 17 px and supporting text at 16, 15 or 14 px. Keep titles and units outside the plot region. |
+| Palette | Use the 19 solid colors below. Terracotta emphasizes a result. Slate distinguishes stock or total energy. Ochre marks the shared diagnostic. Match molecular colors to the [local key](SYSTEMS.md). |
 | Exact values | Show sensible precision in running text, fuller precision in CSV. Report ns/day or µs/day consistently within each comparison. Reserve µs/step for elapsed time. Use µs without “per day” for simulated duration. |
 | Benchmark plots | Throughput bars begin at zero on one common scale. Plot missing cells as labeled absences. Use points and ranges for repeated trials. Show each system where the mean might conceal a failure. Never use a cropped bar axis for a small performance change. |
 | Energy plots | Keep signed values and time units visible. Use one trace per named run and no interpolation between systems. If scales differ, label the difference and provide a table with absolute values. Keep physical energy separate from board electricity. |
 | Captions | State the observation first. Identify the patch, system, device, sample size, unit and consequential caveat. End with the supporting record or calculation. |
-| Access | Pair color with text, symbols or style. Avoid red/green-only verdicts. Use a white background so graphics remain readable in dark mode. Check 390, 660, 768 and 1,200 px viewports. |
+| Access | Identify categories with words and mark shapes. Use a check or cross beside test outcomes. Include meaningful alt text. Keep an opaque canvas in either mode, and review the rendered page at 390, 660, 768 and 1,200 px in color and grayscale. |
+
+#### Editorial and print exports
+
+All nine figures use an 800-unit desktop artboard and a separately composed 360-unit phone artboard. The breakpoint is inclusive at 660 px. The [shared renderer](tools/editorial.py) defaults to editorial paper. Use `--mode print` for a pure white canvas with the same marks, typography and scales.
+
+| Role | Solid colors |
+|---|---|
+| White, paper and neutral surface | `#FFFFFF` · `#FAF9F5` · `#F0EEE6` |
+| Stone, rules and neutral tones | `#DEDCD1` · `#D1CFC5` · `#B0AEA5` · `#87867F` |
+| Supporting text, outlines and main text | `#5E5D59` · `#4D4C48` · `#1F1E1D` |
+| Terracotta, peach and rust | `#E08057` · `#FADFCE` · `#7B3C20` |
+| Slate, mist and navy | `#557795` · `#CBD9E5` · `#37556E` |
+| Gold, straw and sage | `#F0D174` · `#F8F0C9` · `#D5E3C2` |
+
+Draw outlines with a 1 px charcoal stroke. Use 0.75 px for supporting rules and 1.5 px for emphasized lines. Dashes are 4 px on, 3 px off. All fills are solid. Avoid gradients, shadows, blur and transparency. Flat bead tones encode orientation under fixed lighting. Antialiasing blends pixels at mark boundaries.
+
+[Rebuild the images and optional SVG and PDF masters](REPRODUCE.md#generate-the-tables-and-figures). The molecular masters embed CPU projections of the deposited coordinates. Curves, bars and schematic symbols remain vector marks.
 
 ## Table contracts
 

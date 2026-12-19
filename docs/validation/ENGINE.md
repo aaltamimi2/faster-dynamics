@@ -8,9 +8,12 @@ The two neutral benchmark systems expose different bottlenecks. The membrane pay
 
 ## What runs where
 
-![GPU data flow from neighbor preparation to pair and bonded forces, integration, coupling and scheduled host output.](figures/engine.png)
+<picture>
+  <source media="(max-width: 660px)" srcset="figures/engine-narrow.png">
+  <img src="figures/engine.png" alt="The host checks inputs and writes scheduled output. On the GPU, pair and bonded paths join before the update. Only the zero-charge cases omit reaction-field terms. C04-D uses sparse Ewald and failed drift and restart checks.">
+</picture>
 
-*The diagram summarizes the neutral architecture. Sorting and outer-list building occur at scheduled searches. Pruning, pressure updates, energy collection and trajectory output run at their own intervals. The arrows show dependencies, so their lengths have no timing meaning.*
+**a** *Arrows show data dependencies. The GPU rebuilds its outer list every 25 steps for A and 50 for B. Pruning, pressure updates and output follow their own schedules.* **b** *Only zero charge on each bead permits the neutral shortcut.* **c** *C04-D evaluates explicit Ewald sums for the charged case. [C04-D diagnostic results](../../notes/astra_c04d_diagnostics.md).*
 
 1. **Choose an eligible path.** The GROMACS host reads the input and checks the topology, box, integrator, coupling and output intervals. The opt-in code dispatches a specialized update loop. A run counts as native only if its log confirms that dispatch.
 2. **Build a broad list, then prune.** In these runs the GPU rebuilds a list of possible partners every 25 steps on A and every 50 on B. A narrower list is refreshed more often. P4, P8 and P10 mean a refresh every 4, 8 and 10 steps. They say nothing about the timestep or the physical interaction cutoff.

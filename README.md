@@ -1,104 +1,99 @@
 # Faster Dynamics for GROMACS
 
-Two CUDA patches change how GROMACS advances a Martini 3 simulation. **V70** keeps the reaction-field (RF) step on the GPU for neutral systems. **C03** uses direct Ewald sums for a system with few charged beads.
+Faster Dynamics is a set of experimental CUDA patches for **Martini 3 molecular dynamics on a single NVIDIA GPU**. It keeps the simulation state on the GPU between output steps, so the CPU spends less time coordinating thousands of short calculations.
+
+In a skin lipid bilayer, moving cholesterol updates onto the GPU and replaying steps together cut the time from **104.3 to 17.1 µs per step** in an early [RTX 4070 Ti SUPER experiment](results/public_v70/timing_A_v2026.4.json). A later optimization ran **10.89× faster** than tuned GROMACS 2026.4 on an RTX 4080 SUPER, yet **all three pairs failed temperature and energy-drift checks**.
 
 <picture>
-  <source media="(max-width: 660px)" srcset="docs/figures/workloads-narrow.png">
-  <img src="docs/figures/workloads.png" alt="Speedups against the locked stock baselines on one RTX 4070 Ti SUPER. A, membrane, 6.044×. B, neutral micelles, 5.117×. C, ionic micelles with sparse Ewald, 6.354×.">
+  <source media="(max-width: 660px)" srcset="docs/validation/figures/systems-narrow.png">
+  <img src="docs/validation/figures/systems.png" alt="Full periodic cells with solvent, all lipids, surfactants and ions. The 5,259-bead bilayer and 67,566-bead neutral system were sampled at 100 ns. The 90,483-bead ionic system was sampled at 20 ns.">
 </picture>
 
-*Speedup vs. the fastest stock baseline locked before testing. C03 is experimental. Drawings omit water.*
+*Figure 1. The final saved frame is at 100 ns for* **a** *the bilayer and* **b** *neutral micelles, and at 20 ns for* **c** *ionic micelles. Each projection has its own scale. Pale blue marks water, warm gray marks tails and gold marks cholesterol. Terracotta and navy distinguish positive sites and chloride. [Coordinates](results/public_samples_abc/) · [Color key and trajectories](docs/validation/SYSTEMS.md).*
 
-| System | Paired gain | Patched | Paired stock | Locked stock | Stock build |
-|---|---:|---:|---:|---:|---|
-| [A · Membrane](results/public_v70/timing_A_v2026.4.json) | **6.118×** | 101,330 | 16,564 | 16,765 | v2026.4 |
-| [B · Neutral micelles](results/public_v70/timing_B_main.json) | **5.261×** | 57,903 | 11,007 | 11,315 | main |
-| [C · Ionic micelles](results/astra_sysC/public/c03p10j16-main-paired.json) | **6.350×** | 26,355 | 4,150 | 4,148 | main |
+[Engine changes](docs/validation/ENGINE.md) · [Systems](docs/validation/SYSTEMS.md) · [Energy and density](docs/validation/DRIFT.md) · [Benchmark audit](docs/validation/AUDIT.md) · [Reproduce the figures](docs/validation/REPRODUCE.md)
 
-Rates are median **ns/day** on one RTX 4070 Ti SUPER (`sm_89`), rounded here. For each paired comparison we alternated three stock and three patched runs on the same GPU, using the same stock-built `.tpr`, byte-identical `.mdp` and full scheduled output. Ratios use unrounded rates. **All three exceeded 5×. Some physics checks failed.**
+[Proposed drift experiments](docs/validation/drift-study/README.md) compare the original bilayer with the production 2×1 system and separate the Martini and rigid-water controls.
 
-[RF walkthrough](docs/RF_CHANGES_EXPLAINED.md) · [RF validation](FINAL_REPORT.md) · [C03 validation](FINAL_REPORT_SYSC.md) · [Verify the results](#verify-the-results)
+## Keeping the next step on the GPU
 
-> [!WARNING]
-> **Start in an empty directory and keep prior outputs isolated when using frozen V70 or C03.** V70 refuses `-cpi`. C03 accepts restart only with `-noappend` on an `nstenergy` boundary. In a disposable test, C03 truncated `md.edr` and rewrote `md.log` **before** rejecting an append request. Both patches can write stale `Lamb-*` thermostat values on non-coupling frames. [Operational tests](results/astra_sysC/public/c03p10j16-operational.json)
-
-**2026-12-18 erratum (`subcell(t)` 1-ULP boundary bug) and `V71.3` RF release.** Frozen **V70**, **C03**, and interim `V71.1`/`V71.2` share an IEEE round-to-nearest rounding defect in `subcell(t)` (`astra_device_list.cu`): when a bead sits 1 FP32 ULP below box length `L` and `y * (1/L) == 1.0f` (`522,301 / 8,388,607` = `6.23%` of significands in `(1, 2)`, i.e. box edges in `[6.2483, 8)`, `[12.4966, 16)`, `[24.9933, 32)` nm without `-use_fast_math`), the key wraps to subcell `0`. Only the `uniformStrips` path (`N >= 32,768`, `cellsPerRlist == 2`) can lose pairs from this; `cellDimension` also lacked a `max(1e-4 nm, L * 2^-19)` margin against opposite rounding near integer grid transitions. **None of the three published benchmark systems dropped seam pairs:** **A** (`5,259` beads) runs `findFour` (so V70 A's drift and improper residual have a different cause), **B** stayed in `[19.788, 20.322] nm`, and **C** stayed in `[21.98647, 22.01384] nm` (both outside the affected bands). Other boxes in those bands (such as a `32,768`-bead water box at `15.834 nm`, where `V71.2` missed 438 directed entries for bead 23523 at step 4100) are affected. Frozen `V70` and `C03` remain unchanged for reproducibility. For neutral RF runs, prefer **[V71.3](patches/gromacs-05a553da8a-gmx5x-v71.3-rf.patch)** (adds any-point `-cpi`/preemption resume with `-append`/`-noappend` and zero truncation/creation on refusal, fixes `Lamb-*`, and repairs both boundary defects; [seam and release verification](notes/astra_v713_seam.md), [RTX 4080 SUPER timing & FP64 short-run controls](notes/astra_s2_rfada01.md); long-run validation of `V71.3` is ongoing). Keep `-use_fast_math` disabled (`src/opus_seam_fastmath.py`, requires NumPy, shows RN+1 ULP would expose 64% of B and 81% of C boxes). `C03` (PME) remains unpatched pending a future `C04`.
-
-**2026-12-18 update (`V72D` System A `10×` RF timing milestone & ongoing `V71.3` validation).** On an RTX 4080 SUPER + Ryzen 9 5950X (`sm_89`), the experimental **`V72D` `p9 tri-early`** RF build (hoisting stage-1/2 global loads and precomputing `invDt` in [neon_bonded_v72d.cuh](src/neon_bonded_v72d.cuh) atop the `V72` hybrid coupling/sort pipeline; `168/168` bitwise parity; `tri-defer` disabled after regressing) achieved a **median paired speedup of `11.005×`** (`11.00466337×`, range `10.743–11.068×`, `3/3` pairs `≥ 10×`, `161,055` vs. `14,642 ns/day`, `3.2M` steps / `64 ns` with `-resetstep 5000`, min measured wall `34.264 s ≥ 30 s`, byte-identical `.mdp`/`.tpr`) over tuned stock `v2026.4` on **System A**. On separate diagnostics over those shared-TPR timing legs, all structural (`0` failures) and checkpoint (`6/6`) checks passed, **while thermodynamic equivalence against dynamic-pruned stock failed** (`59/72`: `Temperature`, `T-SC_LIPID`, `T-W`, and `conserved_drift_per_bead_ns` `−1.71 → +1.19 kJ mol⁻¹ bead⁻¹ ns⁻¹` on `3/3`, plus pair 2 `APL std`). A single reused supplemental `64 ns` **static-pruned** (`GMX_DISABLE_DYNAMICPRUNING=1`) `v2026.4` control passed **`71/72` thermal and `30/30` structural checks** against `V72D` (sole fail: `C3 Box-Z`, `0.048234 > 0.047035 nm`) versus **`58/72` thermal and `30/30` structural** against dynamic-pruned stock (correlated errors, no equivalence/timing claim, all failures retained verbatim). The unified `V72D` patch (`b592c9ff…`) is archived off-repo (`102.2 MB`, `7/7` readback verified) and **held out of `patches/`** (superseded by the published `V72D-slim` patch below). On **System B**, offline design ([notes/opus_p3_lb3_design.md](notes/opus_p3_lb3_design.md)) projects `6.21–6.33×` for `L-B3` (full-board ceiling `6.5–7.3×`, since nonbonded work alone consumes `93%` of the `10×` budget). Separately, extended **`V71.3` validation** (`511`-run plan on an RTX 4070 Ti SUPER + Ryzen 9 9900X) is underway (`40` done, `0` failed): all `11/11` `V71.3` runs so far—including `3/3` full `1 µs` (`50M`-step) runs (`A p8` `98,272`, `A p4` `94,211`, `B p10` `57,307 ns/day`, exact frames, `-append` seams at `500 ns` on `A p8` and `B p10`, and `5a/5b` seam checks passing `4/4`)—plus both System A stock `1 µs` controls (`26,934` tuned / `27,515 ns/day` static) and System B tuned stock `1 µs` (`11,264 ns/day`, exact frames, `0` warnings) have completed cleanly; System B static stock `1 µs`, remaining water/solvent suites, and formal locked scoring are pending.
-
-**2026-12-18 release ([V72D-slim](patches/gromacs-05a553da8a-gmx5x-v72d-slim-rf.patch) — experimental System A `10×` RF patch, thermal & compiler-resource caveats).** Drops the dead `tri-defer` path from `V72D`, retains the frozen `V72B2` hybrid coupling header ([neon_coupling_kernels_v72b2.cuh](src/neon_coupling_kernels_v72b2.cuh)), adds [opus_bonded_v72d_slim.cuh](src/opus_bonded_v72d_slim.cuh) with a pre-capture bitwise `invDt` check, and keeps `refreshV` load hoisting disabled (`p9 tri-early`, after `20 × 150k` paired screens missed the pre-registered `−0.030 µs/step` threshold at `p9`: `−0.029534 µs/step`; `p8`: `−0.063970 µs/step`). Qualification passed `168/168` bitwise parity, `70/70` short gates, `3/3` refusals, and `12/12` restarts, and on the same RTX 4080 SUPER + Ryzen 9 5950X (`sm_89`) **`V72D-slim` `p9 tri-early` achieved `10.892×` median paired speedup** (`10.89214603×`, range `10.833–11.015×`, `3/3` pairs `≥ 10×`, `160,677` vs. `14,701 ns/day`, `3.2M` steps / `64 ns`, `-resetstep 5000`, min measured wall `34.096 s ≥ 30 s`, byte-identical `.mdp`/`.tpr`) over tuned stock `v2026.4` on **System A**. **Two failures remain retained verbatim (no equivalence claim):** (1) on separate `64 ns` shared-TPR diagnostics, structure (`30/30`) and checkpoints (`6/6`) passed, while **thermodynamic checks against dynamic-pruned stock failed (`54/72`)** (`Temperature`, `T-SC_LIPID`, `T-W`, and `conserved_drift_per_bead_ns` on `3/3`, plus `Angle`, `Box-Z`, `Improper Dih.`, `LJ (SR)`, `Potential`, and `Total Energy` on pair 2); against the single reused `64 ns` static-pruned `v2026.4` control (correlated errors), `V72D-slim` passed **`69/72` thermal + `30/30` structural** (failing `C1`/`C2` `Box-Z` and `C3` `APL std`) versus **`55/72` + `30/30`** for dynamic-pruned stock (`S2` trips the same five extra energy terms); and (2) the standalone `sm_89` compiler-resource checker **returned `rc=1` (`FAIL`, retained)**: `3/86` entries use an **`8-byte` stack frame with `0 B` spill stores and `0 B` spill loads** (`128` registers) on virial-only key `010` (`slim-F`, `224 B` smem, matching both original `V72D` `tri-early` variants identically; `010` is scheduled on `288,000 / 3,200,001` steps by host replay). See [notes/astra_v72d_slim_formal.md](notes/astra_v72d_slim_formal.md) and [v72d-slim-p9.json](results/astra_s2/public/v72d_slim_a_20261218/v72d-slim-p9.json); for neutral RF runs today, prefer [V71.3](patches/gromacs-05a553da8a-gmx5x-v71.3-rf.patch).
-
-## How V70 saves time
-
-Stock GROMACS already computes forces on the GPU. On A, cholesterol virtual sites forced a return to the CPU for updates. On B, pressure coupling required synchronization every five steps. V70 keeps coordinates, velocities and the box on the device across a whole neighbor-search interval. It replays a CUDA graph for eligible intervals and sends energy samples and snapshots to the usual GROMACS writers.
+The neutral path checks that every bead carries zero charge in both topology states, then keeps forces, motion and coupling on one GPU. The charged path uses a separate electrostatics solver.
 
 <picture>
-  <source media="(max-width: 660px)" srcset="docs/figures/rf-step-narrow.png">
-  <img src="docs/figures/rf-step.png" alt="V70 data flow. The host checks the input and handles output. GPU work branches into bonded and Lennard-Jones forces, joins at integration, then loops on the device. Inner lists refresh every 8 of 25 steps on A and every 10 of 50 on B.">
+  <source media="(max-width: 660px)" srcset="docs/validation/figures/engine-narrow.png">
+  <img src="docs/validation/figures/engine.png" alt="The host checks the input and writes scheduled output. CUDA graphs replay neighbor, force and update work. C04-D changes the charged solver and failed drift and restart checks.">
 </picture>
 
-- **A · Membrane.** GPU kernels construct cholesterol virtual sites, distribute their forces and apply LINCS to constrained triangles.
-- **B · Neutral micelles.** Wrapped 32-bit fractional coordinates and signed 16-bit neighbor offsets reduce memory traffic. Bonded work can run alongside short-range forces.
-- **Both.** V70 checks that every bead is uncharged in both topology states before skipping RF arithmetic. It sizes the two Verlet lists with GROMACS buffer estimates and still evaluates forces at the original 1.1 nm cutoff.
+*Figure 2.* **a** *The GPU replays steps between outer searches, 25 for A and 50 for B, with more frequent pruning.* **b** *Zero charge on every site removes the reaction-field terms.* **c** *C04-D replaces the PME grid with sparse Ewald sums. It failed synthetic drift and restart checks. [What each path computes](docs/validation/ENGINE.md#what-runs-where).*
+
+| Workload | What took time | What changed |
+|---|---|---|
+| A · Lipid bilayer | Frequent CPU updates for constrained cholesterol | GPU virtual sites and LINCS keep short steps together. |
+| B · Neutral micelles | Moving neighbor data and synchronizing pressure updates | Spatial sorting puts nearby beads together. Shorter indices reduce traffic and GPU reductions handle coupling. |
+| C · Ionic micelles | A mesh calculation for 1,156 charged sites among 90,483 beads | A separate patch sums Ewald contributions directly over charged sites. This changes the numerical method. |
+
+Skipping reaction-field arithmetic alone made the measured nonbonded kernel **slower** in A and B. The largest changes affected how often the CPU and GPU waited for each other and how much data the GPU moved. [See the profiling evidence, numerical risks and supported inputs](docs/validation/ENGINE.md).
+
+## Throughput depends on the workload
+
+On the four hosts tested, the highest membrane rate was **97.38 µs/day on the RTX 4090**. For the neutral surfactant it was **92.77 µs/day on the RTX 5090**. These are medians of six timed intervals per configuration. For that surfactant, the 5090 host also recorded about 67% more GPU joules per simulated nanosecond than the 4090 host. Inputs and host configurations differ. [Inspect the power measurements](docs/validation/AUDIT.md#time-and-electricity-can-favor-different-hosts).
 
 <picture>
-  <source media="(max-width: 660px)" srcset="docs/figures/rf-times-narrow.png">
-  <img src="docs/figures/rf-times.png" alt="Elapsed time fell from 104.32 to 17.05 microseconds per step on A and 156.99 to 29.84 on B. Separate GPU profiles show little change in A's summed kernel time, while B's nonbonded work fell from 38.89 to 16.80 microseconds.">
+  <source media="(max-width: 660px)" srcset="docs/validation/figures/throughput-narrow.png">
+  <img src="docs/validation/figures/throughput.png" alt="Across the measured V71.3 hosts the RTX 4090 led on the bilayer and DMSO, while the RTX 5090 led on neutral micelles, water and branched amphiphiles. DMSO was unscheduled on the 3090 and 5090.">
 </picture>
 
-*Each panel has its own scale. [Profiles](results/public_v70/profile_kernels.tsv) were collected separately. V70 overlaps bonded and nonbonded kernels, so their times contribute to a sum that can exceed elapsed time.*
+*Figure 3. V71.3 ran 108 timed intervals across 18 configurations. Each bar shows a six-trial median and the whisker spans the range. The execution report calls H1 an H100 NVL, while the plan says SXM. The two missing DMSO cells were unscheduled. [Exact rates](docs/validation/data/rates.csv) · [Comparison limits](docs/validation/AUDIT.md#single-gpu-throughput).*
 
-On A, summed kernel time barely changed while each step ran six times faster. Simply [switching off RF arithmetic](patches/ablation-neutral-rf-elecnon-only.patch) made the nonbonded kernel **slower on both systems**.
+**The 1 µs bilayer check failed for both V71.3 variants.** P4 and P8 both failed the Lennard-Jones energy test against the two stock controls. P4 also failed on two box lengths, and P8 on angle energy and chain order. [VAL-S2-A scores](results/public_val_s2_a_20261219/score_long_A.json) · [Per-observable verdicts](results/public_val_s2_a_20261219/rows_A.tsv).
 
-### Which RF systems are worth testing?
+A separate stress test covered 20 neutral surfactant systems over **12.35 µs**. Four systems exceeded the original neighbor capacity. All four completed after the capacity increased from 144 to 192 entries per bead. [See every system, including the earlier failures](docs/validation/AUDIT.md#twenty-surfactant-systems).
 
-**B is the strongest candidate for further testing.** It uses isotropic pressure coupling, one temperature group and no constraints or virtual sites. [B passed the 50 ns comparisons](results/public_v70/paired_physics_B.json) against tuned and static-list stock. One of three 20 ns runs failed three structural checks after a micelle merger. The other two passed.
+## What the energy files reveal
 
-**A remains experimental.** With the timed eight-step pruning interval, two of three 50 ns pairs failed the improper-dihedral check against static-list stock. [Refreshing every four steps](results/public_v70/paired_physics_A_stride4.json) cleared the energy checks but left one failure in area-per-lipid fluctuations and a cholesterol improper-energy residual of about −1.1 kJ/mol. The speedup above uses the eight-step interval.
-
-[Build and run V70](docs/RF_SPEEDUP.md) · [Check your build](notes/astra_rf_smoke.md) · [Full RF evidence](FINAL_REPORT.md)
-
-## C03 replaces the PME mesh
-
-Only **1,156 of 90,483 beads** carry charge in C. Stock GROMACS tuned the requested particle mesh Ewald (PME) grid from 192³ to 128³. C03 gathers the charged beads and computes real-space and reciprocal-space Ewald sums directly. Its speedup measures that solver change on this sparse system.
+The ordinary total energy fluctuates around a narrow range in these temperature- and pressure-controlled runs. The conserved quantity includes contributions from the coupling algorithms. Its upward drift is easy to miss if you look only at total energy.
 
 <picture>
-  <source media="(max-width: 660px)" srcset="docs/figures/reciprocal-space-narrow.png">
-  <img src="docs/figures/reciprocal-space.png" alt="Stock PME uses a regular grid. C03 sums 1,300 reciprocal vectors over 1,156 charged beads. The plot on the right shows the actual half-space vector set.">
+  <source media="(max-width: 660px)" srcset="docs/validation/figures/drift-narrow.png">
+  <img src="docs/validation/figures/drift.png" alt="All three conserved quantities rise over time. The fitted per-bead slopes are +1.187500 for A, +0.082060 for B and +0.074774 for C. Total-energy traces are shown on separate scales.">
 </picture>
 
-- **Forces.** C03 failed direct comparison with the 192³ PME forces. It passed the [independent double-precision Ewald checks](results/astra_sysC/public/c03p10j16-gates.json) with the original potential shift.
-- **Ensembles.** All three 50 ns pairs passed against tuned stock, as did the static-list comparison. Stock with a fixed 192³ grid and dynamic pruning showed a cooling drift against all three alternatives.
-- **Micelles.** Two micelles of 13 and 22 surfactants merged in the 20 ns C03 run. Four cluster metrics failed. Across three 50 ns repeats per arm, C03 had zero sustained mergers in 150 ns and tuned stock had one. The sample cannot establish equal rates (`p = 1.000`).
-- **Scope.** Only a synthetic C01 GPU test exercised charged exclusions. C03 MD and the separate short-range and reciprocal energy terms remain unverified for those exclusions.
+*Figure 4. The conserved quantity rises in all three NPT runs.* **a** *V71.3 P4 and* **b** *V71.3 P10 each span 100 ns.* **c** *C04-D ends at 20 ns in both saved files despite its 21 ns filename. Each plot has its own vertical scale. Signed slopes in kJ mol⁻¹ bead⁻¹ ns⁻¹ use every frame. [Values and fit windows](docs/validation/DRIFT.md).*
 
-[C03 build](notes/astra_c03_build.md) · [Ewald derivation](notes/opus_sysC_ewald_design.md) · [Full C03 evidence](FINAL_REPORT_SYSC.md)
+The bilayer’s slope per bead is about **14.5 times** that of the neutral surfactant. Their whole-box slopes are much closer. Water makes up 96% of B’s beads and 47% of A’s, so per-bead normalization alone cannot tell us which molecular interaction causes the drift.
 
-## Verify the results
+## How fast was the fastest bilayer run?
 
-Run from a clean checkout with Python 3.10 or later. These checks read the public records and require only the standard library. Running new simulations also requires a compatible CUDA build and the original input files.
+On one RTX 4080 SUPER, the experimental V72D-slim patch reduced the median step time from **117.55 to 10.75 µs** against tuned GROMACS 2026.4. All 30 structural checks passed. Only 54 of 72 thermodynamic checks passed. Changing the stock neighbor-list policy also changed the sign of the drift.
 
-```bash
-python3 -B -I -S src/astra_public_check.py
-python3 -I -B -S src/astra_c_public_check.py --through cohort
-python3 -I -B -S src/astra_c_diag_check.py
-python3 -B -I -S src/astra_s3_a_receipt.py results/astra_s2/public/v72d_a_20261218/v72d-p9-paired.json
-python3 -B -I -S src/astra_s3_a_static_receipt.py results/astra_s2/public/v72d_a_20261218/v72d-p9-paired.json results/astra_s2/public/v72d_a_20261218/supplement.json
-python3 -B -I -S src/astra_v72d_slim_receipt.py results/astra_s2/public/v72d_slim_a_20261218/v72d-slim-p9.json
-```
+<picture>
+  <source media="(max-width: 660px)" srcset="docs/validation/figures/controls-narrow.png">
+  <img src="docs/validation/figures/controls.png" alt="V72D-slim reached a median 10.89×. Compared with dynamic stock, temperature and mean conserved-energy increments exceeded both limits in each pair. Only dynamic stock had negative drift.">
+</picture>
 
-Apply **one** patch to a fresh GROMACS checkout at `05a553da8ab70cec2657bb669adbc3927ba42d64`. [V70 for RF](patches/gromacs-05a553da8a-gmx5x-v70-rf.patch) (historical frozen baseline), [V71.3 for RF](patches/gromacs-05a553da8a-gmx5x-v71.3-rf.patch) (recommended RF patch), [V72D-slim for RF](patches/gromacs-05a553da8a-gmx5x-v72d-slim-rf.patch) (experimental System A `10×` RF patch; retains thermal & standalone `sm_89` `rc=1` caveats above), and [C03 for sparse Ewald](patches/gromacs-05a553da8a-gmx5x-c03-sparse-ewald.patch) (experimental, unpatched for the seam bug) are independent and must not be stacked. The headline table above measures frozen `V70` and `C03` only; see [notes/astra_v713_seam.md](notes/astra_v713_seam.md) and [notes/astra_s2_rfada01.md](notes/astra_s2_rfada01.md) for `V71.1`/`V71.3` RTX 4080 SUPER checks.
+*Figure 5.* **a** *The median of three paired throughput ratios is 10.89×.* **b** *Mean increments change sign between dynamic stock and V72D-slim. The single static-list run provides a diagnostic.* **c** *Temperature and drift exceed their limits in every 64 ns pair. [Inspect each comparison](docs/validation/DRIFT.md#the-64-ns-bilayer-comparison).*
 
-<details>
-<summary>SHA-256 digests of the published patches</summary>
+## Start with the evidence
 
-```text
-5fdd67b58d269fec334d0e72699ef0e71438717800ba2abb0ba202f0714096a7  gromacs-05a553da8a-gmx5x-v70-rf.patch
-bcbe3416bb76c370110caa9ee150eb266e9bd6abe0895e97ba2f5d4517e0ea7e  gromacs-05a553da8a-gmx5x-v71.3-rf.patch
-5d4edd425261cd37d367f1cec3a80fac3a05b7c36e1a91ebc29da9bfc8da2836  gromacs-05a553da8a-gmx5x-v72d-slim-rf.patch
-3010ae2f02ffeb8d776232279cb86fcfb1e588b1e2b6c68ab748ade84cdbb763  gromacs-05a553da8a-gmx5x-c03-sparse-ewald.patch
-bae252699283a7d871d755ddab964e067ce47aabd371fecaec63d9f50c944a15  ablation-neutral-rf-elecnon-only.patch
-```
+- **Evaluating a system?** Check the [input restrictions and patch history](docs/validation/ENGINE.md#which-build-applies). Current evidence covers selected single-GPU coarse-grained systems. All-atom performance, million-particle scaling and multi-GPU acceleration remain open.
+- **Checking the results?** [Regenerate the figures](docs/validation/REPRODUCE.md) from the deposited files on a CPU. The original benchmark starts are incomplete, so a fresh production rerun has additional prerequisites.
+- **Planning comparisons?** See the [audit and open questions](docs/validation/AUDIT.md). Historical results have their own controls. The four-host experiment has no measured speedup against stock.
 
-The standalone seam-audit scripts ([opus_seam_check.py](src/opus_seam_check.py), [opus_seam_fastmath.py](src/opus_seam_fastmath.py)) and the `OA-2`/`OA-3` scorer ([opus_p2_oa23_score.py](src/opus_p2_oa23_score.py)) require NumPy (`opus_p2_optiona_score.py` and the three public checks above are stdlib-only). [Regenerate the figures](src/astra_readme_figures.py) from the public records with NumPy, Pillow and Fontconfig.
-</details>
+> [!CAUTION]
+> Use isolated working directories. Older V70 and C03 have a known periodic-boundary defect and restart hazards. C04-D failed its restart comparisons. No build here has established general production equivalence.
+
+---
+
+## Technical index
+
+- **Patches (apply one to unmodified GROMACS `05a553da8ab70cec2657bb669adbc3927ba42d64`; never stack):**
+  - [V71.4 O1 (`splitCap=192`, neutral RF)](patches/gromacs-05a553da8a-gmx5x-v71.4-rf.patch) · [V71.3 (neutral RF, 4-GPU benchmarked build)](patches/gromacs-05a553da8a-gmx5x-v71.3-rf.patch) · [C04-D (experimental sparse Ewald / PME)](patches/gromacs-05a553da8a-gmx5x-c04d-sparse-ewald.patch) · [V72D-slim (experimental System A `10×` RF)](patches/gromacs-05a553da8a-gmx5x-v72d-slim-rf.patch) · [Frozen V70](patches/gromacs-05a553da8a-gmx5x-v70-rf.patch) · [Frozen C03](patches/gromacs-05a553da8a-gmx5x-c03-sparse-ewald.patch)
+- **Guides & archived reports:** [RF walkthrough](docs/RF_CHANGES_EXPLAINED.md) · [Build & run RF](docs/RF_SPEEDUP.md) · [RF validation report](FINAL_REPORT.md) · [C03 build](notes/astra_c03_build.md) · [C03 validation report](FINAL_REPORT_SYSC.md) · [Validation plan](docs/validation/GROMACS-validation.md) · [Benchmark matrix](docs/validation/benchmark-matrix.json)
+- **Verify figures & public receipts on CPU:**
+  ```bash
+  OPENBLAS_NUM_THREADS=1 python3 -B docs/validation/tools/render.py --check
+  python3 -B docs/validation/tools/test_figures.py
+  python3 -B -I -S src/astra_public_check.py
+  python3 -I -B -S src/astra_c_public_check.py --through cohort
+  python3 -B -I -S src/astra_v72d_slim_receipt.py results/astra_s2/public/v72d_slim_a_20261218/v72d-slim-p9.json
+  ```

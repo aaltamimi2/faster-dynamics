@@ -9,7 +9,7 @@ In a skin lipid bilayer, moving cholesterol updates onto the GPU and replaying s
   <img src="figures/systems.png" alt="Full periodic cells with solvent, all lipids, surfactants and ions. The 5,259-bead bilayer and 67,566-bead neutral system were sampled at 100 ns. The 90,483-bead ionic system was sampled at 20 ns.">
 </picture>
 
-*Figure 1. Final frames from the [public simulations](../../results/public_samples_abc/). Each box fills its panel at its own scale. Water is pale blue, hydrocarbon regions purple, cholesterol gold, charged surfactant sites orange and chloride blue. [Explore the trajectories and color key](SYSTEMS.md).*
+*Figure 1. The final saved frame is at 100 ns for* **a** *the bilayer and* **b** *neutral micelles, and at 20 ns for* **c** *ionic micelles. Each projection has its own scale. Pale blue marks water, warm gray marks tails and gold marks cholesterol. Terracotta and navy distinguish positive sites and chloride. [Coordinates](../../results/public_samples_abc/) · [Color key and trajectories](SYSTEMS.md).*
 
 [Engine changes](ENGINE.md) · [Systems](SYSTEMS.md) · [Energy and density](DRIFT.md) · [Benchmark audit](AUDIT.md) · [Reproduce the figures](REPRODUCE.md)
 
@@ -21,10 +21,10 @@ The neutral path checks that every bead carries zero charge in both topology sta
 
 <picture>
   <source media="(max-width: 660px)" srcset="figures/engine-narrow.png">
-  <img src="figures/engine.png" alt="The host verifies input and writes output. A CUDA graph prepares neighbors, computes pair and bonded forces, advances the system and reuses device state.">
+  <img src="figures/engine.png" alt="The host checks the input and writes scheduled output. CUDA graphs replay neighbor, force and update work. C04-D changes the charged solver and failed drift and restart checks.">
 </picture>
 
-*Figure 2. In the neutral runs, the GPU replays 25 steps between outer neighbor searches for the membrane and 50 for the neutral surfactant. List pruning still occurs within each interval.*
+*Figure 2.* **a** *The GPU replays steps between outer searches, 25 for A and 50 for B, with more frequent pruning.* **b** *Zero charge on every site removes the reaction-field terms.* **c** *C04-D replaces the PME grid with sparse Ewald sums. It failed synthetic drift and restart checks. [What each path computes](ENGINE.md#what-runs-where).*
 
 | Workload | What took time | What changed |
 |---|---|---|
@@ -40,10 +40,12 @@ On the four hosts tested, the highest membrane rate was **97.38 µs/day on the R
 
 <picture>
   <source media="(max-width: 660px)" srcset="figures/throughput-narrow.png">
-  <img src="figures/throughput.png" alt="V71.3 single-GPU medians on RTX 3090, RTX 4090, H100 NVL and RTX 5090 across the membrane, neutral micelles, water, DMSO and a branched amphiphile.">
+  <img src="figures/throughput.png" alt="Across the measured V71.3 hosts the RTX 4090 led on the bilayer and DMSO, while the RTX 5090 led on neutral micelles, water and branched amphiphiles. DMSO was unscheduled on the 3090 and 5090.">
 </picture>
 
-*Figure 3. V71.3 ran 108 timing trials across 18 configurations. The stock GROMACS runs for this campaign are on hold. [Exact rates and ranges](data/rates.csv) · [What can be compared](AUDIT.md#single-gpu-throughput)*
+*Figure 3. V71.3 ran 108 timed intervals across 18 configurations. Each bar shows a six-trial median and the whisker spans the range. The execution report calls H1 an H100 NVL, while the plan says SXM. The two missing DMSO cells were unscheduled. [Exact rates](data/rates.csv) · [Comparison limits](AUDIT.md#single-gpu-throughput).*
+
+**The 1 µs bilayer check failed for both V71.3 variants.** P4 and P8 both failed the Lennard-Jones energy test against the two stock controls. P4 also failed on two box lengths, and P8 on angle energy and chain order. [VAL-S2-A scores](../../results/public_val_s2_a_20261219/score_long_A.json) · [Per-observable verdicts](../../results/public_val_s2_a_20261219/rows_A.tsv).
 
 A separate stress test covered 20 neutral surfactant systems over **12.35 µs**. Four systems exceeded the original neighbor capacity. All four completed after the capacity increased from 144 to 192 entries per bead. [See every system, including the earlier failures](AUDIT.md#twenty-surfactant-systems).
 
@@ -56,7 +58,7 @@ The ordinary total energy fluctuates around a narrow range in these temperature-
   <img src="figures/drift.png" alt="All three conserved quantities rise over time. The fitted per-bead slopes are +1.187500 for A, +0.082060 for B and +0.074774 for C. Total-energy traces are shown on separate scales.">
 </picture>
 
-*Figure 4. Signed slopes in kJ mol⁻¹ bead⁻¹ ns⁻¹, fitted to every recorded energy sample. A and B use V71.3. C uses C04-D and ends at 20 ns in both files despite its 21 ns filename. Each trace represents one run. [Raw values and fit windows](DRIFT.md).*
+*Figure 4. The conserved quantity rises in all three NPT runs.* **a** *V71.3 P4 and* **b** *V71.3 P10 each span 100 ns.* **c** *C04-D ends at 20 ns in both saved files despite its 21 ns filename. Each plot has its own vertical scale. Signed slopes in kJ mol⁻¹ bead⁻¹ ns⁻¹ use every frame. [Values and fit windows](DRIFT.md).*
 
 The bilayer’s slope per bead is about **14.5 times** that of the neutral surfactant. Their whole-box slopes are much closer. Water makes up 96% of B’s beads and 47% of A’s, so per-bead normalization alone cannot tell us which molecular interaction causes the drift.
 
@@ -66,10 +68,10 @@ On one RTX 4080 SUPER, the experimental V72D-slim patch reduced the median step 
 
 <picture>
   <source media="(max-width: 660px)" srcset="figures/controls-narrow.png">
-  <img src="figures/controls.png" alt="The paired dynamic stock control has negative drift. The candidate and one shared static stock control have positive drift.">
+  <img src="figures/controls.png" alt="V72D-slim reached a median 10.89×. Compared with dynamic stock, temperature and mean conserved-energy increments exceeded both limits in each pair. Only dynamic stock had negative drift.">
 </picture>
 
-*Figure 5. A separate 64 ns experiment. Bars summarize arithmetic means. The 10.89× timing result is the median of the three paired ratios. The shared static control helps diagnose the discrepancy. The original comparison still fails. [Inspect each pair](DRIFT.md#the-64-ns-bilayer-comparison).*
+*Figure 5.* **a** *The median of three paired throughput ratios is 10.89×.* **b** *Mean increments change sign between dynamic stock and V72D-slim. The single static-list run provides a diagnostic.* **c** *Temperature and drift exceed their limits in every 64 ns pair. [Inspect each comparison](DRIFT.md#the-64-ns-bilayer-comparison).*
 
 ## Start with the evidence
 

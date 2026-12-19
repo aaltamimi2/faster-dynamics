@@ -2,7 +2,7 @@
 
 # What the benchmarks establish
 
-**19 December 2026 · Public evidence through [92c64c7](https://github.com/aaltamimi2/faster-dynamics/commit/92c64c7920d59e57912d2103e538d6e572ea8008)**
+**19 December 2026 · [Timing ledger at 92c64c7](https://github.com/aaltamimi2/faster-dynamics/commit/92c64c7920d59e57912d2103e538d6e572ea8008) · [Separate VAL-S2-A evidence](../../results/public_val_s2_a_20261219/score_long_A.json)**
 
 The neutral engine ran on four GPU architectures. Across two builds it completed 20 surfactant systems, including four that had exceeded the earlier neighbor-list capacity. **The current four-host suite has zero complete stock comparisons.** The old paired speedups describe earlier builds. The strongest bilayer timing result failed its thermodynamic comparison. The charged solver remains experimental.
 
@@ -70,9 +70,16 @@ The [planned transfer](benchmark-matrix.json) length was 50 ns per run. The reco
 
 The campaign commit reports 333 valid runs overall, 6.6 µs of ensembles and G0–G3 success with a maximum step-zero relative force error of 1.82 × 10⁻⁶. The public matrix accounts for 126 valid rows and 1.80 µs of ensemble and transfer time. The additional 207 executions, full per-host checks and complete ensemble histories cannot be reconstructed from this ledger. Retain the larger totals as author-reported until the supplemental records are linked.
 
+**A separate 1 µs bilayer check failed for both V71.3 variants.** The [VAL-S2-A comparison](../../results/public_val_s2_a_20261219/score_long_A.json) used tuned and static-list GROMACS 2026.4 controls. P4 failed on BoxX, BoxZ and Lennard-Jones energy. P8 failed on angle energy, chain order and Lennard-Jones energy. The [observable table](../../results/public_val_s2_a_20261219/rows_A.tsv) distinguishes failed, inconclusive and stock-algorithm-sensitive quantities. This comparison is separate from the 100 ns trace and the 64 ns V72D-slim timing pairs.
+
 ## Twenty surfactant systems
 
-![All twenty surfactant results arranged by signed conserved-energy drift with build, duration and logged rate. The four prior overflow cases are marked.](figures/screen.png)
+<picture>
+  <source media="(max-width: 660px)" srcset="figures/screen-narrow.png">
+  <img src="figures/screen.png" alt="V71.3 finished four systems and had four earlier RowOverflow aborts. V71.4 O1 finished 16 of 16, including the four previously affected systems. All 20 signed conserved-energy slopes are positive.">
+</picture>
+
+**a** *Four V71.3 attempts exceeded the 144-entry row capacity. All four systems finished with 192 slots in V71.4 O1.* **b** *Each point is one completed RTX 4090 run, sorted by the signed per-bead slope. Three prior failures have matching production inputs. SURF2138 failed a smoke test. [All 20 records](data/screen.csv).*
 
 The [stress-test summary](../../results/public_val_s5_20261219/summary.json) records `PASS_WITH_NITS` for completion and archive checks. The [run list](../../results/public_val_s5_20261219/runs.tsv) contains the 20 completed trajectories. Earlier failures are retained separately. This is a selected stress sample with one completed run per system, so 20/20 cannot estimate the success probability for arbitrary Martini systems.
 

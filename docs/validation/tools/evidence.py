@@ -1,6 +1,7 @@
 """Recalculate the Dec 19 snapshot. Run from any directory with Python and NumPy."""
 import csv
 import hashlib
+import io
 import json
 import struct
 from collections import defaultdict
@@ -31,10 +32,17 @@ def sample(system, suffix):
 
 def save(name, rows):
     DATA.mkdir(exist_ok=True)
-    with (DATA / name).open("w", newline="", encoding="utf8") as out:
+    target = DATA / name
+    with io.StringIO(newline="") as out:
         w = csv.DictWriter(out, fieldnames=list(rows[0]), lineterminator="\n")
         w.writeheader()
         w.writerows(rows)
+        expected = out.getvalue().encode("utf-8")
+    if target.exists():
+        check(target.read_bytes()==expected, f"{name} differs from evidence. Left file untouched.")
+    else:
+        with target.open("xb") as stream:
+            stream.write(expected)
 
 
 def edr(path):
