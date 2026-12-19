@@ -1,0 +1,88 @@
+{
+  "SP2B_DTAB__SDS_v1": {
+    "10": {
+      "pilot_same_duration_observable_failures": [
+        "Temperature delta"
+      ],
+      "stock_decision": [
+        "Bond relative",
+        "G96Angle relative",
+        "Temperature delta"
+      ],
+      "stock_truncated_final": [
+        "Bond relative",
+        "G96Angle relative",
+        "Temperature delta"
+      ]
+    },
+    "15": {
+      "pilot_same_duration_observable_failures": [
+        "Bond relative"
+      ],
+      "stock_decision": [
+        "G96Angle relative"
+      ],
+      "stock_truncated_final": [
+        "G96Angle relative"
+      ]
+    },
+    "20": {
+      "pilot_same_duration_observable_failures": [
+        "Bond relative",
+        "G96Angle relative"
+      ],
+      "stock_decision": [
+        "Bond relative",
+        "G96Angle relative"
+      ],
+      "stock_truncated_final": [
+        "Bond relative",
+        "G96Angle relative"
+      ]
+    }
+  },
+  "SP2B_SURF1345__SURF1369_v1": {
+    "10": {
+      "pilot_same_duration_observable_failures": [
+        "Bond relative",
+        "Angle relative"
+      ],
+      "stock_decision": [
+        "Angle relative",
+        "Bond relative"
+      ],
+      "stock_truncated_final": [
+        "Angle relative",
+        "Bond relative"
+      ]
+    },
+    "15": {
+      "pilot_same_duration_observable_failures": [
+        "Bond relative",
+        "Angle relative"
+      ],
+      "stock_decision": [
+        "Angle relative",
+        "Bond relative"
+      ],
+      "stock_truncated_final": [
+        "Angle relative",
+        "Bond relative"
+      ]
+    },
+    "20": {
+      "pilot_same_duration_observable_failures": [
+        "Bond relative",
+        "Angle relative"
+      ],
+      "stock_decision": [
+        "Angle relative",
+        "Bond relative"
+      ],
+      "stock_truncated_final": [
+        "Angle relative",
+        "Bond relative"
+      ]
+    }
+  }
+}

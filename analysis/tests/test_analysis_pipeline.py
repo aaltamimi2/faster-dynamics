@@ -412,6 +412,78 @@ class TestSpeedAndFigureKitEndToEnd(unittest.TestCase):
         self.assertAlmostEqual(h4b[1]["efficiency"], 1.0, places=5)
         self.assertEqual(h4b[2]["state"], "INCOMPLETE")
 
+    def test_short_stock_rate_normalized_and_config_drift_rejection(self) -> None:
+        matrix = load_matrix()
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            runs = root / "runs"
+            ratios = [9.1, 9.2, 9.0, 9.3, 9.15, 9.25]
+            for u in matrix["schedule"]:
+                if u["track"] == "speed" and u["host"] == "K1" and u["system"] == "A":
+                    r_val = ratios[u["block"] - 1]
+                    if u["arm"] == "S":
+                        msteps = 490000 if u["block"] == 1 else 235000
+                        rstep = 10000 if u["block"] == 1 else 5000
+                        cfg = ("a" * 64) if u["block"] == 1 else ("b" * 64)
+                        argv = [
+                            "/opt/gmx_s/bin/gmx", "mdrun", "-s", "/tmp/a.tpr", "-deffnm", "md",
+                            "-ntmpi", "1", "-ntomp", "8", "-pin", "on",
+                            "-nsteps", str(msteps + rstep), "-resetstep", str(rstep),
+                            "-nb", "gpu", "-bonded", "gpu", "-update", "cpu",
+                        ]
+                        rate_s = 5000.0  # steps/s
+                        ms = msteps / rate_s
+                    else:
+                        msteps = 2200000
+                        rstep = 25000
+                        cfg = "c" * 64
+                        argv = [
+                            "/opt/gmx_p/bin/gmx", "mdrun", "-s", "/tmp/a.tpr", "-deffnm", "md",
+                            "-ntmpi", "1", "-ntomp", "8", "-pin", "on",
+                            "-nsteps", str(msteps + rstep), "-resetstep", str(rstep),
+                        ]
+                        rate_p = 5000.0 * r_val
+                        ms = msteps / rate_p
+                    rec = _make_valid_receipt(u, measured_s=ms, process_s=ms + 1.0, config_hash=cfg)
+                    rec["measured_steps"] = msteps
+                    rec["reset_step"] = rstep
+                    rec["ns_per_day_log"] = msteps * 20.0 * 0.0864 / ms
+                    rec["ns_per_day_recomputed"] = rec["ns_per_day_log"]
+                    rec["argv"] = argv
+                    rec["env_diff"] = {}
+                    rec["stock_winner_label"] = "S_ntomp8_gpu" if u["arm"] == "S" else ""
+                    write_json(runs / u["id"] / "1" / "receipt.json", rec)
+
+            rel = root / "rel"
+            proc = subprocess.run(
+                ["bash", str(ANALYSIS_DIR / "reproduce_all.sh"), str(runs), str(rel)],
+                capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr + proc.stdout)
+            ss = json.loads((rel / "speed_summary.json").read_text())
+            k1a = next(c for c in ss["cells"] if c["host"] == "K1" and c["system"] == "A")
+            z = [math.log(x) for x in ratios]
+            self.assertEqual(k1a["decision"], "TIMING ONLY")
+            self.assertEqual(k1a["step_matching"], "rate_normalized_short_stock")
+            self.assertAlmostEqual(k1a["gain"], math.exp(st.mean(z)), places=5)
+            with open(rel / "figures" / "measured.csv", newline="", encoding="utf-8") as fh:
+                mk1a = next(r for r in csv.DictReader(fh) if r["host"] == "K1" and r["system"] == "A")
+            self.assertAlmostEqual(float(mk1a["gain"]), k1a["gain"], places=5)
+
+            # Now mutate Block 1 S to actually change -ntomp 8 -> 16: MUST be rejected as INVALID!
+            b1_s = next(runs.glob("speed.K1.A.01.*.S.1g/1/receipt.json"))
+            rec_bad = json.loads(b1_s.read_text())
+            rec_bad["argv"][rec_bad["argv"].index("8")] = "16"
+            write_json(b1_s, rec_bad)
+            rel_bad = root / "rel_bad"
+            from ingest import ingest_runs
+            ing = ingest_runs(runs, matrix=matrix)
+            scored_bad = score_speed_cells(ing["ledger"], matrix=matrix, receipt_base_dir=root)
+            k1a_bad = next(c for c in scored_bad if c["host"] == "K1" and c["system"] == "A")
+            self.assertEqual(k1a_bad["decision"], "INVALID")
+            self.assertIn("config_or_block_pairing_invalid", k1a_bad["errors"])
+            self.assertFalse(rel_bad.exists())
+
 
 if __name__ == "__main__":
     unittest.main()

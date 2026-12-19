@@ -1,0 +1,14 @@
+{
+  "verified": true,
+  "readback": 8,
+  "bytes": 53355650,
+  "sha256sums": "687833eded5a9d93400f734b2a6ac105d5737630c172cc0bd9ba59d7966066fd",
+  "confirmed_gone": [
+    "2026-12-19T16:17:48.544070+00:00",
+    "2026-12-19T16:17:52.030473+00:00"
+  ],
+  "budget_upper_usd": 0.1516224644235185,
+  "cap_usd": 0.3,
+  "active_instance": false,
+  "within_wall": true
+}

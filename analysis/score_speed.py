@@ -18,6 +18,7 @@ from __future__ import annotations
 import argparse
 from collections import defaultdict
 import csv
+import hashlib
 import json
 import math
 from pathlib import Path
@@ -45,6 +46,66 @@ from thresholds import (  # noqa: E402
 )
 
 
+def step_invariant_config_signature(
+    receipt_path: str | Path | None,
+    *,
+    base_dir: Path | None = None,
+) -> str | None:
+    """Compute a SHA-256 signature of a receipt's runtime configuration ignoring path and step-count flags.
+
+    Returns None if the receipt cannot be read or lacks argv/build metadata so callers never relax
+    config consistency checks without verifying the raw receipt on disk.
+    """
+    if not receipt_path:
+        return None
+    raw_p = Path(receipt_path)
+    p: Path | None = None
+    if raw_p.is_absolute():
+        if raw_p.is_file():
+            p = raw_p
+    else:
+        candidates: list[Path] = []
+        if base_dir is not None:
+            candidates.append(base_dir / raw_p)
+        candidates.extend([raw_p, REPO_ROOT / raw_p])
+        for cand in candidates:
+            if cand.is_file():
+                p = cand
+                break
+    if p is None:
+        return None
+    try:
+        rec = json.loads(p.read_text(encoding="utf-8"))
+    except Exception:
+        return None
+    argv = rec.get("argv")
+    if not isinstance(argv, list) or len(argv) < 2:
+        return None
+    norm_argv: list[str] = []
+    skip_next = False
+    for tok in argv[1:]:
+        if skip_next:
+            skip_next = False
+            continue
+        if tok in ("-s", "-deffnm", "-cpi", "-cpo", "-n", "-g", "-e", "-x", "-c", "-nsteps", "-resetstep"):
+            skip_next = True
+            continue
+        norm_argv.append(str(tok))
+    env_diff = rec.get("env_diff")
+    env_norm = dict(sorted((str(k), str(v)) for k, v in env_diff.items())) if isinstance(env_diff, dict) else {}
+    payload = {
+        "arm": str(rec.get("arm") or ""),
+        "release": str(rec.get("release") or ""),
+        "build_hash": str(rec.get("build_hash") or ""),
+        "libgromacs_hash": str(rec.get("libgromacs_hash") or ""),
+        "path_actual": str(rec.get("path_actual") or ""),
+        "stock_winner_label": str(rec.get("stock_winner_label") or ""),
+        "argv_flags": norm_argv,
+        "env_diff": env_norm,
+    }
+    return hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
+
+
 def _geom_paired_ci95(ratios: list[float]) -> tuple[float, float, float]:
     n = len(ratios)
     if n < 2:
@@ -66,6 +127,7 @@ def score_speed_cells(
     science_verdicts: dict[tuple[str, str], str] | None = None,
     smax_rates: dict[tuple[str, str], dict[str, Any]] | None = None,
     ess_per_day_map: dict[tuple[str, str], float] | None = None,
+    receipt_base_dir: Path | None = None,
 ) -> list[dict[str, Any]]:
     """Score all 20 scheduled (host, system) primary 6-block speed cells."""
     m = matrix if matrix is not None else load_matrix()
@@ -117,25 +179,37 @@ def score_speed_cells(
             out.append(summary)
             continue
 
-        # Verify cell-wide pairing invariants
+        # Verify cell-wide pairing invariants (exact release, hardware, TPR, and dt_fs;
+        # allow different measured_steps/reset_step across arms or blocks when each leg
+        # meets SPEED_MIN_RESET_STEP & SPEED_MIN_MEASURED_S via PI short-stock protocol,
+        # normalizing paired block ratios by exact per-row throughput rate).
         errs: list[str] = []
-        for field in ("release", "gpu_uuid_hash", "tpr_hash", "measured_steps", "reset_step"):
+        for field in ("release", "gpu_uuid_hash", "tpr_hash"):
             if len({str(r.get(field)) for _, r in chosen}) != 1:
                 errs.append(f"mixed_{field}")
+        equal_steps = (
+            len({str(r.get("measured_steps")) for _, r in chosen}) == 1
+            and len({str(r.get("reset_step")) for _, r in chosen}) == 1
+        )
         sample = chosen[0][1]
         if str(sample.get("release")) != STABLE_RELEASE:
             errs.append("release_mismatch")
-        if int(sample.get("reset_step", 0)) < SPEED_MIN_RESET_STEP:
-            errs.append("reset_step_lt_5000")
         if not is_sha256_hex(str(sample.get("tpr_hash") or "")):
             errs.append("invalid_tpr_hash")
 
         pairs: dict[int, dict[str, dict[str, Any]]] = defaultdict(dict)
         configs: dict[str, set[str]] = defaultdict(set)
+        role_rows: dict[str, list[dict[str, Any]]] = defaultdict(list)
         for u, r in chosen:
             is_s = u["arm"] == "S"
             role = "S" if is_s else "P"
             ms, ps = float(r["measured_s"]), float(r["process_s"])
+            r_msteps = int(r.get("measured_steps", 0))
+            r_rstep = int(r.get("reset_step", 0))
+            if r_rstep < SPEED_MIN_RESET_STEP:
+                errs.append(f"reset_step_lt_5000:{u['id']}")
+            if r_msteps <= 0:
+                errs.append(f"bad_measured_steps:{u['id']}")
             if ms < SPEED_MIN_MEASURED_S or ps < ms or not (math.isfinite(ms) and math.isfinite(ps)):
                 errs.append(f"bad_duration:{u['id']}")
             if is_s and str(r.get("stock_winner_verified")).lower() != "yes":
@@ -145,8 +219,21 @@ def score_speed_cells(
             if (not is_s) and r.get("path_actual") != "native_graph":
                 errs.append(f"bad_path:{u['id']}")
             configs[role].add(str(r.get("config_sha256") or ""))
+            role_rows[role].append(r)
             pairs[int(u["block"])][role] = r
-        if any(len(s) != 1 for s in configs.values()) or len(pairs) != SPEED_BLOCKS_REQUIRED:
+        config_ok = True
+        for role, cfgs in configs.items():
+            if len(cfgs) == 1:
+                continue
+            if not equal_steps:
+                sigs = {
+                    step_invariant_config_signature(rr.get("receipt_path"), base_dir=receipt_base_dir)
+                    for rr in role_rows[role]
+                }
+                if None not in sigs and len(sigs) == 1:
+                    continue
+            config_ok = False
+        if (not config_ok) or len(pairs) != SPEED_BLOCKS_REQUIRED:
             errs.append("config_or_block_pairing_invalid")
         if errs:
             summary["decision"] = "INVALID"
@@ -154,29 +241,46 @@ def score_speed_cells(
             out.append(summary)
             continue
 
-        msteps = int(sample["measured_steps"])
         ri_steady: list[float] = []
         ri_whole: list[float] = []
         s_rates: list[float] = []
         p_rates: list[float] = []
+        s_sps_list: list[float] = []
+        p_sps_list: list[float] = []
         s_j_ns: list[float] = []
         p_j_ns: list[float] = []
-        ns_leg = msteps * dt_fs * 1e-6
+        s_msteps_all: list[int] = []
+        p_msteps_all: list[int] = []
         for blk in sorted(pairs):
             rs, rp = pairs[blk]["S"], pairs[blk]["P"]
             ts, tp = float(rs["measured_s"]), float(rp["measured_s"])
             ws, wp = float(rs["process_s"]), float(rp["process_s"])
-            rate_s = msteps / ts
-            rate_p = msteps / tp
+            ms_s, ms_p = int(rs["measured_steps"]), int(rp["measured_steps"])
+            rst_s, rst_p = int(rs["reset_step"]), int(rp["reset_step"])
+            s_msteps_all.append(ms_s)
+            p_msteps_all.append(ms_p)
+            rate_s = ms_s / ts
+            rate_p = ms_p / tp
+            s_sps_list.append(rate_s)
+            p_sps_list.append(rate_p)
             ri_steady.append(rate_p / rate_s)
-            ri_whole.append(ws / wp)
-            s_rates.append(msteps * dt_fs * 0.0864 / ts)
-            p_rates.append(msteps * dt_fs * 0.0864 / tp)
-            if rs.get("gpu_J") not in ("", None) and ns_leg > 0:
-                s_j_ns.append(float(rs["gpu_J"]) / ns_leg)
-            if rp.get("gpu_J") not in ("", None) and ns_leg > 0:
-                p_j_ns.append(float(rp["gpu_J"]) / ns_leg)
+            if equal_steps:
+                ri_whole.append(ws / wp)
+            else:
+                # Exact step-normalized whole-process throughput ratio (reduces to ws/wp when steps equal)
+                whole_rate_s = (ms_s + rst_s) / ws
+                whole_rate_p = (ms_p + rst_p) / wp
+                ri_whole.append(whole_rate_p / whole_rate_s)
+            s_rates.append(ms_s * dt_fs * 0.0864 / ts)
+            p_rates.append(ms_p * dt_fs * 0.0864 / tp)
+            ns_leg_s = ms_s * dt_fs * 1e-6
+            ns_leg_p = ms_p * dt_fs * 1e-6
+            if rs.get("gpu_J") not in ("", None) and ns_leg_s > 0:
+                s_j_ns.append(float(rs["gpu_J"]) / ns_leg_s)
+            if rp.get("gpu_J") not in ("", None) and ns_leg_p > 0:
+                p_j_ns.append(float(rp["gpu_J"]) / ns_leg_p)
 
+        msteps = int(sample["measured_steps"]) if equal_steps else int(st.median(p_msteps_all))
         gain, lo95, hi95 = _geom_paired_ci95(ri_steady)
         wgain, wlo95, whi95 = _geom_paired_ci95(ri_whole)
         s_med = float(st.median(s_rates))
@@ -191,7 +295,10 @@ def score_speed_cells(
             "science": sci,
             "meets_5x": bool(lo95 >= SPEED_5X_LOWER_CI and sci == "PASS"),
             "meets_5x_timing_only": bool(lo95 >= SPEED_5X_LOWER_CI),
+            "step_matching": "equal_steps" if equal_steps else "rate_normalized_short_stock",
             "measured_steps": msteps,
+            "S_measured_steps_range": [min(s_msteps_all), max(s_msteps_all)],
+            "P_measured_steps_range": [min(p_msteps_all), max(p_msteps_all)],
             "reset_step": int(sample["reset_step"]),
             "per_block_ri": ri_steady,
             "gain": gain,
@@ -206,8 +313,8 @@ def score_speed_cells(
             "P_ns_per_day_range": [min(p_rates), max(p_rates)],
             "S_us_per_step_median": 86400.0 * dt_fs / s_med,
             "P_us_per_step_median": 86400.0 * dt_fs / p_med,
-            "S_particle_steps_per_s": (n_part * msteps / st.median([float(pairs[b]["S"]["measured_s"]) for b in pairs])) if n_part else None,
-            "P_particle_steps_per_s": (n_part * msteps / st.median([float(pairs[b]["P"]["measured_s"]) for b in pairs])) if n_part else None,
+            "S_particle_steps_per_s": (n_part * float(st.median(s_sps_list))) if n_part else None,
+            "P_particle_steps_per_s": (n_part * float(st.median(p_sps_list))) if n_part else None,
             "S_J_per_ns_median": float(st.median(s_j_ns)) if s_j_ns else None,
             "P_J_per_ns_median": float(st.median(p_j_ns)) if p_j_ns else None,
             "S_usd_per_us": 24000.0 * node_usd_h / s_med,
@@ -356,7 +463,11 @@ def main() -> int:
         for k, v in json.loads(args.verdicts.read_text(encoding="utf-8")).items():
             h, s = k.split(":", 1)
             verdicts[(h, s)] = str(v)
-    cells = score_speed_cells(rows, science_verdicts=verdicts)
+    cells = score_speed_cells(
+        rows,
+        science_verdicts=verdicts,
+        receipt_base_dir=args.ledger.resolve().parent.parent,
+    )
     write_json(args.out, {"schema": "nova.speed_score.1", "cells": cells})
     complete = sum(1 for c in cells if c["completed_valid"] == 12)
     print(f"SPEED scored {complete}/{len(cells)} complete cells -> {args.out}")

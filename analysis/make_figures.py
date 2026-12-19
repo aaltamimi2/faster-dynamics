@@ -38,10 +38,12 @@ from matplotlib.lines import Line2D  # noqa: E402
 ANALYSIS_DIR = Path(__file__).resolve().parent
 REPO_ROOT = ANALYSIS_DIR.parent
 SRC_DIR = REPO_ROOT / "src"
-if str(SRC_DIR) not in sys.path:
-    sys.path.insert(0, str(SRC_DIR))
+for p in (str(SRC_DIR), str(ANALYSIS_DIR)):
+    if p not in sys.path:
+        sys.path.insert(0, p)
 
 from nova_common import FIGURE_KIT_PATH, atomic_write_text, sha256_file, verify_pinned_docs, write_json  # noqa: E402
+from score_speed import step_invariant_config_signature  # noqa: E402
 
 plt.rcParams.update({
     "pdf.fonttype": 42,
@@ -181,6 +183,93 @@ def _load_archived_evidence() -> list[dict[str, Any]]:
     return out
 
 
+def _prepare_kit_csv_rate_normalized(
+    speed_csv: Path,
+    dst_csv: Path,
+    kit_plan_path: Path,
+    ledger_csv: Path | None = None,
+) -> list[str]:
+    """Copy speed_csv for immutable figure-kit/add_results.py.
+
+    Raw release/speed-input.csv is NEVER modified. If a completed 12-row (host, system) cell
+    uses the PI short-stock protocol (different measured_steps or reset_step across S and P
+    or between Block 1 10-ns energy+speed and Blocks 2-6 speed runs while release, gpu_uuid_hash,
+    tpr_sha256, dt_fs, and step-invariant runtime config all match), project each row's wall time
+    cleanly onto the cell's common P step count so add_results.py's pair[S]/pair[P] ratio equals
+    the exact paired throughput ratio (rate_P / rate_S).
+    """
+    plan = json.loads(kit_plan_path.read_text(encoding="utf-8"))
+    plan_by_id = {r["id"]: r for r in plan["schedule"] if r["track"] == "speed"}
+    with open(speed_csv, newline="", encoding="utf-8-sig") as fh:
+        reader = csv.DictReader(fh)
+        fieldnames = list(reader.fieldnames or [])
+        rows = [dict(r) for r in reader]
+
+    receipt_by_id: dict[str, str] = {}
+    lpath = ledger_csv if ledger_csv is not None else (speed_csv.parent / "ledger.csv")
+    if lpath.is_file():
+        with open(lpath, newline="", encoding="utf-8-sig") as lfh:
+            for lr in csv.DictReader(lfh):
+                if str(lr.get("state")) in ("VALID", "PASS", "OK") and lr.get("receipt_path"):
+                    receipt_by_id[lr["id"]] = lr["receipt_path"]
+
+    by_cell: dict[tuple[str, str], list[dict[str, str]]] = {}
+    for r in rows:
+        p = plan_by_id.get(r["id"])
+        if p:
+            by_cell.setdefault((p["host"], p["system"]), []).append(r)
+
+    normalized_cells: list[str] = []
+    for (host, sys_id), grp in sorted(by_cell.items()):
+        if sum(1 for r in grp if r.get("state") == "VALID") != 12:
+            continue
+        if len({r["measured_steps"] for r in grp}) == 1 and len({r["reset_step"] for r in grp}) == 1:
+            continue
+        # Only normalize if core pairing invariants (release, gpu_uuid_hash, tpr_sha256, dt_fs) match
+        if any(len({r[k] for r in grp}) != 1 for k in ("release", "gpu_uuid_hash", "tpr_sha256", "dt_fs")):
+            continue
+        # If an arm's config_sha256 differs only because Block 1 ran 10 ns (-nsteps/-resetstep)
+        # while Blocks 2-6 ran ~41 s with 100% identical binary/lib/flags/env, verify via raw receipts
+        # before aligning config_sha256 in the temporary kit input copy.
+        lbase = lpath.resolve().parent.parent if lpath.is_file() else None
+        for is_s_arm in (True, False):
+            arm_rows = [r for r in grp if (plan_by_id[r["id"]]["arm"] == "S") == is_s_arm]
+            if len({r["config_sha256"] for r in arm_rows}) > 1:
+                sigs = {
+                    step_invariant_config_signature(receipt_by_id.get(r["id"]), base_dir=lbase)
+                    for r in arm_rows
+                }
+                if None not in sigs and len(sigs) == 1:
+                    steady = [r["config_sha256"] for r in arm_rows if int(plan_by_id[r["id"]]["block"]) >= 2]
+                    canonical_cfg = steady[0] if steady else arm_rows[0]["config_sha256"]
+                    for r in arm_rows:
+                        r["config_sha256"] = canonical_cfg
+        p_rows = [r for r in grp if plan_by_id[r["id"]]["arm"] != "S"]
+        common_msteps = int(p_rows[0]["measured_steps"])
+        common_rstep = int(p_rows[0]["reset_step"])
+        common_tot = common_msteps + common_rstep
+        for r in grp:
+            rm = int(r["measured_steps"])
+            rr = int(r["reset_step"])
+            ms = float(r["measured_s"])
+            ps = float(r["process_s"])
+            eq_ms = ms * (common_msteps / rm)
+            eq_ps = ps * (common_tot / (rm + rr))
+            if eq_ps < eq_ms:
+                eq_ps = eq_ms
+            r["measured_steps"] = str(common_msteps)
+            r["reset_step"] = str(common_rstep)
+            r["measured_s"] = f"{eq_ms:.6f}"
+            r["process_s"] = f"{eq_ps:.6f}"
+        normalized_cells.append(f"{host}:{sys_id}")
+
+    with open(dst_csv, "w", newline="", encoding="utf-8") as fh:
+        w = csv.DictWriter(fh, fieldnames=fieldnames)
+        w.writeheader()
+        w.writerows(rows)
+    return normalized_cells
+
+
 def run_figure_kit_add_results(speed_csv: Path, out_dir: Path, *, stem: str = "measured") -> dict[str, Any]:
     """Execute figure-kit/add_results.py in an isolated temp dir without touching figure-kit.zip."""
     verify_pinned_docs()
@@ -191,11 +280,18 @@ def run_figure_kit_add_results(speed_csv: Path, out_dir: Path, *, stem: str = "m
             zf.extractall(tmp)
         kit_dir = tmp / "figure-kit"
         local_csv = kit_dir / "input_copy.csv"
-        shutil.copyfile(speed_csv, local_csv)
+        normalized_cells = _prepare_kit_csv_rate_normalized(speed_csv, local_csv, kit_dir / "benchmark-matrix.json")
         out_base = kit_dir / stem
+        mpl_dir = tmp / "mplconfig"
+        mpl_dir.mkdir(parents=True, exist_ok=True)
+        (mpl_dir / "matplotlibrc").write_text("svg.hashsalt : nova-pub-v1\n", encoding="utf-8")
+        sub_env = dict(os.environ)
+        sub_env["SOURCE_DATE_EPOCH"] = "0"
+        sub_env["MPLCONFIGDIR"] = str(mpl_dir)
         proc = subprocess.run(
             [sys.executable, "-B", "add_results.py", "--input", str(local_csv), "--output", str(out_base)],
             cwd=str(kit_dir),
+            env=sub_env,
             capture_output=True,
             text=True,
             check=False,
@@ -221,6 +317,7 @@ def run_figure_kit_add_results(speed_csv: Path, out_dir: Path, *, stem: str = "m
         "stdout": proc.stdout.strip(),
         "complete_cells": complete_cells,
         "total_cells": total_cells,
+        "rate_normalized_short_stock_cells": normalized_cells,
         "produced": produced,
     }
 

@@ -1,13 +1,31 @@
 {
   "add_results": {
-    "complete_cells": 0,
+    "complete_cells": 8,
     "produced": {
       "measured.csv": {
-        "bytes": 657,
-        "sha256": "cd808138ea194df9164cd29720e554aaf9b4c304e59c2d69ffe11a49c649aa58"
+        "bytes": 1592,
+        "sha256": "9549677af9bd078ceb55dbeae071387eeae0e8779d09fbf61568d28106f05f50"
+      },
+      "measured.pdf": {
+        "bytes": 30428,
+        "sha256": "ac4d04c84c3b3a69bd78959cff767c9c987dccebbd798ad3684c0d25a8c235c7"
+      },
+      "measured.svg": {
+        "bytes": 32691,
+        "sha256": "cbf2b763a732867a7b4ea6737c2303ebd5ca8ec3210adca58ca83ff1dc1d44f1"
       }
     },
-    "stdout": "0 complete cells out of 20",
+    "rate_normalized_short_stock_cells": [
+      "K1:A",
+      "K1:B",
+      "K1:W32768",
+      "K1:Y",
+      "R1:A",
+      "R1:B",
+      "R1:M",
+      "R1:W32768"
+    ],
+    "stdout": "8 complete cells out of 20",
     "total_cells": 20
   },
   "figure_kit_zip_sha256": "f10549138200fe0a039d9042bee6f79c7532f7229e36ce27120e93dfece82f13",
@@ -27,22 +45,40 @@
     },
     "fig3_mechanism": {
       "data_csv": {
-        "bytes": 83,
-        "rows": 0,
-        "sha256": "aa7aa70d2abf596ba329f19407f8ad4b54012cf539b0c01e6079fae683f7e8c4"
+        "bytes": 2552,
+        "rows": 28,
+        "sha256": "314285e445a014d1d958be908c79165998c6c9aabfde3a837d20d163e12e49e4"
       },
-      "files": {},
-      "status": "EMPTY_NO_DATA"
+      "files": {
+        "fig3_mechanism.pdf": {
+          "bytes": 20018,
+          "sha256": "d8b30d00237ab6cd82108eec70954fb96ec9a337c207e2e3ab3decb68cc057a1"
+        },
+        "fig3_mechanism.svg": {
+          "bytes": 37598,
+          "sha256": "3c65520d6e8e084f05952718e512b8ddd183238abe68cdc4a54f730b4336b4a5"
+        }
+      },
+      "status": "RENDERED"
     },
     "fig4_tradeoffs": {
       "data_csv": {
-        "bytes": 123,
-        "rows": 0,
-        "sha256": "aa64df16e62b2b171ca7fa2ee13c93087b5d13c2e15d0f707916af5b69342592"
+        "bytes": 1229,
+        "rows": 8,
+        "sha256": "c18ad5c4a952e786abecd8e6a4afb9062d00ba50ff461d419976eb639cd7da18"
       },
-      "files": {},
+      "files": {
+        "fig4_tradeoffs.pdf": {
+          "bytes": 19909,
+          "sha256": "ca2b071330e6310be5ad4afbdb19d935f14576bbe70926b04f81c59b199e143d"
+        },
+        "fig4_tradeoffs.svg": {
+          "bytes": 37635,
+          "sha256": "ba872cb3a96e2525008375c8afcdf29b8ce91e2ff6d6432539dc64374ac409a2"
+        }
+      },
       "pareto_groups": {},
-      "status": "EMPTY_NO_DATA"
+      "status": "RENDERED"
     },
     "fig5_scaling": {
       "data_csv": {
@@ -55,5 +91,5 @@
     }
   },
   "schema": "nova.figure_manifest.1",
-  "speed_input_sha256": "384bfb2f03d0af0c0304b340bd5e7c07cd8d9d4c7c7c7cafd354402b203e86de"
+  "speed_input_sha256": "89696be01afb7705fff57f343f838925f4bf747c85c1d31507836def14b85dac"
 }
