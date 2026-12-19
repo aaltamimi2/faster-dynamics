@@ -13,6 +13,8 @@ In a skin lipid bilayer, moving cholesterol updates onto the GPU and replaying s
 
 [Engine changes](ENGINE.md) · [Systems](SYSTEMS.md) · [Energy and density](DRIFT.md) · [Benchmark audit](AUDIT.md) · [Reproduce the figures](REPRODUCE.md)
 
+[Proposed drift experiments](drift-study/README.md) compare the original bilayer with the production 2×1 system and separate the Martini and rigid-water controls.
+
 ## Keeping the next step on the GPU
 
 The neutral path checks that every bead carries zero charge in both topology states, then keeps forces, motion and coupling on one GPU. The charged path uses a separate electrostatics solver.
