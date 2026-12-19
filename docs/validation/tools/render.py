@@ -1,4 +1,5 @@
 """Reproduce both validation layouts on CPU. Publish only after a full readback."""
+
 from argparse import Namespace
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -12,7 +13,7 @@ from evidence import ROOT, FIG, DATA, check, energy_rows, rate_rows
 from PIL import Image, ImageChops
 from systems import gallery, load_systems
 from tables import control, screen
-from verify_figures import verify, CHARTS
+from verify_figures import verify, CHARTS, PLATES
 
 
 def render(args):
@@ -22,6 +23,10 @@ def render(args):
     )
     if args.check:
         for table in (
+            "paired-timing",
+            "neutral-kernels",
+            "ionic-profile",
+            "micelle-criteria",
             "bilayer-control",
             "closeup-selection",
             "drift",
@@ -77,7 +82,9 @@ def render(args):
                         and ImageChops.difference(a, b).getbbox() is None,
                         f"{file.name} changed",
                     )
-            print("All 18 PNGs match the regenerated pixels, size and resolution.")
+            print(
+                f"All {2*(len(CHARTS)+len(PLATES))} PNGs match the regenerated pixels, size and resolution."
+            )
             return
         args.out.mkdir(parents=True, exist_ok=True)
         for file in sorted(opts.out.iterdir()):

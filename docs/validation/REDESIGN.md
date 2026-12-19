@@ -2,7 +2,7 @@
 
 # Redesign the Faster Dynamics landing page
 
-**Deliverable for the next repository edit.** Use the [working README](README.md) in this directory as the copy and figure prototype. It already renders as a GitHub page. This package leaves the [live landing page](../../README.md), engine, generated release tables and original validation protocol intact. Promoting the page to the repository root is a separate change.
+**Published layout.** The [root README](../../README.md) and [validation copy](README.md) share one six-figure narrative. The root also carries the technical index. This revision adds paired stock throughput, the micelle tests and a step-by-step engine guide. Retain the original article order and keep the timing cohorts and scientific verdicts distinct when adding new evidence.
 
 ## Editorial brief
 
@@ -25,18 +25,19 @@ Use the pacing of the [NVIDIA cuPotential technical article](https://developer.n
 
 | Position | Reader question | Content and implementation | Exit link |
 |---|---|---|---|
-| Opening, about 100 words | What does this accelerate? | Single-GPU Martini 3, one elapsed-step example, then the paired bilayer failure. No unqualified speedup badge. | [Historical comparison](AUDIT.md#historical-comparisons-with-stock) |
+| Opening, about 100 words | What does this accelerate? | Single-GPU Martini 3, three historical comparisons, then a provisional pass and the failed checks. No unqualified speedup badge. | [Historical comparison](AUDIT.md#historical-comparisons-with-stock) |
 | Figure 1 | What actually ran? | [Three full cells](figures/systems.png), [portrait](figures/systems-narrow.png). Include water, ions, box lengths, time and counts. | [System atlas](SYSTEMS.md) |
 | Figure 2 | Why did it help? | [Device work](figures/engine.png), [portrait](figures/engine-narrow.png). Follow with the three-row bottleneck table and the failed shortcut experiment. | [Engine guide](ENGINE.md) |
-| Figure 3 | How fast on hardware I recognize? | [Four hosts](figures/throughput.png), [portrait](figures/throughput-narrow.png). Start with absolute throughput. Put stock availability, sample count and the H100 note beside the graphic. | [Rates and ranges](data/rates.csv) |
+| Figure 3 | What does unmodified GROMACS deliver? | [Stock and patch](figures/paired.png), [portrait](figures/paired-narrow.png). Pair rates on a common zero baseline. Separate repeated trials from full-process 1 µs observations. Keep the [four-host survey](AUDIT.md#single-gpu-throughput) independent. | [Matched data](data/paired-timing.csv) |
 | Stress paragraph | Can it finish a long run? | 20 systems, four prior failures, capacity change and residual risk. Use the [sorted plot](figures/screen.png) and its [phone layout](figures/screen-narrow.png) in the audit. | [Stress audit](AUDIT.md#twenty-surfactant-systems) |
 | Figure 4 | What is drifting? | [Raw EDR traces](figures/drift.png), [portrait](figures/drift-narrow.png). Show conserved and total energy separately, full windows and signed slopes. | [Drift and density](DRIFT.md) |
 | Figure 5 | Does the speed survive a controlled comparison? | [Bilayer comparison](figures/controls.png), [portrait](figures/controls-narrow.png). Three pairs and the one shared diagnostic. Name both failed endpoints. | [Per-pair results](DRIFT.md#the-64-ns-bilayer-comparison) |
+| Figure 6 | What does a passing comparison mean? | [Micelles](figures/micelles.png), [portrait](figures/micelles-narrow.png). Show the signed difference, original tolerance and status for each estimator. Retain the negative control result. | [Micelle criteria](DRIFT.md#micelle-comparisons) |
 | Close | How can I verify or extend it? | Three links for eligibility, CPU reproduction and the evidence review. Put cautions above execution guidance. | [Reproduction](REPRODUCE.md) |
 
 ### Secondary documents
 
-- **Engine guide.** Retain the neutral and charged branches as separate narratives. Give each optimization a bottleneck, a mechanism, a measured example and a failure mode. Keep patch links and source identifiers close to the relevant paragraph. Preserve the negative ablation result.
+- **Engine guide.** Lead with the [neutral](figures/stepcost.png) and [charged](figures/charged.png) profiles. Separate CPU clocks from kernel sums and elapsed times. Use [geometry and replay](figures/layout.png) and [sparse Ewald](figures/sparse.png) as explanatory drawings. Retain the neutral and charged branches as separate narratives. Give each optimization a bottleneck, a mechanism, a measured example and a failure mode. Keep patch links and source identifiers close to the relevant paragraph. Preserve the negative ablation result.
 - **System atlas.** Keep a composition table and three full-time views per system. Include the starting fixtures in a separate section. New systems need an ID, exact bead count, topology, ensemble, solver, run identifier, actual frame time, source coordinate file, visible selection and camera record.
 - **Energy guide.** Preserve the distinction between full-run fit, interval increments, reference differences and the absolute two-endpoint stress check. Keep density and pressure means with sampling details. Do not turn a synthetic fixture into a claim about a full micelle.
 - **Audit and reproduction.** Retain every failed or excluded comparison. Distinguish direct recalculation from an archived summary, a commit statement and an unexecuted plan. Link the raw data or the strongest public record available. Keep private identifiers out of all examples.
@@ -59,7 +60,7 @@ Use the pacing of the [NVIDIA cuPotential technical article](https://developer.n
 | Responsive behavior | Use `<picture>` with a narrow source through 660 px. Each desktop fallback has useful alt text. The phone version stacks the three boxes and retains numerical labels. Ensure the page remains understandable when pictures are disabled. |
 | Typography | Inherit GitHub’s text. The figure renderer uses Liberation Sans with Arial and sans-serif fallbacks. Only lowercase panel letters are bold (21 px). Set claim headings at 19 px, prominent labels at 17 px and supporting text at 16, 15 or 14 px. Keep titles and units outside the plot region. |
 | Palette | Use the 19 solid colors below. Terracotta emphasizes a result. Slate distinguishes stock or total energy. Ochre marks the shared diagnostic. Match molecular colors to the [local key](SYSTEMS.md). |
-| Exact values | Show sensible precision in running text, fuller precision in CSV. Report ns/day or µs/day consistently within each comparison. Reserve µs/step for elapsed time. Use µs without “per day” for simulated duration. |
+| Exact values | Show sensible precision in running text, fuller precision in CSV. Report ns/day or µs/day consistently within each comparison. Label elapsed, host and GPU µs/step separately. Use µs without “per day” for simulated duration. |
 | Benchmark plots | Throughput bars begin at zero on one common scale. Plot missing cells as labeled absences. Use points and ranges for repeated trials. Show each system where the mean might conceal a failure. Never use a cropped bar axis for a small performance change. |
 | Energy plots | Keep signed values and time units visible. Use one trace per named run and no interpolation between systems. If scales differ, label the difference and provide a table with absolute values. Keep physical energy separate from board electricity. |
 | Captions | State the observation first. Identify the patch, system, device, sample size, unit and consequential caveat. End with the supporting record or calculation. |
@@ -67,7 +68,7 @@ Use the pacing of the [NVIDIA cuPotential technical article](https://developer.n
 
 #### Editorial and print exports
 
-All nine figures use an 800-unit desktop artboard and a separately composed 360-unit phone artboard. The breakpoint is inclusive at 660 px. The [shared renderer](tools/editorial.py) defaults to editorial paper. Use `--mode print` for a pure white canvas with the same marks, typography and scales.
+All 15 figures use an 800-unit desktop artboard and a separately composed 360-unit phone artboard. The breakpoint is inclusive at 660 px. The [shared renderer](tools/editorial.py) defaults to editorial paper. Use `--mode print` for a pure white canvas with the same marks, typography and scales.
 
 | Role | Solid colors |
 |---|---|
@@ -121,13 +122,13 @@ The [original companion](NVIDIA-figure-companion.pdf) and [figure kit](figure-ki
 
 Anton machine-day figures likewise require separate source labels and device counts. A similarly sized system is insufficient for a matched comparison. Use only traceable published points, indicate any digitization uncertainty, and preserve the original articles’ attribution.
 
-## Promotion and review checklist
+## Review checklist for future revisions
 
-- [ ] Copy the working page’s prose and figure markup into the root README. Rewrite `figures/`, `data/` and local companion links with the `docs/validation/` prefix. Strip the leading `../../` from repository-root links. Remove the staging note and the link to this specification from the root.
+- [ ] Copy the validation page’s prose and figure markup into the root README. Rewrite `figures/`, `data/` and local companion links with the `docs/validation/` prefix. Strip the leading `../../` from repository-root links. Remove the staging note and the link to this specification from the root.
 - [ ] Preserve the existing build guides, archived RF and C03 reports, warnings and receipt commands via a short technical index. Move dated history to the audit. Keep old assets until downstream links have been checked.
 - [ ] Recheck the current main branch, actual GPU identity, C filenames, sample hashes, density units, drift windows and failed tests. Record the exact evidence revision and current comparator availability.
 - [ ] Rebuild from [the analysis instructions](REPRODUCE.md). Match all displayed values to data files. Check narrow and wide images, live links, gray-scale readability, no clipping, copy/paste of commands and a clean CPU-only readback.
 - [ ] Read only the lead and captions. A reviewer must be able to identify what the patch changes, why the two neutral systems behave differently, which drift numbers are absolute, which test failed, and which comparison is still missing.
-- [ ] Keep the prototype in the validation folder until the live README change is requested. All material can be read and reproduced here.
+- [ ] Keep the validation copy aligned with the root through the final caution. Check the technical index separately.
 
-[Open the staged README](README.md) · [Audit](AUDIT.md) · [Original benchmark plan](GROMACS-validation.md)
+[Open the validation README](README.md) · [Audit](AUDIT.md) · [Original benchmark plan](GROMACS-validation.md)

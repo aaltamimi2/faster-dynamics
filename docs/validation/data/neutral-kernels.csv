@@ -1,0 +1,65 @@
+system,stock,arm,stage,kernel,calls,total_ns,evaluations,us_per_step
+A,v2026.4,Stock,Nonbonded,nbnxn_kernel_ElecRF_VdwLJ_F_cuda,1980,22886321,2001,11.437441779
+A,v2026.4,Stock,Bonded,bonded_kernel_gpu,2001,9933660,2001,4.964347826
+A,v2026.4,Stock,Inner prune,nbnxn_kernel_prune_cuda,961,3271482,2001,1.634923538
+A,v2026.4,Stock,Order and pack,nbnxn_gpu_x_to_nbat_x_kernel,1920,2489584,2001,1.244169915
+A,v2026.4,Stock,Reduction,reduceKernel,1800,2158731,2001,1.078826087
+A,v2026.4,Stock,Nonbonded,nbnxn_kernel_ElecRF_VdwLJ_VF_cuda,21,290241,2001,0.145047976
+A,v2026.4,Stock,Order and pack,DeviceScanKernel,81,160740,2001,0.080329835
+A,v2026.4,Stock,Order and pack,nbnxnKernelBucketSciSort,81,139104,2001,0.069517241
+A,v2026.4,Stock,Order and pack,DeviceScanInitKernel,81,63713,2001,0.031840580
+A,v2026.4,Stock,Output and setup,dummy_kernel,1,736,2001,0.000367816
+A,v2026.4,V70,Nonbonded,lj,2001,10947907,2001,5.471217891
+A,v2026.4,V70,Update,constrainedUpdateTriKernel,2001,9021718,2001,4.508604698
+A,v2026.4,V70,Bonded,bondedKernel,2001,7008202,2001,3.502349825
+A,v2026.4,V70,Outer search,findFour,81,3413017,2001,1.705655672
+A,v2026.4,V70,Inner prune,splitInner,321,3285269,2001,1.641813593
+A,v2026.4,V70,Reduction,fusedReduceAndCoupleFloat4Kernel,401,2994000,2001,1.496251874
+A,v2026.4,V70,RNG and epoch,advanceEpochAndPrefetchRngKernel,82,1138698,2001,0.569064468
+A,v2026.4,V70,Order and pack,DeviceRadixSortOnesweepKernel,81,506595,2001,0.253170915
+A,v2026.4,V70,Virtual sites,constructVs3OutKernel,281,379425,2001,0.189617691
+A,v2026.4,V70,Box and COM,postCoupleScaleAndStopCmFloat4Kernel,201,202786,2001,0.101342329
+A,v2026.4,V70,Output and setup,snapshot,2,146946,2001,0.073436282
+A,v2026.4,V70,Order and pack,DeviceRadixSortHistogramKernel,81,140097,2001,0.070013493
+A,v2026.4,V70,Order and pack,gather,81,126784,2001,0.063360320
+A,v2026.4,V70,Order and pack,makeKeys,81,121537,2001,0.060738131
+A,v2026.4,V70,Order and pack,putInBox,81,89056,2001,0.044505747
+A,v2026.4,V70,Order and pack,remapKernel,81,76129,2001,0.038045477
+A,v2026.4,V70,Order and pack,DeviceRadixSortExclusiveSumKernel,81,71329,2001,0.035646677
+A,v2026.4,V70,Virtual sites,spreadVs3OutKernel,2,5952,2001,0.002974513
+A,v2026.4,V70,Output and setup,collectStatus,4,5568,2001,0.002782609
+A,v2026.4,V70,Output and setup,setupSpans,1,1056,2001,0.000527736
+A,v2026.4,V70,Output and setup,dummy_kernel,1,736,2001,0.000367816
+B,main,Stock,Nonbonded,nbnxm_kernel_ElecRF_VdwLJ_F_cuda,1998,77658972,2001,38.810080960
+B,main,Stock,Inner prune,nbnxm_kernel_prune_cuda,1001,14448424,2001,7.220601699
+B,main,Stock,Bonded,bonded_kernel_gpu,2001,13384253,2001,6.688782109
+B,main,Stock,Order and pack,nbnxm_gpu_x_to_nbat_x_kernel,1960,7949206,2001,3.972616692
+B,main,Stock,Update,leapFrogKernel,2001,6991025,2001,3.493765617
+B,main,Stock,Reduction,reduceKernel,1600,5656737,2001,2.826955022
+B,main,Stock,Box and COM,scaleCoordinatesKernel,802,1067911,2001,0.533688656
+B,main,Stock,Nonbonded,nbnxm_kernel_ElecRF_VdwLJ_VF_cuda,3,156385,2001,0.078153423
+B,main,Stock,Order and pack,nbnxmKernelBucketSciSort,41,106626,2001,0.053286357
+B,main,Stock,Order and pack,DeviceScanKernel,41,76512,2001,0.038236882
+B,main,Stock,Order and pack,DeviceScanInitKernel,41,29280,2001,0.014632684
+B,main,Stock,Output and setup,dummy_kernel,1,704,2001,0.000351824
+B,main,V70,Nonbonded,ljI16Kernel,2001,33624783,2001,16.803989505
+B,main,V70,Inner prune,shortPruneKernel,201,11046511,2001,5.520495252
+B,main,V70,Update,fusedLeapFrogZeroFAndCoupleFloat4Kernel,2001,8707166,2001,4.351407296
+B,main,V70,Bonded,bondedKernel,2001,8105295,2001,4.050622189
+B,main,V70,Outer search,uniformStrips,41,3740889,2001,1.869509745
+B,main,V70,Outer search,findFour,41,1766474,2001,0.882795602
+B,main,V70,Box and COM,postCoupleScaleAndStopCmFloat4Kernel,401,772893,2001,0.386253373
+B,main,V70,Order and pack,DeviceRadixSortOnesweepKernel,82,680292,2001,0.339976012
+B,main,V70,RNG and epoch,advanceEpochAndPrefetchRngKernel,42,421409,2001,0.210599200
+B,main,V70,Order and pack,unpackU32ToXKernel,200,406849,2001,0.203322839
+B,main,V70,Order and pack,gather,41,298306,2001,0.149078461
+B,main,V70,Output and setup,snapshot,2,224098,2001,0.111993003
+B,main,V70,Order and pack,makeKeys,41,148449,2001,0.074187406
+B,main,V70,Order and pack,packU32GhostKernel,41,134241,2001,0.067086957
+B,main,V70,Order and pack,DeviceRadixSortHistogramKernel,41,88834,2001,0.044394803
+B,main,V70,Order and pack,remapKernel,41,47328,2001,0.023652174
+B,main,V70,Order and pack,DeviceRadixSortExclusiveSumKernel,41,46847,2001,0.023411794
+B,main,V70,Output and setup,collectStatus,3,5408,2001,0.002702649
+B,main,V70,Order and pack,putInBox,1,2400,2001,0.001199400
+B,main,V70,Output and setup,setupSpans,1,1152,2001,0.000575712
+B,main,V70,Output and setup,dummy_kernel,1,736,2001,0.000367816

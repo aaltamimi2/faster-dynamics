@@ -1,4 +1,5 @@
 """Twenty completed surfactant runs and four earlier row overflows."""
+
 import json
 from editorial import (
     Canvas,
@@ -20,7 +21,7 @@ from editorial import (
     INK,
 )
 from evidence import ROOT
-from comparisons import read
+from comparisons import read, published_screen
 
 
 def inputs(path):
@@ -36,7 +37,9 @@ def inputs(path):
     )
     check(
         all(
-            "row_overflow" in f["reasons"] and f["list_flags"] == [4] and f["fatal_block_tail_intact"]
+            "row_overflow" in f["reasons"]
+            and f["list_flags"] == [4]
+            and f["fatal_block_tail_intact"]
             for f in a["failures"].values()
         ),
         "overflow status",
@@ -61,7 +64,7 @@ def inputs(path):
         "prior attempts",
     )
     check(data == sorted(data, key=lambda r: float(r["ols_per_bead"])), "expected drift order")
-    return rows, read(path, "screen", rows)
+    return rows, published_screen(rows) if path is None else read(path, "screen", rows)
 
 
 def summary(c):
@@ -99,7 +102,7 @@ def draw(args, narrow, prepared=None):
     rows, pairs = prepared if prepared else inputs(args.screen_stock)
     c = Canvas(
         args,
-        (1644 if pairs else 1456) if narrow else (911 if pairs else 887),
+        (1660 if pairs else 1456) if narrow else (911 if pairs else 887),
         "Surfactant stress test by conserved-energy drift",
         "Four V71.3 runs exceeded row capacity. All four systems later finished with "
         "V71.4 O1. The two builds have different workload sets.",
@@ -107,7 +110,7 @@ def draw(args, narrow, prepared=None):
     )
     summary(c)
     x0, x1, y0, dy = (
-        (119, 254, 317, 61 if pairs else 53) if narrow else (220, 410 if pairs else 449, 207, 28)
+        (119, 254, 317, 61 if pairs else 53) if narrow else (220, 360 if pairs else 449, 207, 28)
     )
 
     def point(v):
@@ -120,14 +123,15 @@ def draw(args, narrow, prepared=None):
         if not narrow:
             c.rule(x, y0 - 9, x, y0 + 19 * dy + 9)
     c.text(15 if narrow else 19, y0 - 16, "System", SMALL, MUTED)
-    c.text(345 if narrow else 505 if pairs else 551, y0 - 16, "Slope", SMALL, MUTED, "end")
+    c.text(345 if narrow else 447 if pairs else 551, y0 - 16, "Slope", SMALL, MUTED, "end")
     if not narrow:
         c.text(118, y0 - 16, "Build", SMALL, MUTED)
-        c.text(554 if pairs else 611, y0 - 16, "ns", SMALL, MUTED, "end")
-        c.text(625 if pairs else 683, y0 - 16, "µs/day", SMALL, MUTED, "end")
-        c.text(706 if pairs else 778, y0 - 16, "Prior abort", SMALL, MUTED, "end")
+        c.text(482 if pairs else 611, y0 - 16, "ns", SMALL, MUTED, "end")
+        c.text(548 if pairs else 683, y0 - 16, "Patch" if pairs else "µs/day", SMALL, MUTED, "end")
+        c.text(717 if pairs else 778, y0 - 16, "Prior abort", SMALL, MUTED, "end")
         if pairs:
-            c.text(780, y0 - 16, "P / S", SMALL, NAVY, "end")
+            c.text(618, y0 - 16, "Stock", SMALL, NAVY, "end")
+            c.text(780, y0 - 16, "Ratio", SMALL, NAVY, "end")
     for i, (s, r) in enumerate(rows.items()):
         y = y0 + dy * i
         first = r["build"] == "V71.3"
@@ -146,14 +150,16 @@ def draw(args, narrow, prepared=None):
                 RUST if marker else MUTED,
             )
             if pairs:
-                c.text(15, y + 44, f"P / S  {pairs[s].ratio:.2f}×", SMALL, NAVY)
+                c.text(15, y + 44, f"Stock {pairs[s].stock:.2f} µs/day", SMALL, NAVY)
+                c.text(345, y + 44, f"{pairs[s].ratio:.2f}×", SMALL, NAVY, "end")
         else:
             c.text(118, y + 5, build, BODY, NAVY if first else INK)
-            c.text(554 if pairs else 611, y + 5, r["ns"], BODY, align="end")
-            c.text(625 if pairs else 683, y + 5, f"{speed:.2f}", BODY, align="end")
+            c.text(482 if pairs else 611, y + 5, r["ns"], BODY, align="end")
+            c.text(548 if pairs else 683, y + 5, f"{speed:.2f}", BODY, align="end")
             if marker:
-                c.text(706 if pairs else 778, y + 5, marker, SMALL, RUST, "end")
+                c.text(717 if pairs else 778, y + 5, marker, SMALL, RUST, "end")
             if pairs:
+                c.text(618, y + 5, f"{pairs[s].stock:.2f}", BODY, NAVY, "end")
                 c.text(780, y + 5, f"{pairs[s].ratio:.2f}×", BODY, NAVY, "end")
         c.rule(x0, y, x1, y)
         if narrow:
@@ -165,7 +171,7 @@ def draw(args, narrow, prepared=None):
         else:
             c.dot(x, y, 5, TERRA if marker else GOLD)
         c.text(
-            345 if narrow else 505 if pairs else 551,
+            345 if narrow else 447 if pairs else 551,
             y + 5,
             signed(drift),
             BODY,
@@ -181,7 +187,8 @@ def draw(args, narrow, prepared=None):
         c.text(15, y + 36, "both MDPs agree. SURF2138 failed a", BODY, MUTED)
         c.text(15, y + 57, "smoke test. System sets differ by build.", BODY, MUTED)
         if pairs:
-            c.text(15, y + 80, "P / S uses separate stock controls.", BODY, NAVY)
+            c.text(15, y + 80, "Different hosts. Stock ran for 10 ns", BODY, NAVY)
+            c.text(15, y + 101, "for timing. Patch rates cover full runs.", BODY, NAVY)
     else:
         c.rule(19, 763, 781, 763)
         c.text(
@@ -208,7 +215,7 @@ def draw(args, narrow, prepared=None):
             c.text(
                 19,
                 882,
-                "P / S uses separate stock controls. See the audit for comparison scope.",
+                "Rates in µs/day on different 4090 hosts. Stock covers the first 10 ns. Patch covers the full run.",
                 BODY,
                 NAVY,
             )

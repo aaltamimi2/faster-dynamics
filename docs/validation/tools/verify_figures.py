@@ -1,6 +1,8 @@
 """Read the rendered artwork back, cross-check its labels and enforce figure styles."""
+
 from collections import Counter
 from statistics import mean, median
+import measurements
 import xml.etree.ElementTree as ET
 
 from PIL import Image, ImageColor
@@ -10,7 +12,19 @@ from evidence import check, GPU, ORDER
 from rate_figure import inputs as rates
 from screen_figure import inputs as stress
 
-CHARTS = ("engine", "throughput", "drift", "controls", "screen")
+CHARTS = (
+    "engine",
+    "throughput",
+    "drift",
+    "controls",
+    "screen",
+    "paired",
+    "micelles",
+    "stepcost",
+    "charged",
+    "layout",
+    "sparse",
+)
 PLATES = {"systems": 3, "fixtures": 3, "timepoints": 9, "closeups": 3}
 NS = "{http://www.w3.org/2000/svg}"
 
@@ -102,7 +116,8 @@ def label_checks(xml, narrow, rate_data, screen_data):
     }
     scale = (fields["150"] - fields["0"]) / 150
     check(
-        scale > 0 and all(abs(fields[str(i)] - fields["0"] - i * scale) < 0.0001 for i in (50, 100)),
+        scale > 0
+        and all(abs(fields[str(i)] - fields["0"] - i * scale) < 0.0001 for i in (50, 100)),
         "throughput tick positions",
     )
     check(
@@ -153,7 +168,10 @@ def label_checks(xml, narrow, rate_data, screen_data):
         ratios.append(float(p["ns_day"]) / float(s["ns_day"]))
         tests = [
             (float(p[k]) - float(s[k]), float(p[f"{field}_limit_vs_dynamic"]))
-            for k, field in (("temperature_K", "temperature"), ("mean_increment_per_bead", "increment"))
+            for k, field in (
+                ("temperature_K", "temperature"),
+                ("mean_increment_per_bead", "increment"),
+            )
         ]
         values = [f'{float(p["ns_day"])/float(s["ns_day"]):.2f}×']
         for delta, limit in tests:
@@ -191,7 +209,68 @@ def label_checks(xml, narrow, rate_data, screen_data):
     )
     if pairs:
         expect(xml["screen"], [f"{p.ratio:.2f}×" for p in pairs.values()])
-    expect(xml["engine"], ["RF terms vanish", "Stock PME", "Sparse Ewald", "FAIL"])
+        expect(
+            xml["screen"],
+            [f"Stock {p.stock:.2f} µs/day" if narrow else f"{p.stock:.2f}" for p in pairs.values()],
+        )
+    expect(
+        xml["engine"],
+        ["RF terms vanish", "Stock PME", "Sparse Ewald", "6.58× timed", "Mesh force test failed"],
+    )
+    expect(xml["layout"], ["Morton order", "1.1 nm cutoff", "GPU replay"])
+    expect(xml["sparse"], ["1,156 / 90,483", "1,300 modes", "16 partitions", "4 partitions"])
+    matched = measurements.timings() + measurements.long_rates()
+    expected = [rate for row in matched for rate in row[3:5]]
+    expect(
+        xml["paired"],
+        [f"{rate:.2f}" for rate in expected]
+        + [f"{row[5]:.2f}×" for row in matched]
+        + ["Stock GROMACS 2026.4"],
+    )
+    bars = [r for r in xml["paired"].findall(NS + "rect") if r.get("height") == "13"]
+    left, span = (16, 261) if narrow else (204, 352)
+    check(
+        len(bars) == len(expected) == 14
+        and all(
+            float(r.get("x")) == left and abs(float(r.get("width")) - rate * span / 175) < 0.0001
+            for r, rate in zip(bars, expected)
+        ),
+        "paired rate or assignment",
+    )
+    drift_checks = [
+        r
+        for r in measurements.micelles()
+        if r["term"] == measurements.TERM and r["limit"] is not None
+    ]
+    expect(xml["micelles"], ["PASS"] * 3 + ["FAIL"])
+    for i, r in enumerate(drift_checks):
+        prefix = "Limit " if i > 3 else ("±" if narrow else "")
+        sign = "Δ " if narrow or i > 3 else ""
+        expect(xml["micelles"], [prefix + f'{r["limit"]:.6f}', sign + signed(r["signed_delta"])])
+    profiles = measurements.neutral()
+    expect(
+        xml["stepcost"],
+        [f"{sum(r.values()):.3f}" for r in profiles.values()]
+        + [f"{q:.3f}" for r in profiles.values() for q in r.values() if q >= 0.001],
+    )
+    for rec in measurements.ionic():
+        expect(
+            xml["charged"],
+            [f'{r["us_step"]:.3f}' for r in rec["groups"].values()]
+            + [
+                f"{rec[k]:.3f}"
+                for k in (
+                    "kernel_sum_us",
+                    "overlapped_us",
+                    "kernel_busy_us",
+                    "no_kernel_us",
+                    "gpu_interval_us",
+                )
+            ],
+        )
+    for system, release in (("A", "v2026.4"), ("B", "main"), ("C", "main")):
+        rates_ab = measurements.timed(system, release)[:2]
+        expect(xml["charged" if system == "C" else "stepcost"], [f"{1728/r:.3f}" for r in rates_ab])
     if xml["systems"] is not None:
         expect(
             xml["systems"],
@@ -199,10 +278,12 @@ def label_checks(xml, narrow, rate_data, screen_data):
         )
         expect(xml["timepoints"], ["0 ns"] * 3 + ["50 ns", "100 ns"] * 2 + ["10 ns", "20 ns"])
         expect(
-            xml["closeups"], ["1 nm"] * 3 + ["146 surfactants  ·  100 ns", "31 surfactants  ·  20 ns"]
+            xml["closeups"],
+            ["1 nm"] * 3 + ["146 surfactants  ·  100 ns", "31 surfactants  ·  20 ns"],
         )
         expect(
-            xml["fixtures"], ["32,768 beads  ·  Initial cell"] * 2 + ["49,152 beads  ·  Initial cell"]
+            xml["fixtures"],
+            ["32,768 beads  ·  Initial cell"] * 2 + ["49,152 beads  ·  Initial cell"],
         )
 
 
@@ -221,7 +302,7 @@ def verify(args):
             for name in (*CHARTS, *PLATES)
         }
         label_checks(xml, narrow, rate_data, screen_data)
-    print("Verified 18 PNGs, chart labels, palette, throughput scale and raw trace counts.")
+    print(f"Verified {2*(len(CHARTS)+len(PLATES))} PNGs, labels, palette, rates and trace counts.")
 
 
 if __name__ == "__main__":

@@ -1,4 +1,4 @@
-"""Figure 3. All 108 original measurements, grouped into 18 host/workload cells."""
+"""Four-host survey. All 108 original measurements, grouped into 18 host/workload cells."""
 from editorial import (
     Canvas,
     records,

@@ -1,4 +1,5 @@
 """No-network figure regression tests. Images and negative examples stay in a scratch directory."""
+
 import hashlib
 import re
 import tempfile
@@ -67,7 +68,7 @@ class FigureTests(unittest.TestCase):
                 evidence.save(path.name, [{"field": "replacement"}])
             self.assertEqual(path.read_bytes(), before)
 
-    def test_stock_is_opt_in(self):
+    def test_external_stock_requires_review(self):
         for kind in ("rates", "screen"):
             self.assertIsNone(comparisons.read(None, kind, {}))
             with self.assertRaisesRegex(ValueError, "no reviewed"):
@@ -108,13 +109,31 @@ class FigureTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "sample"):
             audit.label_checks(xml, False, rate_figure.inputs(None), screen_figure.inputs(None))
 
-    def test_all_nine_picture_pairs(self):
+    def test_paired_chart_rejects_swapped_controls(self):
+        xml = {s: ET.parse(self.folder / (s + ".svg")).getroot() for s in audit.CHARTS}
+        xml.update(dict.fromkeys(audit.PLATES))
+        bars = [e for e in xml["paired"].findall(audit.NS + "rect") if e.get("height") == "13"]
+        a, b = bars[:2]
+        a.attrib["width"], b.attrib["width"] = b.attrib["width"], a.attrib["width"]
+        with self.assertRaisesRegex(ValueError, "paired rate"):
+            audit.label_checks(xml, False, rate_figure.inputs(None), screen_figure.inputs(None))
+
+    def test_wrong_surfactant_build(self):
+        rows, pairs = screen_figure.inputs(None)
+        self.assertEqual(len(pairs), 20)
+        rows["SURF1363"]["build"] = "V71.3"
+        with self.assertRaisesRegex(ValueError, "build or size"):
+            comparisons.published_screen(rows)
+
+    def test_all_picture_pairs(self):
         stems = set()
         for doc in ("README", "ENGINE", "DRIFT", "SYSTEMS", "AUDIT"):
             text = (evidence.HERE / (doc + ".md")).read_text(encoding="utf-8")
             for block in re.findall(r"<picture>.*?</picture>", text, re.S):
                 stem = re.search(r'src="figures/([a-z]+)\.png"', block).group(1)
-                self.assertIn(f'media="(max-width: 660px)" srcset="figures/{stem}-narrow.png"', block)
+                self.assertIn(
+                    f'media="(max-width: 660px)" srcset="figures/{stem}-narrow.png"', block
+                )
                 self.assertGreater(len(re.search(r'alt="([^"]+)"', block).group(1)), 30)
                 stems.add(stem)
         self.assertEqual(stems, set(audit.CHARTS) | set(audit.PLATES))

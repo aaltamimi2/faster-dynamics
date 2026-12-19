@@ -73,7 +73,18 @@ The target pressure was 1 bar. Each density is total box mass divided by instant
 
 For a bulk-water claim, publish the water model, thermodynamic state, equilibration exclusion, density and volume traces, effective sample size and paired uncertainty. Validate Martini W against its own stock reference. Keep rigid all-atom TIP3P density and NVE drift in a distinct experiment.
 
-**Separate 1 µs check.** In [VAL-S2-A](../../results/public_val_s2_a_20261219/score_long_A.json), the verdict was **FAIL** for both V71.3 P4 and P8. Conserved energy and temperature received the category `STOCK-ALGORITHM-SENSITIVE`. The decisive failures were other observables, including Lennard-Jones energy in both runs. [Observable-level results](../../results/public_val_s2_a_20261219/rows_A.tsv).
+### The 1 µs bilayer comparison
+
+| Run | Conserved slope | Δ vs tuned | ± Limit | Δ vs static | ± Limit |
+|---|---:|---:|---:|---:|---:|
+| Stock tuned | −1.693085 | — | — | — | — |
+| Stock static | +1.179188 | +2.872272 | 0.846542 | — | — |
+| V71.3 P4 | +1.179829 | +2.872913 | 0.846542 | +0.000641 | 0.589594 |
+| V71.3 P8 | +1.179914 | +2.872999 | 0.846542 | +0.000726 | 0.589594 |
+
+Both candidates missed the tuned-stock drift limit and met the static-stock limit. The two stock settings also failed against each other. All four slopes use the long-run scorer in kJ mol⁻¹ bead⁻¹ ns⁻¹. Differences use unrounded values. Compare these [single-start results](../../results/public_val_s2_a_20261219/rows_A.tsv) with [B under the same one-start rule](#neutral-micelles).
+
+In [VAL-S2-A](../../results/public_val_s2_a_20261219/score_long_A.json), the verdict was **FAIL** for both V71.3 P4 and P8. Conserved energy and temperature received the category `STOCK-ALGORITHM-SENSITIVE`. The decisive failures were other observables, including Lennard-Jones energy in both runs. [Observable-level results](../../results/public_val_s2_a_20261219/rows_A.tsv).
 
 ## The 64 ns bilayer comparison
 
@@ -105,6 +116,81 @@ The receipt stores the fit under `thermo.conserved_drift_kj_mol_ns_bead` and the
 The dynamic comparison passed **54/72 thermodynamic** and **30/30 structural** checks with six checkpoints verified. Both temperature groups failed in every pair. Pair 2 additionally failed angle, box height, improper, Lennard-Jones, potential and total energy comparisons. The static-versus-candidate comparison passed 69/72 thermodynamic checks, with two box-height failures and a lipid-area fluctuation failure. Static versus dynamic stock passed 55/72. These are correlated observables.
 
 [Per-leg values and limits](data/bilayer-control.csv) · [Formal report](../../notes/astra_v72d_slim_formal.md) · [Receipt reader](../../src/astra_v72d_slim_receipt.py)
+
+## Micelle comparisons
+
+A pass means **the measured difference met that test’s criterion**. It can coexist with appreciable drift in both engines. Here Δ always means candidate minus stock. The green bands show the accepted range of Δ around zero, each scaled to its own limit. The numbers are signed. Units for drift remain kJ mol⁻¹ bead⁻¹ ns⁻¹.
+
+<picture>
+  <source media="(max-width: 660px)" srcset="figures/micelles-narrow.png">
+  <img src="figures/micelles.png" alt="B's preliminary long-run drift difference uses 60% of its tolerance. Three C03 differences use 20 to 22% against tuned stock. The first C03 trajectory passes against fixed static and fails against fixed dynamic stock.">
+</picture>
+
+*The upper panel uses a fitted slope. The middle and lower panels use mean increments. The lower panel holds C03 pair 1 fixed. [Machine-readable observations and decisions](data/micelle-criteria.csv).*
+
+### Neutral micelles
+
+**One 1 µs run each, V71.3 P10 and tuned GROMACS 2026.4.** Both runs used start 200101. The [preliminary score](../../results/public_val_s2_a_20261219/score_long_B_PRELIMINARY_no_stock_static.json) reports 15 passes on the 15 required checks. The comparison lacks a static-list stock control and independent starts. These are selected rows from the [full table](../../results/public_val_s2_a_20261219/rows_B_PRELIMINARY.tsv).
+
+| Observable | Stock | V71.3 | Difference or 90% interval for the difference | Criterion | Result |
+|---|---:|---:|---|---|---|
+| Conserved slope | +0.063181 | +0.082235 | +0.019053 | ±0.031591 | Pass |
+| Temperature, K | 300.004 | 300.003 | −0.001 [−0.00997, +0.00797] | ±0.05 K | Pass |
+| Pressure, bar | 1.07586 | 1.10363 | +0.02777 [−0.10532, +0.16086] | ±1 bar | Pass |
+| Density, kg/m³ | 993.746 | 993.748 | +0.00020% [−0.00080%, +0.00121%] | ±0.1% | Pass |
+| LJ energy per bead, kJ/mol | −24.128408 | −24.128852 | −0.00184% [−0.00484%, +0.00116%] | ±0.05% | Pass |
+| Weighted aggregation number | 209.96 | 217.00 | +3.35% [−1.03%, +7.74%] | ±10% | Pass, additional |
+| Cluster count | 1.0764 | 1.0021 | −6.90% [−15.84%, +2.03%] | ±10% | Inconclusive |
+
+**Work the calculation.** For one start, the drift limit is the larger of three reported standard errors and half the magnitude of the stock slope. Here 3 SE ≈ 0.0000129 and 0.5 × 0.06318133 = 0.03159067. The difference from the unrounded slopes is +0.01905337. It uses **60.3% of the allowance**, a **30.2% increase** relative to stock. The rule tolerates appreciable differences. It cannot establish negligible energy drift.
+
+The temperature comparison used two one-sided tests. Its full 90% interval lies inside the equivalence margin. Cluster count illustrates why a small point estimate can be insufficient. Its lower confidence bound crosses −10%. The other five inconclusive screens were radius of gyration, surfactant diffusion and the head–head, head–tail and tail–tail radial distribution functions. The other two additional passes were largest aggregate size and monomer fraction. The 15 required observables covered energy, temperature, pressure and its three diagonal components, density, volume, fluctuations and compressibility.
+
+#### Earlier V70 comparisons on the same system
+
+The separate [50 ns primary test](../../FINAL_REPORT.md) reported fitted drift of **+0.08264** for V70, **+0.08340** for tuned stock and **+0.08984** for static stock. Structure and thermodynamics passed against both controls. The short repeats below used the same `main` input and seed 723370. The [20 ns summary](../../results/public_v70/paired_physics_B.json) retains individual decisions but omits the underlying numeric limits for these rows. We preserve those decisions without borrowing the 1 µs limits.
+
+| Pair | Stock increment | V70 increment | Δ increment | ΔT, K | Thermodynamics | Structure |
+|---|---:|---:|---:|---:|---|---|
+| 1 | +0.083317 | +0.082523 | −0.000794 | +0.00177 | Pass | Three failures |
+| 2 | +0.083183 | +0.082079 | −0.001104 | −0.05631 | Pass | Pass |
+| 3 | +0.083502 | +0.082406 | −0.001096 | −0.03355 | Pass | Pass |
+
+The starting micelles contain 146 and 71 molecules. When they merged in V70 at 12.8 ns, the instantaneous weighted aggregation number jumped from 121.46 to 217. Pair 1 then failed two contact-based aggregation tests and one center-of-mass radial distribution test. A separate unmodified static stock run merged at 9.0 ns. This illustrates how one event can drive several correlated outcomes. [Event and contact analysis](../../notes/neon_b_aggregation_sensitivity_20261217.md)
+
+### Ionic micelles
+
+**Three 50 ns pairs, C03 and tuned stock `main`.** The [eight-run comparison](../../results/astra_sysC/public/c03p10j16-50ns-through-3.json) contains three tuned controls, three candidates and two fixed-grid controls. All share a TPR and seed 810456. Each supplied 101 energy frames (100 increments) and 251 non-water coordinate frames. The two fixed-grid rows reuse candidate 1. All five structural comparisons passed.
+
+| Stock reference | C03 run | Stock increment | C03 increment | Δ increment | ± Limit | Drift verdict |
+|---|---:|---:|---:|---:|---:|---|
+| Tuned 1 | 1 | +0.072688 | +0.075059 | +0.002371 | 0.012007 | Pass |
+| Tuned 2 | 2 | +0.072830 | +0.075217 | +0.002387 | 0.011652 | Pass |
+| Tuned 3 | 3 | +0.072645 | +0.075259 | +0.002614 | 0.011755 | Pass |
+| Static 192³ | 1 | +0.076661 | +0.075059 | −0.001603 | 0.007671 | Pass |
+| Dynamic 192³ | 1 | −1.050162 | +0.075059 | +1.125221 | 0.105013 | **Fail** |
+
+| Stock reference | Stock fit | C03 fit | Stock T, K | C03 T, K | ΔT, K | ± Limit, K |
+|---|---:|---:|---:|---:|---:|---:|
+| Tuned 1 | +0.076431 | +0.075062 | 299.978324 | 299.987064 | +0.008740 | 0.150 |
+| Tuned 2 | +0.076404 | +0.075209 | 299.986736 | 299.976160 | −0.010576 | 0.150 |
+| Tuned 3 | +0.076294 | +0.075340 | 300.011164 | 299.996124 | −0.015040 | 0.150 |
+| Static 192³ | +0.076706 | +0.075062 | 299.987076 | 299.987064 | −0.000012 | 0.150 |
+| Dynamic 192³ | −1.050126 | +0.075062 | 299.884916 | 299.987064 | +0.102148 | 0.150 |
+
+**Why the sign can change.** In tuned pair 1 the fitted C03 slope is slightly lower than the stock fit. The endpoint increment is slightly higher. Only the latter difference enters the original drift decision. A fit weights the trajectory’s interior differently. The [scoring code](../../src/verify_equiv.py) uses the absolute stock fit, $s$, to set a floor and cap, and combines the two increment standard errors in quadrature.
+
+$$
+L = \min\left[\max(0.1,0.25s),\;\max\left(0.005,0.1s,3\sqrt{\mathrm{SE}_{\mathrm{stock}}^2+\mathrm{SE}_{\mathrm{C03}}^2}\right)\right].
+$$
+
+Pair 1 gives $s=0.076431$, a floor of 0.007643, a cap of 0.100000 and three combined standard errors of 0.012007. The latter sets the bound. The observed difference of 0.002371 uses **19.7%** of that allowance. The test also requires the individual thermodynamic and structural observables to pass. All three tuned pairs did.
+
+**What changes with the reference.** Dynamic fixed-grid stock also failed drift against tuned stock and static fixed-grid stock. Disabling dynamic pruning changed the pair-list layout from 8×4 to 8×8. The [checkpoint work decomposition](../../notes/astra_sysC_energy_diagnostics.md#splitting-the-endpoint-work) localizes much of the difference. Thermostat rates were −1.113636 for fixed dynamic stock, +0.013229 for static stock and +0.011555 for C03 pair 1. All three barostat rates were close to +0.063. These endpoint integrals isolate the dominant accounting term. They cannot separate pruning from layout or attribute the discrepancy to C03. [Energy terms and list controls](../../notes/astra_sysC_energy_diagnostics.md)
+
+**What the passes leave open.** In pair 2, tuned stock merged clusters of 18 and 22 surfactants at 25.8 ns. C03 retained 14 clusters. The mean cluster counts differed by 0.494 against a limit of one, and weighted aggregation numbers by 1.354 against 2.377. The effective sample size for that stock count was about three. One sustained merger across 150 ns of tuned stock and none in 150 ns of C03 gave a 95% rate-ratio interval from 0 to 39. An earlier 20 ns C03 run merged clusters of 13 and 22 at 2.2 ns and failed four structural criteria. It prompted these repeats and remains separate. [Results and merger analysis](../../notes/astra_sysC_results.md)
+
+C03’s [starting-force mismatch with fixed PME](ENGINE.md#how-c03-computes-electrostatics) also remains. The 20 ns C04-D trace near the top of this page uses another solver revision. Its [synthetic and restart failures](AUDIT.md#charged-systems-and-exploratory-mixtures) cannot be settled using C03’s 50 ns comparisons.
 
 ## Why older numbers look different
 
