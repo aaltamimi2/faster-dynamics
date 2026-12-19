@@ -1,36 +1,59 @@
-[Faster Dynamics](README.md) / The MD engine
+[Faster Dynamics](../../README.md) / [Benchmarks](README.md) / Engine
 
 # Why these coarse-grained simulations can run faster
 
-**The current neutral line is V71.4 RF.** The [four-GPU comparison](AUDIT.md#single-gpu-throughput) timed its V71.3 predecessor. V71.4 changes the capacity of a packed neighbor-list row from 144 to 192 entries. For charged systems the corresponding sparse-Ewald revision is C04-D. Its synthetic drift and restart failures remain open. The [solubilization pilot](SOLUBILIZATION.md) identifies the actual build used for each run.
+These profiles of V70 and C03 explain how the single-GPU engine evolved before the V71.4 neutral release.
 
 ## Where each step goes
 
-The historical profiles below explain the changes using stock GROMACS on one RTX 4070 Ti SUPER. The bilayer spends much of its time waiting for a CPU update. The larger neutral micelle system already updates on the GPU, but spends **38.89 µs per step** on pair forces alone. The ionic system adds a mesh calculation that covers the entire periodic cell. The first two figures show what changed on the same workloads.
+On an RTX 4070 Ti SUPER, the bilayer waited for the CPU to update constrained cholesterol. Neutral micelles already used GPU updates, but pair forces alone took 38.89 µs per step. The bars separate elapsed time, GPU kernels and CPU timers.
 
 <picture>
   <source media="(max-width: 660px)" srcset="figures/stepcost-narrow.png">
   <img src="figures/stepcost.png" alt="A falls from 104.324 to 17.053 microseconds per step while summed GPU kernels barely change. B falls from 156.994 to 29.843. Its nonbonded kernels fall from 38.888 to 16.804. Earlier stock CPU times include waits.">
 </picture>
 
-*Figure 1. Stock and V70, in microseconds per 20 fs step.* **a** *Bilayer, stock 2026.4, V70 P8.* **b** *Neutral micelles, stock `main`, V70 P10.* **c** *Largest stock CPU categories from earlier baseline runs. The complete host accounting is below.* [All 64 kernel entries, counts and durations](data/neutral-kernels.csv) · [Original profile](../../results/public_v70/profile_kernels.tsv) · [Timing trials](../../notes/astra_phase4_results.md)
+Figure 1. Each step advances 20 fs. A compares stock 2026.4 with V70 P8. B compares stock `main` with V70 P10. Panel c uses earlier stock CPU timers. [All 64 kernel entries, counts and durations](data/neutral-kernels.csv) · [Original profile](../../results/public_v70/profile_kernels.tsv) · [Timing trials](../../notes/astra_phase4_results.md)
 
-**How to read the clocks.** The elapsed bars use the median performance rates in three unprofiled trials per engine. At 20 fs, 1 µs of simulation takes 50 million steps, so wall µs/step = 1,728 ÷ simulated µs/day. GPU rows come from separate captures. Each kernel contributes its total nanoseconds divided by 2,001 evaluations and by 1,000, including the steps on which it never ran. The kernel sum counts concurrent work on both streams. CPU wait counters include time the GPU was busy. **Adding the three clocks double counts work.**
+In A, elapsed time fell **87.27 µs** while the sum of GPU durations fell only **0.86 µs**. The GPU took over work from the CPU. In B, nonbonded kernels saved **22.08 µs** alongside reductions in list traffic and host waits. Both results combine several changes.
 
-The first chart exposes two different opportunities. In A, elapsed time fell **87.27 µs** while the summed GPU time fell only **0.86 µs**. Work moved from CPU to GPU as other kernels got shorter. In B, the nonbonded kernels alone shrank **22.08 µs**, alongside reductions in list traffic and host waits. Neither subtraction gives the time saved by a single independent optimization.
+**The three clocks overlap.** CPU waits include GPU activity. Kernels on separate streams can run together. Adding these times would count some work twice.
+
+<details>
+<summary>How to convert throughput and kernel durations to time per step</summary>
+
+At 20 fs per step, one simulated nanosecond takes 50,000 steps. Saving 10 µs per step saves half a second per simulated nanosecond.
+
+**How to read the clocks.** The elapsed bars use the median performance rates in three unprofiled trials per engine. At 20 fs, 1 µs of simulation takes 50 million steps, so wall µs/step = 1,728 ÷ simulated µs/day. GPU rows come from separate captures. Each kernel contributes its total nanoseconds divided by 2,001 evaluations and by 1,000, including the steps on which it never ran.
+
+</details>
+
+In ionic micelles the stock particle mesh Ewald (PME) calculation spans the entire box. C03 changed the electrostatics solver and failed its direct force comparison with fixed-mesh PME.
 
 <picture>
   <source media="(max-width: 660px)" srcset="figures/charged-narrow.png">
   <img src="figures/charged.png" alt="The ionic system takes 416.338 microseconds per step on stock main and 65.566 on C03. Stock mesh kernels sum to 217.057. Explicit sparse and reciprocal kernels sum to 30.108. Idle gaps and overlap are accounted for separately.">
 </picture>
 
-*Figure 2. Ionic micelles on the same GPU model.* **a** *Unprofiled stock `main` and C03 P10 timings.* **b** *Every published kernel group. The stock particle-pair group includes direct Coulomb work. C03 separates that contribution from LJ.* **c** *Summed GPU durations minus overlap give time with at least one kernel active. Adding gaps recovers the traced interval, subject to rounding.* [All groups and overlap terms](data/ionic-profile.csv) · [Stock trace](../../results/astra_sysC/public/stock.json) · [C03 trace](../../results/astra_sysC/public/c03p10j16-gates.json)
+Figure 2. Stock `main` includes short-range Coulomb work in the pair kernel. C03 P10 separates that work from Lennard-Jones (LJ) forces. Elapsed rates come from unprofiled trials. [All groups and overlap terms](data/ionic-profile.csv) · [Stock trace](../../results/astra_sysC/public/stock.json) · [C03 trace](../../results/astra_sysC/public/c03p10j16-gates.json)
 
-The ionic captures cover 1,000 consecutive intervals between short-range kernel starts, stock steps 14,000–14,999 and C03 steps 1,000–1,999. An interval with no kernel running can contain copies, host work or synchronization. The measured **143.629 → 0.809 µs** gap change is evidence for fewer interruptions. It cannot assign the entire gap to one CPU function. These short captures omit much of the scheduled output traffic.
+Time without an active kernel fell from **143.629 to 0.809 µs per step**. These gaps can include copies, host work and synchronization. A short trace omits much scheduled output and cannot assign the savings to a single CPU function.
+
+<details>
+<summary>Ionic trace windows and overlap accounting</summary>
+
+The two captures each cover 1,000 intervals between successive short-range kernel starts. Stock covers steps 14,000–14,999 and C03 covers steps 1,000–1,999. Subtract overlapping work from summed GPU durations to get the time with at least one active kernel. Adding gaps gives the traced interval up to rounding.
+
+</details>
 
 ### Which stock version is in each figure?
 
-The landing page uses **GROMACS 2026.4** for every throughput comparison. The kernel archive contains the 2026.4 comparison for A and the development build `main` at [05a553d](https://github.com/gromacs/gromacs/commit/05a553da8ab70cec2657bb669adbc3927ba42d64) for B and C. Here are the unprofiled pairs for both sets. Each row keeps the run input and comparator from its own experiment.
+The [benchmark index](README.md) compares throughput with **GROMACS 2026.4**. The archived kernel traces use 2026.4 for A and development `main` at [05a553d](https://github.com/gromacs/gromacs/commit/05a553da8ab70cec2657bb669adbc3927ba42d64) for B and C.
+
+These are historical measurements. The 1 µs V71.3 runs and the 4080 SUPER V72D-slim timing have their [own controls and verdicts](AUDIT.md#historical-comparisons-with-stock). There is no matched, component-level 2026.4 trace for B or C in these records.
+
+<details>
+<summary>Stock versions, run inputs and unprofiled rates for Figures 1 and 2</summary>
 
 | System | Stock release | Stock µs/step | Patched µs/step | Ratio | Kernel breakdown |
 |---|---|---:|---:|---:|---|
@@ -40,11 +63,16 @@ The landing page uses **GROMACS 2026.4** for every throughput comparison. The ke
 | C · C03 P10 | [2026.4](../../results/astra_sysC/public/c03p10j16-v2026.4-paired.json) | 431.359 | 65.545 | 6.581× | Timing only |
 | C · C03 P10 | [main](../../results/astra_sysC/public/c03p10j16-main-paired.json) | 416.338 | 65.566 | 6.350× | Figure 2 |
 
-These are historical measurements. The 1 µs V71.3 runs and the 4080 SUPER V72D-slim timing have their [own controls and verdicts](AUDIT.md#historical-comparisons-with-stock). There is no matched, component-level 2026.4 trace for B or C in these records.
+</details>
 
 ### What the CPU timers cover
 
-The [original CPU wallcycle summary](../RF_CHANGES_EXPLAINED.md) reports the following earlier three-run medians. Elapsed stock times in that study were 103.07 µs on A and 152.72 µs on B. The stock host clocks and patched GPU clocks have different boundaries. The last column identifies the new owner of the work. A shared kernel is counted only once in Figure 1.
+The [stock CPU study](../RF_CHANGES_EXPLAINED.md) recorded elapsed medians of 103.07 µs per step on A and 152.72 on B. It grouped several waits together and lacks matching patched CPU timers. Missing counters cannot establish that an operation was free.
+
+<details>
+<summary>Complete stock CPU ledger and where each operation runs in V70</summary>
+
+The last column shows where the work moved. Figure 1 counts each shared kernel once.
 
 | Operation or wait | A stock CPU µs/step | B stock CPU µs/step | Where it goes in V70 |
 |---|---:|---:|---|
@@ -64,6 +92,8 @@ The [original CPU wallcycle summary](../RF_CHANGES_EXPLAINED.md) reports the fol
 
 “Grouped” identifies a single combined stock timer in the public summary. The raw wallcycle logs, a matching set of patched CPU timers and separate costs for thermostat, barostat, center-of-mass removal, host EDR writes and checkpoint serialization are unavailable here. The small snapshot and setup kernels in Figure 1 omit disk I/O. For C, the trace’s “Other” category includes unseparated work. A dash or a missing timer never implies that the physical operation was free.
 
+</details>
+
 [Follow one step](#what-runs-where) · [Bilayer development](#optimizing-the-bilayer) · [Neutral micelles](#building-the-neutral-neighbor-list) · [Ionic solver](#how-c03-computes-electrostatics) · [Build scope](#which-build-applies)
 
 ## What runs where
@@ -77,6 +107,11 @@ The [original CPU wallcycle summary](../RF_CHANGES_EXPLAINED.md) reports the fol
 
 ### A step in stock GROMACS
 
+Stock 2026.4 handled the nonlinear virtual sites and constraint triangles in A on the CPU. B ran the update on the GPU, but pressure coupling every five steps brought velocity data back to the host. The thermostat acted every ten steps.
+
+<details>
+<summary>Five stages of a stock step, from scheduling through output</summary>
+
 1. **Decide what is due.** The host knows the absolute step, current box and output schedule. It decides whether the step needs a new neighbor list, pressure tensor, coupling, energy, trajectory frame or checkpoint. These decisions affect which quantities must be available on each device.
 2. **Find and prepare neighbors.** The stock clustered nonbonded implementation (NBNxM) packs coordinates in spatial order and builds a buffered list. On the measured CUDA path, groups of eight beads and split cluster pairs let many GPU lanes share coordinate loads. Masks reject exclusions and distant pairs. A lane can load data and do distance arithmetic even if it eventually contributes zero force.
 3. **Evaluate forces.** Pair kernels select force-only or force-and-energy work as scheduled. Bonded terms can run separately. C adds a short-range electrostatic term and the reciprocal PME calculation. Both contributions must arrive before integration. Forces on constructed particles must be redistributed.
@@ -84,6 +119,8 @@ The [original CPU wallcycle summary](../RF_CHANGES_EXPLAINED.md) reports the fol
 5. **Preserve the state being reported.** Stock exposes the correct coordinates, box, velocities, energies and checkpoint state at the requested step. Current-step output can precede integration. A faster implementation must capture that state before overwriting it, even if it writes the file later.
 
 The [stock path audit](../../notes/astra_gpu_pipeline.md) links the dispatch and step-loop source for each build. The GROMACS manuals cover [GPU task assignment](https://manual.gromacs.org/documentation/2026.4/user-guide/mdrun-performance.html), [integration and coupling](https://manual.gromacs.org/documentation/2026.4/reference-manual/algorithms/molecular-dynamics.html) and [constraints](https://manual.gromacs.org/documentation/2026.4/reference-manual/algorithms/constraint-algorithms.html).
+
+</details>
 
 ### How the patch changes that sequence
 
@@ -94,7 +131,12 @@ The [stock path audit](../../notes/astra_gpu_pipeline.md) links the dispatch and
 
 *Figure 4. The sorting sketch uses two dimensions for clarity. The triangle illustrates dependencies only. The graph sketch contrasts repeated host submissions with submission of a captured block. Stock can also use CUDA graphs where its task assignments and schedule allow them.*
 
-The opt-in loop lives inside `mdrun`. It reads the original GROMACS run input (TPR) and checks the topology, box, schedules, supported force forms and device before taking control. For example, the archived patched command can request `-update cpu` for normal initialization and then perform its update on the GPU. The execution log is the evidence of dispatch. [V70 build and flags](../../notes/astra_v70_build.md)
+The opt-in loop checks the original GROMACS input (TPR), topology, box, schedule, force forms and device. An archived job can request `-update cpu` for initialization and then update on the GPU. Check the execution log to see which engine ran.
+
+Neighbor search, forces and integration can now share GPU-resident state. Bonded work can overlap LJ. Both branches must finish before integration. Scheduled output still needs the correct pre-update state in original particle order.
+
+<details>
+<summary>Dependencies in the resident loop and the 25-step example</summary>
 
 | Dependency | What the resident loop does | Why it matters |
 |---|---|---|
@@ -110,6 +152,8 @@ The opt-in loop lives inside `mdrun`. It reads the original GROMACS run input (T
 
 **The numerical contract.** The device generates stochastic inputs with the GROMACS ThreeFry stream and advances the random state with the schedule. Small differences in reduced kinetic energy can change a scaling factor even with the same random variate. A stores separate bath information and scales the membrane plane and normal separately. B uses isotropic scaling. A compact FP64 energy record in a ring buffer lets the host flush records through GROMACS. Its precision says nothing by itself about pair forces, pressure or restart fidelity.
 
+</details>
+
 ## A · Why cholesterol matters in a small membrane
 
 ### Optimizing the bilayer
@@ -119,6 +163,13 @@ A contains just 5,259 sites, including 96 cholesterol molecules. Their `VSITE3OU
 The stock host spent **46.27 µs/step** on spreading, update, constraints and construction combined. In V70 the main fused update cost **4.509 µs**, and separate construction and spreading kernels added **0.193 µs** amortized. This removes a recurring dependency from a box small enough that the GPU otherwise runs out of independent work. The different timing boundaries preclude treating 46.27 ÷ 4.70 as an isolated kernel speedup.
 
 #### From the first working loop to V72D-slim
+
+**V72D-slim P9 reached 10.892× on the RTX 4080 SUPER.** Temperature and drift failed in every timed pair. An earlier force variant changed force words at 4,499 of 5,259 sites and stopped before timing.
+
+The [slim verification](../../notes/astra_v72d_slim_formal.md) retained 168 kernel comparisons and a separate compiler-resource failure. The [64 ns study](DRIFT.md#the-64-ns-bilayer-comparison) passed 30/30 structural checks and failed 18/72 thermodynamic checks. The older [improper-dihedral audit](../../notes/neon_a_improper_audit_20261217.md) also found slow cholesterol relaxation. It could not rule out a systematic offset. The [proposed drift experiments](drift-study/README.md) describe controls for size and sampling effects. A larger box alone gives no guarantee of improved conservation.
+
+<details>
+<summary>Bilayer trials from the first paired loop through V72A, B, C and D</summary>
 
 An [early paired prototype](../../notes/astra_native_status.md) cut a stock `main` step from 107.094 to 19.273 µs. It already showed the hazard of reference choice. In its 25 ns check, drift was −1.20609 with tuned stock, +1.17397 with outer-list-only stock and +1.18425 with the prototype. V70 integrated the constrained update, GPU search, coupling and replay paths measured in Figure 1. The V71.3 boundary correction described below preceded a second series of A-specific optimizations.
 
@@ -136,7 +187,7 @@ The next table follows the [RTX 4080 SUPER experiments](../../notes/astra_s3_a_k
 
 In this table “reciprocal” in the LJ kernel means an arithmetic operation on distance. It has no relation to reciprocal-space electrostatics. The LJ test evaluates the cutoff before using the approximation. Another search experiment saved at most a fraction of a microsecond per search in its best median and lost on other inputs. A force variant changed force words on 4,499 of 5,259 sites when the compiler reordered the squared-distance arithmetic. It stopped before timing. These rejected variants matter because fused multiply-add order, box wrapping and constraint reduction order can all move a long trajectory.
 
-The [slim verification](../../notes/astra_v72d_slim_formal.md) retained 168 kernel comparisons and a separate compiler-resource failure. The [64 ns study](DRIFT.md#the-64-ns-bilayer-comparison) passed 30/30 structural checks and failed 18/72 thermodynamic checks. The older [improper-dihedral audit](../../notes/neon_a_improper_audit_20261217.md) also found slow cholesterol relaxation. It could not rule out a systematic offset. The [proposed drift experiments](drift-study/README.md) describe controls for size and sampling effects. A larger box alone gives no guarantee of improved conservation.
+</details>
 
 ## B · Why a mostly water box behaves differently
 
@@ -146,11 +197,18 @@ Of B’s 67,566 beads, **65,179 are water**. The box has no cholesterol triangle
 
 **First isolate the obvious shortcut.** In a reaction-field (RF) input with zero charge at *every* site in both topology states, each Coulomb term contains a zero product of charges. The [minimal RF ablation](../../patches/ablation-neutral-rf-elecnon-only.patch) selected the no-electrostatics kernel with the original input. Its median force-only times **rose from 11.52 to 12.10 µs on A and 36.67 to 41.07 µs on B**. This [2,000-step diagnostic](../../notes/astra_gpu_pipeline.md) measures one kernel. The full approach changes the data layout, list algorithm and scheduling together.
 
+A spatial sort brings many nearby beads together in memory. On the eligible packed path a 16-bit offset replaces a 32-bit neighbor index. The outer search finds candidate pairs, the inner refresh prunes the rows, and the force kernel still checks the 1.1 nm cutoff.
+
+<details>
+<summary>Spatial ordering, fractional coordinates, row layout and list lifetimes</summary>
+
 1. **Give a bead a local address.** Interleave bits of the three cell indices to form a Morton key. A radix sort places many spatial neighbors close together. Gather positions and remap bonded indices. Nearby addresses let a group of GPU threads reuse coordinate data, though neighboring cells across a periodic boundary can still be far apart in memory.
 2. **Wrap by modular subtraction.** On the large packed path a bead has three 32-bit unsigned fractional coordinates. Along a box dimension of length $L$, the nearest-image displacement is the signed interpretation of the wrapped 32-bit difference multiplied by $L/2^{32}$. For example, the displacement from 0.98 to 0.02 of a box is +0.04 of that box. This saves repeated floating-point wrap logic. Rounding at cell faces and consistency after scaling still matter.
 3. **Store a shorter neighbor address.** A signed 16-bit offset replaces a 32-bit absolute index on the eligible layout. Duplicated padding handles circular wrap. This halves the bytes per stored index. It does not halve the total memory traffic, which also includes coordinates, force-field parameters and output. Both ends of the list must agree on stride and offset range.
 4. **Give each list a lifetime.** Use the stock Verlet-buffer estimator with the actual geometry and a divided pressure-error budget. The outer search finds candidates and applies exclusions. A synchronous prune emits short active rows. A pair must still pass the 1.1 nm force cutoff. The estimator predicts a bound under its model. Contact audits and thermodynamic comparisons test its consequences.
 5. **Consume the rows.** The LJ kernel uses bead types to obtain coefficients, evaluates the distance and inverse powers, and accumulates force. Steps requiring potential or virial must also produce those terms. Concurrent bonded work joins before integration. On B, a fused leap-frog kernel clears consumed force storage and performs coupling work in 4.351 µs/step.
+
+</details>
 
 | V70 schedule | Outer radius and period | Inner radius and period | Interaction cutoff |
 |---|---|---|---|
@@ -161,6 +219,11 @@ Of B’s 67,566 beads, **65,179 are water**. The box has no cholesterol triangle
 The [A/B list settings](../../FINAL_REPORT.md) and [C03 plan](../../notes/astra_sysC_method.md) are specific to these runs. C03 handles long-range charge separately.
 
 #### What the successive trials taught us
+
+A pressure-budget split reversed the sign of the drift. Velocity prediction also failed the drift check. Other trials exposed a vector-load mismatch and a water-specific variant that failed structural tests. A tenfold improvement over 156.994 µs would allow 15.699 µs for the *entire* step. The V70 LJ kernel alone occupied 16.804 µs. Further launch savings alone could not meet that target with the measured force kernel.
+
+<details>
+<summary>Neutral trials 22–48 and the rejected variants</summary>
 
 The [contact and timing record](../../notes/astra_b_contact_audit.md) tracks each measured path. The early pilots lasted 50,000 steps with a reset at 5,000. They guide implementation choices and include changes that did not survive.
 
@@ -174,16 +237,23 @@ The [contact and timing record](../../notes/astra_b_contact_audit.md) tracks eac
 | 42 → 43 | A vector load read eight offsets where the producer wrote four. A separate water-specific variant failed structural tests. | Reject both, for distinct reasons. |
 | 46 → 47 → 48 | Fine-column search, compact rows, short-prune v2 then v3, updated coupling loads and common dispatch. | Single longer screens cost 30.492, 29.730 and 30.259 µs/step. The final V70 paired median was 29.843. |
 
-**The remaining bottleneck is measurable.** A tenfold improvement over 156.994 µs would allow 15.699 µs for the *entire* step. The V70 LJ kernel alone occupied 16.804 µs. Further launch savings alone could not meet that target with the measured force kernel.
+</details>
 
 #### Check what the fast list missed
 
 Across 10,001 diagnostic frames on B, the list audit counted 18,612 missed directed contacts among about 32.4 billion, or **0.574 per million**. The mean conceals the dependence on how old the list is.
 
+The list missed 15,520 contacts nine steps after pruning and none in the first six steps.
+
+<details>
+<summary>Missed contacts by steps since the inner refresh</summary>
+
 | Steps since prune | 0–5 | 6 | 7 | 8 | 9 |
 |---|---:|---:|---:|---:|---:|
 | Missed directed contacts | 0 | 12 | 304 | 2,776 | 15,520 |
 | Per million at that age | 0 | 0.00370 | 0.09379 | 0.85646 | 4.78827 |
+
+</details>
 
 A brief cutoff crossing late in a list’s lifetime can give a small force error. A wrong-cell assignment at rebuild can remove many pairs at once. Capacity overflow is a third problem, detected by an explicit abort. Those mechanisms require different tests.
 
@@ -199,7 +269,7 @@ An [offline list-age investigation](../../notes/opus_v72e_rca_and_c04d_profile.m
 
 ### How C03 computes electrostatics
 
-**The successful timing used sparse explicit Ewald.** SURF762 has two positive sites per molecule. The 289 surfactants contribute 578 positive sites and the 578 chloride ions balance them. The net charge vanishes, but the individual interactions remain. C03 can concentrate the electrostatic calculation on **1,156 of 90,483** sites while retaining the dense short-range LJ path for the full system.
+**C03 used sparse explicit Ewald.** SURF762 has two positive sites per molecule. The 289 surfactants contribute 578 positive sites and the 578 chloride ions balance them. The net charge vanishes, but the individual interactions remain. C03 can concentrate the electrostatic calculation on **1,156 of 90,483** sites while retaining the dense short-range LJ path for the full system.
 
 <picture>
   <source media="(max-width: 660px)" srcset="figures/sparse-narrow.png">
@@ -210,13 +280,25 @@ An [offline list-age investigation](../../notes/opus_v72e_rca_and_c04d_profile.m
 
 #### Start from the same periodic interaction
 
+Particle mesh Ewald (PME) spreads charges onto a grid covering the entire periodic cell. C03 evaluates the long-range sum explicitly at charged sites. The two algorithms can approximate the same potential with different numerical errors.
+
+<details>
+<summary>Ewald splitting, the stock PME mesh and the choice of method</summary>
+
 Ewald summation splits Coulomb interactions into a rapidly decaying real-space contribution and a smooth, periodic long-range contribution. The splitting parameter α trades the size of one calculation against the other. The direct term is proportional to $q_iq_j\,\mathrm{erfc}(\alpha r_{ij})/r_{ij}$. Smaller α makes it decay more slowly in space and lets the reciprocal sum converge with fewer modes. At finite cutoffs, two implementations can approximate the same periodic potential with different errors.
 
 **Stock PME.** The [production input](../../benchmarks/sp2_surf762_pme/prod.mdp) starts with a 1.1 nm Coulomb cutoff. The fixed-mesh control uses 192³. Automatic balancing in all nine stock timing runs selected **128³ and 1.575 nm**. Stock spreads charge onto the mesh, transforms the grid by FFT, applies the reciprocal operator, transforms back and interpolates forces to particles. The grid spans the full periodic box even if nearly all particles carry zero charge. See the [GROMACS Ewald description](https://manual.gromacs.org/documentation/2026.4/reference-manual/functions/long-range-electrostatics.html).
 
 **The design choice.** The team considered limiting mesh interpolation to charged sites, shrinking the mesh with a different split, and evaluating the reciprocal sum directly. Restricting interpolation alone leaves the grid transforms. C03 chose the last approach. The alternative mesh costs in the [design study](../../notes/opus_sysC_ewald_design.md) were estimates. The measured comparison is stock PME versus the complete C03 path.
 
+</details>
+
 #### Walk through one C03 step
+
+The solver gathers the charged sites, evaluates real and reciprocal contributions, then returns the forces before integration. The [actual plan](../../results/astra_sysC/public/c03p10j16-gates.json) records `m=1156`, `kvalid=1300`, `splitj=16` and `rsplit=4`. The model tolerance of 10⁻⁶ guided parameter selection. Its constants were calibrated on this system. A requested tolerance is distinct from the achieved error in a mixed-precision trajectory.
+
+<details>
+<summary>Six operations, energy conventions and box guards</summary>
 
 1. **Gather once.** The topology supplies charged indices and charges. The device stages their current positions once per step, including fractional coordinates. The ordinary LJ branch can proceed while the other stream handles bonded and electrostatic work.
 2. **Evaluate the longer direct contribution.** Use α = 0.339982823579 nm⁻¹ and a 9.899113 nm real-space cutoff, initially 45% of the shortest box edge. Split source sites into 16 partitions to keep many GPU threads busy. Test periodic charged-pair distances and add the screened term within the cutoff. **LJ stays at 1.1 nm.** Even the full set has only 667,590 distinct unordered charged pairs before the distance test.
@@ -225,9 +307,14 @@ Ewald summation splits Coulomb interactions into a rapidly decaying real-space c
 5. **Preserve the energy convention.** Account for the self term, applicable exclusions, original potential shift and permittivity. This topology has no excluded charged pair. The real and reciprocal shares change with α. Compare their **sum** across different splittings. Comparing one component in isolation can confuse redistribution with error.
 6. **Guard the changing box.** The integer mode set stays fixed. The vectors and weights update with the live box. The plan guards against growth beyond the 3% design margin and against a real cutoff reaching half the shortest edge. A different input needs a freshly validated plan.
 
-The [actual plan](../../results/astra_sysC/public/c03p10j16-gates.json) records `m=1156`, `kvalid=1300`, `splitj=16` and `rsplit=4`. The model tolerance of 10⁻⁶ guided parameter selection. Its constants were calibrated on this system. A requested tolerance is distinct from the achieved error in a mixed-precision trajectory.
+</details>
 
 #### How the implementation evolved
+
+C01 missed an isolated force tolerance. C02 improved summation, but both had a fixed-grid drift discrepancy. C03 overlapped charged work with LJ. The [mixture pilot](SOLUBILIZATION.md) used C04-C. The later C04-D build failed synthetic drift and restart checks.
+
+<details>
+<summary>Charge summation and partition trials from C01 through C04-D</summary>
 
 | Revision or experiment | What was learned |
 |---|---|
@@ -235,15 +322,26 @@ The [actual plan](../../results/astra_sysC/public/c03p10j16-gates.json) records 
 | C02 | Compensated accumulation retained the low-order terms in the partial sums. It passed all four isolated reciprocal split counts. C01 and C02 both retained the dynamic fixed-grid drift discrepancy. |
 | C03 | Stage charged positions once, retain compensation and overlap the bonded and Ewald branch with LJ. The [partition screen](../../notes/astra_sysC_method.md) found 24.44, 25.78 and 25.90 µs/day for 4, 8 and 16 real partitions. These pilots selected 16 real and four reciprocal partitions. |
 | Frozen C03 | Three timing trials per engine per stock release. Against 2026.4, **4.006 → 26.364 µs/day**. Against the primary `main` control, **4.150 → 26.355 µs/day**. The [paired report](../../notes/astra_sysC_results.md) also includes 2025.6 and full-process rates. |
-| C04-C and C04-D | A binary ionic pilot used C04-C. C04-D extended G96 angles and exclusion support, adjusted capacity and corrected stale thermostat output. Its synthetic drift and restart tests failed. The C04-D picture on the landing page is a separate sample. |
+| C04-C and C04-D | A binary ionic pilot used C04-C. C04-D extended G96 angles and exclusion support, adjusted capacity and corrected stale thermostat output. Its synthetic drift and restart tests failed. The C04-D picture on the [systems page](SYSTEMS.md) is a separate sample. |
+
+</details>
 
 #### What explains the 6.58× observation?
+
+The 6.58× comparison used stock **2026.4**. The separate `main` trace shows changes in mesh work, pair forces, transfers and idle time. Dividing the kernel sums cannot recover the observed speedup.
+
+<details>
+<summary>Cost of the mesh, explicit sums and host transfers</summary>
 
 On the **`main` profile** in Figure 2, spread/gather cost 107.084, transforms 87.804 and the solve 22.169 µs/step. The sum was **217.057 µs/step**. C03 spent 16.312 on sparse real-space work including preparation and 13.795 on reciprocal work, **30.108 µs/step** before rounding. Stock also performed short-range Coulomb work inside its 165.184 µs particle-pair group. C03’s 26.384 µs LJ group has a different scope.
 
 At the same time, stock copied about 2.02 MB from GPU to host and 1.23 MB back per profiled step. C03 averaged 1.112 **bytes** back to the host and zero to the device in its short trace. The dropped transfers, shorter pair calculation, solver substitution and fewer gaps act together. The 6.58× ratio uses the **2026.4** timing trials. Dividing isolated mesh and sparse kernel sums would neither reproduce that ratio nor measure a PME speedup.
 
+</details>
+
 #### Did the forces agree?
+
+**C03 failed the fixed-mesh PME force criterion.** Its charged-site forces were closer to an independent FP64 Ewald reference on the tested state. All three 50 ns tuned pairs passed, but drift failed against fixed-grid stock with dynamic pruning.
 
 | Test at the initial state | Result | Interpretation |
 |---|---|---|
@@ -258,11 +356,19 @@ The [dual-reference analysis](../../notes/astra_sysC_method.md) retains both for
 
 ## Which build applies
 
-Start with the physical model and the required observables. Choose **one** patch against the base revision. These are alternative builds. Their results cannot be combined into one release claim.
+**Experimental.** V71.4 O1 is the neutral reaction-field (RF) build. The [four-GPU comparison](AUDIT.md#single-gpu-throughput) timed V71.3. V71.4 raises packed row capacity from 144 to 192. It has no general production-equivalence result.
 
-[Original RF walkthrough](../RF_CHANGES_EXPLAINED.md) · [V70](../../patches/gromacs-05a553da8a-gmx5x-v70-rf.patch) · [V71.3](../../patches/gromacs-05a553da8a-gmx5x-v71.3-rf.patch) · [V71.4](../../patches/gromacs-05a553da8a-gmx5x-v71.4-rf.patch) · [V72D-slim](../../patches/gromacs-05a553da8a-gmx5x-v72d-slim-rf.patch) · [C03](../../patches/gromacs-05a553da8a-gmx5x-c03-sparse-ewald.patch) · [C04-D](../../patches/gromacs-05a553da8a-gmx5x-c04d-sparse-ewald.patch)
+> **Use a fresh working directory.** Apply exactly one patch to unmodified GROMACS [`05a553da8ab70cec2657bb669adbc3927ba42d64`](https://github.com/gromacs/gromacs/commit/05a553da8ab70cec2657bb669adbc3927ba42d64). Never stack patches. Older builds can touch existing outputs before rejecting input. V70 and C03 have a periodic-boundary defect and restart hazards. C04-D failed synthetic drift tests and all 12 restart comparisons.
 
-To follow the neutral code, search the patch for `optionsFor` and `scheduleFor`, then `DeviceList::init`, `shortPruneKernel` and `ljI16Kernel`. Compare `constrainedUpdateTriKernel` with `fusedLeapFrogZeroFAndCoupleFloat4Kernel`. Finish with `RawEnergySample` and the output path. For the charged implementation, follow [the C03 build record](../../notes/astra_c03_build.md) and the three reciprocal kernels above.
+### Before trying a new topology
+
+The neutral path is opt-in, single rank, one GPU, orthorhombic periodic box, 20 fs MD, potential-shifted cutoff Lennard-Jones and reaction field at 1.1 nm. The documented packed layout has a 131,072-site bound and at most 16 Lennard-Jones types. Temperature groups, supported bonded forms, coupling, output cadence, list geometry and compile target matter. A matching bead count is insufficient. Free-energy perturbation, pulling, general constraints, domain decomposition, triclinic cells and arbitrary schedules fall outside this evidence.
+
+V70 refuses checkpoint input. Keep the execution log, test a short interruption in isolation and compare restarted observables. A readable checkpoint alone cannot establish safe continuation.
+
+### Versioned patches and evidence
+
+[V71.4 O1 neutral patch](../../patches/gromacs-05a553da8a-gmx5x-v71.4-rf.patch) · [V71.3 timing patch](../../patches/gromacs-05a553da8a-gmx5x-v71.3-rf.patch) · [Surfactant pilot](SOLUBILIZATION.md)
 
 | Build | Scope of the evidence | Limit on interpretation |
 |---|---|---|
@@ -272,14 +378,23 @@ To follow the neutral code, search the patch for `optionsFor` and `scheduleFor`,
 | V72D-slim | Separate bilayer diagnostic | Failed against the timed dynamic-list control. |
 | C03 | Historical charged solver comparison | Different solver, boundary and output defects. |
 | C04-C | [DTAB / SDS pilot](SOLUBILIZATION.md) | One 350 ns run at 9.15× tuned stock PME on the same board. Stock reached 14/16 stabilization checks. Solver and timing windows differ. |
-| C04-D | Charged endpoint, guard tests and restart diagnostics | Scientific acceptance failed. |
+| C04-D | Charged endpoint, guard tests and restart diagnostics | Two synthetic drift checks and 12 restart comparisons failed. |
 
-### Before trying a new topology
+### Historical and experimental builds
 
-The neutral path is opt-in, single rank, one GPU, orthorhombic periodic box, 20 fs MD, potential-shifted cutoff Lennard-Jones and reaction field at 1.1 nm. The documented packed layout has a 131,072-site bound and at most 16 Lennard-Jones types. Temperature groups, supported bonded forms, coupling, output cadence, list geometry and compile target matter. A matching bead count is insufficient. Free-energy perturbation, pulling, general constraints, domain decomposition, triclinic cells and arbitrary schedules fall outside this evidence.
+The [V70 build guide](../RF_SPEEDUP.md) and [V70 flags](../../notes/astra_v70_build.md) apply only to the archived V70 build.
 
-Use a new working directory with no previous outputs. V70 refuses checkpoint input and older builds can touch existing output before a guard fires. A successful start or a readable checkpoint does not demonstrate safe continuation. Keep the native log, test a short interruption and compare restarted observables before extending any workflow. See the [historical build notes and warnings](../RF_SPEEDUP.md).
+[V70](../../patches/gromacs-05a553da8a-gmx5x-v70-rf.patch) · [V72D-slim](../../patches/gromacs-05a553da8a-gmx5x-v72d-slim-rf.patch) · [C03](../../patches/gromacs-05a553da8a-gmx5x-c03-sparse-ewald.patch) · [C04-D](../../patches/gromacs-05a553da8a-gmx5x-c04d-sparse-ewald.patch)
+
+<details>
+<summary>Source entry points and archived build records</summary>
+
+[Original RF walkthrough](../RF_CHANGES_EXPLAINED.md)
+
+To follow the neutral code, search the patch for `optionsFor` and `scheduleFor`, then `DeviceList::init`, `shortPruneKernel` and `ljI16Kernel`. Compare `constrainedUpdateTriKernel` with `fusedLeapFrogZeroFAndCoupleFloat4Kernel`. Finish with `RawEnergySample` and the output path. For the charged implementation, follow [the C03 build record](../../notes/astra_c03_build.md) and the three reciprocal kernels above.
 
 Historical references include the [RF study](../../FINAL_REPORT.md), [charged study](../../FINAL_REPORT_SYSC.md), [RF smoke checks](../../notes/astra_rf_smoke.md) and [C03 build record](../../notes/astra_c03_build.md). The current [verification instructions](REPRODUCE.md) identify which checks can be repeated from the published artifacts.
+
+</details>
 
 [Review the systems](SYSTEMS.md) · [Inspect energy drift](DRIFT.md) · [Audit the evidence](AUDIT.md)
