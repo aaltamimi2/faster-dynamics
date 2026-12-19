@@ -1,0 +1,182 @@
+system	window	quantity	unit	m1r	ref	delta	rel_pct	se_m1r_block20	se_ref_block20	z_descr	analysis_band_descr	inside_band_descr	n
+A2W	2ns_1us	Temperature	K	303.1516212	303.1285994	0.02302181186	0.00759473435	0.02161437788	0.02166814858	0.7522142561	abs:0.1	True	9981
+A2W	2ns_1us	Pressure	bar	0.7776494034	0.8499733167	-0.07232391333	-8.5089628	0.2834839022	0.2533715044	-0.1902205722	abs:2.0	True	9981
+A2W	2ns_1us	Box-X	nm	13.82828099	13.82814073	0.0001402619666	0.001014322673	0.002557913504	0.003204645463	0.0342075151			9981
+A2W	2ns_1us	Box-Y	nm	13.82828099	13.82814073	0.0001402619666	0.001014322673	0.002557913504	0.003204645463	0.0342075151			9981
+A2W	2ns_1us	Box-Z	nm	10.97647035	10.97790079	-0.001430440373	-0.01303018127	0.004045035066	0.004953555869	-0.2236701224	ratio:0.005	True	9981
+A2W	2ns_1us	APL	nm2	0.3319827946	0.3319762578	6.536847488e-06	0.00196907078	0.000122817416	0.0001538675878	0.03320321191	ratio:0.01	True	9981
+A2W	2ns_1us	Volume	nm3	2098.915631	2099.142752	-0.2271209755	-0.0108197013	0.06266570856	0.07870644291	-2.25751486	ratio:0.005	True	9981
+A2W	2ns_1us	Density	kg/m3	1087.980321	1087.862611	0.117709782	0.01082028013	0.03245875684	0.04078842403	2.258117017	ratio:0.005	True	9981
+A2W	2ns_1us	Potential	kJ/mol	-369501.3001	-369423.6106	-77.68952259	-0.02102992889	26.80845139	33.96396217	-1.795482816			9981
+A2W	2ns_1us	Potential_per_bead	kJ/mol/bead	-17.98935249	-17.98557013	-0.003782352609	-0.02102992889	0.001305182638	0.001653552199	-1.795482816	abs:0.02	True	9981
+A2W	500ns_1us	Temperature	K	303.1526141	303.1390493	0.01356477216	0.004474768984	0.0235138467	0.02767408767	0.3735341048	abs:0.1	True	5001
+A2W	500ns_1us	Pressure	bar	0.9120276009	0.8678946897	0.04413291125	5.085053725	0.3648880895	0.3781281452	0.08398666417	abs:2.0	True	5001
+A2W	500ns_1us	Box-X	nm	13.82931938	13.82987783	-0.000558453512	-0.004038022018	0.002758320185	0.003743194139	-0.1201049379			5001
+A2W	500ns_1us	Box-Y	nm	13.82931938	13.82987783	-0.000558453512	-0.004038022018	0.002758320185	0.003743194139	-0.1201049379			5001
+A2W	500ns_1us	Box-Z	nm	10.97548455	10.97571984	-0.0002352822924	-0.002143661609	0.004310500505	0.005932338388	-0.03208535836	ratio:0.005	True	5001
+A2W	500ns_1us	APL	nm2	0.3320326706	0.3320596533	-2.698278303e-05	-0.008125884238	0.0001324561057	0.0001797411753	-0.1208502581	ratio:0.01	True	5001
+A2W	500ns_1us	Volume	nm3	2099.042408	2099.252939	-0.2105310685	-0.01002885667	0.09492885093	0.08730538028	-1.632381076	ratio:0.005	True	5001
+A2W	500ns_1us	Density	kg/m3	1087.914668	1087.805536	0.1091318517	0.01003229421	0.0491933195	0.04524528598	1.632818015	ratio:0.005	True	5001
+A2W	500ns_1us	Potential	kJ/mol	-369455.9824	-369381.5472	-74.43517546	-0.02015129776	37.81984237	40.95108176	-1.335317121			5001
+A2W	500ns_1us	Potential_per_bead	kJ/mol/bead	-17.98714617	-17.98352226	-0.003623913119	-0.02015129776	0.001841277623	0.001993723552	-1.335317121	abs:0.02	True	5001
+A2W	drift_50ns_chunks	Conserved En. b chunk 01 (ref_log)	kJ/mol/bead/ns	0.5962455053									51
+A2W	drift_50ns_chunks	Conserved En. b chunk 02 (ref_log)	kJ/mol/bead/ns	0.5985429247									51
+A2W	drift_50ns_chunks	Conserved En. b chunk 03 (ref_log)	kJ/mol/bead/ns	0.5989742826									51
+A2W	drift_50ns_chunks	Conserved En. b chunk 04 (ref_log)	kJ/mol/bead/ns	0.5971572079									51
+A2W	drift_50ns_chunks	Conserved En. b chunk 05 (ref_log)	kJ/mol/bead/ns	0.5959869937									51
+A2W	drift_50ns_chunks	Conserved En. b chunk 06 (ref_log)	kJ/mol/bead/ns	0.5989171113									51
+A2W	drift_50ns_chunks	Conserved En. b chunk 07 (ref_log)	kJ/mol/bead/ns	0.5992083431									51
+A2W	drift_50ns_chunks	Conserved En. b chunk 08 (ref_log)	kJ/mol/bead/ns	0.6005065054									51
+A2W	drift_50ns_chunks	Conserved En. b chunk 09 (ref_log)	kJ/mol/bead/ns	0.598337027									51
+A2W	drift_50ns_chunks	Conserved En. b chunk 10 (ref_log)	kJ/mol/bead/ns	0.5995382148									51
+A2W	drift_50ns_chunks	Conserved En. b chunk 11 (ref_log)	kJ/mol/bead/ns	0.5986547824									51
+A2W	drift_50ns_chunks	Conserved En. b chunk 12 (ref_log)	kJ/mol/bead/ns	0.5999560289									51
+A2W	drift_50ns_chunks	Conserved En. b chunk 13 (ref_log)	kJ/mol/bead/ns	0.6012835346									51
+A2W	drift_50ns_chunks	Conserved En. b chunk 14 (ref_log)	kJ/mol/bead/ns	0.5992550018									51
+A2W	drift_50ns_chunks	Conserved En. b chunk 15 (ref_log)	kJ/mol/bead/ns	0.5973474117									51
+A2W	drift_50ns_chunks	Conserved En. b chunk 16 (ref_log)	kJ/mol/bead/ns	0.5982649901									51
+A2W	drift_50ns_chunks	Conserved En. b chunk 17 (ref_log)	kJ/mol/bead/ns	0.5976124723									51
+A2W	drift_50ns_chunks	Conserved En. b chunk 18 (ref_log)	kJ/mol/bead/ns	0.5971559742									51
+A2W	drift_50ns_chunks	Conserved En. b chunk 19 (ref_log)	kJ/mol/bead/ns	0.5972022364									51
+A2W	drift_50ns_chunks	Conserved En. b chunk 20 (ref_log)	kJ/mol/bead/ns	0.5972797808									51
+A2W	drift_50ns_chunks	Conserved En. b chunk 01 (m1r_log)	kJ/mol/bead/ns	0.6215571053									51
+A2W	drift_50ns_chunks	Conserved En. b chunk 02 (m1r_log)	kJ/mol/bead/ns	0.6208600237									51
+A2W	drift_50ns_chunks	Conserved En. b chunk 03 (m1r_log)	kJ/mol/bead/ns	0.6221183961									51
+A2W	drift_50ns_chunks	Conserved En. b chunk 04 (m1r_log)	kJ/mol/bead/ns	0.6208250539									51
+A2W	drift_50ns_chunks	Conserved En. b chunk 05 (m1r_log)	kJ/mol/bead/ns	0.6217004675									51
+A2W	drift_50ns_chunks	Conserved En. b chunk 06 (m1r_log)	kJ/mol/bead/ns	0.6241188367									51
+A2W	drift_50ns_chunks	Conserved En. b chunk 07 (m1r_log)	kJ/mol/bead/ns	0.6245544506									51
+A2W	drift_50ns_chunks	Conserved En. b chunk 08 (m1r_log)	kJ/mol/bead/ns	0.624212727									51
+A2W	drift_50ns_chunks	Conserved En. b chunk 09 (m1r_log)	kJ/mol/bead/ns	0.6221189865									51
+A2W	drift_50ns_chunks	Conserved En. b chunk 10 (m1r_log)	kJ/mol/bead/ns	0.6215864861									51
+A2W	drift_50ns_chunks	Conserved En. b chunk 11 (m1r_log)	kJ/mol/bead/ns	0.6215034785									51
+A2W	drift_50ns_chunks	Conserved En. b chunk 12 (m1r_log)	kJ/mol/bead/ns	0.6231264457									51
+A2W	drift_50ns_chunks	Conserved En. b chunk 13 (m1r_log)	kJ/mol/bead/ns	0.6212612847									51
+A2W	drift_50ns_chunks	Conserved En. b chunk 14 (m1r_log)	kJ/mol/bead/ns	0.6231128314									51
+A2W	drift_50ns_chunks	Conserved En. b chunk 15 (m1r_log)	kJ/mol/bead/ns	0.6239039155									51
+A2W	drift_50ns_chunks	Conserved En. b chunk 16 (m1r_log)	kJ/mol/bead/ns	0.6199755471									51
+A2W	drift_50ns_chunks	Conserved En. b chunk 17 (m1r_log)	kJ/mol/bead/ns	0.6213683487									51
+A2W	drift_50ns_chunks	Conserved En. b chunk 18 (m1r_log)	kJ/mol/bead/ns	0.619561434									51
+A2W	drift_50ns_chunks	Conserved En. b chunk 19 (m1r_log)	kJ/mol/bead/ns	0.6208268162									51
+A2W	drift_50ns_chunks	Conserved En. b chunk 20 (m1r_log)	kJ/mol/bead/ns	0.620842237									51
+A2W	drift_50ns_chunks	Conserved En. b median: m1r all chunks vs ref positive chunks	kJ/mol/bead/ns	0.6215717957	0.5984399759	0.02313181987					abs:0.1	True	20
+A2W	drift_2ns_1us_1ns_grid	Conserved En. b (ref_log)	kJ/mol/bead/ns	0.5987961992									999
+A2W	drift_2ns_1us_1ns_grid	Conserved En. r (ref_log)	kJ/mol/bead/ns	0.5984743586									999
+A2W	drift_2ns_1us_1ns_grid	Conserved En. b (m1r_log)	kJ/mol/bead/ns	0.6224275298									999
+A2W	drift_2ns_1us_1ns_grid	Conserved En. r (m1r_log)	kJ/mol/bead/ns	0.62211136									999
+A2W	drift_2ns_1us_1ns_grid	Conserved En. b (m1r_edr)	kJ/mol/bead/ns	0.6224277208									999
+A2W	drift_2ns_1us_1ns_grid	Conserved En. b m1r_log vs ref_log	kJ/mol/bead/ns	0.6224275298	0.5987961992	0.02363133067					abs:0.1	True	999
+A2W	drift_2ns_1us_1ns_grid	Total Energy b (ref_log)	kJ/mol/bead/ns	1.257765992e-05									999
+A2W	drift_2ns_1us_1ns_grid	Total Energy r (ref_log)	kJ/mol/bead/ns	-7.610157023e-06									999
+A2W	drift_2ns_1us_1ns_grid	Total Energy b (m1r_log)	kJ/mol/bead/ns	6.830515861e-06									999
+A2W	drift_2ns_1us_1ns_grid	Total Energy r (m1r_log)	kJ/mol/bead/ns	-8.58581818e-06									999
+A2W	drift_2ns_1us_1ns_grid	Total Energy b (m1r_edr)	kJ/mol/bead/ns	6.832920826e-06									999
+A2W	drift_2ns_1us_1ns_grid	Total Energy b m1r_log vs ref_log	kJ/mol/bead/ns	6.830515861e-06	1.257765992e-05	-5.747144057e-06							999
+A2W	log_average_0_1us	Potential		-369486	-369406	-80	-0.02165638891						500001
+A2W	log_average_0_1us	LJ (SR)		-388676	-388621	-55	-0.01415260627						500001
+A2W	log_average_0_1us	Bond		10331.1	10332.1	-1	-0.00967857454						500001
+A2W	log_average_0_1us	Angle		8608.44	8631.37	-22.93	-0.2656588699						500001
+A2W	log_average_0_1us	Improper Dih.		250.232	251.673	-1.441	-0.5725683725						500001
+A2W	log_average_0_1us	Kinetic En.		68943.3	68943.3	0	0						500001
+A2W	log_average_0_1us	Total Energy		-300543	-300463	-80	-0.02662557453						500001
+A2W	log_average_0_1us	Conserved En.		6088390	5844490	243900	4.173161388						500001
+A2W	log_average_0_1us	Temperature		303.152	303.152	0	0						500001
+A2W	log_average_0_1us	Pressure (bar)		1.04783	1.0771	-0.02927	-2.717482128						500001
+A2W	log_average_0_1us	Box-X		13.8283	13.8283	0	0						500001
+A2W	log_average_0_1us	Box-Y		13.8283	13.8283	0	0						500001
+A2W	log_average_0_1us	Box-Z		10.9765	10.9779	-0.0014	-0.01275289445						500001
+A2W	water_qc	prod checkpoints LIQUID_OK	count	20									20
+A2S	2ns_1us	Temperature	K	303.1434611	303.0984731	0.04498793905	0.01484268086	0.01697975543	0.02763989749	1.386855649	abs:0.1	True	9981
+A2S	2ns_1us	Pressure	bar	1.313731291	0.8137537995	0.4999774913	61.44087949	0.2815167657	0.2522216633	1.322768354	abs:2.0	True	9981
+A2S	2ns_1us	Box-X	nm	14.38292624	14.38151074	0.001415497827	0.009842483541	0.003124840944	0.004481927928	0.2590718604			9981
+A2S	2ns_1us	Box-Y	nm	14.38292624	14.38151074	0.001415497827	0.009842483541	0.003124840944	0.004481927928	0.2590718604			9981
+A2S	2ns_1us	Box-Z	nm	11.33114413	11.3337116	-0.002567468026	-0.02265337355	0.00475784079	0.007084171754	-0.3008653246	ratio:0.005	True	9981
+A2S	2ns_1us	APL	nm2	0.3591494785	0.3590791992	7.02793e-05	0.01957208887	0.000156041327	0.0002238440868	0.2575611089	ratio:0.01	True	9981
+A2S	2ns_1us	Volume	nm3	2344.010689	2344.072435	-0.0617462786	-0.002634145501	0.05786555685	0.09798092422	-0.5426227135	ratio:0.005	True	9981
+A2S	2ns_1us	Density	kg/m3	1092.451052	1092.422266	0.02878638842	0.002635097189	0.0269740192	0.0456690724	0.5427278401	ratio:0.005	True	9981
+A2S	2ns_1us	Potential	kJ/mol	-410923.6789	-410870.1469	-53.53201082	-0.01302893657	27.94306589	45.31570292	-1.005514908			9981
+A2S	2ns_1us	Potential_per_bead	kJ/mol/bead	-17.70459625	-17.70228983	-0.002306420113	-0.01302893657	0.001203923563	0.001952421496	-1.005514908	abs:0.02	True	9981
+A2S	500ns_1us	Temperature	K	303.1432876	303.1157348	0.0275527735	0.0090898526	0.02632145406	0.02868313118	0.7077526158	abs:0.1	True	5001
+A2S	500ns_1us	Pressure	bar	1.062626807	0.5588744933	0.5037523136	90.1369305	0.5350041252	0.361064974	0.7804746703	abs:2.0	True	5001
+A2S	500ns_1us	Box-X	nm	14.381198	14.36639898	0.01479901543	0.1030113075	0.003711206343	0.004015254898	2.706644312			5001
+A2S	500ns_1us	Box-Y	nm	14.381198	14.36639898	0.01479901543	0.1030113075	0.003711206343	0.004015254898	2.706644312			5001
+A2S	500ns_1us	Box-Z	nm	11.3332978	11.35824032	-0.02494252208	-0.2195984711	0.005768694703	0.006208550029	-2.943105138	ratio:0.005	True	5001
+A2S	500ns_1us	APL	nm2	0.3590630221	0.3583246476	0.0007383744943	0.2060629932	0.0001852834866	0.0002002444616	2.706506362	ratio:0.01	True	5001
+A2S	500ns_1us	Volume	nm3	2343.896201	2344.217746	-0.3215449061	-0.0137165119	0.09092502508	0.1170213223	-2.169762088	ratio:0.005	True	5001
+A2S	500ns_1us	Density	kg/m3	1092.504498	1092.354589	0.1499090785	0.01372348137	0.04237532843	0.05454711629	2.170304452	ratio:0.005	True	5001
+A2S	500ns_1us	Potential	kJ/mol	-410978.8124	-410757.6057	-221.2067024	-0.05385334302	45.11325315	51.57606192	-3.228247356			5001
+A2S	500ns_1us	Potential_per_bead	kJ/mol/bead	-17.70697167	-17.697441	-0.009530663611	-0.05385334302	0.001943698972	0.002222148295	-3.228247356	abs:0.02	True	5001
+A2S	drift_50ns_chunks	Conserved En. b chunk 01 (ref_log)	kJ/mol/bead/ns	0.5064884748									51
+A2S	drift_50ns_chunks	Conserved En. b chunk 02 (ref_log)	kJ/mol/bead/ns	0.5068004468									51
+A2S	drift_50ns_chunks	Conserved En. b chunk 03 (ref_log)	kJ/mol/bead/ns	0.4998616995									51
+A2S	drift_50ns_chunks	Conserved En. b chunk 04 (ref_log)	kJ/mol/bead/ns	0.4937119474									51
+A2S	drift_50ns_chunks	Conserved En. b chunk 05 (ref_log)	kJ/mol/bead/ns	-1.893192634									51
+A2S	drift_50ns_chunks	Conserved En. b chunk 06 (ref_log)	kJ/mol/bead/ns	0.5035575583									51
+A2S	drift_50ns_chunks	Conserved En. b chunk 07 (ref_log)	kJ/mol/bead/ns	0.5047389778									51
+A2S	drift_50ns_chunks	Conserved En. b chunk 08 (ref_log)	kJ/mol/bead/ns	0.5013147477									51
+A2S	drift_50ns_chunks	Conserved En. b chunk 09 (ref_log)	kJ/mol/bead/ns	-1.89351251									51
+A2S	drift_50ns_chunks	Conserved En. b chunk 10 (ref_log)	kJ/mol/bead/ns	-1.892900876									51
+A2S	drift_50ns_chunks	Conserved En. b chunk 11 (ref_log)	kJ/mol/bead/ns	0.4922952152									51
+A2S	drift_50ns_chunks	Conserved En. b chunk 12 (ref_log)	kJ/mol/bead/ns	-1.891072813									51
+A2S	drift_50ns_chunks	Conserved En. b chunk 13 (ref_log)	kJ/mol/bead/ns	-1.893911775									51
+A2S	drift_50ns_chunks	Conserved En. b chunk 14 (ref_log)	kJ/mol/bead/ns	0.5034975173									51
+A2S	drift_50ns_chunks	Conserved En. b chunk 15 (ref_log)	kJ/mol/bead/ns	0.5053007266									51
+A2S	drift_50ns_chunks	Conserved En. b chunk 16 (ref_log)	kJ/mol/bead/ns	0.5026958266									51
+A2S	drift_50ns_chunks	Conserved En. b chunk 17 (ref_log)	kJ/mol/bead/ns	-1.897194804									51
+A2S	drift_50ns_chunks	Conserved En. b chunk 18 (ref_log)	kJ/mol/bead/ns	0.4947453606									51
+A2S	drift_50ns_chunks	Conserved En. b chunk 19 (ref_log)	kJ/mol/bead/ns	0.4959041293									51
+A2S	drift_50ns_chunks	Conserved En. b chunk 20 (ref_log)	kJ/mol/bead/ns	-1.895816985									51
+A2S	drift_50ns_chunks	Conserved En. b chunk 01 (m1r_log)	kJ/mol/bead/ns	0.5216972768									51
+A2S	drift_50ns_chunks	Conserved En. b chunk 02 (m1r_log)	kJ/mol/bead/ns	0.5205519816									51
+A2S	drift_50ns_chunks	Conserved En. b chunk 03 (m1r_log)	kJ/mol/bead/ns	0.5200403126									51
+A2S	drift_50ns_chunks	Conserved En. b chunk 04 (m1r_log)	kJ/mol/bead/ns	0.5219290718									51
+A2S	drift_50ns_chunks	Conserved En. b chunk 05 (m1r_log)	kJ/mol/bead/ns	0.5190146625									51
+A2S	drift_50ns_chunks	Conserved En. b chunk 06 (m1r_log)	kJ/mol/bead/ns	0.5213204248									51
+A2S	drift_50ns_chunks	Conserved En. b chunk 07 (m1r_log)	kJ/mol/bead/ns	0.5204208671									51
+A2S	drift_50ns_chunks	Conserved En. b chunk 08 (m1r_log)	kJ/mol/bead/ns	0.5199612431									51
+A2S	drift_50ns_chunks	Conserved En. b chunk 09 (m1r_log)	kJ/mol/bead/ns	0.5187412587									51
+A2S	drift_50ns_chunks	Conserved En. b chunk 10 (m1r_log)	kJ/mol/bead/ns	0.5191321809									51
+A2S	drift_50ns_chunks	Conserved En. b chunk 11 (m1r_log)	kJ/mol/bead/ns	0.5217814524									51
+A2S	drift_50ns_chunks	Conserved En. b chunk 12 (m1r_log)	kJ/mol/bead/ns	0.5196881123									51
+A2S	drift_50ns_chunks	Conserved En. b chunk 13 (m1r_log)	kJ/mol/bead/ns	0.5220139938									51
+A2S	drift_50ns_chunks	Conserved En. b chunk 14 (m1r_log)	kJ/mol/bead/ns	0.5207006264									51
+A2S	drift_50ns_chunks	Conserved En. b chunk 15 (m1r_log)	kJ/mol/bead/ns	0.521966542									51
+A2S	drift_50ns_chunks	Conserved En. b chunk 16 (m1r_log)	kJ/mol/bead/ns	0.5220446406									51
+A2S	drift_50ns_chunks	Conserved En. b chunk 17 (m1r_log)	kJ/mol/bead/ns	0.5215740212									51
+A2S	drift_50ns_chunks	Conserved En. b chunk 18 (m1r_log)	kJ/mol/bead/ns	0.5209415118									51
+A2S	drift_50ns_chunks	Conserved En. b chunk 19 (m1r_log)	kJ/mol/bead/ns	0.5221368539									51
+A2S	drift_50ns_chunks	Conserved En. b chunk 20 (m1r_log)	kJ/mol/bead/ns	0.5233631158									51
+A2S	drift_50ns_chunks	Conserved En. b median: m1r all chunks vs ref positive chunks	kJ/mol/bead/ns	0.5211309683	0.5026958266	0.01843514166					abs:0.1	True	13
+A2S	drift_2ns_1us_1ns_grid	Conserved En. b (ref_log)	kJ/mol/bead/ns	-0.4446240537									999
+A2S	drift_2ns_1us_1ns_grid	Conserved En. r (ref_log)	kJ/mol/bead/ns	-0.3391089374									999
+A2S	drift_2ns_1us_1ns_grid	Conserved En. b (m1r_log)	kJ/mol/bead/ns	0.520636315									999
+A2S	drift_2ns_1us_1ns_grid	Conserved En. r (m1r_log)	kJ/mol/bead/ns	0.5209421428									999
+A2S	drift_2ns_1us_1ns_grid	Conserved En. b (m1r_edr)	kJ/mol/bead/ns	0.520636282									999
+A2S	drift_2ns_1us_1ns_grid	Conserved En. b m1r_log vs ref_log	kJ/mol/bead/ns	0.520636315	-0.4446240537	0.9652603687					abs:0.1	False	999
+A2S	drift_2ns_1us_1ns_grid	Total Energy b (ref_log)	kJ/mol/bead/ns	1.948842768e-05									999
+A2S	drift_2ns_1us_1ns_grid	Total Energy r (ref_log)	kJ/mol/bead/ns	-0.000134435178									999
+A2S	drift_2ns_1us_1ns_grid	Total Energy b (m1r_log)	kJ/mol/bead/ns	-6.376885416e-06									999
+A2S	drift_2ns_1us_1ns_grid	Total Energy r (m1r_log)	kJ/mol/bead/ns	-7.697428463e-05									999
+A2S	drift_2ns_1us_1ns_grid	Total Energy b (m1r_edr)	kJ/mol/bead/ns	-6.376243601e-06									999
+A2S	drift_2ns_1us_1ns_grid	Total Energy b m1r_log vs ref_log	kJ/mol/bead/ns	-6.376885416e-06	1.948842768e-05	-2.58653131e-05							999
+A2S	log_average_0_1us	Potential		-410923	-410858	-65	-0.01582055114						500001
+A2S	log_average_0_1us	LJ (SR)		-433915	-433860	-55	-0.01267690038						500001
+A2S	log_average_0_1us	Bond		12310.2	12306.9	3.3	0.02681422617						500001
+A2S	log_average_0_1us	Angle		10394	10406.6	-12.6	-0.1210770088						500001
+A2S	log_average_0_1us	Improper Dih.		288.412	288.97	-0.558	-0.1930996297						500001
+A2S	log_average_0_1us	Kinetic En.		79040	79018.8	21.2	0.0268290584						500001
+A2S	log_average_0_1us	Total Energy		-331882	-331839	-43	-0.01295809112						500001
+A2S	log_average_0_1us	Conserved En.		5708030	-2502980	8211010	328.0493652						500001
+A2S	log_average_0_1us	Temperature		303.16	303.078	0.082	0.02705574143						500001
+A2S	log_average_0_1us	Pressure (bar)		0.967324	0.918659	0.048665	5.297395443						500001
+A2S	log_average_0_1us	Box-X		14.3831	14.3819	0.0012	0.008343821053						500001
+A2S	log_average_0_1us	Box-Y		14.3831	14.3819	0.0012	0.008343821053						500001
+A2S	log_average_0_1us	Box-Z		11.3309	11.3333	-0.0024	-0.02117653287						500001
+A2S	water_qc	prod checkpoints LIQUID_OK	count	20	20								20
+A2S	water_qc_prod_mean	w_bulk_density_nm3		8.1969	8.1975	-0.0006	-0.007319304666						20
+A2S	water_qc_prod_mean	bulkW_fano		0.8132	0.85575	-0.04255	-4.972246567						20
+A2S	water_qc_prod_mean	bulkW_max_over_mean		1.2337	1.25185	-0.01815	-1.449854216						20
+A2S	water_qc_prod_mean	w_12nn_mean_nm		0.56469	0.56406	0.00063	0.1116902457						20
+A2S	water_qc_prod_mean	w_disp_median_nm		6.28889	6.28446	0.00443	0.07049133895						20
+A2S	water_qc_prod_mean	box_x_nm		14.385655	14.376905	0.00875	0.06086149975						20
+A2S	water_qc_prod_mean	box_z_nm		11.3256	11.34112	-0.01552	-0.1368471544						20
