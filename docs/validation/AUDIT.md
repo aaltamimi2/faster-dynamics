@@ -195,12 +195,9 @@ The [V71.4 comparison](../../results/astra_s2/public/v714_o1_20261219/summary.js
 
 ## Historical comparisons with stock
 
-<picture>
-  <source media="(max-width: 660px)" srcset="figures/paired-narrow.png">
-  <img src="figures/paired.png" alt="Matched stock GROMACS 2026.4 versus V70, C03 and V72D-slim timing medians. A separate group shows full-process rates in three V71.3 physics comparisons.">
-</picture>
+The table below covers earlier builds. [Figure 3](README.md#throughput-against-stock-gromacs) shows the current timing comparisons and the [1 µs validation runs](#long-run-throughput).
 
-*The table below expands panels a and b. Panel c is the [single-run validation set](#long-run-throughput). [Rates, estimators and step times](data/paired-timing.csv) · [CPU and GPU profiles](ENGINE.md#where-each-step-goes)*
+[Historical rates, estimators and step times](data/paired-timing.csv) · [CPU and GPU profiles](ENGINE.md#where-each-step-goes)
 
 **Stock configuration.** For the 4070 Ti SUPER neutral tests, stock A used six OpenMP threads, GPU nonbonded and bonded forces, and CPU update because of its virtual sites and triangles. Stock B used 16 threads, GPU forces and GPU update. In the [stock screen](../../notes/neon_phase1_closeout_audit.md) the winning B release configuration used no graph. The [trial audit](../../notes/neon_phase4_timing_audit_20261217.md) records each selected command. For C, the [confirmed defaults](../../notes/astra_sysC_results.md) outperformed the manually tuned alternatives. PME load balancing selected 128³ and 1.575 nm. The [4080 SUPER bilayer protocol](../../notes/astra_v72d_slim_formal.md) used six stock threads and eight patched threads. These are the measured controls for their respective inputs. No global optimum is implied.
 

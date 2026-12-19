@@ -238,22 +238,52 @@ class FigureTests(unittest.TestCase):
         for m in (False, True):
             data = rate_figure.inputs(comparisons.DEFAULT)
             source = screen_figure.inputs(stock_screen.DEFAULT)
-            for where, error in (
-                ("V71.4", "headline scope"),
-                ("9.855×", "paired rate"),
-                ("FAIL", "paired rate"),
+            for where, replacement, error in (
+                ("V71.4", "V70", "headline scope"),
+                ("9.9×", "8.3×", "paired rate"),
+                ("3.6×", "3.7×", "paired rate"),
+                ("FAIL", "wrong", "paired rate"),
             ):
                 xml = self.read_charts("-narrow" if m else "")
                 item = next(n for n in xml["paired"].findall(audit.NS + "text") if where in n.text)
-                item.text = item.text.replace(where, "V70" if where == "V71.4" else "wrong")
+                item.text = item.text.replace(where, replacement)
                 with self.subTest(where=where), self.assertRaisesRegex(ValueError, error):
                     audit.label_checks(xml, m, data, source)
             xml = self.read_charts("-narrow" if m else "")
             points = xml["paired"].findall(audit.NS + "circle")
-            a, b = points[:2]
+            a, b = points[1:3]  # Skip the legend.
             a.set("cx", b.get("cx"))
             with self.assertRaisesRegex(ValueError, "paired ratio position"):
                 audit.label_checks(xml, m, data, source)
+
+    def test_paired_sparse_labels(self):
+        expected = "9.9× 8.3× 8.2× 10.1× 8.3× 9.3× 11.2× 9.4× 11.4× 6.9× 9.2× 3.5× 3.6× 5.1×"
+        for m in (False, True):
+            root = self.read_charts("-narrow" if m else "")["paired"]
+            words = [t.text for t in root.findall(audit.NS + "text")]
+            self.assertEqual(
+                [w for w in words if "×" in w], ["1×", "4×", "8×", "12×", *expected.split()]
+            )
+            self.assertEqual([w for w in words if w in ("FAIL", "15/15")], ["FAIL", "FAIL", "15/15"])
+            self.assertIn("Y  Branched  ·  5 pairs", words)
+
+    def test_paired_rejects_extra_columns_and_missing_whisker(self):
+        pairs = rate_figure.inputs(comparisons.DEFAULT)[1]
+        binary = pilot_data.mixtures()
+        for m in (False, True):
+            root = self.read_charts("-narrow" if m else "")["paired"]
+            extra = ET.SubElement(root, audit.NS + "text", x="10", y="50")
+            for word in ("Stock", "Patch", "95% interval", "8.930 – 10.875", "9.95", "9.855×", "0×"):
+                extra.text = word
+                with self.subTest(m=m, word=word), self.assertRaisesRegex(
+                    ValueError, "paired rate|paired ticks"
+                ):
+                    audit.plots.paired(root, m, pairs, binary)
+            root.remove(extra)
+            whisker = next(p for p in root.findall(audit.NS + "path") if p.get("stroke-width") == "1.5")
+            root.remove(whisker)
+            with self.assertRaisesRegex(ValueError, "paired 95% interval"):
+                audit.plots.paired(root, m, pairs, binary)
 
     def test_stock_host_and_range(self):
         data = rate_figure.inputs(comparisons.DEFAULT)

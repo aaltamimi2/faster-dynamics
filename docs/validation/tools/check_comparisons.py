@@ -1,5 +1,6 @@
 """Match rendered labels and geometry to the original row identities, in display order."""
 
+import re
 from collections import Counter
 from statistics import median
 
@@ -83,11 +84,13 @@ def throughput(root, m, data):
 
 
 def paired(root, m, pairs, binary):
+    """Read positions back against unrounded estimates. Only the inline labels lose precision."""
     values = labels(root)
     paths = {n.get("d") for n in root.findall("{*}path")}
     text = "\n".join(t for t, _, _ in values)
     check(
         not any(k in text for k in ("V70", "C03", "V72D"))
+        and "provisional" in text.lower()
         and all(
             k in text
             for k in (
@@ -95,35 +98,59 @@ def paired(root, m, pairs, binary):
                 "V71.3",
                 "C04-C",
                 "C04-D",
-                "AUDIT.md",
+                "2026.4",
                 "4090",
                 "5090",
                 "4080 SUPER",
                 "4070 Ti SUPER",
+                "Paired trials",
+                "Single run",
+                "tuned PME",
+                "synthetic drift",
+                "restart tests",
             )
         ),
         "headline scope",
     )
-    ticks = {t: u for t, u, _ in values if t in {"0×", "1×", "4×", "8×", "12×"}}
+    ticks = [(t, x, y) for t, x, y in values if re.fullmatch(r"\d+×", t)]
+    check([t for t, _, _ in ticks] == ["1×", "4×", "8×", "12×"], "paired ticks")
+    left, right = ticks[0][1], ticks[-1][1]
 
     def coord(v):
-        return ticks["0×"] + v * (ticks["12×"] - ticks["0×"]) / 12
+        return left + (v - 1) * (right - left) / 11
 
-    check(all(close(ticks[str(i) + "×"], coord(i)) for i in (1, 4, 8)), "paired scale")
-    dots = root.findall("{*}circle")
-    marks = [r for r in root.findall("{*}rect") if r.get("width") == r.get("height") == "8"]
+    check(
+        right - left >= (265 if m else 500)
+        and all(close(x, coord(int(t[:-1]))) and y == ticks[0][2] for t, x, y in ticks)
+        and any(t == "stock" and left < x < coord(4) and y == ticks[0][2] for t, x, y in values),
+        "paired scale",
+    )
+    speeds = [(t, x, y) for t, x, y in values if re.fullmatch(r"\d+\.\d×", t)]
+    check(
+        len(speeds) == 14
+        and not any(k in text for k in ("Stock", "Patch", "95%", "µs/day", "ns/day"))
+        and not any(
+            re.fullmatch(r"[\d.,\s/×–-]+", t) and t != "15/15" and not t.endswith("×")
+            for t, _, _ in values
+        )
+        and text.count("×") == len(speeds) + len(ticks),
+        "paired rate labels must be sparse",
+    )
+    # Each shape has one example in the legend before its data rows.
+    dots = root.findall("{*}circle")[1:]
+    marks = [r for r in root.findall("{*}rect") if r.get("width") == r.get("height") == "9"][1:]
     check(len(dots) == 9 and len(marks) == 5, "headline mark count")
 
-    def check_row(y, a, b, q, rep, name, extras):
-        nums = [f"{a:.2f}  /  {b:.2f}"] if m else [f"{a:.2f}", f"{b:.2f}"]
-        row(
-            values,
-            y - 16 if m else y + 5,
-            [name, *nums, *extras, f"{q:.{3 if rep else 2}f}×"],
-            "paired rate",
-            21 if m else 0,
+    centers = []
+
+    def check_row(y, name, q, end, score=()):
+        centers.append(y)
+        row(values, y - 14 if m else y + 5, [name, *score], "paired rate", 19 if m else 0)
+        inline = [(t, x) for t, x, h in speeds if h == y + 6]
+        check(
+            len(inline) == 1 and inline[0][0] == f"{q:.1f}×" and 8 <= inline[0][1] - end <= 14,
+            "paired rate or inline placement",
         )
-        segment(paths, coord(1), y - 4, coord(1), y + 4, "paired parity tick")
 
     names = dict(
         zip(ORDER, ("A  Bilayer", "B  Neutral micelles", "W  Water", "M  DMSO", "Y  Branched"))
@@ -136,17 +163,14 @@ def paired(root, m, pairs, binary):
         check(
             close(dot.get("cx"), coord(p.ratio)) and dot.get("fill") == TERRA, "paired ratio position"
         )
-        segment(paths, coord(p.low), y, coord(p.high), y, "paired 95% interval")
-        check_row(
-            y,
-            p.stock,
-            p.patch,
-            p.ratio,
-            True,
-            names[key[1]],
-            [] if m else [f"{p.low:.3f} – {p.high:.3f}"],
-        )
-    singles = [(r.stock, r.patch, r.ratio) for r in binary] + [r[3:6] for r in physics()]
+        lo, hi = coord(p.low), coord(p.high)
+        segment(paths, lo, y, hi, y, "paired 95% interval")
+        for x in (lo, hi):
+            segment(paths, x, y - 6, x, y + 6, "paired interval cap")
+        name = names[key[1]] + ("  ·  5 pairs" if p.n == 5 else "")
+        check_row(y, name, p.ratio, max(hi, coord(p.ratio) + 4))
+
+    singles = [r.ratio for r in binary] + [r[5] for r in physics()]
     captions = [
         "1345 / 1369  ·  RF",
         "DTAB / SDS  ·  C04-C",
@@ -154,12 +178,31 @@ def paired(root, m, pairs, binary):
         "A  Bilayer  ·  P8",
         "B  Neutral  ·  P10",
     ]
-    for i, ((s, p, q), box) in enumerate(zip(singles, marks)):
+    badges = [r for r in root.findall("{*}rect") if r.get("fill") in (PEACH, SAGE)]
+    check(len(badges) == 3, "paired verdict badges")
+    for i, (q, box) in enumerate(zip(singles, marks, strict=True)):
         check(
-            close(box.get("x"), coord(q) - 4) and box.get("fill") == MIST, "paired single-run position"
+            close(box.get("x"), coord(q) - 4.5) and box.get("fill") == MIST,
+            "paired single-run position",
         )
         score = [] if i < 2 else ["15/15" if i == 4 else "FAIL"]
-        check_row(float(box.get("y")) + 4, s, p, q, False, captions[i], score)
+        y = float(box.get("y")) + 4.5
+        check_row(y, captions[i], q, coord(q) + 4.5, score)
+        if score:
+            badge = badges[i - 2]
+            check(
+                close(badge.get("y"), y - 11) and badge.get("fill") == (SAGE if i == 4 else PEACH),
+                "paired verdict badge",
+            )
+    for first, last in ((0, 4), (5, 8), (9, 10), (11, 13)):
+        segment(
+            paths,
+            left,
+            centers[first] - (24 if m else 10),
+            left,
+            centers[last] + (3 if m else 10),
+            "paired stock baseline",
+        )
 
 
 def pilots(xml, m, pure, binary):

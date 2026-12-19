@@ -15,6 +15,7 @@ from editorial import (
     INK,
     signed,
     EDGE,
+    GRAY,
 )
 from measurements import micelles, TERM
 from pilot_data import mixtures, physics
@@ -30,51 +31,76 @@ NAMES = {
 MATCHED = (("R1", ("A", "B", "W32768", "M", "Y")), ("K1", ("A", "B", "W32768", "Y")))
 
 
-def scale(m):
-    return (17, 237) if m else (174, 416)
+def scale(mobile):
+    """Horizontal domain in multiples of stock. The left edge is parity."""
+    return (18, 291) if mobile else (193, 726)
 
 
-def forest(c, y, label, stock, patched, ratio, interval=None, outcome=None):
-    """One ratio mark per row. Interval whiskers only appear for repeated timings."""
+def position(mobile, q):
+    left, right = scale(mobile)
+    return left + (right - left) * (q - 1) / 11
+
+
+def axis(c, y):
+    left, right = scale(c.mobile)
+    c.line(left, y, right, y)
+    for q in (1, 4, 8, 12):
+        x = position(c.mobile, q)
+        c.line(x, y, x, y - 5)
+        c.text(x, y - 11, f"{q}×", BODY, INK if q == 1 else MUTED, "middle")
+    c.text(left + 15, y - 11, "stock", SMALL, MUTED)
+
+
+def forest(c, y, label, ratio, interval=None, outcome=None):
+    """Use unrounded data for marks and limits, rounding once for the visible label."""
     m = c.mobile
-    x0, x1 = scale(m)
-
-    def coord(q):
-        return x0 + (x1 - x0) * q / 12
-
-    c.text(15 if m else 19, y, label, BODY)
-    if m:
-        c.text(345, y, f"{stock:.2f}  /  {patched:.2f}", BODY, MUTED, "end")
+    x = position(m, ratio)
+    left, _ = scale(m)
+    c.text(29 if m else 19, y - 14 if m else y + 5, label, BODY)
+    if interval is not None:
+        lo, hi = (position(m, q) for q in interval)
+        c.rule(left, y, lo, y)
+        c.line(lo, y, hi, y, EDGE, 1.5)
+        for tip in (lo, hi):
+            c.line(tip, y - 6, tip, y + 6, EDGE)
+        c.dot(x, y, 4, TERRA)
+        end = max(x + 4, hi)
     else:
-        c.text(485, y, f"{stock:.2f}", AXIS, NAVY, "end")
-        c.text(553, y, f"{patched:.2f}", AXIS, RUST, "end")
-    yy = y + 16 if m else y - 5
-    c.rule(x0, yy, x1, yy)
-    c.line(coord(1), yy - 4, coord(1), yy + 4, EDGE)
-    if interval:
-        lo, hi = interval
-        c.line(coord(lo), yy, coord(hi), yy, INK, 1.5)
-        for q in interval:
-            c.line(coord(q), yy - 5, coord(q), yy + 5, INK)
-        # A small central mark leaves the ends of short intervals visible.
-        c.dot(coord(ratio), yy, 3.3, TERRA)
-        if not m:
-            c.text(780, y, f"{lo:.3f} – {hi:.3f}", BODY, MUTED, "end")
-    else:
-        c.rect(coord(ratio) - 4, yy - 4, 8, 8, MIST)
-    xx = 345 if m else 634
-    if outcome is not None:
-        c.badge(
-            146 if m else 657,
-            y - 1,
+        c.rule(left, y, x - 4.5, y)
+        c.rect(x - 4.5, y - 4.5, 9, 9, MIST, NAVY)
+        end = x + 4.5
+
+    label_x = end + (9 if m else 13)
+    c.text(label_x, y + 6, f"{ratio:.1f}×", LABEL, INK)
+    if outcome:
+        stop = c.badge(
+            207 if m else 507,
+            y + 4,
             outcome,
             SAGE if outcome == "15/15" else PEACH,
             "pass" if outcome == "15/15" else "fail",
         )
-    elif not m and interval is None:
-        c.text(780, y, "Single pilot", BODY, MUTED, "end")
-    digits = 3 if interval else 2
-    c.text(xx, yy + 5, f"{ratio:.{digits}f}×", LABEL, INK, "end")
+        if outcome == "15/15" and not m:
+            c.text(stop + 10, y + 5, "Provisional", BODY, MUTED)
+
+
+def grid(c, first, last):
+    """One fine stock baseline per group. Discontinuities leave the GPU labels clear."""
+    left, _ = scale(c.mobile)
+    c.line(left, first - (24 if c.mobile else 10), left, last + (3 if c.mobile else 10), GRAY)
+
+
+def key(c, x, y, repeated):
+    if repeated:
+        c.line(x - 12, y, x + 12, y, EDGE)
+        for tip in (x - 12, x + 12):
+            c.line(tip, y - 5, tip, y + 5, EDGE)
+        c.dot(x, y, 4, TERRA)
+    else:
+        c.rect(x - 4.5, y - 4.5, 9, 9, MIST, NAVY)
+    c.text(
+        x + (21 if repeated else 14), y + 5, "Paired trials" if repeated else "Single run", SMALL, MUTED
+    )
 
 
 def rates(opts, m, prepared=None, binary=None):
@@ -82,125 +108,76 @@ def rates(opts, m, prepared=None, binary=None):
     binary = binary if binary is not None else mixtures()
     c = Canvas(
         opts,
-        1209 if m else 786,
-        "Throughput against stock GROMACS 2026.4 on the same host",
-        "Eight complete RF comparisons, one five-pair estimate and two single-run binary pilots. "
-        "Both 1 µs bilayer configurations failed. The neutral micelle result is preliminary.",
+        1078 if m else 810,
+        "Throughput against stock GROMACS 2026.4 on the same GPU",
+        "Whiskers show 95% intervals on repeated comparisons. Squares show single runs. "
+        "Both bilayer settings failed the long test. The neutral micelle result is provisional.",
         m,
     )
     x, e = (15, 345) if m else (19, 781)
-    c.head(x, 30, "a", "Against GROMACS 2026.4" if m else "Throughput against stock GROMACS 2026.4")
-    if m:
-        c.text(x, 54, "Same host  ·  V71.4 RF family", AXIS, MUTED)
-        c.text(x, 77, "Stock / patch rates in µs/day", BODY)
-        c.text(x, 100, "V71.3 timings  ·  95% intervals", BODY, MUTED)
-    else:
-        c.text(e, 29, "Same host  ·  Rates in µs/day", AXIS, MUTED, "end")
-        c.text(
-            x,
-            57,
-            "V71.4 RF family  ·  V71.3 timings  ·  Six blocks except for five on RTX 4090 Y",
-            AXIS,
-            MUTED,
-        )
-    axis = 133 if m else 96
-    x0, x1 = scale(m)
-    c.line(x0, axis, x1, axis)
-    for t in (0, 1, 4, 8, 12):
-        u = x0 + (x1 - x0) * t / 12
-        c.line(u, axis, u, axis - 4)
-        c.text(u, axis - 9, f"{t}×", SMALL, MUTED, "middle")
-    if m:
-        c.text(345, axis - 6, "Patch / stock", SMALL, INK, "end")
-    else:
-        for xx, word, col in [
-            (485, "Stock", NAVY),
-            (553, "Patch", RUST),
-            (634, "Ratio", INK),
-            (780, "95% interval", MUTED),
-        ]:
-            c.text(xx, axis - 4, word, BODY, col, "end")
-        c.text(x, axis - 4, "Workload", BODY, MUTED)
-    for idx, (host, systems) in enumerate(MATCHED):
-        y = (163, 456)[idx] if m else (127, 300)[idx]
-        if idx:
-            c.rule(x, y - 24, e, y - 24)
-        c.text(x, y, ("RTX 4090", "RTX 5090")[idx], LABEL)
-        c.text(
-            e,
-            y,
-            ("RF  ·  6 pairs, Y uses 5" if idx == 0 else "V71.3 RF  ·  6 pairs")
-            if m
-            else (
-                "Y uses 5 pairs and is provisional" if idx == 0 else "All four estimates use 6 pairs"
-            ),
-            SMALL,
-            MUTED,
-            "end",
-        )
-        for j, s in enumerate(systems):
-            q = pairs[host, s]
-            forest(
-                c, y + 29 + j * (51 if m else 26), NAMES[s], q.stock, q.patch, q.ratio, (q.low, q.high)
-            )
-    y = 698 if m else 455
-    c.rule(x, y - 24, e, y - 24)
-    c.text(x, y, "RTX 4080 SUPER", LABEL)
+    c.head(x, 31, "a", "Speedup vs GROMACS 2026.4" if m else "Throughput against stock GROMACS 2026.4")
     c.text(
-        e,
-        y,
-        "Binary mixtures" if m else "One 350 ns run per mixture against a short stock control",
+        x,
+        58,
+        "Same GPU  ·  V71.3 in the V71.4 RF line"
+        if m
+        else "Same GPU per comparison  ·  V71.3 timings for the V71.4 RF line",
         BODY,
         MUTED,
-        "end",
     )
+    if not m:
+        key(c, 566, 51, True)
+        key(c, 694, 51, False)
+    axis(c, 99 if m else 109)
+    step = 47 if m else 34
+    for idx, (host, systems) in enumerate(MATCHED):
+        title = (130, 415)[idx] if m else (105, 325)[idx]
+        if idx:
+            c.rule(x, title - 27, e, title - 27)
+        c.text(x, title, ("RTX 4090", "RTX 5090")[idx], LABEL)
+        if m and idx == 0:
+            key(c, 246, title - 5, True)
+        start = title + (45 if m else 32)
+        grid(c, start, start + (len(systems) - 1) * step)
+        for j, s in enumerate(systems):
+            q = pairs[host, s]
+            name = NAMES[s] + ("  ·  5 pairs" if q.n == 5 else "")
+            forest(c, start + j * step, name, q.ratio, (q.low, q.high))
+    title = 652 if m else 510
+    c.rule(x, title - 27, e, title - 27)
+    c.text(x, title, "RTX 4080 SUPER", LABEL)
+    if m:
+        key(c, 252, title - 5, False)
+    else:
+        c.text(e, title, "Binary mixtures", BODY, MUTED, "end")
+    start = title + (45 if m else 32)
+    grid(c, start, start + step)
     for j, r in enumerate(binary):
         name = ("1345 / 1369  ·  RF", "DTAB / SDS  ·  C04-C")[j]
-        forest(c, y + 30 + j * (52 if m else 29), name, r.stock, r.patch, r.ratio)
+        forest(c, start + j * step, name, r.ratio)
     if m:
-        c.text(x, 834, "DTAB / SDS used sparse Ewald against", BODY, MUTED)
-        c.text(x, 855, "tuned PME. Both are single pilots.", BODY, MUTED)
+        c.text(x, 780, "Sparse Ewald ran against tuned PME.", BODY, MUTED)
+        c.text(x, 802, "C04-D failed synthetic drift and restart tests.", BODY, RUST)
     else:
         c.text(
             x,
-            544,
-            "DTAB / SDS used the C04-C sparse-Ewald build against stock PME with tuning enabled.",
+            615,
+            "DTAB / SDS used sparse Ewald against tuned PME. C04-D failed synthetic drift and restart tests.",
             BODY,
             MUTED,
         )
-    y = 912 if m else 595
-    c.rule(x, y - 28, e, y - 28)
-    c.head(x, y, "b", "The bilayer failed at 1 µs" if m else "The bilayer failed both 1 µs checks")
-    if m:
-        c.text(x, y + 25, "RTX 4070 Ti SUPER  ·  One run per arm", BODY, MUTED)
-    else:
-        c.text(e, y, "RTX 4070 Ti SUPER  ·  Full-run rates", BODY, MUTED, "end")
-    for j, (system, arm, _, s, p, q, _) in enumerate(physics()):
+    title = 857 if m else 668
+    c.rule(x, title - 30, e, title - 30)
+    c.head(x, title, "b", "Checks at 1 µs")
+    c.text(e, title, "RTX 4070 Ti SUPER", BODY, MUTED, "end")
+    start = title + (47 if m else 36)
+    step = 51 if m else 35
+    grid(c, start, start + step * 2)
+    for j, (system, _, _, _, _, q, _) in enumerate(physics()):
         name = ("A  Bilayer  ·  P4", "A  Bilayer  ·  P8", "B  Neutral  ·  P10")[j]
-        forest(
-            c,
-            y + (55 if m else 36) + j * (55 if m else 31),
-            name,
-            s,
-            p,
-            q,
-            outcome="FAIL" if system == "A" else "15/15",
-        )
+        forest(c, start + j * step, name, q, outcome="FAIL" if system == "A" else "15/15")
     if m:
-        c.rule(x, 1121, e, 1121)
-        lines = (
-            "B passed 15 required checks, provisionally.",
-            "C04-D failed drift and restart tests.",
-            "Other hosts and earlier builds in AUDIT.md.",
-        )
-    else:
-        c.rule(x, 713, e, 713)
-        lines = (
-            "B passed 15 checks provisionally. C04-D failed synthetic drift and restart tests.",
-            "See AUDIT.md for fallback hosts, earlier builds and the limits of each comparison.",
-        )
-    for j, text in enumerate(lines):
-        c.text(x, (1147 if m else 740) + 22 * j, text, BODY, RUST if j == len(lines) - 2 else MUTED)
+        c.text(x, 1047, "The neutral micelle result is provisional.", BODY, MUTED)
     c.export("paired")
 
 
