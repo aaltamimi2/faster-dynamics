@@ -262,6 +262,18 @@ def run_g3_suite(
     except subprocess.TimeoutExpired:
         proc.kill()
         proc.communicate()
+    # If the short run only wrote a single md.cpt (no md_prev.cpt rotation yet), resume and SIGTERM once more so mdrun rotates md.cpt -> md_prev.cpt.
+    if (d_sig / "md.cpt").is_file() and not (d_sig / "md_prev.cpt").is_file():
+        spec_sig2 = build_native_p_spec(p_bin, str(tpr_200k), arm=f"P{pr}", profile=profile, ntomp=ntomp, nsteps=None)
+        proc2 = subprocess.Popen(list(spec_sig2.argv) + ["-cpi", "md.cpt", "-append"], cwd=str(d_sig), env=env_sig, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        time.sleep(sigterm_delay_s)
+        if proc2.poll() is None:
+            proc2.send_signal(signal.SIGTERM)
+        try:
+            proc2.communicate(timeout=30)
+        except subprocess.TimeoutExpired:
+            proc2.kill()
+            proc2.communicate()
     cpt_ok = (d_sig / "md.cpt").is_file() and (d_sig / "md.cpt").stat().st_size > 0
     # Simulate loss of md.cpt on a copy and recover from md_prev.cpt if present
     rollback_ok = False

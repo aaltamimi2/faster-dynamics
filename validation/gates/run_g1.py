@@ -369,7 +369,8 @@ def run_g1_suite(
             env.pop(k, None)
         env.update(spec.env_set)
         proc = subprocess.run(list(spec.argv), cwd=str(wdir), env=env, capture_output=True, text=True, check=False)
-        log = (wdir / "md.log").read_text(encoding="utf-8", errors="replace") if (wdir / "md.log").is_file() else (proc.stdout + proc.stderr)
+        log_files = sorted(wdir.glob("md*.log"))
+        log = log_files[-1].read_text(encoding="utf-8", errors="replace") if log_files else (proc.stdout + proc.stderr)
         return proc.returncode, parse_mdrun_log(log), log
 
     if seam_cpt is not None and seam_tpr is not None:
@@ -379,7 +380,7 @@ def run_g1_suite(
             raise ValueError("Provided seam_tpr SHA-256 does not match pinned 7f87ae20...")
         seam_runs = []
         for arm in ("P10", "P4"):
-            spec = build_native_p_spec(p_bin, str(seam_tpr), arm=arm, profile="B", ntomp=ntomp, nsteps=50)
+            spec = build_native_p_spec(p_bin, str(seam_tpr), arm=arm, profile="B", ntomp=ntomp, nsteps=200)
             spec = type(spec)(spec.arm, spec.argv + ("-cpi", str(seam_cpt), "-noappend"), spec.env_set, spec.env_unset, spec.offload_rank, spec.label)
             rc, parsed, _ = _exec(spec, out_dir / f"seam4100_{arm}")
             ok = rc == 0 and parsed["finished"] and parsed["actual_path"] == "native_graph" and not parsed["fatals"]

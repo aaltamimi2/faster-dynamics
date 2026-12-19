@@ -131,7 +131,7 @@ def _check_forced_native_refusal(
         argv = [
             p_bin, "mdrun", "-s", str(tpr), "-deffnm", "md",
             "-ntmpi", str(ntmpi), "-ntomp", str(ntomp),
-            "-nb", "gpu", "-bonded", "gpu", "-update", update_mode,
+            "-nb", "gpu", "-bonded", "auto", "-update", update_mode,
             "-nsteps", str(nsteps),
             *extra_mdrun_flags,
         ]
@@ -142,12 +142,12 @@ def _check_forced_native_refusal(
     sent_ok, sent_changed = verify_sentinels_intact(work_dir, sent_before)
     refused_marker = REQUIRED_REFUSAL_SUBSTR in combined
     native_activated = "GMX5X_NATIVE active" in combined
-    # Layout errors like ntmpi>1/-multidir in thread-MPI may also fail upstream via GROMACS Fatal error
-    upstream_fatal = "Fatal error:" in combined and not refused_marker
+    # Layout errors like ntmpi>1/-multidir/-update gpu may also be rejected upstream by GROMACS before do_md
+    upstream_fatal = any(tok in combined for tok in ("Fatal error:", "Feature not implemented:", "Inconsistency in user input:")) and not refused_marker
     if res["rc"] != 0 and refused_marker and sent_ok and not native_activated:
         status = "PASS_NATIVE_REFUSED"
         ok = True
-    elif res["rc"] != 0 and upstream_fatal and sent_ok and not native_activated and (ntmpi > 1 or multidir):
+    elif res["rc"] != 0 and upstream_fatal and sent_ok and not native_activated and (ntmpi > 1 or multidir or update_mode == "gpu"):
         status = "PASS_BINARY_REFUSED_UPSTREAM"
         ok = True
     elif res["rc"] == 0:
@@ -247,7 +247,7 @@ def run_g0_suite(
 
     # 1. Matched opt-out control (GMX5X_NATIVE unset)
     d_out = out_dir / "optout_control"
-    argv_optout = [p_bin, "mdrun", "-s", str(valid_tpr), "-deffnm", "md", "-ntmpi", "1", "-ntomp", str(ntomp), "-nb", "gpu", "-bonded", "gpu", "-update", "cpu", "-nsteps", str(probe_steps)]
+    argv_optout = [p_bin, "mdrun", "-s", str(valid_tpr), "-deffnm", "md", "-ntmpi", "1", "-ntomp", str(ntomp), "-nb", "gpu", "-bonded", "auto", "-update", "cpu", "-nsteps", str(probe_steps)]
     r_out = _run_cmd(argv_optout, d_out, {"GMX_MAXBACKUP": "0", "OMP_NUM_THREADS": str(ntomp)}, GMX5X_ENV_KEYS + STOCK_TOGGLE_ENV_KEYS)
     log_out = (d_out / "md.log").read_text(encoding="utf-8", errors="replace") if (d_out / "md.log").is_file() else ""
     parsed_out = parse_mdrun_log(log_out)

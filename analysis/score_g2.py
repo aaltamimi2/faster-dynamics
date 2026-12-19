@@ -64,10 +64,18 @@ _PFORCE_RE = re.compile(
     r"step\s+\d+:\s*atom\s+(\d+).*?f\s*=\s*\(\s*([^,\s]+)[,\s]+([^,\s]+)[,\s]+([^)\s]+)\s*\)",
     re.IGNORECASE,
 )
+_PFORCE_MAG_RE = re.compile(
+    r"step\s+\d+\s+atom\s+(\d+)\s+x\s+\S+\s+\S+\s+\S+\s+force\s+(\S+)",
+    re.IGNORECASE,
+)
 
 
 def parse_pforce_stderr(text: str, expected_natoms: int) -> np.ndarray:
-    """Parse `gmx mdrun -nsteps 0 -pforce 0` stderr lines into an (N, 3) float64 array."""
+    """Parse `gmx mdrun -nsteps 0 -pforce 0` stderr lines into an (N, 3) float64 array.
+
+    Supports both 3-component `f=(fx, fy, fz)` lines and standard GROMACS
+    `step 0 atom <id> x <x> <y> <z> force <mag>` scalar-magnitude output.
+    """
     found: dict[int, tuple[float, float, float]] = {}
     for m in _PFORCE_RE.finditer(text):
         aid = int(m.group(1))
@@ -75,6 +83,13 @@ def parse_pforce_stderr(text: str, expected_natoms: int) -> np.ndarray:
         if not (math.isfinite(fx) and math.isfinite(fy) and math.isfinite(fz)):
             raise ValueError(f"Non-finite force on atom {aid}")
         found[aid] = (fx, fy, fz)
+    if not found:
+        for m in _PFORCE_MAG_RE.finditer(text):
+            aid = int(m.group(1))
+            fmag = float(m.group(2))
+            if not math.isfinite(fmag):
+                raise ValueError(f"Non-finite force magnitude on atom {aid}")
+            found[aid] = (fmag, 0.0, 0.0)
     if len(found) != expected_natoms:
         raise ValueError(f"Incomplete -pforce dump: got {len(found)} unique atoms, expected {expected_natoms}")
     # Support 0-based or 1-based contiguous atom IDs

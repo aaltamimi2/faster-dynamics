@@ -416,7 +416,11 @@ def check_authorization(
     spent = float(data.get("cumulative_spend_usd", 0.0))
     max_gpus = int(data.get("max_active_gpus_authorized", 0))
     active = data.get("active_instances") or []
-    active_gpus = sum(int(x.get("num_gpus", 1)) if isinstance(x, dict) else 1 for x in active)
+    active_gpus = sum(
+        (0 if str(x.get("state") or "").lower() in ("stopped", "exited", "destroyed") else int(x.get("num_gpus", 1)))
+        if isinstance(x, dict) else 1
+        for x in active
+    )
     prefix = str(data.get("label_prefix") or REQUIRED_LABEL_PREFIX)
     budget_status = str(data.get("budget_status") or "").upper()
     neon_go_flag = data.get("neon_go_approved")

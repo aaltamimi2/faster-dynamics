@@ -4,7 +4,7 @@
     "produced": {
       "measured.csv": {
         "bytes": 657,
-        "sha256": "3c8f36fc5685e9d96a419850aab832cd7b7d571da6adfe6e0c1fa855ba1a34ea"
+        "sha256": "cd808138ea194df9164cd29720e554aaf9b4c304e59c2d69ffe11a49c649aa58"
       }
     },
     "stdout": "0 complete cells out of 20",
@@ -55,5 +55,5 @@
     }
   },
   "schema": "nova.figure_manifest.1",
-  "speed_input_sha256": "22af65684b9a1745d0936820d464d17f82e5ce908500a90545ed685afb30c811"
+  "speed_input_sha256": "384bfb2f03d0af0c0304b340bd5e7c07cd8d9d4c7c7c7cafd354402b203e86de"
 }

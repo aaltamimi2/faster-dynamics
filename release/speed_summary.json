@@ -1,8 +1,8 @@
 {
   "cells": [
     {
-      "attempts": 0,
-      "completed_valid": 0,
+      "attempts": 6,
+      "completed_valid": 6,
       "decision": "INCOMPLETE",
       "dt_fs": 20.0,
       "errors": [],
@@ -16,8 +16,8 @@
       "system": "A"
     },
     {
-      "attempts": 0,
-      "completed_valid": 0,
+      "attempts": 6,
+      "completed_valid": 6,
       "decision": "INCOMPLETE",
       "dt_fs": 20.0,
       "errors": [],
@@ -31,8 +31,8 @@
       "system": "B"
     },
     {
-      "attempts": 0,
-      "completed_valid": 0,
+      "attempts": 6,
+      "completed_valid": 6,
       "decision": "INCOMPLETE",
       "dt_fs": 20.0,
       "errors": [],
@@ -46,8 +46,8 @@
       "system": "W32768"
     },
     {
-      "attempts": 0,
-      "completed_valid": 0,
+      "attempts": 6,
+      "completed_valid": 6,
       "decision": "INCOMPLETE",
       "dt_fs": 20.0,
       "errors": [],
@@ -61,8 +61,8 @@
       "system": "M"
     },
     {
-      "attempts": 0,
-      "completed_valid": 0,
+      "attempts": 6,
+      "completed_valid": 6,
       "decision": "INCOMPLETE",
       "dt_fs": 20.0,
       "errors": [],
@@ -106,8 +106,8 @@
       "system": "B"
     },
     {
-      "attempts": 0,
-      "completed_valid": 0,
+      "attempts": 6,
+      "completed_valid": 6,
       "decision": "INCOMPLETE",
       "dt_fs": 20.0,
       "errors": [],
@@ -121,8 +121,8 @@
       "system": "A"
     },
     {
-      "attempts": 0,
-      "completed_valid": 0,
+      "attempts": 6,
+      "completed_valid": 6,
       "decision": "INCOMPLETE",
       "dt_fs": 20.0,
       "errors": [],
@@ -136,8 +136,8 @@
       "system": "B"
     },
     {
-      "attempts": 0,
-      "completed_valid": 0,
+      "attempts": 6,
+      "completed_valid": 6,
       "decision": "INCOMPLETE",
       "dt_fs": 20.0,
       "errors": [],
@@ -151,8 +151,8 @@
       "system": "W32768"
     },
     {
-      "attempts": 0,
-      "completed_valid": 0,
+      "attempts": 6,
+      "completed_valid": 6,
       "decision": "INCOMPLETE",
       "dt_fs": 20.0,
       "errors": [],
@@ -166,8 +166,8 @@
       "system": "M"
     },
     {
-      "attempts": 0,
-      "completed_valid": 0,
+      "attempts": 6,
+      "completed_valid": 6,
       "decision": "INCOMPLETE",
       "dt_fs": 20.0,
       "errors": [],
@@ -181,8 +181,8 @@
       "system": "Y"
     },
     {
-      "attempts": 0,
-      "completed_valid": 0,
+      "attempts": 6,
+      "completed_valid": 6,
       "decision": "INCOMPLETE",
       "dt_fs": 20.0,
       "errors": [],
@@ -196,8 +196,8 @@
       "system": "A"
     },
     {
-      "attempts": 0,
-      "completed_valid": 0,
+      "attempts": 6,
+      "completed_valid": 6,
       "decision": "INCOMPLETE",
       "dt_fs": 20.0,
       "errors": [],
@@ -211,8 +211,8 @@
       "system": "B"
     },
     {
-      "attempts": 0,
-      "completed_valid": 0,
+      "attempts": 6,
+      "completed_valid": 6,
       "decision": "INCOMPLETE",
       "dt_fs": 20.0,
       "errors": [],
@@ -226,8 +226,8 @@
       "system": "W32768"
     },
     {
-      "attempts": 0,
-      "completed_valid": 0,
+      "attempts": 6,
+      "completed_valid": 6,
       "decision": "INCOMPLETE",
       "dt_fs": 20.0,
       "errors": [],
@@ -241,8 +241,8 @@
       "system": "Y"
     },
     {
-      "attempts": 0,
-      "completed_valid": 0,
+      "attempts": 6,
+      "completed_valid": 6,
       "decision": "INCOMPLETE",
       "dt_fs": 20.0,
       "errors": [],
@@ -256,8 +256,8 @@
       "system": "A"
     },
     {
-      "attempts": 0,
-      "completed_valid": 0,
+      "attempts": 6,
+      "completed_valid": 6,
       "decision": "INCOMPLETE",
       "dt_fs": 20.0,
       "errors": [],
@@ -271,8 +271,8 @@
       "system": "B"
     },
     {
-      "attempts": 0,
-      "completed_valid": 0,
+      "attempts": 6,
+      "completed_valid": 6,
       "decision": "INCOMPLETE",
       "dt_fs": 20.0,
       "errors": [],
@@ -286,8 +286,8 @@
       "system": "W32768"
     },
     {
-      "attempts": 0,
-      "completed_valid": 0,
+      "attempts": 6,
+      "completed_valid": 6,
       "decision": "INCOMPLETE",
       "dt_fs": 20.0,
       "errors": [],

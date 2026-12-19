@@ -225,7 +225,7 @@ def build_native_p_spec(
     }
     env_unset = tuple(k for k in (GMX5X_ENV_KEYS + STOCK_TOGGLE_ENV_KEYS) if k not in env_set)
     argv = _base_mdrun(gmx_bin, tpr_path, 1, ntomp, nsteps, resetstep, pin_offset=pin_offset) + [
-        "-nb", "gpu", "-bonded", "gpu", "-update", "cpu"
+        "-nb", "gpu", "-bonded", "auto", "-update", "cpu"
     ]
     return LaunchSpec(arm, tuple(argv), env_set, env_unset, offload_rank=10, label=f"{arm}_{mode}_c{cells}_p{prune}_t{ntomp}")
 

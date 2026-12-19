@@ -57,9 +57,13 @@ from score_g2 import (  # noqa: E402
 DEFAULT_ENERGY_TERMS: tuple[str, ...] = (
     "Bond", "Angle", "G96Angle", "Proper-Dih.", "Improper-Dih.",
     "LJ-(SR)", "Coulomb-(SR)", "Potential", "Kinetic-En.", "Total-Energy",
-    "Conserved-En.", "Temperature", "Pressure", "Pres-XX", "Pres-YY", "Pres-ZZ",
-    "Pres-XY", "Pres-XZ", "Pres-YZ", "Vir-XX", "Vir-YY", "Vir-ZZ",
-    "Vir-XY", "Vir-XZ", "Vir-YZ", "Box-X", "Box-Y", "Box-Z", "#Surf*SurfTen",
+    "Conserved-En.", "Temperature", "T-SC_LIPID", "T-W", "T-System",
+    "Lamb-SC_LIPID", "Lamb-W", "Lamb-System", "Constr.-rmsd",
+    "Pressure", "Pres-XX", "Pres-YY", "Pres-ZZ",
+    "Pres-XY", "Pres-XZ", "Pres-YX", "Pres-YZ", "Pres-ZX", "Pres-ZY",
+    "Vir-XX", "Vir-YY", "Vir-ZZ",
+    "Vir-XY", "Vir-XZ", "Vir-YX", "Vir-YZ", "Vir-ZX", "Vir-ZY",
+    "Box-X", "Box-Y", "Box-Z", "Density", "#Surf*SurfTen",
 )
 
 
@@ -120,7 +124,7 @@ def _run_zero_step(
         env_set = dict(spec.env_set)
         env_unset = spec.env_unset
     else:
-        nb_flags = [] if is_double else ["-nb", "gpu", "-bonded", "gpu", "-update", "cpu"]
+        nb_flags = [] if is_double else ["-nb", "gpu", "-bonded", "auto", "-update", "cpu"]
         argv = [gmx_bin, "mdrun", "-s", str(tpr), "-deffnm", "md", "-ntmpi", "1", "-ntomp", str(ntomp), *nb_flags, "-nsteps", "0", "-pforce", "0"]
         env_set = {"GMX_MAXBACKUP": "0", "OMP_NUM_THREADS": str(ntomp)}
         env_unset = GMX5X_ENV_KEYS + STOCK_TOGGLE_ENV_KEYS
@@ -151,14 +155,23 @@ def _run_zero_step(
     if (work_dir / "energy.json").is_file():
         scalars = {k: float(v) for k, v in json.loads((work_dir / "energy.json").read_text(encoding="utf-8")).items()}
     elif (work_dir / "md.edr").is_file():
+        import re as _re
         xvg = work_dir / "energy.xvg"
-        sel = "\n".join((*DEFAULT_ENERGY_TERMS, ""))
-        ep = subprocess.run(
-            [gmx_bin, "energy", "-f", str(work_dir / "md.edr"), "-o", str(xvg)],
-            cwd=str(work_dir), input=sel, env=env, capture_output=True, text=True, check=False,
+        probe = subprocess.run(
+            [gmx_bin, "energy", "-f", str(work_dir / "md.edr")],
+            cwd=str(work_dir), input="0\n", env=env, capture_output=True, text=True, check=False,
         )
-        if ep.returncode == 0 and xvg.is_file():
-            scalars = parse_xvg_single_frame(xvg.read_text(encoding="utf-8", errors="replace"))
+        menu = (probe.stdout or "") + "\n" + (probe.stderr or "")
+        menu_map = {name: num for num, name in _re.findall(r"(?<!\S)(\d+)\s+([A-Za-z0-9#*.()_-]+)", menu)}
+        avail_nums = [menu_map[t] for t in DEFAULT_ENERGY_TERMS if t in menu_map]
+        if avail_nums:
+            sel = "\n".join((*avail_nums, "0", ""))
+            ep = subprocess.run(
+                [gmx_bin, "energy", "-f", str(work_dir / "md.edr"), "-o", str(xvg)],
+                cwd=str(work_dir), input=sel, env=env, capture_output=True, text=True, check=False,
+            )
+            if ep.returncode == 0 and xvg.is_file():
+                scalars = parse_xvg_single_frame(xvg.read_text(encoding="utf-8", errors="replace"))
     return {"forces": forces, "force_source": force_source, "scalars": scalars}
 
 
