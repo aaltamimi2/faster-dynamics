@@ -1,0 +1,18 @@
+; WAT (10,000 rigid TIP3P) energy minimization (section 15)
+integrator               = steep
+nsteps                   = 20000
+emtol                    = 100.0
+emstep                   = 0.01
+cutoff-scheme            = Verlet
+nstlist                  = 20
+pbc                      = xyz
+coulombtype              = PME
+rcoulomb                 = 0.9
+pme-order                = 4
+fourierspacing           = 0.12
+ewald-rtol               = 1e-5
+vdwtype                  = Cut-off
+vdw-modifier             = Potential-shift-Verlet
+rvdw                     = 0.9
+DispCorr                 = EnerPres
+constraints              = none

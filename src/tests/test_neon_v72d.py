@@ -28,6 +28,32 @@ def sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def extract_new_file_from_patch(patch_path: Path, suffix: str) -> bytes:
+    """Extract a newly added file (matching suffix) from a unified git diff."""
+    lines = patch_path.read_bytes().splitlines(keepends=True)
+    in_file = False
+    in_hunk = False
+    found = False
+    out: list[bytes] = []
+    for ln in lines:
+        if ln.startswith(b"diff --git "):
+            if in_file:
+                break
+            in_file = ln.strip().endswith(suffix.encode("ascii"))
+            found = found or in_file
+            in_hunk = False
+        elif in_file and ln.startswith(b"@@ "):
+            in_hunk = True
+        elif in_file and in_hunk:
+            if ln.startswith(b"+"):
+                out.append(ln[1:])
+            elif ln.startswith(b"\\ No newline") and out and out[-1].endswith(b"\n"):
+                out[-1] = out[-1][:-1]
+    if not found:
+        raise FileNotFoundError(f"{suffix} not found in {patch_path}")
+    return b"".join(out)
+
+
 def shfl_xor_butterfly_f32(vals: list[float]) -> list[float]:
     assert len(vals) == 32
     cur = [f32(v) for v in vals]
@@ -118,8 +144,35 @@ def model_v72d_warp0(tri_red: list[list[float]], n_constraints: int, dt: float,
 
 class TestNeonV72D(unittest.TestCase):
     def test_frozen_headers_intact(self):
+        # Verify both authoritative patch artifacts for neon_coupling_kernels.cuh independently
+        # (V71.3 RF vs. C03 sparse Ewald; clean checkouts hold the C03 file at src/neon_coupling_kernels.cuh).
+        v713_coupling = "a9ffd728497f42e1a69cbb9cd4277918185b44c534cc4b1885c9469799779b5e"
+        c03_coupling = "25718aa81ef332db4763e523ed2cc35111b593ff0306e2edb483e73ca67f99dd"
+        patch_expected = {
+            "patches/gromacs-05a553da8a-gmx5x-v71.3-rf.patch": v713_coupling,
+            "patches/gromacs-05a553da8a-gmx5x-c03-sparse-ewald.patch": c03_coupling,
+        }
+        for rel, digest in patch_expected.items():
+            p = ROOT / rel
+            self.assertTrue(p.is_file(), f"missing {rel}")
+            extracted = extract_new_file_from_patch(p, "neon_coupling_kernels.cuh")
+            self.assertEqual(
+                hashlib.sha256(extracted).hexdigest(),
+                digest,
+                f"frozen patch header mutated: {rel}",
+            )
+
+        # Standalone unversioned header must match one of the two exact frozen revisions (never relaxed).
+        standalone = ROOT / "src/neon_coupling_kernels.cuh"
+        self.assertTrue(standalone.is_file(), "missing src/neon_coupling_kernels.cuh")
+        self.assertIn(
+            sha256(standalone),
+            {v713_coupling, c03_coupling},
+            "src/neon_coupling_kernels.cuh does not match frozen V71.3 or C03 digest",
+        )
+
+        # Versioned standalone headers in src/ remain pinned directly.
         expected = {
-            "src/neon_coupling_kernels.cuh": "a9ffd728497f42e1a69cbb9cd4277918185b44c534cc4b1885c9469799779b5e",
             "src/neon_coupling_kernels_v72b.cuh": "4e5d0eec7ddf2b3ee36d4fa518023cd03964e57c468510aa1ae7db2a74272d22",
             "src/neon_coupling_kernels_v72b2.cuh": "7f872102b2578ac294703947393df98d979deb6ae5d82d2fac3f363956e5d093",
             "src/opus_bonded_v72.cuh": "9e7319696aa7c6d1512cc7576a902ddcc23650746a37eefc37eb4e519dc9ec2e",

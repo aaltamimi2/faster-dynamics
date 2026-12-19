@@ -1,0 +1,63 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "NOVA Build Record (section 09 & 24)",
+  "type": "object",
+  "additionalProperties": true,
+  "required": [
+    "schema",
+    "host",
+    "arm",
+    "built_utc",
+    "container_image_digest",
+    "source_commit",
+    "source_release",
+    "patch_path",
+    "patch_sha256",
+    "cmake_args",
+    "cxx_compiler",
+    "cuda_compiler",
+    "cuda_toolkit_version",
+    "driver_version",
+    "cuda_arch",
+    "simd",
+    "fft_library",
+    "precision",
+    "gmx_binary_sha256",
+    "libgromacs_sha256",
+    "gmx_version_banner",
+    "regression_tests"
+  ],
+  "properties": {
+    "schema": { "const": "nova.build_record.1" },
+    "host": { "enum": ["R1", "R2", "H1", "H4", "K1", "G1", "R3", "PILOT"] },
+    "arm": { "enum": ["S", "T", "P", "CPU_DOUBLE", "C03"] },
+    "built_utc": { "type": "string" },
+    "container_image_digest": { "type": ["string", "null"] },
+    "source_commit": { "type": "string", "pattern": "^[0-9a-f]{40}$" },
+    "source_release": { "type": "string" },
+    "patch_path": { "type": ["string", "null"] },
+    "patch_sha256": { "type": ["string", "null"], "pattern": "^[0-9a-f]{64}$" },
+    "cmake_args": { "type": "array", "items": { "type": "string" } },
+    "cxx_compiler": { "type": "string" },
+    "cuda_compiler": { "type": ["string", "null"] },
+    "cuda_toolkit_version": { "type": ["string", "null"] },
+    "driver_version": { "type": ["string", "null"] },
+    "cuda_arch": { "type": ["string", "null"] },
+    "simd": { "type": "string" },
+    "fft_library": { "type": "string" },
+    "precision": { "enum": ["mixed", "double"] },
+    "gmx_binary_sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "libgromacs_sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "gmx_version_banner": { "type": "string" },
+    "regression_tests": {
+      "type": "object",
+      "required": ["ran", "passed", "pack_md5", "log_sha256"],
+      "properties": {
+        "ran": { "type": "boolean" },
+        "passed": { "type": ["boolean", "null"] },
+        "pack_md5": { "type": ["string", "null"] },
+        "log_sha256": { "type": ["string", "null"] }
+      }
+    }
+  }
+}

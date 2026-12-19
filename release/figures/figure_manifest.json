@@ -1,0 +1,59 @@
+{
+  "add_results": {
+    "complete_cells": 0,
+    "produced": {
+      "measured.csv": {
+        "bytes": 657,
+        "sha256": "3c8f36fc5685e9d96a419850aab832cd7b7d571da6adfe6e0c1fa855ba1a34ea"
+      }
+    },
+    "stdout": "0 complete cells out of 20",
+    "total_cells": 20
+  },
+  "figure_kit_zip_sha256": "f10549138200fe0a039d9042bee6f79c7532f7229e36ce27120e93dfece82f13",
+  "figures": {
+    "fig1_systems_atlas": {
+      "note": "Render from actual ~50 ns stock frames per \u00a723 once generated.",
+      "status": "DEFERRED_AWAITING_50NS_FRAMES"
+    },
+    "fig2_g4_margins": {
+      "data_csv": {
+        "bytes": 106,
+        "rows": 0,
+        "sha256": "f85c5e7ecab2833205c4e9f6be57ce5eb8eeddbc9dc76b2b68d923ffdcc936e5"
+      },
+      "files": {},
+      "status": "EMPTY_NO_DATA"
+    },
+    "fig3_mechanism": {
+      "data_csv": {
+        "bytes": 83,
+        "rows": 0,
+        "sha256": "aa7aa70d2abf596ba329f19407f8ad4b54012cf539b0c01e6079fae683f7e8c4"
+      },
+      "files": {},
+      "status": "EMPTY_NO_DATA"
+    },
+    "fig4_tradeoffs": {
+      "data_csv": {
+        "bytes": 123,
+        "rows": 0,
+        "sha256": "aa64df16e62b2b171ca7fa2ee13c93087b5d13c2e15d0f707916af5b69342592"
+      },
+      "files": {},
+      "pareto_groups": {},
+      "status": "EMPTY_NO_DATA"
+    },
+    "fig5_scaling": {
+      "data_csv": {
+        "bytes": 136,
+        "rows": 0,
+        "sha256": "2870b042aee49f3777ed54197f2d2396538ede4900f97df5cdb699fefb6de698"
+      },
+      "files": {},
+      "status": "EMPTY_NO_DATA"
+    }
+  },
+  "schema": "nova.figure_manifest.1",
+  "speed_input_sha256": "22af65684b9a1745d0936820d464d17f82e5ce908500a90545ed685afb30c811"
+}
