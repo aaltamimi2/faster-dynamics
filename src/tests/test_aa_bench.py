@@ -2342,6 +2342,7 @@ def test_plan_suite_g2_ships_the_r_archive_elf_builds_nothing_and_pins_extra_inp
     (wt / "src").mkdir(parents=True)
     (wt / "src" / "aa_run_g2_ddao.sh").write_text(G2_STUB_SCRIPT)
     (wt / "src" / "aa_run_m1_suite.sh").write_text(STUB_SUITE)
+    (wt / "src" / "aa_types.cuh").write_text("// a real source file: --gated must still refuse it (nothing is built)\n")
     trr = wt / ".work" / "lyra" / "runs" / "g2start" / "ddao_chtc.trr"
     trr.parent.mkdir(parents=True)
     trr.write_bytes(b"chtc start frame")
@@ -2367,7 +2368,8 @@ def test_plan_suite_g2_ships_the_r_archive_elf_builds_nothing_and_pins_extra_inp
             (["plan-suite", "--tag", "g2d", "--start-cpt", "ddao", "--script", "src/aa_run_g2_ddao.sh"], "--gated"),
             (["plan-suite", "--tag", "m3x", "--start-cpt", "ddao", "--gated", "m3d"], "--gated"),
             ([*base[:6], "src/aa_run_m1_suite.sh", *base[7:]], "takes a src/aa_run_g"),
-            ([*base, "--extra", "src/aa_run_m1_suite.sh"], "not a source file|no --extra sources"),
+            ([*base, "--extra", "src/aa_run_m1_suite.sh"], "not a source file"),
+            ([*base, "--extra", "src/aa_types.cuh"], "no --extra sources"),  # a valid source: refused only for --gated
             ([*base[:-1], "m3q"], "no gated binary"),
             ([*base[:-1], "m3d/.."], "not an R: run tag"),
             ([*base, "--env", "AA_MD_BIN=x"], "set by the worker"),
@@ -2376,10 +2378,15 @@ def test_plan_suite_g2_ships_the_r_archive_elf_builds_nothing_and_pins_extra_inp
             ([*base, "--extra-input", f"AA_MD_BIN=.work/lyra/runs/g2start/ddao_chtc.trr@{tsha}"], "refused"),
             ([*base, "--extra-input", f"PATH=.work/lyra/runs/g2start/ddao_chtc.trr@{tsha}"], "refused"),
             ([*base, "--extra-input", f"AA_G2_START_TRR=.work/lyra/runs/g2start/ddao_chtc.trr@{'0' * 64}"],
-             "not the pinned bytes"),
+             r"ddao_chtc\.trr is not the pinned bytes \(0{16}\)"),
             ([*base, "--extra-input", f"AA_G2_START_TRR=/etc/hostname@{tsha}"], "not a file in the worktree"),
             ([*base, "--extra-input", f"AA_G2_START_TRR=../../etc/hostname@{tsha}"], "not a file in the worktree"),
             ([*base, "--extra-input", X, "--extra-input", X.replace("AA_G2_START_TRR", "AA_OTHER")], "given twice"),
             ([*base, "--extra-input", X, "--extra-input", X], "refused")):
         with pytest.raises(ab.BenchError, match=why):
             ab.main(bad)
+    copy = run / "extra" / "g2d" / "ddao_chtc.trr"  # a wrong pin is refused before anything reaches the run dir
+    copy.unlink()
+    with pytest.raises(ab.BenchError, match=r"is not the pinned bytes \(0{16}\)"):
+        ab.main([*base, "--extra-input", f"AA_G2_START_TRR=.work/lyra/runs/g2start/ddao_chtc.trr@{'0' * 64}"])
+    assert not copy.exists()
