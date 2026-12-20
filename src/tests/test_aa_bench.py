@@ -2121,22 +2121,37 @@ def test_the_stop_and_deadline_skips_are_not_run_budget_with_a_reason(tmp_path, 
     assert all("t0_utc" not in x and "dir" not in x for x in res["legs"])
 
 
-def test_paired_outbox_is_scored_not_blocked_by_lyra_m4_scorer(tmp_path, monkeypatch):
+LYRA_SCORER_SHA = "bc2543c754796fdb5180d9a4ade01f16f3076ee7bde19803a7f2d5dc45cc54e3"  # aa_m4_score v1.2, NEON 659749d
+M0_G2_CENSUS = ("Running on 1 node with total 28 cores, 56 processing units, 1 compatible GPU\n"
+                "    CPU limit set by OS: 53.76   Recommended max number of threads: 54\n")
+
+
+def lyra_score(tmp_path, root, res, results_name):
+    """Score a harness outbox with LYRA's aa_m4_score; v1.2 adds --m0-root (AA-M0 nt md.logs: the V7 references) and
+    reads AA-M0's ddao/npt probe legs for R1. Returns the receipt and the per-config condition statuses."""
     scorer = Path(ab.__file__).resolve().parent / "aa_m4_score.py"
     if not scorer.is_file():
         pytest.skip("LYRA's aa_m4_score.py is not in this tree")
-    # the harness is validated against this exact scorer (aa_m4_score v1.1, NEON 310685a); a new scorer means a re-check
-    assert ab.sha256_file(scorer) == "8fff8f7fd719558d31ee5be95878d165b37ae9e615faab543af7cea06b21894b"
-    root = paired_root(tmp_path)
-    rc, status, man, res = run_paired_worker(root, monkeypatch, tmp_path)
-    assert rc == 0 and res["problems"] == [], res["problems"]
+    # the harness is validated against this exact scorer (aa_m4_score v1.2, NEON 659749d); a new scorer means a re-check
+    assert ab.sha256_file(scorer) == LYRA_SCORER_SHA
     ob = root / "outbox"
-    plan = json.loads((root / "in" / "plan_m4.json").read_text())
-    m0 = {"legs": [{"id": sa["m0_leg"], "kind": "formal", "verdict": "OK", "arm": "nt", "system": c.split("/")[0],
-                    "ens": c.split("/")[1], "tpr_sha256": sa["tpr_sha256"], "env": sa["env"],
-                    "argv": ["gmx", "mdrun", "-s", f"/root/aa/work/{c.split('/')[0]}/nvt.tpr", "-deffnm", "leg",
-                             "-nsteps", "348000", *sa["flags"], "-resetstep", "116000"]}
-                   for c, sa in plan["stock_arms"].items()]}
+    plan = json.loads(next((root / "in").glob("plan_m*.json")).read_text())
+    m0root = tmp_path / "m0root"
+    m0 = {"stock": {"gmx_sha256": "c" * 64, "lib_sha256": "d" * 64, "data_files": 471, "ok": True}, "legs": []}
+    for c, sa in plan["stock_arms"].items():
+        s, ens = c.split("/")
+        m0["legs"].append({"id": sa["m0_leg"], "kind": "formal", "verdict": "OK", "arm": "nt", "system": s,
+                           "ens": ens, "tpr_sha256": sa["tpr_sha256"], "env": sa["env"],
+                           "argv": ["gmx", "mdrun", "-s", f"/root/aa/work/{s}/nvt.tpr", "-deffnm", "leg", "-nsteps",
+                                    "348000", *sa["flags"], "-resetstep", "116000"]})
+        d = m0root / "legs" / sa["m0_leg"]
+        d.mkdir(parents=True)
+        (d / "leg.log").write_text("GROMACS version:     2026.4-dev-20261002-6c69f72-unknown\n" + M0_G2_CENSUS)
+    r1 = (plan.get("host_reprobe") or {}).get("r1") or {}
+    for i, c in enumerate(r1.get("candidates", [])):
+        m0["legs"].append({"id": f"00{i + 1}_probe_ddao_npt_g0_nt{c}", "kind": "probe", "arm": "g0", "system": "ddao",
+                           "ens": "npt", "ntomp": c, "env": {}, "verdict": "OK", "tpr_sha256": r1["tpr_sha256"],
+                           "argv": r1["m0_argv"][str(c)]})
     (tmp_path / "m0_results.json").write_text(json.dumps(m0))
     args = []
     for c in CADENCE:
@@ -2145,17 +2160,27 @@ def test_paired_outbox_is_scored_not_blocked_by_lyra_m4_scorer(tmp_path, monkeyp
                  "--gated-summary", f"{c}={ob / eng['dir'] / 'run_summary.json'}"]
     out = tmp_path / "receipt.json"
     p = subprocess.run([sys.executable, "-B", str(scorer), "score", "--root", str(ob),
-                        "--results", str(ob / "results" / "m4_results.json"),
-                        "--m0-results", str(tmp_path / "m0_results.json"), *args, "--out", str(out)],
-                       capture_output=True, text=True, timeout=300, stdin=subprocess.DEVNULL)
+                        "--results", str(ob / "results" / results_name),
+                        "--m0-results", str(tmp_path / "m0_results.json"), "--m0-root", str(m0root), *args,
+                        "--out", str(out)], capture_output=True, text=True, timeout=300, stdin=subprocess.DEVNULL)
     assert p.returncode == 0, (p.stdout[-3000:], p.stderr[-3000:])
     rec = json.loads(out.read_text())
     assert rec["blocked"] == [] and rec.get("verdict") != "BLOCKED"
+    return rec, {c: {k: v["status"] for k, v in rec["configs"][c]["conditions"].items()} for c in CADENCE}
+
+
+def test_paired_outbox_is_scored_not_blocked_by_lyra_m4_scorer(tmp_path, monkeypatch):
+    root = paired_root(tmp_path)
+    rc, status, man, res = run_paired_worker(root, monkeypatch, tmp_path)
+    assert rc == 0 and res["problems"] == [], res["problems"]
+    rec, st = lyra_score(tmp_path, root, res, "m4_results.json")
     for c in CADENCE:
-        cond = rec["configs"][c]["conditions"]
-        status = {k: v["status"] for k, v in cond.items()}
-        # sub-second fake legs cannot hold 22 telemetry samples: V4 fails on content, every schema field scores
-        assert status == {"V1": "PASS", "V2": "PASS", "V3": "PASS", "V4": "FAIL", "V5": "PASS", "V6": "PASS"}, cond
+        # sub-second fake legs cannot hold 22 telemetry samples: V4 fails on content, every schema field scores. V7
+        # fails on the fixture (no hardware census in the fake md.log, stubbed stock identity), so R1-R3 decide, and
+        # they fail: an M4 outbox has no R1 legs (LYRA 1159: "R1-R3 FAIL, as they must with no R1 legs")
+        assert st[c] == {"V1": "PASS", "V2": "PASS", "V3": "PASS", "V4": "FAIL", "V5": "PASS", "V6": "PASS",
+                         "V7": "FAIL", "R1": "FAIL", "R2": "FAIL", "R3": "FAIL"}, rec["configs"][c]["conditions"]
+    assert "no R1 legs" in rec["r1"]["reasons"]
 
 
 def test_plan_paired_pins_the_cadence_reference_and_refuses_a_mismatch(tmp_path, monkeypatch):
@@ -2684,3 +2709,29 @@ def test_r1_fails_closed_without_an_ok_warmup_and_the_comparator_keeps_m0s_ntomp
     st = [x for x in res["legs"] if x["arm"] in ("stock", "r3_sentinel")]
     assert st and all(x["ntomp_source"] == "m0" and x["argv"][x["argv"].index("-ntomp") + 1] == "16" for x in st)
     assert any("r1_warmup" in x and "FAILED" in x for x in res["problems"])
+
+
+def test_r1r3_outbox_is_scored_by_lyra_v12_with_r1_and_r2_passing(tmp_path, monkeypatch):
+    """LYRA 1159 sec 4 / NEON 659749d: v1.2 on the harness's own M5-3 outbox. OS limit 12: nt16 NOT_RUN, c* = 12."""
+    root = r1_paired_root(tmp_path)
+    gmx = root.parent / "stock" / "bin" / "gmx"  # each stock mdrun lasts 0.4 s, so every R1 window holds samples
+    real = gmx.with_name("gmx_real")
+    gmx.rename(real)
+    gmx.write_text(f"#!/bin/sh\nif [ \"$1\" = mdrun ]; then sleep 0.4; fi\nexec {real} \"$@\"\n")
+    gmx.chmod(0o755)
+    rc, res, calls = run_r1_worker(root, monkeypatch, tmp_path, census="16:11.52:12")
+    assert rc == 0 and res["state"] == "done", res["problems"]
+    assert [(x["arm"], x["ntomp"]) for x in res["legs"] if x["verdict"] == "NOT_RUN"] == [("r1_probe", 16)]
+    rec, st = lyra_score(tmp_path, root, res, "m5_results.json")
+    r1 = rec["r1"]
+    assert (r1["status"], r1["logical_cpus"], r1["candidates_expected"], r1["chosen_ntomp"]) == \
+        ("PASS", 12, [6, 8, 12], 12), r1
+    for c in CADENCE:
+        cond = rec["configs"][c]["conditions"]
+        # V7 fails on the fixture, so R1-R3 decide (the new-host path). V5 is literal -ntomp 16: c* = 12 fails it by design
+        # (reported only once V7 fails). R3's only miss is the 22-sample telemetry floor that a 0.4 s leg cannot hold;
+        # V6 PASS covers the r3_sentinel cadence (LYRA 1159 sec 4 item 1)
+        assert st[c] == {"V1": "PASS", "V2": "PASS", "V3": "PASS", "V4": "FAIL", "V5": "FAIL", "V6": "PASS",
+                         "V7": "FAIL", "R1": "PASS", "R2": "PASS", "R3": "FAIL"}, cond
+        assert cond["R3"]["problems"] and all("telemetry coverage fails the V4 rule" in x
+                                              for x in cond["R3"]["problems"]), cond["R3"]
