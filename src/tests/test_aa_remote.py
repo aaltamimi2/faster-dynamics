@@ -704,6 +704,134 @@ def test_pull_streams_every_file_over_one_ssh_connection(env, monkeypatch):
     assert ar.readback_all()["bad"] == []
 
 
+def test_stage_and_launch_ride_one_ssh_connection_closed_when_the_command_ends(env, monkeypatch):
+    """A stage made ~4 ssh/scp connections per file; each command now takes one handshake (its master)."""
+    assert create(env) == 0
+    suite_vm(env)
+    hs = env["tmp"] / "handshakes"
+    monkeypatch.setenv("FAKE_SSH_HANDSHAKES", str(hs))
+    monkeypatch.setenv("FAKE_SSH_HANDSHAKES_MAX", "1")
+    assert ar.main(["stage", "--tag", "m1"]) == 0
+    assert hs.read_text() == "1"
+    assert not [p for p in ar.RUN.iterdir() if p.name.startswith("cm_")] and not ar._OPEN_MASTERS
+    hs.write_text("0")
+    assert ar.main(["stage", "--tag", "m1"]) == 0  # re-stage: verified files only, still one handshake
+    assert hs.read_text() == "1"
+    monkeypatch.setenv("FAKE_SSH_HANDSHAKES_MAX", "0")  # no handshake allowed: the command fails, nothing hangs
+    hs.write_text("0")
+    assert ar.main(["stage", "--tag", "m1"]) == 2
+    assert not [p for p in ar.RUN.iterdir() if p.name.startswith("cm_")] and not ar._OPEN_MASTERS
+
+
+def _sums_ok(root):
+    """sha256sum -c over the whole index, the way NEON checks the archive."""
+    r = subprocess.run(["sha256sum", "-c", "--quiet", "SHA256SUMS.txt"], cwd=root, capture_output=True, text=True)
+    return r.returncode == 0, r.stdout + r.stderr
+
+
+def test_a_rerun_under_the_same_tag_supersedes_with_one_index_line_per_path(env):
+    """Live 2026-12-20: S0 attempt 1 then 2 wrote results/s0_results.json twice; the index kept both lines and
+    sha256sum -c failed on the first. Now the old bytes stay beside it (.superseded-<ts>) under their own line."""
+    assert create(env) == 0
+    remote = env["remote"]
+    put_outbox(remote, {"results/s0_results.json": b'{"state": "error"}\n', "legs/a.log": b"same"})
+    ar.pull_outbox(ar.Remote(), "m0", sleep=lambda s: None)
+    old = ar.sha256_file(ar.R_DEST / "m0" / "results" / "s0_results.json")
+    put_outbox(remote, {"results/s0_results.json": b'{"state": "done"}\n', "legs/a.log": b"same"})
+    out = ar.pull_outbox(ar.Remote(), "m0", sleep=lambda s: None)
+    assert out["copied"] == 1 and out["present"] == 1
+    assert "stale_on_r" not in out
+    d = ar.R_DEST / "m0" / "results"
+    sup = [p for p in d.iterdir() if ".superseded-" in p.name]
+    assert len(sup) == 1 and ar.sha256_file(sup[0]) == old
+    assert (d / "s0_results.json").read_bytes() == b'{"state": "done"}\n'
+    paths = [ln.split("  ", 1)[1] for ln in (ar.R_DEST / "SHA256SUMS.txt").read_text().splitlines()]
+    assert len(paths) == len(set(paths)) and f"m0/results/{sup[0].name}" in paths
+    ok, why = _sums_ok(ar.R_DEST)
+    assert ok, why
+    assert ar.readback_all()["bad"] == [] and ar.r_bytes() >= 2 * len(b'{"state": "done"}\n')
+    (d / "s0_results.json").write_bytes(b"tampered")  # bytes the index does not vouch for: aside, unindexed
+    put_outbox(remote, {"results/s0_results.json": b'{"state": "done"}\n', "legs/a.log": b"same"})
+    out = ar.pull_outbox(ar.Remote(), "m0", sleep=lambda s: None)
+    assert out["copied"] == 1
+    bad = [p for p in d.iterdir() if ".bad-" in p.name]
+    assert len(bad) == 1 and bad[0].read_bytes() == b"tampered"
+    assert not any(".bad-" in ln for ln in (ar.R_DEST / "SHA256SUMS.txt").read_text().splitlines())
+    ok, why = _sums_ok(ar.R_DEST)
+    assert ok, why
+    put_outbox(remote, {"results/s0_results.json": b'{"state": "done"}\n'})  # a fresh attempt wrote fewer files
+    out = ar.pull_outbox(ar.Remote(), "m0", sleep=lambda s: None)
+    assert out["stale_on_r"] == 1 and out["stale_examples"] == ["m0/legs/a.log"]
+    put_outbox(remote, {"results/s0_results.json": b'{"state": "done"}\n', "legs/a.log": b"same"})
+    idx = ar.R_DEST / "SHA256SUMS.txt"  # present bytes but a stale line for them: re-recorded, never a 2nd line
+    idx.write_text(idx.read_text().replace(ar.sha256_file(ar.R_DEST / "m0" / "legs" / "a.log"), "0" * 64))
+    out = ar.pull_outbox(ar.Remote(), "m0", sleep=lambda s: None)
+    assert out["present"] == 2
+    paths = [ln.split("  ", 1)[1] for ln in idx.read_text().splitlines()]
+    assert len(paths) == len(set(paths)) and "0" * 64 not in idx.read_text()
+    ok, why = _sums_ok(ar.R_DEST)
+    assert ok, why
+
+
+def test_a_pull_rides_the_callers_master_and_leaves_it_open(env, monkeypatch):
+    assert create(env) == 0
+    put_outbox(env["remote"], {f"legs/{k}.log": bytes([k]) * 10 for k in range(6)})
+    hs = env["tmp"] / "handshakes"
+    monkeypatch.setenv("FAKE_SSH_HANDSHAKES", str(hs))
+    rem = ar.Remote().mux()
+    assert hs.read_text() == "1"
+    out = ar.pull_outbox(rem, "m0", sleep=lambda s: None)
+    assert out["copied"] == 6 and hs.read_text() == "1"  # manifest and streams over the caller's master
+    assert rem.master is not None and rem.master.up and rem.master.path.exists()
+    rem.close()
+    assert not rem.master and not ar._OPEN_MASTERS
+
+
+def test_supersedes_of_one_path_within_one_second_keep_every_copy(env, monkeypatch):
+    assert create(env) == 0
+    monkeypatch.setattr(ar, "_aside_stamp", lambda: 1797761196)
+    for k in range(3):
+        put_outbox(env["remote"], {"results/r.json": f"v{k}".encode()})
+        ar.pull_outbox(ar.Remote(), "m0", sleep=lambda s: None)
+    d = ar.R_DEST / "m0" / "results"
+    assert sorted(p.name for p in d.iterdir()) == ["r.json", "r.json.superseded-1797761196",
+                                                   "r.json.superseded-1797761196-1"]
+    assert sorted(p.read_bytes() for p in d.iterdir()) == [b"v0", b"v1", b"v2"]
+    ok, why = _sums_ok(ar.R_DEST)
+    assert ok, why
+
+
+def test_r_dedupe_repairs_the_live_duplicate_and_is_idempotent(env, monkeypatch):
+    """The live archive: line A then line B for s0/results/s0_results.json, bytes B at the path, bytes A in
+    s0_results.json.bad-<ts>; plus a stale line whose bytes are nowhere."""
+    root = ar.R_DEST
+    d = root / "s0" / "results"
+    d.mkdir(parents=True)
+    a, b = b'{"state": "error"}\n', b'{"state": "done"}\n'
+    (d / "s0_results.json.bad-1797761196").write_bytes(a)
+    (d / "s0_results.json").write_bytes(b)
+    (root / "m1").mkdir()
+    (root / "m1" / "x.txt").write_bytes(b"x")
+    sha = lambda data: __import__("hashlib").sha256(data).hexdigest()
+    (root / "SHA256SUMS.txt").write_text(f"{sha(b'x')}  m1/x.txt\n{sha(a)}  s0/results/s0_results.json\n"
+                                         f"{sha(b)}  s0/results/s0_results.json\n{sha(b'gone')}  m1/x.txt\n")
+    assert not _sums_ok(root)[0]
+    monkeypatch.setattr(ar, "_puller_alive", lambda: True)
+    assert ar.main(["r-dedupe"]) == 2  # never while a pull or watch may append
+    monkeypatch.setattr(ar, "_puller_alive", lambda: False)
+    before = (root / "SHA256SUMS.txt").read_text()
+    rec = ar.r_dedupe(dry_run=True)
+    assert rec["dry_run"] and len(rec["actions"]) == 2 and (root / "SHA256SUMS.txt").read_text() == before
+    assert ar.main(["r-dedupe"]) == 0
+    lines = (root / "SHA256SUMS.txt").read_text().splitlines()
+    assert lines == [f"{sha(b'x')}  m1/x.txt", f"{sha(a)}  s0/results/s0_results.json.superseded-1797761196",
+                     f"{sha(b)}  s0/results/s0_results.json"]
+    assert (d / "s0_results.json.superseded-1797761196").read_bytes() == a and not list(d.glob("*.bad-*"))
+    ok, why = _sums_ok(root)
+    assert ok, why
+    assert ar.r_dedupe()["actions"] == [] and (root / "SHA256SUMS.txt").read_text().splitlines() == lines
+
+
 def test_suite_stage_cpt_start_checks_the_m0_tpr_and_checkpoint(env):
     assert create(env) == 0
     remote = suite_vm(env)

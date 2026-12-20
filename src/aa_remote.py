@@ -358,9 +358,26 @@ class Remote:
         self.lease, self.record, self.spent = guard(require_running=True)
         self.ident = int(self.lease["active_instance"]["id"])
         self.ip, self.port = ssh_target(self.record)
+        self.master = None
+
+    def mux(self):
+        """Carry this Remote's later ssh/scp calls over one authenticated connection (live 2026-12-20: per-call
+        handshakes were refused after ~54-158 connections; a stage made ~4 per file). main() closes it."""
+        if self.master is None:
+            self.master = SshMaster(self)
+        self.master.ensure()
+        return self
+
+    def close(self):
+        if self.master is not None:
+            self.master.close()
+            self.master = None
+
+    def opts(self):
+        return [*ssh_opts(self.ident), *(self.master.opts() if self.master is not None else [])]
 
     def run(self, command, *, timeout=600, check=True, stdin=None):
-        argv = [SSH, *ssh_opts(self.ident), "-T", "-p", str(self.port), f"root@{self.ip}", command]
+        argv = [SSH, *self.opts(), "-T", "-p", str(self.port), f"root@{self.ip}", command]
         res = subprocess.run(argv, stdin=stdin if stdin is not None else subprocess.DEVNULL, capture_output=True,
                              timeout=timeout)
         if check and res.returncode != 0:
@@ -378,7 +395,7 @@ class Remote:
         if have and have[0] == sha:
             return "present"
         self.run(f"mkdir -p {shlex.quote(str(Path(remote_path).parent))}", timeout=60)
-        res = subprocess.run([SCP, *ssh_opts(self.ident), "-q", "-P", str(self.port), str(local),
+        res = subprocess.run([SCP, *self.opts(), "-q", "-P", str(self.port), str(local),
                               f"root@{self.ip}:{remote_path}"], stdin=subprocess.DEVNULL, capture_output=True,
                              timeout=timeout)
         need(res.returncode == 0, f"scp of {Path(local).name} failed: " +
@@ -649,7 +666,7 @@ def cmd_stage(a):
     bench = ROOT / "src" / "aa_bench.py"
     need(plan["tool_sha256"] == sha256_file(bench), "aa_bench.py changed after the plan was written: re-plan")
     files = stage_files(plan, plan_path, bench, ROOT / ".work" / "aa_inputs")
-    rem = Remote()
+    rem = Remote().mux()
     rem.run(f"mkdir -p {REMOTE_ROOT}/in {REMOTE_ROOT}/state {REMOTE_ROOT}/incoming", timeout=60)
     rem.run("export DEBIAN_FRONTEND=noninteractive; (apt-get -qq update && apt-get -yq --no-install-recommends install "
             f"{' '.join(plan['apt'])}) > {REMOTE_ROOT}/state/apt.log 2>&1", timeout=1500)
@@ -716,7 +733,7 @@ def stage_suite(tag):
         local = ROOT / rel
         need(local.is_file() and sha256_file(local) == f["sha256"], f"{rel} changed after the plan was written: re-plan")
         files.append((local, f"{root}/{rel}", f["sha256"]))
-    rem = Remote()
+    rem = Remote().mux()
     rem.run(f"mkdir -p {root}/in {root}/state {root}/src", timeout=60)
     # the VM deadman arms only when <root>/state/lease_id names this container (live M1 2026-12-20: without it the
     # deadman exited unarmed and the local watch was the only stop)
@@ -765,7 +782,7 @@ DEADMAN_PROBE_S = 10.0
 
 
 def launch_suite(tag, fresh=False):
-    rem = Remote()
+    rem = Remote().mux()
     lease = rem.lease
     act = lease["active_instance"]
     wins = act.get("stock_windows") or []
@@ -836,7 +853,7 @@ def cmd_launch(a):
     root_for(a.tag)
     if a.tag != "m0":
         return launch_suite(a.tag, fresh=a.fresh)
-    rem = Remote()
+    rem = Remote().mux()
     lease = rem.lease
     act = lease["active_instance"]
     need(act.get("stock_windows") and not act["stock_windows"][-1].get("end_utc"),
@@ -899,9 +916,31 @@ def r_bytes():
     return sum(sizes.values())
 
 
+def _r_index_lines():
+    p = R_DEST / "SHA256SUMS.txt"
+    return p.read_text().splitlines() if p.exists() else []
+
+
+def _r_index_write(lines):
+    """SHA256SUMS.txt rewritten atomically (.part + os.replace): a reader sees the old or the new index."""
+    p = R_DEST / "SHA256SUMS.txt"
+    tmp = p.with_name(p.name + ".part")
+    with open(tmp, "w") as f:
+        f.write("".join(f"{ln}\n" for ln in lines))
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, p)
+
+
 def _r_record(rel, n, digest, readback):
-    with open(R_DEST / "SHA256SUMS.txt", "a") as f:
-        f.write(f"{digest}  {rel}\n")
+    """One SHA256SUMS line per path (NEON 2026-12-20: a re-run's second line for s0_results.json made sha256sum -c
+    fail on the first): a path that already has a line is re-recorded by an atomic rewrite."""
+    lines = _r_index_lines()
+    if any(ln.partition("  ")[2] == rel for ln in lines):
+        _r_index_write([ln for ln in lines if ln.partition("  ")[2] != rel] + [f"{digest}  {rel}"])
+    else:
+        with open(R_DEST / "SHA256SUMS.txt", "a") as f:
+            f.write(f"{digest}  {rel}\n")
     with open(R_DEST / "readback.tsv", "a") as f:
         f.write(f"{rel}\t{n}\t{digest}\t{readback}\t{'OK' if readback == digest else 'BAD'}\t{utc_now()}\n")
 
@@ -911,11 +950,12 @@ def stream_to_r(argv, rel, sha, size):
     need(SAFE_REL_RE.fullmatch(rel) and ".." not in rel.split("/"), f"unsafe R: path {rel!r}")
     dest = R_DEST / rel
     if dest.exists():
-        if sha256_file(dest) == sha:
+        have = sha256_file(dest)
+        if have == sha:
             if r_index().get(rel) != sha:
                 _r_record(rel, dest.stat().st_size, sha, sha)
             return "present"
-        dest.rename(dest.with_name(f"{dest.name}.bad-{int(time.time())}"))
+        _r_set_aside(rel, have)
     dest.parent.mkdir(parents=True, exist_ok=True)
     part = dest.with_name(dest.name + ".part")
     part.unlink(missing_ok=True)
@@ -937,6 +977,117 @@ def stream_to_r(argv, rel, sha, size):
     return "copied"
 
 
+def _aside_stamp():
+    return int(time.time())
+
+
+def _r_set_aside(rel, have):
+    """R_DEST/rel holds other bytes than the incoming file. If the index vouches for them (a re-run under the same
+    tag), they stay beside it as <name>.superseded-<ts> and their line is re-pointed there; else (bytes nobody
+    recorded) they go to <name>.bad-<ts> unindexed. Either way rel is left with no line and no file, and every
+    index line still names one file holding exactly those bytes."""
+    dest = R_DEST / rel
+    stamp = _aside_stamp()
+    lines = _r_index_lines()
+    mine = [ln.partition("  ")[0] for ln in lines if ln.partition("  ")[2] == rel]
+    kind = "superseded" if mine and mine[-1] == have else "bad"
+    aside_rel, k = f"{rel}.{kind}-{stamp}", 1
+    while (R_DEST / aside_rel).exists():  # two set-asides of one path in one second: never rename over a copy
+        aside_rel, k = f"{rel}.{kind}-{stamp}-{k}", k + 1
+    dest.rename(R_DEST / aside_rel)
+    out = []
+    for ln in lines:
+        digest, _, path = ln.partition("  ")
+        if path != rel:
+            out.append(ln)
+        elif kind == "superseded" and digest == have and f"{have}  {aside_rel}" not in out:
+            out.append(f"{have}  {aside_rel}")
+    _r_index_write(out)
+    if kind == "superseded":  # the superseded bytes still count against the archive quota
+        with open(R_DEST / "readback.tsv", "a") as f:
+            f.write(f"{aside_rel}\t{(R_DEST / aside_rel).stat().st_size}\t{have}\t{have}\tOK\t{utc_now()}\n")
+    event(event="r_set_aside", rel=rel, kind=kind, aside=aside_rel)
+    return aside_rel
+
+
+def _r_stale(tag, rows):
+    """Indexed R: files under tag/ that this outbox no longer lists: an earlier attempt's outputs (launch --fresh
+    moves the old outbox aside on the VM) at paths that look current. Reported, never moved: while the run is
+    still going, a file may simply not be written yet."""
+    prefix = f"{tag}/"
+    return sorted(p for p in r_index() if p.startswith(prefix) and p[len(prefix):] not in rows
+                  and not re.search(r"\.superseded-\d+(-\d+)?$", p))
+
+
+def _puller_alive():
+    """Another aa_remote pull or watch of this tree (it appends to SHA256SUMS.txt) is running."""
+    me = os.getpid()
+    for d in Path("/proc").iterdir():
+        if not d.name.isdigit() or int(d.name) == me:
+            continue
+        try:
+            argv = (d / "cmdline").read_bytes().split(b"\0")
+        except OSError:
+            continue
+        words = [w.decode(errors="replace") for w in argv if w]
+        if any(w.endswith("aa_remote.py") for w in words) and any(w in ("pull", "watch") for w in words):
+            return True
+    return False
+
+
+def r_dedupe(dry_run=False):
+    """Repair an index written before one-line-per-path (live: s0_results.json, attempt 1 then 2). For a path with
+    several lines, the line matching its current bytes stays; an older line whose bytes sit in a set-aside copy
+    (<path>.bad-<ts>) is re-pointed there and the copy renamed .superseded-<ts>; any other line is dropped."""
+    need(r_ready(), "R: is not mounted")
+    need(not _puller_alive(), "a pull or watch is running: dedupe when nothing writes the index")
+    lines = _r_index_lines()
+    paths = [ln.partition("  ")[2] for ln in lines]
+    dup = sorted({p for p in paths if paths.count(p) > 1})
+    actions, out, taken = [], [], set()
+    for ln in lines:
+        digest, _, path = ln.partition("  ")
+        if path not in dup:
+            out.append(ln)
+            continue
+        cur = R_DEST / path
+        if cur.is_file() and digest == sha256_file(cur) and path not in taken:
+            out.append(ln)
+            taken.add(path)
+            continue
+        aside = None
+        for cand in sorted(cur.parent.glob(cur.name + ".bad-*")) if cur.parent.is_dir() else []:
+            if re.fullmatch(re.escape(cur.name) + r"\.bad-\d+(-\d+)?", cand.name) and sha256_file(cand) == digest:
+                aside = cand
+                break
+        if aside is None:
+            actions.append({"path": path, "digest": digest[:16], "action": "dropped (bytes not on R:)"})
+            continue
+        new = aside.with_name(aside.name.replace(".bad-", ".superseded-"))
+        new_rel = new.relative_to(R_DEST).as_posix()
+        actions.append({"path": path, "digest": digest[:16], "action": f"re-pointed to {new_rel}"})
+        if not dry_run:
+            aside.rename(new)
+            with open(R_DEST / "readback.tsv", "a") as f:
+                f.write(f"{new_rel}\t{new.stat().st_size}\t{digest}\t{digest}\tOK\t{utc_now()}\n")
+        out.append(f"{digest}  {new_rel}")
+    if actions and not dry_run:
+        _r_index_write(out)
+        event(event="r_dedupe", actions=actions)
+    return {"duplicate_paths": dup, "actions": actions, "lines_before": len(lines), "lines_after": len(out),
+            "dry_run": bool(dry_run)}
+
+
+def cmd_r_dedupe(a):
+    rec = r_dedupe(dry_run=a.dry_run)
+    print(json.dumps(rec, indent=1))
+    if not a.dry_run:
+        rb = readback_all()
+        print(json.dumps({"readback_files": rb["files"], "readback_bad": rb["bad"]}))
+        return 0 if not rb["bad"] else 1
+    return 0
+
+
 LOCAL_KEEP = re.compile(r"^(results/[^/]+|stock/version\.txt|tpr/[^/]+/[^/]+_(grompp\.txt|mdout\.mdp)|"
                         r"tpr/[^/]+/[^/]+\.mdp)$")
 
@@ -945,6 +1096,9 @@ PULL_ATTEMPTS = 5
 PULL_BACKOFF_S = 30.0
 TRANSPORT_FAIL_RE = re.compile(r"\(rc=(?!0,)-?\d+,")  # stream_to_r's message for a non-zero ssh exit
 CM_PERSIST_S = 900
+
+
+_OPEN_MASTERS = []  # every master this process opened; main() closes them when the command ends
 
 
 class SshMaster:
@@ -973,6 +1127,8 @@ class SshMaster:
                               "-p", str(self.rem.port), f"root@{self.rem.ip}"], stdin=subprocess.DEVNULL,
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60)
         self.up = res.returncode == 0 and self._ctl("check")
+        if self.up and self not in _OPEN_MASTERS:
+            _OPEN_MASTERS.append(self)
         event(event="ssh_master", up=self.up)
         return self.up
 
@@ -986,6 +1142,8 @@ class SshMaster:
             except subprocess.TimeoutExpired:
                 pass
         self.up = False
+        if self in _OPEN_MASTERS:
+            _OPEN_MASTERS.remove(self)
 
 
 def pull_outbox(rem, tag="m0", *, sleep=time.sleep):
@@ -1006,13 +1164,13 @@ def pull_outbox(rem, tag="m0", *, sleep=time.sleep):
     incoming = sum(s for s, _ in rows.values())
     need(r_bytes() + incoming <= quota, "the R: archive quota would be exceeded")
     done = {"copied": 0, "present": 0}
-    master = SshMaster(rem)
+    opened = rem.master is None
+    rem.mux()
     try:
-        master.ensure()
         for rel, (size, sha) in sorted(rows.items()):
             need(SAFE_REL_RE.fullmatch(rel) and ".." not in rel.split("/"), f"unsafe outbox path {rel!r}")
             for attempt in range(PULL_ATTEMPTS):
-                argv = [SSH, *ssh_opts(rem.ident), *master.opts(), "-T", "-p", str(rem.port), f"root@{rem.ip}",
+                argv = [SSH, *rem.opts(), "-T", "-p", str(rem.port), f"root@{rem.ip}",
                         f"cat {shlex.quote(f'{root}/outbox/{rel}')}"]
                 try:
                     done[stream_to_r(argv, f"{tag}/{rel}", sha, size)] += 1
@@ -1022,7 +1180,7 @@ def pull_outbox(rem, tag="m0", *, sleep=time.sleep):
                         raise
                     event(event="stream_retry", rel=rel, attempt=attempt + 1, why=redact(str(e))[:160])
                     sleep(PULL_BACKOFF_S * (attempt + 1))
-                    master.ensure()  # a dropped master comes back with one handshake before the retry
+                    rem.master.ensure()  # a dropped master comes back with one handshake before the retry
             if LOCAL_KEEP.match(rel) and size <= 4 << 20:
                 local = RUN / tag / rel
                 local.parent.mkdir(parents=True, exist_ok=True)
@@ -1031,7 +1189,8 @@ def pull_outbox(rem, tag="m0", *, sleep=time.sleep):
                     g.write(f.read())
                 os.replace(tmp, local)
     finally:
-        master.close()
+        if opened:
+            rem.close()
     mtsv = RUN / tag / "MANIFEST.tsv"
     mtsv.parent.mkdir(parents=True, exist_ok=True)
     mtsv.write_text(man)
@@ -1043,8 +1202,10 @@ def pull_outbox(rem, tag="m0", *, sleep=time.sleep):
                                    6)
     if done["copied"]:
         update_lease(net)
-    event(event="pulled", tag=tag, files=len(rows), bytes=incoming, **done)
-    return {"files": len(rows), "bytes": incoming, **done}
+    stale = _r_stale(tag, rows)
+    extra = {"stale_on_r": len(stale), "stale_examples": stale[:5]} if stale else {}
+    event(event="pulled", tag=tag, files=len(rows), bytes=incoming, **done, **extra)
+    return {"files": len(rows), "bytes": incoming, **done, **extra}
 
 
 def readback_all():
@@ -1224,6 +1385,8 @@ def build_parser():
         if name == "start":
             s.add_argument("--stock-session", action="store_true",
                            help="reopen the M0 stock window (stop closes it); spend still counts against the sub-cap")
+    rd = sub.add_parser("r-dedupe")
+    rd.add_argument("--dry-run", action="store_true")
     sw = sub.add_parser("stock-window")
     g = sw.add_mutually_exclusive_group(required=True)
     g.add_argument("--open", action="store_true")
@@ -1240,7 +1403,8 @@ def build_parser():
 
 COMMANDS = {"status": cmd_status, "offers": cmd_offers, "create": cmd_create, "wait": cmd_wait, "stage": cmd_stage,
             "launch": cmd_launch, "watch": cmd_watch, "pull": cmd_pull, "readback": cmd_readback, "stop": cmd_stop,
-            "start": cmd_start, "destroy": cmd_destroy, "stock-window": cmd_stock_window}
+            "start": cmd_start, "destroy": cmd_destroy, "stock-window": cmd_stock_window,
+            "r-dedupe": cmd_r_dedupe}
 
 
 def main(argv=None):
@@ -1250,6 +1414,9 @@ def main(argv=None):
     except AaError as e:
         print(f"aa_remote: {redact(e)}", file=sys.stderr)
         return 2
+    finally:
+        for m in list(_OPEN_MASTERS):
+            m.close()
 
 
 if __name__ == "__main__":

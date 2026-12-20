@@ -842,8 +842,12 @@ def test_plan_suite_m2_ddao_takes_its_inputs_start_script_and_extra_sources(tmp_
     assert ab.main(["plan-suite", "--tag", "m1c", "--start-cpt", "ddao", "--script", "src/aa_run_v2_probe.sh"]) == 0
     assert json.loads((run / "plan_m1c.json").read_text())["suite"]["script"] == "src/aa_run_v2_probe.sh"
     assert "src/aa_run_v2_probe.sh" in {f["rel"] for f in json.loads((run / "plan_m1c.json").read_text())["files"]}
+    assert ab.main(["plan-suite", "--tag", "m1d", "--start-cpt", "ddao", "--script", "src/aa_run_v3_w7018.sh"]) == 0
+    assert json.loads((run / "plan_m1d.json").read_text())["suite"]["script"] == "src/aa_run_v3_w7018.sh"
     for bad, why in ((["--script", "src/../x.sh"], "not an existing"), (["--script", "src/aa_run_v2_probe.py"], "not an"),
                      (["--script", "src/aa_run_vx_probe.sh"], "not an existing"), (["--script", "src/aa_bench.py"], "not an existing"),
+                     (["--script", "src/aa_run_v3_bogus.sh"], "not an existing"),
+                     (["--script", "src/aa_run_v9_ddao.sh"], "not an existing"),
                      (["--extra", "src/../../etc/passwd.cu"], "not a source file"), (["--extra", "src/nope.cu"], "not a source")):
         with pytest.raises(ab.BenchError, match=why):
             ab.main(["plan-suite", "--tag", "m2", "--start-cpt", "ddao", *bad])

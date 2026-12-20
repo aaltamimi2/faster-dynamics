@@ -1385,8 +1385,8 @@ def cmd_plan_suite(a):
         start = m0_cpt_start(read_json(res_path), rows, a.start_cpt)
     sysk = a.start_cpt or "w7018"
     script = a.script or SUITE_SCRIPT
-    need(re.fullmatch(r"src/aa_run_(m[1-4]_suite|v[1-9]_probe)\.sh", script) and (ROOT / script).is_file(),
-         f"suite script {script!r} is not an existing src/aa_run_m<k>_suite.sh or src/aa_run_v<k>_probe.sh")
+    need(re.fullmatch(r"src/aa_run_(m[1-4]_suite|v[1-9]_(probe|w7018|ddao))\.sh", script) and (ROOT / script).is_file(),
+         f"suite script {script!r} is not an existing src/aa_run_m<k>_suite.sh or src/aa_run_v<k>_<probe|w7018|ddao>.sh")
     extra = tuple(a.extra or ())
     for e in extra:
         need(re.fullmatch(r"src/[A-Za-z0-9_./-]+\.(cu|cuh|hpp|h|cpp)", e) and ".." not in e.split("/")
