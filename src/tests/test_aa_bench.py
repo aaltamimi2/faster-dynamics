@@ -1,0 +1,441 @@
+"""Offline tests for src/aa_bench.py (VERA AA-M0 harness): parsers on real GROMACS text, input builders, and the
+VM worker end to end against a fake gmx / nsys (no GPU, no network). Run: python3 -m pytest -q src/tests/test_aa_bench.py
+"""
+import json
+import os
+import shutil
+import sys
+import textwrap
+import time
+from pathlib import Path
+
+import pytest
+
+SRC = Path(__file__).resolve().parents[1]
+ROOT = SRC.parent
+FIX = Path(__file__).resolve().parent / "fixtures_aa"
+sys.path.insert(0, str(SRC))
+import aa_bench as ab  # noqa: E402
+
+INPUTS = ROOT / ".work" / "aa_inputs"
+PLAN = ROOT / ".work" / "aa_run" / "plan_m0.json"
+need_inputs = pytest.mark.skipif(not (INPUTS / "ddao" / "pre_em.gro").is_file() or not PLAN.is_file(),
+                                 reason="run `aa_bench.py inputs` and `aa_bench.py plan` first")
+
+
+# ------------------------------------------------------------------------------------------------ parsers
+def test_mdlog_2026_footer_and_tuning_lines():
+    p = ab.parse_mdlog((FIX / "mdlog2026_excerpt.txt").read_text())
+    assert p["ns_day"] == 4153.320 and p["hour_ns"] == 0.006 and p["ms_step"] == 0.416
+    assert p["wall_s"] == 37.445 and p["core_s"] == 598.934
+    assert p["finished"] and p["pme_tune_timed"] == 4 and p["pme_tune_last_step"] == 8900
+    assert p["pme_tune_optimal"] == [["128", "128", "128", "1.575"]]
+    assert p["reset_lines"] and "20000" in p["reset_lines"][0]
+    assert p["pairlist_setup"].startswith("Using a dual 8x4 pair-list setup")
+    assert [x["which"] for x in p["lists"]][:2] == ["outer", "inner"] and p["lists"][0]["every"] == 50
+    assert not p["fatal"] and p["constraint_warnings"] == 0 and not p["graph_env_seen"]
+    assert ab.pme_tuning_changed(p, rc=1.2, grid=(52, 52, 52))
+    assert not ab.pme_tuning_changed({"pme_tune_optimal": [["52", "52", "52", "1.200"]]})
+
+
+def test_pme_final_row_and_graph_line():
+    text = ("GMX_CUDA_GRAPH environment variable is detected. The experimental CUDA Graphs feature will be used if "
+            "run conditions allow.\n PP/PME load balancing changed the cut-off and PME settings:\n"
+            "   initial  1.200 nm  1.202 nm      52  52  52   0.115 nm  0.384 nm\n"
+            "   final    1.287 nm  1.289 nm      48  48  48   0.125 nm  0.412 nm\n")
+    p = ab.parse_mdlog(text)
+    assert p["graph_env_seen"] and p["pme_tune_final"][0][2:5] == ["48", "48", "48"]
+    assert ab.pme_tuning_changed(p)
+
+
+def test_fatal_regex_is_specific():
+    assert not ab.FATAL_RE.findall("lincs-warnangle = 30\nGPU error checking: enabled?\nthe fatal error was avoided\n")
+    assert ab.FATAL_RE.findall("Fatal error:\nThere is no domain decomposition\n")
+    assert ab.FATAL_RE.findall("CUDA error: an illegal memory access was encountered")
+
+
+def test_tpr_dump_parse_on_real_2021_dump():
+    f = ab.parse_tpr_dump((FIX / "dump2021_ddao_npt.txt").read_text())
+    exp = dict(ab.TPR_EXPECT["common"])
+    exp.update(ab.TPR_EXPECT["npt"])
+    assert ab.tpr_problems(f, exp) == []
+    assert f["ref-t"] == "300" and f["tau-t"] == "1" and float(f["compressibility[0][0]"]) == pytest.approx(4.5e-5)
+    assert f["vdw-type"] == "Cut-off" and f["pcoupl"] == "C-rescale"
+    bad = dict(exp, **{"rcoulomb": 1.0, "fourier-nx": 48})
+    assert sorted(ab.tpr_problems(f, bad)) == ["fourier-nx=52 != 48", "rcoulomb=1.2 != 1.0"]
+    s0 = ab.parse_tpr_dump((FIX / "dump2021_ddao_nvt_step0.txt").read_text())
+    assert s0["nsteps"] == "0" and s0["nstfout"] == "1" and s0["continuation"] == "true"
+    exp = dict(ab.TPR_EXPECT["common"])
+    exp.update(ab.TPR_EXPECT["nvt"])
+    assert ab.tpr_problems(s0, exp) == []
+
+
+def test_grompp_messages_join_wrapped_blocks():
+    text = textwrap.dedent("""\
+        NOTE 1 [file npt.mdp]:
+          nstcomm < nstcalcenergy defeats the purpose of nstcalcenergy, consider
+          setting nstcomm equal to nstcalcenergy for less overhead
+
+        WARNING 1 [file topol.top, line 12]:
+          The bond in molecule-type SUR between atoms 1 and 2 has an estimated
+          oscillational period of 1.0e-02 ps
+
+        """)
+    m = ab.grompp_messages(text)
+    assert [x["kind"] for x in m] == ["NOTE", "WARNING"]
+    assert "consider setting nstcomm" in m[0]["text"] and "oscillational period" in m[1]["text"]
+
+
+# ------------------------------------------------------------------------------------------------ mdp / gro builders
+def test_mdp_variant_refuses_physics_and_keeps_order():
+    base = "integrator = md\nnstxout-compressed = 1000\ncompressed-x-grps = DT2_SOLUTE\nrcoulomb = 1.2\n"
+    v = ab.mdp_output_variant(base, {"nstxout-compressed": "0"}, drop=("compressed-x-grps",))
+    assert v == "integrator = md\nnstxout-compressed = 0\nrcoulomb = 1.2\n"
+    assert ab.physics_equal(base, v)[0]
+    with pytest.raises(ab.BenchError):
+        ab.mdp_output_variant(base, {"rcoulomb": "1.0"})
+    assert not ab.physics_equal(base, base.replace("1.2", "1.0"))[0]
+    s0 = ab.mdp_output_variant(base, {"nsteps": "0", "nstfout": "1"})
+    assert "nsteps = 0" in s0 and "nstfout = 1" in s0 and ab.physics_equal(base, s0)[0]
+
+
+def test_gro_without_first_renumbers():
+    gro = ("t\n    5\n    1SUR      C    1   0.100   0.200   0.300\n    1SUR      O    2   0.100   0.200   0.300\n"
+           "    2SOL     OW    3   1.000   1.000   1.000\n    2SOL    HW1    4   1.100   1.000   1.000\n"
+           "    2SOL    HW2    5   0.900   1.000   1.000\n   3.00000   3.00000   3.00000\n")
+    out, nres = ab.gro_without_first(gro, 2)
+    lines = out.splitlines()
+    assert nres == 1 and lines[1].strip() == "3" and lines[2] == "    1SOL     OW    1   1.000   1.000   1.000"
+    assert lines[-1] == "   3.00000   3.00000   3.00000"
+
+
+@need_inputs
+def test_staged_inputs_match_manifest_and_w7018_shape():
+    man = json.loads((INPUTS / "inputs_manifest.json").read_text())["files"]
+    for rel, sha in man.items():
+        assert ab.sha256_file(INPUTS / rel) == sha, rel
+    gro = (INPUTS / "w7018" / "w7018.gro").read_text().splitlines()
+    assert int(gro[1]) == 21054 and len(gro) == 21054 + 3
+    ddao = (INPUTS / "ddao" / "pre_em.gro").read_text().splitlines()
+    assert gro[2][20:] == ddao[2 + 35][20:] and gro[-2][20:] == ddao[-2][20:] and gro[-1] == ddao[-1]
+    for name in ("npt.mdp", "md.mdp"):
+        same, diff = ab.physics_equal((INPUTS / "ddao" / name).read_text(), (INPUTS / "w7018" / name).read_text())
+        assert same, diff
+    plan = json.loads(PLAN.read_text())
+    assert plan["tool_sha256"] == ab.sha256_file(SRC / "aa_bench.py"), "plan is stale: rerun aa_bench.py plan"
+
+
+# ------------------------------------------------------------------------------------------------ sizing / summaries
+def test_formal_steps_counted_window_at_least_30s():
+    plan = {"nsteps_round": 1000, "reset_steps": 40000, "count_target_s": 33.0, "min_nsteps": 150000,
+            "max_nsteps": 900000}
+    for rate in (6000.0, 8700.0, 11000.0):
+        n, reset = ab.formal_steps(plan, rate)
+        assert reset == 40000 and (n - reset) / rate >= 33.0 and (n - reset) / (rate * 1.09) >= 30.0
+    assert ab.formal_steps(plan, 40000.0)[0] == 900000
+
+
+def test_gpu_trace_summary_union_and_categories():
+    rows = [(0, 100, "nbnxn_kernel_ElecEw_VdwLJFsw_F_cuda"), (50, 150, "pme_spline_and_spread_kernel"),
+            (300, 400, "settle_kernel"), (400, 500, "lincs_kernel"), (600, 700, "vkfft_r2c")]
+    s = ab.gpu_trace_summary(rows, (0.0, 1.0))
+    assert s["kernels"] == 5 and s["window_ns"] == 700 and s["busy_frac"] == pytest.approx(450 / 700, abs=1e-4)
+    assert s["cat_ns"] == {"nonbonded": 100, "pme_spread": 100, "update_constraints": 200, "pme_fft": 100}
+
+
+def test_deadman_rules():
+    t = 1000.0
+    assert ab.deadman_should_stop(now=t, horizon=t - 1, hb_age=0, grace_s=60, worker_alive=True, state="running")[0]
+    assert not ab.deadman_should_stop(now=t, horizon=t + 9, hb_age=999, grace_s=60, worker_alive=True,
+                                      state="running")[0]
+    assert ab.deadman_should_stop(now=t, horizon=t + 9, hb_age=999, grace_s=60, worker_alive=False,
+                                  state="running")[0]
+    assert not ab.deadman_should_stop(now=t, horizon=t + 9, hb_age=10, grace_s=60, worker_alive=False,
+                                      state="done")[0]
+
+
+def test_deadman_refuses_without_matching_lease(tmp_path, monkeypatch):
+    (tmp_path / "state").mkdir()
+    (tmp_path / "state" / "lease_id").write_text("123\n")
+    monkeypatch.setattr(ab, "container_env", lambda n: {"CONTAINER_API_KEY": "k", "CONTAINER_ID": "999"}[n])
+    calls = []
+    assert ab.worker_deadman(tmp_path, 1, "2099-01-01T00:00:00Z", interval=0,
+                             api=lambda *a, **k: calls.append(a) or {}) == 0
+    assert not calls and json.loads((tmp_path / "state" / "deadman.json").read_text())["available"] is False
+
+
+def test_deadman_label_check_before_stop(tmp_path, monkeypatch):
+    (tmp_path / "state").mkdir()
+    (tmp_path / "state" / "lease_id").write_text("77\n")
+    monkeypatch.setattr(ab, "container_env", lambda n: {"CONTAINER_API_KEY": "k", "CONTAINER_ID": "77"}[n])
+    puts = []
+
+    def api(method, ident, key, body=None):
+        if method == "PUT":
+            puts.append(body)
+        return {"id": 77, "label": "gmx5x_aa_g1"}
+    rc = ab.worker_deadman(tmp_path, 0.0, "2000-01-01T00:00:00Z", interval=0, api=api)
+    assert rc == 0 and puts == [{"state": "stopped"}]
+    puts.clear()
+    rc = ab.worker_deadman(tmp_path, 0.0, "2000-01-01T00:00:00Z", interval=0,
+                           api=lambda m, i, k, b=None: (puts.append(b) if m == "PUT" else None) or
+                           {"id": 77, "label": "gmx5x_prod_w2a"})
+    assert rc == 0 and puts == []  # api_ok false at start: never armed for a foreign label
+
+
+# ------------------------------------------------------------------------------------------------ worker end to end
+FAKE_GMX = r'''#!/usr/bin/env python3
+import json, os, sys
+from pathlib import Path
+a = sys.argv[1:]
+log = Path(os.environ["FAKE_LOG"])
+with open(log, "a") as f:
+    f.write(json.dumps({"argv": a, "graph": os.environ.get("GMX_CUDA_GRAPH"), "cwd": os.getcwd()}) + "\n")
+def opt(k, d=None):
+    return a[a.index(k) + 1] if k in a else d
+def mdp(path):
+    out = {}
+    for line in Path(path).read_text().splitlines():
+        line = line.split(";")[0]
+        if "=" in line:
+            k, v = line.split("=", 1)
+            out[k.strip().lower().replace("_", "-")] = v.strip()
+    return out
+if a[0] == "--version":
+    print("GROMACS version:     2026.4-dev-20261002-6c69f72-unknown\nPrecision:           mixed\nGPU support:         CUDA")
+    sys.exit(0)
+if a[0] == "grompp":
+    m = mdp(opt("-f"))
+    if m.get("compressed-x-grps", "System") not in ("", "System") and "-n" not in a:
+        print("Fatal error:\nGroup DT2_SOLUTE referenced in the .mdp file was not found in the index file.")
+        sys.exit(1)
+    gro = Path(opt("-c")).read_text().splitlines()
+    tpr = {"mdp": m, "natoms": int(gro[1]), "cpt": opt("-t"), "gro": str(Path(opt("-c")).resolve())}
+    Path(opt("-o")).write_text(json.dumps(tpr))
+    Path(opt("-po")).write_text("; processed\n")
+    print("NOTE 1 [file x.mdp]:\n  nstcomm < nstcalcenergy defeats the purpose of nstcalcenergy, consider\n  setting it\n")
+    sys.exit(0)
+if a[0] == "dump":
+    if a[1] != "-s":
+        print("frame 0 dump of " + Path(a[2]).name)
+        sys.exit(0)
+    t = json.loads(Path(a[2]).read_text()); m = t["mdp"]
+    npt = m.get("pcoupl", "no").lower() == "c-rescale"
+    em = m.get("integrator") == "steep"
+    rows = {"integrator": m.get("integrator"), "dt": m.get("dt", "0.001"), "nsteps": m.get("nsteps", "0"),
+            "comm-mode": "Linear", "nstcomm": "100", "ld-seed": "-12345", "nstcalcenergy": m.get("nstcalcenergy", "100"),
+            "cutoff-scheme": "Verlet", "nstlist": "20", "verlet-buffer-tolerance": "0.005", "rlist": "1.224",
+            "coulombtype": "PME", "rcoulomb": "1.2", "epsilon-r": "1", "vdw-type": "Cut-off",
+            "vdw-modifier": "Force-switch", "rvdw-switch": "1", "rvdw": "1.2", "DispCorr": "No", "fourier-nx": "52",
+            "fourier-ny": "52", "fourier-nz": "52", "pme-order": "4", "ewald-rtol": "1e-05",
+            "tcoupl": "No" if em or m.get("tcoupl", "").lower() == "no" else "V-rescale", "nsttcouple": "100",
+            "pcoupl": "C-rescale" if npt else "No",
+            "pcoupltype": "Isotropic", "nstpcouple": "100" if npt else "-1", "tau-p": "5" if npt else "1",
+            "constraint-algorithm": "Lincs", "continuation": "true" if m.get("continuation") == "yes" else "false"}
+    print("header:\n   natoms = %d\ninputrec:" % t["natoms"])
+    for k, v in rows.items():
+        print("   %-30s = %s" % (k, v))
+    c = "4.50000e-05" if npt else "0.00000e+00"
+    print("   compressibility (3x3):\n      compressibility[    0]={ %s,  0.00000e+00,  0.00000e+00}" % c)
+    print("   ref-p (3x3):\n      ref-p[    0]={ %s,  0.00000e+00,  0.00000e+00}" % ("1.00000e+00" if npt else "0.00000e+00"))
+    print("grpopts:\n   nrdf:       42188\n   ref-t:         300\n   tau-t:           1")
+    sys.exit(0)
+if a[0] == "mdrun":
+    t = json.loads(Path(opt("-s")).read_text()); m = t["mdp"]
+    d = opt("-deffnm"); n = int(opt("-nsteps", m.get("nsteps", "0")))
+    fail = os.environ.get("FAKE_FAIL", "")
+    graph = os.environ.get("GMX_CUDA_GRAPH") == "1"
+    if opt("-bonded") == "gpu" and t["natoms"] == 21054:
+        print("Fatal error:\nBonded interactions can not be computed on a GPU: None of the bonded types are implemented on the GPU.")
+        sys.exit(1)
+    if fail and fail == ("%s_%d_%s" % ("g1" if graph else "g0", n, t["natoms"])):
+        print("Fatal error:\ninjected failure")
+        sys.exit(1)
+    if m.get("integrator") == "steep":
+        Path(d + ".log").write_text("Steepest Descents converged to Fmax < 1000 in 321 steps\n")
+        Path(d + ".gro").write_text(Path(t["gro"]).read_text())
+        Path(d + ".edr").write_bytes(b"edr")
+        sys.exit(0)
+    L = ["GROMACS version:     2026.4-dev-20261002-6c69f72-unknown"]
+    if graph:
+        L.append("GMX_CUDA_GRAPH environment variable is detected. The experimental CUDA Graphs feature will be used if run conditions allow.")
+    L += ["Changing nstlist from 20 to 100, rlist from 1.224 to 1.316",
+          "Using a dual 8x8 pair-list setup updated with dynamic pruning:",
+          "  outer list: updated every 100 steps, buffer 0.116 nm, rlist 1.316 nm",
+          "  inner list: updated every  14 steps, buffer 0.002 nm, rlist 1.202 nm"]
+    if n >= 20000 and "-notunepme" not in a:
+        L += ["step 3000: timed with pme grid 52 52 52, coulomb cutoff 1.200: 50.0 M-cycles",
+              "step 3200: timed with pme grid 48 48 48, coulomb cutoff 1.287: 48.0 M-cycles",
+              "              optimal pme grid 48 48 48, coulomb cutoff 1.287"]
+    r = opt("-resetstep")
+    if r:
+        L.append("step %s: resetting all time and cycle counters" % r)
+    nsd = 1600.0 * (1.03 if graph else 1.0) * (0.97 if "-notunepme" in a else 1.0)
+    L += ["", "               Core t (s)   Wall t (s)        (%)", "       Time:      300.000       30.000     1000.0",
+          "                 (ns/day)    (hour/ns)    (ms/step)  (Matom*steps/s) ",
+          "Performance:     %.3f        0.015        0.108          195.000 " % nsd,
+          "Finished mdrun on rank 0 Sat Dec 20 01:00:00 2026"]
+    Path(d + ".log").write_text("\n".join(L) + "\n")
+    Path(d + ".edr").write_bytes(b"edr")
+    Path(d + ".cpt").write_bytes(b"cpt")
+    if "-noconfout" not in a:
+        Path(d + ".gro").write_text(Path(t["gro"]).read_text())
+    if m.get("nstfout") == "1":
+        Path(d + ".trr").write_bytes(b"trr")
+    if int(m.get("nstxout-compressed", "0") or 0) > 0:
+        Path(d + ".xtc").write_text("xtc every %s of %s\n" % (m["nstxout-compressed"], m.get("compressed-x-grps", "System")))
+    sys.exit(0)
+sys.exit(3)
+'''
+
+FAKE_NSYS = r'''#!/usr/bin/env python3
+import subprocess, sys
+from pathlib import Path
+a = sys.argv[1:]
+if a[0] == "--version":
+    print("NVIDIA Nsight Systems version 2025.1.1.65-251135427971v0"); sys.exit(0)
+if a[0] == "profile":
+    i = a.index("-o"); out = a[i + 1]; rest = a[i + 2:]
+    assert "--capture-range=cudaProfilerApi" in a and "--cuda-graph-trace=node" in a
+    rc = subprocess.call(rest)
+    Path(out + ".nsys-rep").write_bytes(b"rep")
+    sys.exit(rc)
+if a[0] == "stats":
+    base = a[a.index("--output") + 1]
+    rows = ['"Start (ns)","Duration (ns)","CorrId","Name"', '1000,400,1,"nbnxn_kernel_ElecEw_VdwLJFsw_F_cuda"',
+            '1500,200,2,"pme_spline_and_spread_kernel"', '1800,100,3,"[CUDA memcpy Device-to-Host]"',
+            '2000,300,4,"settle_kernel"']
+    Path(base + "_cuda_gpu_trace.csv").write_text("\n".join(rows) + "\n"); sys.exit(0)
+sys.exit(3)
+'''
+
+
+def make_root(tmp_path, plan_edit=None):
+    root = tmp_path / "aa"
+    (root / "in").mkdir(parents=True)
+    plan = json.loads(PLAN.read_text())
+    if plan_edit:
+        plan_edit(plan)
+    (root / "in" / "plan_m0.json").write_text(json.dumps(plan))
+    for sysk in ("ddao", "w7018"):
+        shutil.copytree(INPUTS / sysk, root / "in" / sysk)
+    bins = tmp_path / "bin"
+    bins.mkdir()
+    for name, body in (("gmx", FAKE_GMX), ("nsys", FAKE_NSYS)):
+        (bins / name).write_text(body)
+        (bins / name).chmod(0o755)
+    return root, bins
+
+
+def run_worker(tmp_path, monkeypatch, *, deadline_s=7200, fail="", plan_edit=None):
+    root, bins = make_root(tmp_path, plan_edit)
+    log = tmp_path / "gmx_calls.jsonl"
+    monkeypatch.setenv("FAKE_LOG", str(log))
+    monkeypatch.setenv("FAKE_FAIL", fail)
+    monkeypatch.setattr(ab, "effective_cpus", lambda: 16.0)
+    monkeypatch.setattr(ab.Worker, "verify_stock", lambda self: {"ok": True, "stubbed": True})
+    w = ab.Worker(root, ab.utc_now()[:0] + time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + deadline_s)),
+                  16, gmx_override=str(bins / "gmx"), nsys_override=str(bins / "nsys"))
+    rc = w.main()
+    calls = [json.loads(x) for x in log.read_text().splitlines()]
+    res = json.loads((root / "outbox" / "results" / "m0_results.json").read_text())
+    return rc, w, res, calls, root
+
+
+@need_inputs
+def test_worker_end_to_end(tmp_path, monkeypatch):
+    rc, w, res, calls, root = run_worker(tmp_path, monkeypatch)
+    assert rc == 0 and res["state"] == "done", w.status["problems"]
+    legs = res["legs"]
+    formal = [l for l in legs if l["kind"] == "formal" and l["arm"] in ("g0", "g1")]
+    assert len(formal) == 16 and all(l["verdict"] == "OK" for l in formal)
+    nt = [l for l in legs if l["arm"] == "nt"]
+    assert len(nt) == 6 and all(l["verdict"] == "OK" and "-notunepme" in l["argv"] for l in nt)  # fake tuning moved
+    assert {l["nsteps"] for l in formal} == {res["formal_sizing"]["nsteps"]} and {l["resetstep"] for l in formal} == {40000}
+    for l in legs:
+        if l.get("argv"):
+            b = l["argv"][l["argv"].index("-bonded") + 1]
+            assert b == ("cpu" if l["system"] == "w7018" else "gpu"), l["id"]
+            assert ("GMX_CUDA_GRAPH" in l["env"]) == bool(l.get("graph_env_seen")), l["id"]
+            assert ("-noconfout" in l["argv"]) == (l["kind"] != "equil")
+            assert ("-notunepme" in l["argv"]) == (l["arm"] == "nt" or l["kind"] == "nve"), l["id"]  # LYRA 0034
+    g1 = [l for l in formal if l["arm"] == "g1"]
+    assert all(l["env"] == {"GMX_CUDA_GRAPH": "1"} for l in g1)
+    assert res["layout"]["chosen_ntomp"] in (8, 12, 16) and len([l for l in legs if l["kind"] == "probe"]) == 3
+    s0r = res["step0"]
+    assert len(s0r) == 8 and all(r["verdict"] == "OK" for r in s0r), s0r
+    for r in s0r:
+        a = r["argv"]
+        assert a[a.index("-nsteps") + 1] == "1" and not any(k == "GMX_CUDA_GRAPH" for k in r["gmx_env"])
+        if r["run"].startswith("cpu"):
+            assert a[a.index("-nb") + 1] == "cpu" and a[a.index("-update") + 1] == "cpu"
+        else:
+            assert a[a.index("-bonded") + 1] == ("cpu" if r["system"] == "w7018" else "gpu")
+        assert set(r["dump_diff_keys"]) <= ab.OUTPUT_KEYS and r["tpr_sha256"] != r["base_tpr_sha256"]
+    by = {(r["system"], r["run"]): r["ntomp"] for r in s0r}
+    assert by[("ddao", "cpu_a")] != by[("ddao", "cpu_b")]
+    nve = res["nve"]
+    assert len(nve) == 2 and all(l["verdict"] == "OK" and l["kind"] == "nve" and l["argv"][3].endswith("nve.tpr")
+                                 for l in nve)
+    assert all(n["verdict"] == "OK" and n["summary"]["kernels"] == 3 and n["summary"]["steps_in_window"] == 10000
+               for n in res["nsys"])
+    s0 = [c for c in calls if c["argv"][0] == "grompp" and "nvt_step0" in c["argv"][c["argv"].index("-o") + 1]]
+    assert len(s0) == 2 and all("-t" in c["argv"] for c in s0)  # exact NVT start state (LYRA 0016)
+    # -notunepme legs (physics references when tuning moved) run after the timing block and before nsys
+    nt_idx = [int(l["id"][:3]) for l in legs if l["arm"] == "nt"]
+    timing_idx = [int(l["id"][:3]) for l in formal]
+    nsys_idx = [int(n["id"][:3]) for n in res["nsys"]]
+    assert max(timing_idx) < min(nt_idx) and max(nt_idx) < min(nsys_idx)
+    # fake tuning moves in every tuned leg, so the TPR-Hamiltonian pointers are the first nt legs
+    refs = res["tpr_hamiltonian_refs"]
+    first_nt = {}
+    for l in legs:
+        if l["arm"] == "nt":
+            first_nt.setdefault(f"{l['system']}/{l['ens']}", l["id"])
+    assert refs == first_nt and set(refs) == {"ddao/npt", "ddao/nvt", "w7018/nvt"}
+    eq_tprs = [c for c in calls if c["argv"][0] == "grompp" and c["argv"][c["argv"].index("-o") + 1].endswith(
+        ("npt_eq.tpr", "/nvt.tpr"))]
+    assert len(eq_tprs) == 4 and all("-t" in c["argv"] for c in eq_tprs)
+    assert all("-maxwarn" in c["argv"] and c["argv"][c["argv"].index("-maxwarn") + 1] == "0"
+               for c in calls if c["argv"][0] == "grompp")
+    man = (root / "outbox" / "MANIFEST.tsv").read_text().splitlines()
+    for line in man:
+        rel, size, sha = line.split("\t")
+        assert ab.sha256_file(root / "outbox" / rel) == sha and int(size) == (root / "outbox" / rel).stat().st_size
+    rels = {x.split("\t")[0] for x in man}
+    assert {"step0/ddao/cpu_a/trr_dump.txt.gz", "step0/w7018/gpu_b/s0.trr.gz", "step0/ddao/tpr_dump_diff.txt"} <= rels
+    # LYRA 0027: NVE legs carry full-system frames every 1 ps; formal + NVE legs keep EDR and its dump -e text
+    for l in nve:
+        assert l["xtc"] == f"legs/{l['id']}/leg.xtc" and l["xtc"] in rels
+        assert (root / "outbox" / l["xtc"]).read_text() == "xtc every 500 of System\n"
+        assert {f"legs/{l['id']}/leg.edr", f"legs/{l['id']}/edr_dump.txt.gz"} <= rels
+    for l in formal:
+        assert {f"legs/{l['id']}/leg.edr", f"legs/{l['id']}/edr_dump.txt.gz"} <= rels
+    nve_mdp = [c for c in calls if c["argv"][0] == "grompp" and c["argv"][c["argv"].index("-o") + 1].endswith("nve.tpr")]
+    assert len(nve_mdp) == 2
+    for c in nve_mdp:
+        text = Path(c["argv"][c["argv"].index("-f") + 1]).read_text()
+        d = ab.mdp_dict(text)
+        assert (d["nstxout-compressed"], d["compressed-x-grps"], d["compressed-x-precision"]) == ("500", "System", "1000")
+        assert d["tcoupl"] == "no" and d["nstcalcenergy"] == d["nstenergy"] == "100"
+    fastest = res["summary"]["fastest_stock"]
+    assert fastest["ddao/npt"] == "ddao/npt/g1"  # fake: g1 3% faster than g0, nt 3% slower
+
+
+@need_inputs
+def test_worker_smoke_failure_blocks_formal_arm(tmp_path, monkeypatch):
+    rc, w, res, calls, root = run_worker(tmp_path, monkeypatch, fail="g1_500_21089")
+    g1 = [l for l in res["legs"] if l["kind"] == "formal" and l["arm"] == "g1" and l["system"] == "ddao"]
+    assert g1 and all(l["verdict"] == "NOT_RUN" and "smoke" in l["why"] for l in g1)
+    assert all(l["verdict"] == "OK" for l in res["legs"] if l["kind"] == "formal" and l["arm"] == "g0")
+
+
+@need_inputs
+def test_worker_deadline_skips_instead_of_overrunning(tmp_path, monkeypatch):
+    def long_formal(plan):  # formal legs (and only they) no longer fit the stock deadline
+        plan.update(count_target_s=3000.0, max_nsteps=5_000_000)
+    rc, w, res, calls, root = run_worker(tmp_path, monkeypatch, deadline_s=420, plan_edit=long_formal)
+    assert res["state"] == "done" and all(r["verdict"] == "OK" for r in res["step0"])
+    formal = [l for l in res["legs"] if l["kind"] == "formal"]
+    assert formal and all(l["verdict"] in ("NOT_RUN", "SKIPPED") for l in formal)
+    assert any("stock deadline" in (l.get("why") or "") for l in formal)

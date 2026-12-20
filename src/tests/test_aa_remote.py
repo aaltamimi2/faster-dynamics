@@ -1,0 +1,344 @@
+"""Offline tests for src/aa_remote.py (VERA AA lease owner): a stateful fake vastai (exit-0 refusals as in CLI 1.14,
+foreign rows present), and fake ssh/scp that map /root/aa onto a sandbox. Run: python3 -m pytest -q src/tests/test_aa_remote.py
+"""
+import itertools
+import json
+import shutil
+import sys
+import time
+from pathlib import Path
+
+import pytest
+
+SRC = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(SRC))
+import aa_remote as ar  # noqa: E402
+
+FOREIGN = [{"id": 66640465, "label": "gmx5x_dev_c", "actual_status": "running"},
+           {"id": 55500001, "label": "gmx5x_prod_w2a", "actual_status": "running"}]
+
+FAKE_VAST = r'''#!/usr/bin/env python3
+import json, os, re, sys
+from pathlib import Path
+P = Path(os.environ["FAKE_VAST_STATE"]); st = json.loads(P.read_text())
+a = [x for x in sys.argv[1:] if x != "--raw"]
+with open(os.environ["FAKE_VAST_LOG"], "a") as f:
+    f.write(json.dumps(a) + "\n")
+def save(): P.write_text(json.dumps(st))
+def row(i):
+    return next((r for r in st["instances"] if int(r["id"]) == int(i)), None)
+if a[:2] == ["show", "user"]:
+    print(json.dumps({"credit": st["credit"]}))
+elif a[:2] == ["show", "instances"]:
+    print(json.dumps({"instances": st["instances"]}))
+elif a[:2] == ["show", "instance"]:
+    r = row(a[2])
+    if r is None:
+        print("instance not found", file=sys.stderr); sys.exit(1)
+    print(json.dumps({"instances": r}))
+elif a[:2] == ["search", "offers"]:
+    m = re.search(r"gpu_name=(\S+)", a[2] if len(a) > 2 else "")  # honor the model filter, as the CLI does
+    print(json.dumps([o for o in st["offers"] if not m or o["gpu_name"] == m.group(1).replace("_", " ")]))
+elif a[:2] == ["create", "instance"]:
+    if st.get("create_refuse"):
+        print(json.dumps({"success": False, "error": "no_such_ask"})); sys.exit(0)
+    o = next(x for x in st["offers"] if int(x["id"]) == int(a[2]))
+    ident = 70000000 + len(st["instances"])
+    st["instances"].append({"id": ident, "label": a[a.index("--label") + 1], "actual_status": "running",
+                            "intended_status": "running", "gpu_name": o["gpu_name"], "gpu_frac": 1.0, "num_gpus": 1,
+                            "dph_total": o["dph_base"] + 0.002, "public_ipaddr": "192.0.2.10",
+                            "ports": {"22/tcp": [{"HostIp": "0.0.0.0", "HostPort": "40022"}]}})
+    save(); print(json.dumps({"success": True, "new_contract": ident}))
+elif a[:2] == ["stop", "instance"]:
+    r = row(a[2]); r["actual_status"] = "exited"; r["intended_status"] = "stopped"; save()
+    print("stopping instance %s." % a[2])
+elif a[:2] == ["start", "instance"]:
+    if st.get("start_refuse"):
+        print("failed to start instance %s: Required resources are currently unavailable" % a[2]); sys.exit(0)
+    r = row(a[2]); r["actual_status"] = "running"; r["intended_status"] = "running"; save()
+    print("starting instance %s." % a[2])
+elif a[:2] == ["destroy", "instance"]:
+    if st.get("destroy_refuse"):
+        print("failed to destroy instance %s" % a[2]); sys.exit(0)
+    if not st.get("destroy_linger"):  # linger: accepted, but the row stays listed (gone x2 must catch it)
+        st["instances"] = [r for r in st["instances"] if int(r["id"]) != int(a[2])]; save()
+    print("destroying instance %s." % a[2])
+else:
+    print("unknown " + " ".join(a), file=sys.stderr); sys.exit(2)
+'''
+
+FAKE_SSH = r'''#!/usr/bin/env python3
+import os, sys
+cmd = sys.argv[-1].replace("/root/aa", os.environ["FAKE_REMOTE_ROOT"])
+os.execvp("bash", ["bash", "-c", cmd])
+'''
+
+FAKE_SCP = r'''#!/usr/bin/env python3
+import os, shutil, sys
+src, dst = sys.argv[-2], sys.argv[-1].split(":", 1)[1].replace("/root/aa", os.environ["FAKE_REMOTE_ROOT"])
+os.makedirs(os.path.dirname(dst), exist_ok=True)
+shutil.copyfile(src, dst)
+'''
+
+
+def offer(i, gpu="RTX 4090", dph=0.33, **kw):
+    o = {"id": i, "gpu_name": gpu, "compute_cap": 890, "num_gpus": 1, "gpu_frac": 1.0, "verification": "verified",
+         "rentable": True, "rented": False, "is_bid": False, "public_ipaddr": f"198.51.100.{i % 200}",
+         "cpu_name": "AMD EPYC 7B13", "cpu_cores_effective": 16, "cpu_ram": 65536, "disk_space": 200,
+         "duration": 30 * 86400, "cuda_max_good": 12.8, "reliability": 0.99, "direct_port_count": 4,
+         "inet_up_cost": 0.005, "dph_base": dph, "storage_cost": 0.1, "geolocation": "Somewhere, XX"}
+    o.update(kw)
+    return o
+
+
+@pytest.fixture
+def env(tmp_path, monkeypatch):
+    bins = tmp_path / "bin"
+    bins.mkdir()
+    for name, body in (("vastai", FAKE_VAST), ("ssh", FAKE_SSH), ("scp", FAKE_SCP)):
+        (bins / name).write_text(body)
+        (bins / name).chmod(0o755)
+    state = {"credit": 14.24, "instances": [dict(r) for r in FOREIGN],
+             "offers": [offer(101, dph=0.36), offer(102, gpu="RTX 4080S", dph=0.25), offer(103, dph=0.45)]}
+    (tmp_path / "vast.json").write_text(json.dumps(state))
+    lease = {"track": "AA-GPU-KERNEL", "owner": "VERA (0.3)", "label_prefix": "gmx5x_aa_", "max_active_gpus": 1,
+             "budget_cap_usd": 7.5, "stock_subcap_usd": 0.35, "shared_credit_floor_usd": 3.0,
+             "shared_credit_pause_while_w2a_usd": 4.0, "r_quota_gb": 10.0, "active_instance": None, "spent_usd": 0.0,
+             "stock_spent_usd": 0.0, "history": []}
+    (tmp_path / "lease.json").write_text(json.dumps(lease))
+    remote = tmp_path / "remote"
+    remote.mkdir()
+    gates = tmp_path / "gates"
+    gates.mkdir()
+    (gates / "p0_gate.md").write_text("AA-P0 passed\n")
+    monkeypatch.setenv("FAKE_VAST_STATE", str(tmp_path / "vast.json"))
+    monkeypatch.setenv("FAKE_VAST_LOG", str(tmp_path / "vast_calls.jsonl"))
+    monkeypatch.setenv("FAKE_REMOTE_ROOT", str(remote))
+    for k, v in (("VASTAI", str(bins / "vastai")), ("SSH", str(bins / "ssh")), ("SCP", str(bins / "scp")),
+                 ("LEASE_PATH", tmp_path / "lease.json"), ("RUN", tmp_path / "run"), ("R_DEST", tmp_path / "rdest"),
+                 ("GATE_DIRS", (gates,)), ("SSH_KEY", tmp_path / "nokey")):
+        monkeypatch.setattr(ar, k, v)
+    (tmp_path / "rdest").mkdir()
+    monkeypatch.setattr(ar.time, "sleep", lambda s: None)
+    return {"tmp": tmp_path, "state": tmp_path / "vast.json", "remote": remote, "gate": gates / "p0_gate.md"}
+
+
+def vast_calls(e):
+    p = e["tmp"] / "vast_calls.jsonl"
+    return [json.loads(x) for x in p.read_text().splitlines()] if p.exists() else []
+
+
+def set_state(e, **kw):
+    st = json.loads(e["state"].read_text())
+    st.update(kw)
+    e["state"].write_text(json.dumps(st))
+
+
+def create(e, *extra):
+    return ar.main(["create", "--gate", str(e["gate"]), "--execute", "--stock-session", *extra])
+
+
+# ------------------------------------------------------------------------------------------------ pure logic
+def test_offer_checks_and_ranking():
+    offers = [offer(1, dph=0.36), offer(2, gpu="RTX 4080S", dph=0.25), offer(3, dph=0.45), offer(4, gpu_frac=0.5),
+              offer(5, public_ipaddr="142.252.100.103"), offer(6, cpu_name="13th Gen Intel(R) Core(TM) i9-13900K"),
+              offer(7, verification="unverified"), offer(8, gpu="RTX 3090", compute_cap=860),
+              offer(9, cpu_cores_effective=8), offer(10, inet_up_cost=0.2), offer(11, is_bid=True)]
+    passing, rejected = ar.rank_offers(offers)
+    assert [p[2] for p in passing] == [1, 2]  # 4090 preferred over the cheaper 4080S tier
+    assert rejected == {"price": 1, "unshared": 1, "not_blacklisted": 1, "non_hybrid": 1, "verified": 1,
+                        "gpu_model": 1, "vcpu": 1, "egress": 1, "on_demand": 1}
+    s = ar.sanitize_offer(passing[0][0], passing[0][3])
+    assert "public_ipaddr" not in json.dumps(s) and "198.51" not in json.dumps(s)
+
+
+def test_spend_stock_and_thresholds():
+    t0 = 1_800_000_000
+    u = ar.fmt_utc
+    lease = {"history": [{"cost_usd": 0.5, "stock_usd": 0.1}], "active_instance": {
+        "dph_total": 0.40, "storage_dph": 0.01, "network_usd": 0.02,
+        "segments": [{"state": "running", "start_utc": u(t0), "end_utc": u(t0 + 3600)},
+                     {"state": "stopped", "start_utc": u(t0 + 3600), "end_utc": u(t0 + 3 * 3600)}],
+        "stock_windows": [{"start_utc": u(t0), "end_utc": u(t0 + 1800)}]}}
+    assert ar.spend_estimate(lease, t0 + 4 * 3600) == pytest.approx(0.5 + 0.40 + 0.02 + 0.02)
+    assert ar.stock_spend(lease, t0 + 4 * 3600) == pytest.approx(0.1 + 0.20)
+    base = {"shared_credit_floor_usd": 3.0, "shared_credit_pause_while_w2a_usd": 4.0}
+    assert ar.credit_thresholds(base) == {"floor": 3.0, "pause": 4.0, "start_min": 4.5}
+    assert ar.credit_thresholds(dict(base, w2a_finished_utc="x"))["pause"] == 3.2
+
+
+def test_worker_deadline_from_stock_subcap():
+    now = 1_800_000_000
+    lease = {"stock_subcap_usd": 0.35, "budget_cap_usd": 7.5, "history": [], "active_instance": {
+        "dph_total": 0.40, "storage_dph": 0.0,
+        "segments": [{"state": "running", "start_utc": ar.fmt_utc(now - 600)}],
+        "stock_windows": [{"start_utc": ar.fmt_utc(now - 600)}]}}
+    d = ar.worker_deadline(lease, now)
+    assert d - now == pytest.approx((0.35 - 0.40 / 6 - ar.STOCK_TEARDOWN_USD) / 0.40 * 3600, rel=1e-6)
+    lease["active_instance"]["segments"][0]["start_utc"] = ar.fmt_utc(now - 3600)
+    lease["active_instance"]["stock_windows"][0]["start_utc"] = ar.fmt_utc(now - 3600)
+    with pytest.raises(ar.AaError):
+        ar.worker_deadline(lease, now)
+
+
+def test_search_queries_each_model_and_dedupes(env):
+    offers = ar.search_offers()
+    assert sorted(int(o["id"]) for o in offers) == [101, 102, 103]  # 4090 x2 + 4080S, each once
+    qs = [c[2] for c in vast_calls(env) if c[:2] == ["search", "offers"]]
+    assert len(qs) == len(ar.GPU_PRICE_CAPS) and any("gpu_name=RTX_4090" in q for q in qs)
+    assert all("--limit" in c for c in vast_calls(env) if c[:2] == ["search", "offers"])
+
+
+def test_acceptance_lines_are_exact():
+    assert ar.accepted("starting instance 7.\n", "starting", 7)
+    assert not ar.accepted("failed to start instance 7: unavailable\n", "starting", 7)
+    assert not ar.accepted("starting instance 77.\n", "starting", 7)
+
+
+# ------------------------------------------------------------------------------------------------ lifecycle
+def test_create_guards(env):
+    outside = env["tmp"] / "elsewhere.md"
+    outside.write_text("x")
+    assert ar.main(["create", "--gate", str(outside), "--execute"]) == 2
+    set_state(env, credit=4.3)
+    assert create(env) == 2  # below pause 4.00 + 0.50
+    set_state(env, credit=14.24)
+    assert ar.main(["create", "--gate", str(env["gate"]), "--label", "gmx5x_prod_x", "--execute"]) == 2
+    assert ar.main(["create", "--gate", str(env["gate"])]) == 0  # dry run
+    assert not any(c[:2] == ["create", "instance"] for c in vast_calls(env))
+
+
+def test_create_execute_records_lease_and_refuses_second(env):
+    assert create(env) == 0
+    lease = json.loads(ar.LEASE_PATH.read_text())
+    a = lease["active_instance"]
+    assert a["label"] == "gmx5x_aa_g1" and a["gpu_name"] == "RTX 4090" and a["offer_id"] == 101
+    assert a["stock_windows"] and a["segments"][0]["state"] == "running" and a["gate"]["sha256"]
+    assert create(env) == 2  # lease already active
+    calls = vast_calls(env)
+    assert [c for c in calls if c[:2] == ["create", "instance"]] and not any(
+        str(f["id"]) in c for c in calls for f in FOREIGN)
+
+
+def test_create_refused_records_nothing(env):
+    set_state(env, create_refuse=True)
+    assert create(env) == 2
+    assert json.loads(ar.LEASE_PATH.read_text())["active_instance"] is None
+
+
+def test_stop_start_and_exit0_refusal(env):
+    assert create(env) == 0
+    assert ar.main(["stop", "--reason", "test"]) == 0
+    lease = json.loads(ar.LEASE_PATH.read_text())
+    segs = lease["active_instance"]["segments"]
+    assert [s["state"] for s in segs] == ["running", "stopped"] and segs[0]["end_utc"]
+    assert lease["active_instance"]["stock_windows"][0]["end_utc"]  # stop closes the stock window
+    set_state(env, start_refuse=True)
+    assert ar.main(["start", "--reason", "resume"]) == 2  # exit-0 refusal is a refusal
+    assert len(json.loads(ar.LEASE_PATH.read_text())["active_instance"]["segments"]) == 2
+    set_state(env, start_refuse=False, credit=4.2)
+    assert ar.main(["start", "--reason", "resume"]) == 2  # credit below start minimum
+    set_state(env, credit=14.0)
+    assert ar.main(["start", "--reason", "resume"]) == 0
+    assert json.loads(ar.LEASE_PATH.read_text())["active_instance"]["segments"][-1]["state"] == "running"
+
+
+def test_label_mismatch_refused(env):
+    assert create(env) == 0
+    st = json.loads(env["state"].read_text())
+    for r in st["instances"]:
+        if r["label"] == "gmx5x_aa_g1":
+            r["label"] = "gmx5x_prod_w2a"
+    env["state"].write_text(json.dumps(st))
+    assert ar.main(["stop", "--reason", "x"]) == 2
+    assert not any(c[:2] == ["stop", "instance"] for c in vast_calls(env))
+
+
+def test_destroy_requires_readback_then_gone_twice(env):
+    assert create(env) == 0
+    assert ar.main(["destroy", "--reason", "close", "--confirm-label", "gmx5x_aa_g1"]) == 2  # empty archive
+    (ar.R_DEST / "m0").mkdir(parents=True)
+    (ar.R_DEST / "m0" / "a.txt").write_text("hello\n")
+    ar._r_record("m0/a.txt", 6, ar.sha256_file(ar.R_DEST / "m0" / "a.txt"), ar.sha256_file(ar.R_DEST / "m0" / "a.txt"))
+    assert ar.main(["destroy", "--reason", "close", "--confirm-label", "gmx5x_aa_x"]) == 2  # wrong label
+    set_state(env, destroy_refuse=True)
+    assert ar.main(["destroy", "--reason", "close", "--confirm-label", "gmx5x_aa_g1"]) == 2
+    set_state(env, destroy_refuse=False, destroy_linger=True)
+    assert ar.main(["destroy", "--reason", "close", "--confirm-label", "gmx5x_aa_g1"]) == 2  # still listed
+    lease = json.loads(ar.LEASE_PATH.read_text())
+    assert lease["active_instance"] and not any(h.get("destroyed") for h in lease["history"])
+    set_state(env, destroy_linger=False)
+    assert ar.main(["destroy", "--reason", "close", "--confirm-label", "gmx5x_aa_g1"]) == 0
+    lease = json.loads(ar.LEASE_PATH.read_text())
+    assert lease["active_instance"] is None and lease["history"][-1]["destroyed"] and lease["history"][-1]["cost_usd"] >= 0
+    st = json.loads(env["state"].read_text())
+    assert {r["id"] for r in st["instances"]} == {f["id"] for f in FOREIGN}  # foreign rows untouched
+
+
+# ------------------------------------------------------------------------------------------------ remote / watch
+def put_outbox(remote, files):
+    ob = remote / "outbox"
+    rows = []
+    for rel, data in files.items():
+        p = ob / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(data)
+        rows.append(f"{rel}\t{len(data)}\t{ar.sha256_file(p)}")
+    (ob / "MANIFEST.tsv").write_text("\n".join(rows) + "\n")
+
+
+def test_put_verifies_and_skips_present(env):
+    assert create(env) == 0
+    src = env["tmp"] / "f.txt"
+    src.write_text("payload\n")
+    rem = ar.Remote()
+    sha = ar.sha256_file(src)
+    assert rem.put(src, "/root/aa/in/f.txt", sha) == "uploaded"
+    assert (env["remote"] / "in" / "f.txt").read_text() == "payload\n"
+    assert rem.put(src, "/root/aa/in/f.txt", sha) == "present"
+    with pytest.raises(ar.AaError):
+        rem.put(src, "/root/aa/../etc/x", sha)
+    with pytest.raises(ar.AaError):
+        rem.put(src, "/root/aa/in/g.txt", "0" * 64)
+
+
+def test_watch_pulls_reads_back_and_stops(env):
+    assert create(env) == 0
+    remote = env["remote"]
+    shutil.copyfile(SRC / "aa_bench.py", remote / "aa_bench.py")
+    (remote / "state").mkdir()
+    (remote / "state" / "status.json").write_text(json.dumps({"state": "done", "pid": 0, "phase": "finished"}))
+    put_outbox(remote, {"results/m0_results.json": b'{"state": "done"}\n', "legs/001/leg.log.gz": b"\x1f\x8b" + b"x" * 50})
+    ar.write_json(ar.RUN / "launch.json", {"horizon_utc": ar.fmt_utc(time.time() + 3600)})
+    out = ar.watch(0.0, clock=lambda c=itertools.count(time.time(), 1000.0): next(c))
+    assert out["reason"].startswith("worker done") and out["pulled"]["files"] == 2 and out["readback_bad"] == []
+    assert (ar.R_DEST / "m0" / "results" / "m0_results.json").read_bytes() == b'{"state": "done"}\n'
+    assert (ar.RUN / "m0" / "results" / "m0_results.json").exists()  # small result kept locally
+    assert not (ar.RUN / "m0" / "legs").exists()
+    lease = json.loads(ar.LEASE_PATH.read_text())
+    assert lease["active_instance"]["segments"][-1]["state"] == "stopped"
+    assert (remote / "state" / ".local_heartbeat").exists()
+    assert ar.main(["readback"]) == 0
+    assert ar.main(["destroy", "--reason", "close", "--confirm-label", "gmx5x_aa_g1"]) == 0
+
+
+def test_watch_credit_emergency_stops_without_pull(env):
+    assert create(env) == 0
+    (env["remote"] / "state").mkdir()
+    ar.write_json(ar.RUN / "launch.json", {"horizon_utc": ar.fmt_utc(time.time() + 3600)})
+    set_state(env, credit=3.9)
+    out = ar.watch(0.0, clock=lambda c=itertools.count(time.time(), 1000.0): next(c))
+    assert "credit" in out["reason"] and out["pulled"] is None
+    assert json.loads(ar.LEASE_PATH.read_text())["active_instance"]["segments"][-1]["state"] == "stopped"
+
+
+def test_stream_to_r_rejects_bad_digest(env):
+    src = env["tmp"] / "blob"
+    src.write_bytes(b"abc")
+    with pytest.raises(ar.AaError):
+        ar.stream_to_r(["cat", str(src)], "m0/blob", "0" * 64, 3)
+    assert not (ar.R_DEST / "m0" / "blob").exists() and not (ar.R_DEST / "m0" / "blob.part").exists()
+    sha = ar.sha256_file(src)
+    assert ar.stream_to_r(["cat", str(src)], "m0/blob", sha, 3) == "copied"
+    assert ar.stream_to_r(["cat", str(src)], "m0/blob", sha, 3) == "present"
+    assert ar.readback_all()["bad"] == []

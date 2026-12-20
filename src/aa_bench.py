@@ -1,0 +1,1419 @@
+#!/usr/bin/env python3
+"""VERA (0.3) AA-M0 stock baseline harness: local input/plan builder + VM-side worker, probe and deadman.
+
+Local (offline, $0):
+  python3 src/aa_bench.py inputs     # bundle extract -> .work/aa_inputs/{ddao,w7018}/ (pinned, deterministic)
+  python3 src/aa_bench.py plan       # -> .work/aa_run/plan_m0.json (every input pinned by SHA-256)
+VM (staged by src/aa_remote.py; stdlib only):
+  python3 -B aa_bench.py worker  --root /workspace/aa --deadline-utc T --vcpu N
+  python3 -B aa_bench.py probe   --root /workspace/aa
+  python3 -B aa_bench.py deadman --root /workspace/aa --grace-min 12 --horizon-utc T
+
+Rules this harness enforces (charter + VERA live-launch lessons):
+  * stock = the lab's pinned sm_89 v2026.4 prebuilt (same binary as VAL-S6 M6R), identity-checked before any MD;
+  * every grompp runs with -maxwarn 0 and fails closed; every TPR is dumped and checked against the plan;
+  * -bonded gpu only on systems that have GPU bonded work (W7018 is SETTLE water: -bonded cpu, VAL-S6 M6 lesson);
+  * a 500-step smoke of every (system, ensemble, arm) runs before any timed leg;
+  * every MD leg checks the stock deadline (the $0.35 sub-cap converted to wall time at launch) before it starts;
+  * outputs go to outbox/ with a SHA-256 manifest; nothing large is kept locally.
+"""
+import argparse
+import gzip
+import hashlib
+import json
+import math
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import time
+import urllib.request
+from datetime import datetime, timezone
+from pathlib import Path
+
+TOOL = "vera_aa_bench"
+SCHEMA = "vera.aa.bench/1"
+ROOT = Path(__file__).resolve().parents[1]
+LOCAL_INPUTS = ROOT / ".work" / "aa_inputs"
+LOCAL_RUN = ROOT / ".work" / "aa_run"
+PLAN_PATH = LOCAL_RUN / "plan_m0.json"
+R_LAB = Path("/mnt/r/gmx5x-lab")
+BUNDLE = R_LAB / "inputs_aa_swarmcg_surf74_q0_20261220"
+BUNDLE_SUMS_SHA = "e72c98dc9d577d3a2e10b9a1adf460757380b53cdb68c1394b7b49b66d4538cf"  # OPUS 1949 note, re-hashed
+TARBALL = ("aa_inputs/SURF74__q0__pH4p8.tar.gz", "3571f869c59137cdcd3b16f0427bd216e778d344647ab6397fe610ba0691f8d6")
+WORKER_NEEDLE = "aa_bench.py worker"
+DEADMAN_NEEDLE = "aa_bench.py deadman"
+LABEL_PREFIX = "gmx5x_aa_"
+
+STOCK = {  # final_20261217 prebuilt sm_89 volume (VAL-S6 BUILDS["stock"], live-proven 2026-12-19)
+    "label": "GROMACS v2026.4 (stock, lab-pinned sm_89 prebuilt)",
+    "dir": "build/v2026.4", "so": "11",
+    "gmx_sha256": "c6ddafe49423e417288b21ab6882da57c03816a6d77a60e6b1565ba56923d173",
+    "lib_sha256": "889cf3ba0b9b1e7cdf99d17e2a62455221e6bf5de30560e397f494e40e9fd5f8",
+    "version_line": "2026.4-dev-20261002-6c69f72-unknown",
+    "archive": ["final_20261217/01_binaries_01.tar.zst",
+                "bb5218f5d137af74b2396ddc96034b882255d646ac96649c5176571f3efee134", 58504053],
+    "parts": ["bin", "lib"],
+    "data": ["final_20261217/07_upstream_02.tar.zst",
+             "faede7761b91a6c3c14c7abd225553374f53e53782aa1c24187474998962bef5", 39451459, "upstream/v2026.4/share/top"],
+    "min_data_files": 400,
+}
+VERSION_REQUIRE = (r"(?m)^GPU support:\s+CUDA\s*$", r"(?m)^CUDA targets:\s+89-real\s*$",  # lab sysC md.log banner
+                   r"(?m)^SIMD instructions:\s+AVX2_256\s*$", r"(?m)^Precision:\s+mixed\s*$",
+                   r"(?m)^GPU FFT library:\s+cuFFT\s*$")
+APT = ["zstd", "libfftw3-single3", "libgomp1", "python3", "ca-certificates"]
+NSYS_PACKAGES = ["cuda-nsight-systems-12-8", "nsight-systems-cli"]
+
+GPU_FLAGS = ["-ntmpi", "1", "-pin", "on", "-nb", "gpu", "-pme", "gpu", "-pmefft", "gpu", "-update", "gpu"]
+CPU_REF_FLAGS = ["-ntmpi", "1", "-nb", "cpu", "-pme", "cpu", "-bonded", "cpu", "-update", "cpu"]
+EM_FLAGS = ["-ntmpi", "1", "-nb", "gpu", "-pme", "cpu"]  # GPU PME needs a dynamical integrator
+ARMS = {  # stock arms: env + extra mdrun flags (fastest-stock search, charter section 3)
+    "g0": {"env": {}, "extra": [], "desc": "GPU-resident, GMX_CUDA_GRAPH unset"},
+    "g1": {"env": {"GMX_CUDA_GRAPH": "1"}, "extra": [], "desc": "GPU-resident, GMX_CUDA_GRAPH=1"},
+    "nt": {"env": "best", "extra": ["-notunepme"], "desc": "faster of g0/g1 with -notunepme (TPR Hamiltonian exactly)"},
+}
+ENS_MDP = {"em": "em.mdp", "npt": "npt.mdp", "nvt": "md.mdp"}
+STRIP_PREFIXES = ("GMX", "OMP_", "KMP_", "GOMP_")
+STRIP_KEYS = frozenset({"LD_PRELOAD", "LD_AUDIT", "CUDA_LAUNCH_BLOCKING", "CUDA_DEVICE_MAX_CONNECTIONS",
+                        "CUDA_VISIBLE_DEVICES", "CUDA_MPS_PIPE_DIRECTORY", "NVIDIA_TF32_OVERRIDE"})
+OUT_REL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.@+-]{0,63}(/[A-Za-z0-9][A-Za-z0-9_.@+-]{0,63}){0,5}$")
+PRIVATE_RE = re.compile(r"\b\d{1,3}(?:\.\d{1,3}){3}\b|GPU-[0-9a-f]{8}-[0-9a-f-]{27}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-"
+                        r"[0-9a-f]{4}-[0-9a-f]{12}", re.I)
+
+# md.log / console parsing (2026.4 footer: ns/day, hour/ns, ms/step, Matom*steps/s; lab sysC md.log 2026-12-18)
+PERF_RE = re.compile(r"(?m)^Performance:\s+([\d.]+)\s+([\d.]+)(?:\s+([\d.]+))?(?:\s+([\d.]+))?\s*$")
+TIME_RE = re.compile(r"(?m)^\s*Time:\s+([\d.]+)\s+([\d.]+)\s+([\d.]+)\s*$")
+NSTLIST_RE = re.compile(r"Changing nstlist from (\d+) to (\d+), rlist from ([\d.]+) to ([\d.]+)")
+LIST_RE = re.compile(r"(?m)^\s*(outer|inner) list: updated every\s+(\d+) steps, buffer ([\d.]+) nm, rlist ([\d.]+) nm")
+DUAL_RE = re.compile(r"(?m)^Using a (dual )?(\d+x\d+) pair-list setup[^\n]*")
+PME_TUNE_RE = re.compile(r"(?m)^\s*optimal pme grid (\d+) (\d+) (\d+), coulomb cutoff ([\d.]+)")
+PME_TIMED_RE = re.compile(r"(?m)^\s*step\s+(\d+): timed with pme grid[^\n]*")
+PME_FINAL_RE = re.compile(r"(?m)^\s+final\s+([\d.]+) nm\s+([\d.]+) nm\s+(\d+)\s+(\d+)\s+(\d+)\s+([\d.]+) nm\s+([\d.]+) nm")
+RESET_RE = re.compile(r"(?mi)^.*resetting all time and cycle counters.*$")
+GRAPH_RE = re.compile(r"(?mi)^.*cuda graph.*$")
+GRAPH_ON_RE = re.compile(r"GMX_CUDA_GRAPH environment variable is detected\.\s+The experimental CUDA Graphs feature "
+                         r"will be used")  # runner.cpp (upstream main), printed whenever the env reaches mdrun
+FATAL_RE = re.compile(r"(?m)^(?:Fatal error:|Inconsistency in user input:|Software inconsistency error:)[^\n]*|"
+                      r"an illegal memory access was encountered|Segmentation fault")
+LINCS_RE = re.compile(r"(?i)LINCS\s+WARNING|SETTLE\s+warning|constraint error")
+FINISHED_RE = re.compile(r"(?m)^Finished mdrun on rank 0")
+WARNING_HEAD_RE = re.compile(r"(?m)^WARNING\s+\d+\s+\[")
+NOTE_HEAD_RE = re.compile(r"(?m)^NOTE\s+\d+\s+\[")
+EM_DONE_RE = re.compile(r"(?i)(Steepest Descents)\s+(converged to|did not converge to)[^\n]*")
+GPU_LINE_RE = re.compile(r"(?m)^\s*#\d+: NVIDIA[^\n]*")
+CYCLE_HEAD = "R E A L   C Y C L E   A N D   T I M E   A C C O U N T I N G"
+
+KERNEL_RULES = [  # nsys kernel-name categories (cupot-bench classify_kernels.py + GROMACS 2026 names)
+    ("pme_spread", r"pme_spline_and_spread|pme_spread"), ("pme_fft", r"fft|vkfft|cufft|transpose"),
+    ("pme_solve", r"pme_solve"), ("pme_gather", r"pme_gather"),
+    ("nb_buffer_ops", r"x_to_nbat|nbat_f_to_f|add_nbat|bufferOps|BufferOps"),
+    ("nonbonded", r"nbnxn|nbnxm|nbat|SciSort|prune"), ("bonded", r"bonded_kernel|exec_kernel_gpu|listed"),
+    ("update_constraints", r"lincs|settle|leapfrog|leapFrog|scaleCoordinates|update")]
+
+
+class BenchError(RuntimeError):
+    pass
+
+
+def need(ok, why):
+    if not ok:
+        raise BenchError(why)
+
+
+def utc_now():
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def parse_utc(text):
+    return datetime.strptime(text, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc).timestamp()
+
+
+def sha256_file(path, chunk=1 << 20):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for block in iter(lambda: f.read(chunk), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
+def sha256_bytes(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def read_json(path):
+    with open(path) as f:
+        return json.load(f)
+
+
+def write_json(path, obj):
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    with open(tmp, "w") as f:
+        json.dump(obj, f, indent=1, sort_keys=True, allow_nan=False)
+        f.write("\n")
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, path)
+
+
+def redact(text):
+    return PRIVATE_RE.sub("<redacted>", text or "")
+
+
+HOST_RE = re.compile(r"(?m)^(\s*Host:\s+)\S+|^(Hardware detected on host )\S+?(:?)$")
+TEXT_SUFFIXES = (".log", ".txt", ".mdp", ".tsv", ".jsonl", ".out")
+
+
+def privacy_filter(text):
+    """md.log/console text for the archive: container hostname and IPv4/UUID tokens replaced."""
+    text = HOST_RE.sub(lambda m: (m.group(1) + "<host>") if m.group(1) else (m.group(2) + "<host>" + m.group(3)),
+                       text)
+    return redact(text)
+
+
+def clean_env(base, extra=None):
+    env = {k: v for k, v in base.items() if not k.startswith(STRIP_PREFIXES) and k not in STRIP_KEYS}
+    env.update(LC_ALL="C", GMX_MAXBACKUP="0", PYTHONDONTWRITEBYTECODE="1")
+    for k, v in (extra or {}).items():
+        need(k.startswith("GMX_") and not k.startswith("GMX5X"), f"stock env override {k} refused")
+        env[k] = str(v)
+    return env
+
+
+def pid_is(pid, needle):
+    """True only for a live process whose NUL-separated cmdline contains needle (pid 0 / pid files are never trusted)."""
+    if not isinstance(pid, int) or pid <= 1:
+        return False
+    try:
+        cmd = Path(f"/proc/{pid}/cmdline").read_bytes().replace(b"\0", b" ").decode(errors="replace")
+    except OSError:
+        return False
+    return needle in cmd
+
+
+# =============================================================================================== mdp / gro / top
+def mdp_lines(text):
+    out = []
+    for raw in text.splitlines():
+        line = raw.split(";", 1)[0].strip()
+        if line and "=" in line:
+            k, v = line.split("=", 1)
+            out.append((k.strip().lower().replace("_", "-"), v.strip()))
+    return out
+
+
+def mdp_dict(text):
+    return dict(mdp_lines(text))
+
+
+OUTPUT_KEYS = frozenset({"nstxout", "nstvout", "nstfout", "nstcalcenergy", "nstenergy", "nstlog", "nstxout-compressed",
+                         "compressed-x-grps", "compressed-x-precision", "nsteps"})  # nsteps: run length, not physics
+
+
+def mdp_output_variant(text, changes, drop=(), extra_allowed=()):
+    """Edit only output-control keys of an mdp (plus the named extra_allowed keys); fail closed on anything else."""
+    allowed = set(OUTPUT_KEYS) | {k.lower().replace("_", "-") for k in extra_allowed}
+    keys = {k.lower().replace("_", "-") for k in changes} | {k.lower().replace("_", "-") for k in drop}
+    need(keys <= allowed, f"mdp variant touches non-output keys {sorted(keys - allowed)}")
+    seen, out = set(), []
+    for raw in text.splitlines():
+        body = raw.split(";", 1)[0]
+        key = body.split("=", 1)[0].strip().lower().replace("_", "-") if "=" in body else None
+        if key in keys and key in {k.lower().replace("_", "-") for k in drop}:
+            continue
+        if key in {k.lower().replace("_", "-") for k in changes}:
+            name = body.split("=", 1)[0].rstrip()
+            val = changes[[k for k in changes if k.lower().replace("_", "-") == key][0]]
+            out.append(f"{name} = {val}")
+            seen.add(key)
+            continue
+        out.append(raw)
+    for k, v in changes.items():
+        if k.lower().replace("_", "-") not in seen:
+            out.append(f"{k} = {v}")
+    return "\n".join(out) + "\n"
+
+
+def physics_equal(a_text, b_text, ignore=()):
+    """True iff two mdps agree on every key except output-control keys (+ ignore); order/whitespace-insensitive."""
+    out_keys = set(OUTPUT_KEYS) | {k.lower().replace("_", "-") for k in ignore}
+    a = {k: v for k, v in mdp_dict(a_text).items() if k not in out_keys}
+    b = {k: v for k, v in mdp_dict(b_text).items() if k not in out_keys}
+    return a == b, sorted(set(a.items()) ^ set(b.items()))
+
+
+def gro_without_first(text, n_drop):
+    """Drop the first n_drop atoms of a .gro and renumber residues/atoms from 1 (fixed-format columns)."""
+    lines = text.splitlines()
+    natoms = int(lines[1].split()[0])
+    atoms, box = lines[2:2 + natoms], lines[2 + natoms]
+    need(len(atoms) == natoms, "truncated gro")
+    keep = atoms[n_drop:]
+    out, res_map = [], {}
+    for i, a in enumerate(keep):
+        old_res = int(a[0:5])
+        new_res = res_map.setdefault(old_res, len(res_map) + 1)
+        out.append(f"{new_res % 100000:5d}{a[5:10]}{a[10:15]}{(i + 1) % 100000:5d}{a[20:]}")
+    title = "W7018: SURF74__q0__pH4p8 TIP3P waters, solute (35 atoms) removed by aa_bench.py inputs"
+    return "\n".join([title, f"{len(keep):5d}", *out, box]) + "\n", len(res_map)
+
+
+W7018_TOP = """[ defaults ]
+1        2         yes       0.5     0.833333
+
+#include "atomtypes.itp"
+#include "tip3p-AA.itp"
+
+[ system ]
+W7018 (SURF74__q0__pH4p8 bundle waters, solute removed)
+
+[ molecules ]
+SOL              7018
+"""
+
+
+def w7018_mdp(text):
+    """Bundle npt/md mdp -> water-only: no solute index group exists, so the compressed-x output is switched off."""
+    return mdp_output_variant(text, {"nstxout-compressed": "0"}, drop=("compressed-x-grps", "compressed-x-precision"))
+
+
+# =============================================================================================== local: inputs, plan
+def bundle_sums():
+    """The bundle manifest: the staged local copy when present (pinned digest), else the R: original (read-only)."""
+    local = LOCAL_INPUTS / "BUNDLE_SHA256SUMS.txt"
+    text = local.read_bytes() if local.is_file() else (BUNDLE / "SHA256SUMS.txt").read_bytes()
+    need(sha256_bytes(text) == BUNDLE_SUMS_SHA, "bundle SHA256SUMS.txt is not the pinned manifest")
+    out = {}
+    for line in text.decode().splitlines():
+        if line.strip():
+            h, rel = line.split(None, 1)
+            out[rel.strip().lstrip("*")] = h
+    return out
+
+
+def cmd_inputs(a):
+    """Deterministic local staging: verify the bundle tarball, extract it safely, build W7018 (no network, no MD)."""
+    import tarfile
+    sums = bundle_sums()
+    tar_rel = TARBALL[0]
+    tar_local = LOCAL_INPUTS / Path(tar_rel).name
+    if not tar_local.exists():
+        LOCAL_INPUTS.mkdir(parents=True, exist_ok=True)
+        part = tar_local.with_name(tar_local.name + ".part")
+        shutil.copyfile(BUNDLE / tar_rel, part)
+        os.replace(part, tar_local)
+    need(sums[tar_rel] == TARBALL[1] and sha256_file(tar_local) == TARBALL[1],
+         "AA tarball digest differs from the pinned bundle manifest")
+    ddao = LOCAL_INPUTS / "ddao"
+    ddao.mkdir(parents=True, exist_ok=True)
+    with tarfile.open(tar_local) as t:
+        members = t.getmembers()
+        for m in members:
+            need(m.isfile() and "/" not in m.name and not m.name.startswith("."), f"unsafe member {m.name}")
+        t.extractall(ddao, filter="data")
+    for name in ("SURF74__q0__pH4p8-AA.top", "SURF74__q0__pH4p8-AA.itp", "atomtypes.itp", "npt.mdp", "md.mdp"):
+        need(sha256_file(ddao / name) == sums[f"aa_inputs/{name}"], f"{name} differs from the bundle copy")
+    w = LOCAL_INPUTS / "w7018"
+    w.mkdir(parents=True, exist_ok=True)
+    gro, nres = gro_without_first((ddao / "pre_em.gro").read_text(), 35)
+    need(nres == 7018, f"W7018 has {nres} residues")
+    (w / "w7018.gro").write_text(gro)
+    (w / "w7018.top").write_text(W7018_TOP)
+    for name in ("atomtypes.itp", "tip3p-AA.itp", "em.mdp"):
+        shutil.copyfile(ddao / name, w / name)
+    for name in ("npt.mdp", "md.mdp"):
+        new = w7018_mdp((ddao / name).read_text())
+        same, diff = physics_equal((ddao / name).read_text(), new)
+        need(same, f"W7018 {name} changed physics: {diff}")
+        (w / name).write_text(new)
+    manifest = {f"{d.name}/{p.name}": sha256_file(p) for d in (ddao, w) for p in sorted(d.iterdir()) if p.is_file()}
+    write_json(LOCAL_INPUTS / "inputs_manifest.json", {"schema": SCHEMA, "utc": utc_now(), "files": manifest})
+    print(json.dumps({"ddao_files": sum(k.startswith("ddao/") for k in manifest),
+                      "w7018_files": sum(k.startswith("w7018/") for k in manifest)}))
+    return 0
+
+
+SYSTEMS = {
+    "ddao": {"dir": "ddao", "gro": "pre_em.gro", "top": "SURF74__q0__pH4p8-AA.top", "ndx": "grompp.ndx",
+             "natoms": 21089, "nsolute": 35, "nwaters": 7018, "bonded_gpu": True, "xtc_natoms": 35,
+             "desc": "AA DDAO SURF74__q0__pH4p8 (35 GAFF2 + 7,018 TIP3P), bundle inputs verbatim"},
+    "w7018": {"dir": "w7018", "gro": "w7018.gro", "top": "w7018.top", "ndx": None,
+              "natoms": 21054, "nsolute": 0, "nwaters": 7018, "bonded_gpu": False, "xtc_natoms": 0,
+              "desc": "M1 water-only box: DDAO's 7,018 waters, same physics lines; -bonded cpu (no bonded terms)"},
+}
+TPR_EXPECT = {  # gmx dump -s inputrec fields (pr_inputrec names, checked on the bundle's md.log) for every TPR
+    "common": {"coulombtype": "PME", "rcoulomb": 1.2, "vdw-type": "Cut-off", "vdw-modifier": "Force-switch",
+               "rvdw-switch": 1.0, "rvdw": 1.2, "fourier-nx": 52, "fourier-ny": 52, "fourier-nz": 52, "pme-order": 4,
+               "ewald-rtol": 1e-05, "epsilon-r": 1.0, "DispCorr": "No", "cutoff-scheme": "Verlet"},
+    "npt": {"integrator": "md", "dt": 0.002, "tcoupl": "V-rescale", "pcoupl": "C-rescale", "pcoupltype": "Isotropic",
+            "tau-p": 5.0, "compressibility[0][0]": 4.5e-05, "ref-p[0][0]": 1.0, "ref-t": 300.0, "tau-t": 1.0,
+            "constraint-algorithm": "Lincs", "comm-mode": "Linear"},
+    "nvt": {"integrator": "md", "dt": 0.002, "tcoupl": "V-rescale", "pcoupl": "No", "ref-t": 300.0, "tau-t": 1.0,
+            "constraint-algorithm": "Lincs", "comm-mode": "Linear"},
+    "nve": {"integrator": "md", "dt": 0.002, "tcoupl": "No", "pcoupl": "No", "constraint-algorithm": "Lincs",
+            "comm-mode": "Linear", "continuation": "true"},
+    "em": {"integrator": "steep"},
+}
+RESOLVED_KEYS = ("nstlist", "rlist", "nsttcouple", "nstpcouple", "nstcalcenergy", "nstenergy", "nstcomm", "ld-seed",
+                 "verlet-buffer-tolerance", "nstxout-compressed", "continuation", "nrdf", "nstglobalcomm")
+
+
+def cmd_plan(a):
+    man = read_json(LOCAL_INPUTS / "inputs_manifest.json")["files"]
+    files = {}
+    for key, sys_ in SYSTEMS.items():
+        d = LOCAL_INPUTS / sys_["dir"]
+        names = [sys_["gro"], sys_["top"], "atomtypes.itp", "em.mdp", "npt.mdp", "md.mdp"]
+        names += ["SURF74__q0__pH4p8-AA.itp", "tip3p-AA.itp", "sodium-AA.itp", "chloride-AA.itp"] if key == "ddao" \
+            else ["tip3p-AA.itp"]
+        if sys_["ndx"]:
+            names.append(sys_["ndx"])
+        for n in names:
+            rel = f"{sys_['dir']}/{n}"
+            need(rel in man and sha256_file(d / n) == man[rel], f"{rel} is not the staged, pinned input")
+            files[f"in/{rel}"] = man[rel]
+    plan = {
+        "schema": SCHEMA, "tool": TOOL, "dispatch": "AA-M0", "created_utc": utc_now(),
+        "tool_sha256": sha256_file(Path(__file__)), "stock": STOCK, "version_require": list(VERSION_REQUIRE),
+        "apt": APT, "nsys_packages": NSYS_PACKAGES, "inputs": files, "systems": SYSTEMS, "tpr_expect": TPR_EXPECT,
+        "flags": {"gpu": GPU_FLAGS, "cpu_ref": CPU_REF_FLAGS, "em": EM_FLAGS}, "arms": ARMS,
+        "ntomp_candidates": [6, 8, 12, 16],  # filtered to <= vCPU on the VM; 6 = physical cores of a 6C/12T host
+        "probe": {"system": "ddao", "ens": "npt", "arm": "g0", "nsteps": 70000, "resetstep": 30000,
+                  "tie_frac": 0.02},
+        "smoke_nsteps": 500,
+        "equil_nsteps": 50000,
+        # formal legs: the counted window (after -resetstep) is >= 30 s wall so the M0 stock legs already meet the
+        # charter M4 bar (>= 3 repeats, >= 30 s wall/leg) and are reused for every same-host paired comparison
+        "formal": [{"system": "ddao", "ens": "npt", "reps": 3}, {"system": "ddao", "ens": "nvt", "reps": 3},
+                   {"system": "w7018", "ens": "nvt", "reps": 2}],
+        "formal_arms": ["g0", "g1"], "conditional_arms": ["nt"], "conditional_reps": 2,
+        "count_target_s": 33.0, "reset_steps": 40000, "min_nsteps": 150000, "max_nsteps": 900000,
+        "nsteps_round": 1000, "startup_s": 7.0,
+        # nsys: capture only the post-reset window (2026 resethandler.cpp -> resetGpuProfiler -> cudaProfilerStart when
+        # NSYS_PROFILING_SESSION_ID is set; gpu_utils.cu), i.e. nsteps - resetstep steady-state steps after PME tuning
+        "nsys": {"enabled": True, "nsteps": 40000, "resetstep": 30000,
+                 "targets": [["ddao", "npt"], ["ddao", "nvt"], ["w7018", "nvt"]], "window": [0.0, 1.0]},
+        # G0 references (LYRA 0016): output-only variant of the exact NVT TPR (ld-seed pinned to the base TPR's),
+        # -nsteps 1 so frame 1 gives x(dt), v(dt/2) after SETTLE/LINCS (G0-U); GPU-a/GPU-b repeat + CPU-a/CPU-b ntomp
+        "step0": {"enabled": True, "systems": ["ddao", "w7018"], "mdrun_nsteps": 1,
+                  "changes": {"nsteps": "1", "nstxout": "1", "nstvout": "1", "nstfout": "1", "nstcalcenergy": "1",
+                              "nstenergy": "1", "nstlog": "1"}},
+        # G1 envelope (LYRA 0016 section 3): md.mdp with tcoupl = no only (comm-mode stays Linear), 100 ps from the
+        # same equilibrated start as the NVT TPR, energies every 100 steps
+        "nve": {"enabled": True, "systems": ["ddao", "w7018"], "nsteps": 50000,
+                "changes": {"tcoupl": "no", "nsteps": "50000", "nstcalcenergy": "100", "nstenergy": "100",
+                            # LYRA 0027: full-system frames every 1 ps (100 frames) for the G2 O-O RDF reference
+                            "nstxout-compressed": "500", "compressed-x-grps": "System",
+                            "compressed-x-precision": "1000"},
+                # LYRA 0034: a physics reference keeps the TPR rc/grid (stock PME tuning would change the Hamiltonian)
+                "mdrun_flags": ["-notunepme"]},
+        "reserve_s": 240.0,
+    }
+    LOCAL_RUN.mkdir(parents=True, exist_ok=True)
+    write_json(PLAN_PATH, plan)
+    print(json.dumps({"plan": str(PLAN_PATH.relative_to(ROOT)), "sha256": sha256_file(PLAN_PATH),
+                      "inputs": len(files), "est": estimate(plan)}))
+    return 0
+
+
+def formal_steps(plan, rate_steps_s):
+    """(nsteps, resetstep) of a formal leg: a fixed pre-reset span that covers stock PME tuning, then a counted
+    window of count_target_s wall at the measured rate (rounded up to nsteps_round, clamped)."""
+    q = int(plan["nsteps_round"])
+    reset = int(plan["reset_steps"])
+    counted = int(math.ceil(float(plan["count_target_s"]) * float(rate_steps_s) / q) * q)
+    n = int(min(plan["max_nsteps"], max(plan["min_nsteps"], reset + counted)))
+    return n, reset
+
+
+def estimate(plan, rate_steps_s=8700.0):
+    """Planning estimate of stock wall time (s) at ~115 us/step (OPUS 1949 section 6 anchor for an RTX 4090)."""
+    n, _ = formal_steps(plan, rate_steps_s)
+    leg = n / rate_steps_s + plan["startup_s"]
+    n_formal = sum(f["reps"] for f in plan["formal"]) * len(plan["formal_arms"])
+    n_cond = sum(min(f["reps"], plan["conditional_reps"]) for f in plan["formal"]) * len(plan["conditional_arms"])
+    probe = len(plan["ntomp_candidates"]) * (plan["probe"]["nsteps"] / rate_steps_s + plan["startup_s"])
+    smoke = len(plan["formal"]) * len(plan["formal_arms"]) * (plan["startup_s"] + 1.0)
+    prep = len(plan["systems"]) * (plan["equil_nsteps"] / rate_steps_s + plan["startup_s"] + 60.0 + 25.0)
+    nsys = len(plan["nsys"]["targets"]) * 45.0 + 120.0
+    step0 = len(plan["step0"]["systems"]) * (4 * 15.0 + 20.0)
+    nve = len(plan["nve"]["systems"]) * (plan["nve"]["nsteps"] / rate_steps_s + plan["startup_s"] + 25.0)
+    base = n_formal * leg + probe + smoke + prep + nsys + step0 + nve
+    return {"formal_nsteps": n, "formal_leg_s": round(leg, 1), "formal_legs": n_formal, "conditional_legs": n_cond,
+            "worker_s_without_nt": round(base), "worker_s_with_nt": round(base + n_cond * leg)}
+
+
+# =============================================================================================== log parsing
+def parse_mdlog(text):
+    perf = PERF_RE.findall(text)
+    tm = TIME_RE.findall(text)
+    timed = [int(s) for s in PME_TIMED_RE.findall(text)]
+    out = {
+        "ns_day": float(perf[-1][0]) if perf else None, "hour_ns": float(perf[-1][1]) if perf else None,
+        "ms_step": float(perf[-1][2]) if perf and perf[-1][2] else None,
+        "core_s": float(tm[-1][0]) if tm else None, "wall_s": float(tm[-1][1]) if tm else None,
+        "nstlist_change": [list(m) for m in NSTLIST_RE.findall(text)][-1:] or None,
+        "lists": [{"which": w, "every": int(e), "buffer": float(b), "rlist": float(r)} for w, e, b, r in
+                  LIST_RE.findall(text)],
+        "pairlist_setup": DUAL_RE.search(text)[0] if DUAL_RE.search(text) else None,
+        "pme_tune_optimal": [list(m) for m in PME_TUNE_RE.findall(text)] or None,
+        "pme_tune_final": [list(m) for m in PME_FINAL_RE.findall(text)] or None,
+        "pme_tune_timed": len(timed), "pme_tune_last_step": max(timed) if timed else None,
+        "reset_lines": RESET_RE.findall(text)[-2:],
+        "graph_lines": [x.strip()[:200] for x in GRAPH_RE.findall(text)][:6],
+        "graph_env_seen": bool(GRAPH_ON_RE.search(text)),
+        "gpu_lines": [redact(x.strip())[:160] for x in GPU_LINE_RE.findall(text)][:2],
+        "fatal": [redact(x)[:200] for x in FATAL_RE.findall(text)][:4],
+        "constraint_warnings": len(LINCS_RE.findall(text)),
+        "finished": bool(FINISHED_RE.search(text)),
+        "em": EM_DONE_RE.search(text)[0] if EM_DONE_RE.search(text) else None,
+    }
+    i = text.find(CYCLE_HEAD)
+    out["cycle_table"] = text[i:i + 6000] if i >= 0 else None
+    return out
+
+
+def pme_tuning_changed(parsed, rc=1.2, grid=(52, 52, 52)):
+    """True iff stock's PME load balancing settled on a grid/cutoff other than the TPR's (then the nt arm runs)."""
+    for nx, ny, nz, cut in parsed.get("pme_tune_optimal") or []:
+        if (int(nx), int(ny), int(nz)) != tuple(grid) or abs(float(cut) - rc) > 5e-4:
+            return True
+    for row in parsed.get("pme_tune_final") or []:
+        cut, nx, ny, nz = float(row[0]), int(row[2]), int(row[3]), int(row[4])
+        if (nx, ny, nz) != tuple(grid) or abs(cut - rc) > 5e-4:
+            return True
+    return False
+
+
+def grompp_messages(text):
+    """WARNING / NOTE blocks of a grompp console, each joined onto one line (GROMACS wraps at 78 columns)."""
+    blocks, cur = [], None
+    for line in text.splitlines():
+        if WARNING_HEAD_RE.match(line) or NOTE_HEAD_RE.match(line):
+            if cur:
+                blocks.append(cur)
+            cur = {"kind": "WARNING" if line.startswith("WARNING") else "NOTE", "text": line.strip()}
+        elif cur is not None:
+            if line.strip():
+                cur["text"] += " " + line.strip()
+            else:
+                blocks.append(cur)
+                cur = None
+    if cur:
+        blocks.append(cur)
+    return blocks
+
+
+DUMP_FIELD_RE = re.compile(r"(?m)^\s{0,6}([A-Za-z][\w\-]*)\s*=\s*(\S+)\s*$")
+DUMP_GRPOPT_RE = re.compile(r"(?m)^\s{0,6}(nrdf|ref-t|tau-t):\s+(\S+)\s*$")  # one tc group -> one value
+DUMP_TENSOR_RE = re.compile(r"(?m)^\s+(compressibility|ref-p)\[\s*(\d)\]=\{\s*([-+\d.eE]+),\s*([-+\d.eE]+),\s*"
+                            r"([-+\d.eE]+)\}")
+
+
+def parse_tpr_dump(text):
+    """inputrec fields of a gmx dump -s listing: 'key = value', grpopts 'key: value', 3x3 tensors as key[i][j]."""
+    out = {}
+    for k, v in DUMP_FIELD_RE.findall(text):
+        out.setdefault(k, v)
+    for k, v in DUMP_GRPOPT_RE.findall(text):
+        out.setdefault(k, v)
+    for name, row, a, b, c in DUMP_TENSOR_RE.findall(text):
+        for j, v in enumerate((a, b, c)):
+            out.setdefault(f"{name}[{row}][{j}]", v)
+    m = re.search(r"(?m)^\s*natoms\s*=\s*(\d+)", text)
+    out["natoms"] = int(m[1]) if m else None
+    return out
+
+
+def dump_diff(a_path, b_path, max_lines=60):
+    """Line-aligned diff of two gmx dump -s listings (first line = file path, skipped). Returns the differing
+    inputrec keys (key = value lines) and up to max_lines raw differing lines; aligned=False if lengths differ."""
+    a = Path(a_path).read_text(errors="replace").splitlines()[1:]
+    b = Path(b_path).read_text(errors="replace").splitlines()[1:]
+    out = {"aligned": len(a) == len(b), "keys": [], "lines": []}
+    if not out["aligned"]:
+        out["lines"].append(f"line counts differ: {len(a)} vs {len(b)}")
+        return out
+    for x, y in zip(a, b):
+        if x != y:
+            m = DUMP_FIELD_RE.match(x) or DUMP_GRPOPT_RE.match(x)
+            out["keys"].append(m.group(1) if m else "<non-field line>")
+            if len(out["lines"]) < max_lines:
+                out["lines"] += [f"- {x}", f"+ {y}"]
+    return out
+
+
+def tpr_problems(fields, expect):
+    bad = []
+    for k, want in expect.items():
+        got = fields.get(k)
+        if want is None:
+            if got is None:
+                bad.append(f"{k} missing")
+            continue
+        if got is None:
+            bad.append(f"{k} missing")
+        elif isinstance(want, (int, float)) and not isinstance(want, bool):
+            try:
+                ok = math.isclose(float(got), float(want), rel_tol=1e-6, abs_tol=1e-12)
+            except ValueError:
+                ok = False
+            if not ok:
+                bad.append(f"{k}={got} != {want}")
+        elif str(got).lower() != str(want).lower():
+            bad.append(f"{k}={got} != {want}")
+    return bad
+
+
+def classify_kernel(name):
+    for cat, pat in KERNEL_RULES:
+        if re.search(pat, name, re.I):
+            return cat
+    return "other"
+
+
+def gpu_trace_summary(rows, window=(0.25, 0.95)):
+    """rows: [(start_ns, end_ns, name)] kernels. Busy union + per-category GPU time inside the steady window."""
+    rows = sorted(rows)
+    if not rows:
+        return {"kernels": 0}
+    t0, t1 = rows[0][0], max(r[1] for r in rows)
+    w0, w1 = t0 + (t1 - t0) * window[0], t0 + (t1 - t0) * window[1]
+    busy, cur_s, cur_e, cats, n = 0, None, None, {}, 0
+    for s, e, name in rows:
+        s, e = max(s, w0), min(e, w1)
+        if e <= s:
+            continue
+        n += 1
+        cat = classify_kernel(name)
+        cats[cat] = cats.get(cat, 0) + (e - s)
+        if cur_e is None or s > cur_e:
+            if cur_e is not None:
+                busy += cur_e - cur_s
+            cur_s, cur_e = s, e
+        else:
+            cur_e = max(cur_e, e)
+    if cur_e is not None:
+        busy += cur_e - cur_s
+    span = w1 - w0
+    return {"kernels": n, "window_ns": span, "busy_frac": round(busy / span, 4) if span > 0 else None,
+            "idle_frac": round(1 - busy / span, 4) if span > 0 else None,
+            "cat_ns": {k: int(v) for k, v in sorted(cats.items())}}
+
+
+# =============================================================================================== VM worker
+def effective_cpus():
+    """CPUs this container may really use: the affinity mask bounded by a cgroup v2/v1 CPU quota."""
+    n = float(len(os.sched_getaffinity(0)))
+    try:
+        quota, period = Path("/sys/fs/cgroup/cpu.max").read_text().split()[:2]
+        if quota != "max":
+            n = min(n, float(quota) / float(period))
+    except (OSError, ValueError):
+        try:
+            q = float(Path("/sys/fs/cgroup/cpu/cpu.cfs_quota_us").read_text())
+            p = float(Path("/sys/fs/cgroup/cpu/cpu.cfs_period_us").read_text())
+            if q > 0 and p > 0:
+                n = min(n, q / p)
+        except (OSError, ValueError):
+            pass
+    return max(1.0, n)
+
+
+class Worker:
+    def __init__(self, root, deadline_utc, vcpu, *, gmx_override=None, nsys_override=None):
+        self.root = Path(root)
+        self.plan = read_json(self.root / "in" / "plan_m0.json")
+        self.deadline = parse_utc(deadline_utc)
+        self.vcpu = min(float(vcpu), effective_cpus())
+        self.state = self.root / "state"
+        self.work = self.root / "work"
+        self.outdir = self.root / "outbox"
+        for d in (self.state, self.work, self.outdir):
+            d.mkdir(parents=True, exist_ok=True)
+        b = self.plan["stock"]
+        self.build = self.root / b["dir"]
+        self.gmx = gmx_override or str(self.build / "bin" / "gmx")
+        self.nsys = nsys_override
+        self.status = {"state": "running", "phase": "init", "started_utc": utc_now(), "pid": os.getpid(),
+                       "deadline_utc": deadline_utc, "legs": {}, "problems": []}
+        self.results = {"schema": SCHEMA, "plan_sha256": sha256_file(self.root / "in" / "plan_m0.json"),
+                        "systems": {}, "legs": [], "nsys": [], "step0": [], "nve": [], "layout": None}
+        self.ntomp = None
+        self.rate = {}
+        self.stop_requested = False
+        signal.signal(signal.SIGTERM, self._on_term)
+
+    def _on_term(self, *_):
+        self.stop_requested = True
+
+    # ------------------------------------------------------------------ bookkeeping
+    def save(self, **kw):
+        self.status.update(kw, utc=utc_now())
+        write_json(self.state / "status.json", self.status)
+
+    def event(self, **rec):
+        rec["utc"] = utc_now()
+        with open(self.state / "events.jsonl", "a") as f:
+            f.write(json.dumps(rec, sort_keys=True) + "\n")
+
+    def outbox(self, src, rel, *, compress=False):
+        """Copy a file into outbox/rel (gzip if asked), then append (rel, size, sha256) to MANIFEST.tsv."""
+        rel = rel + (".gz" if compress else "")
+        need(OUT_REL_RE.fullmatch(rel) and ".." not in rel.split("/"), f"unsafe outbox path {rel}")
+        dest = self.outdir / rel
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        tmp = dest.with_name(dest.name + ".tmp")
+        data = None
+        if Path(src).name.endswith(TEXT_SUFFIXES) and Path(src).stat().st_size <= (96 << 20):
+            data = privacy_filter(Path(src).read_text(errors="replace")).encode()
+        if compress:
+            with open(tmp, "wb") as raw, gzip.GzipFile(filename="", mode="wb", fileobj=raw, mtime=0) as g:
+                if data is not None:
+                    g.write(data)
+                else:
+                    with open(src, "rb") as f:
+                        shutil.copyfileobj(f, g)
+        elif data is not None:
+            tmp.write_bytes(data)
+        else:
+            shutil.copyfile(src, tmp)
+        os.replace(tmp, dest)
+        with open(self.outdir / "MANIFEST.tsv", "a") as f:
+            f.write(f"{rel}\t{dest.stat().st_size}\t{sha256_file(dest)}\n")
+        return rel
+
+    def outbox_json(self, obj, rel):
+        tmp = self.state / ("_ob_" + rel.replace("/", "_"))
+        write_json(tmp, obj)
+        r = self.outbox(tmp, rel)
+        tmp.unlink(missing_ok=True)
+        return r
+
+    def remaining_s(self):
+        return self.deadline - time.time()
+
+    def can_start(self, est_s, what):
+        left = self.remaining_s() - float(self.plan["reserve_s"])
+        if self.stop_requested:
+            return False, "stop requested (SIGTERM)"
+        if est_s > left:
+            return False, f"{what}: est {est_s:.0f} s > {left:.0f} s left before the stock deadline"
+        return True, ""
+
+    def run(self, argv, cwd, log, *, env=None, timeout=3600):
+        t0 = time.monotonic()
+        with open(log, "wb") as f:
+            p = subprocess.Popen(argv, cwd=cwd, stdout=f, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                                 env=env if env is not None else clean_env(os.environ), start_new_session=True)
+            try:
+                rc = p.wait(timeout=timeout)
+            except subprocess.TimeoutExpired:
+                os.killpg(p.pid, signal.SIGTERM)
+                try:
+                    rc = p.wait(timeout=30)
+                except subprocess.TimeoutExpired:
+                    os.killpg(p.pid, signal.SIGKILL)
+                    rc = p.wait()
+                rc = rc if rc else -9
+        return rc, round(time.monotonic() - t0, 3)
+
+    # ------------------------------------------------------------------ phase 0: identity of the stock build
+    def verify_stock(self):
+        b = self.plan["stock"]
+        exe, lib = self.build / "bin" / "gmx", self.build / "lib" / f"libgromacs.so.{b['so']}.0.0"
+        rec = {"gmx_sha256": sha256_file(exe) if exe.exists() else None,
+               "lib_sha256": sha256_file(lib) if lib.exists() else None}
+        need(rec["gmx_sha256"] == b["gmx_sha256"] and rec["lib_sha256"] == b["lib_sha256"], "stock build identity")
+        ldd = subprocess.run(["ldd", str(exe)], capture_output=True, text=True, timeout=60).stdout
+        res = re.findall(r"libgromacs\.so\S*\s+=>\s+(\S+)", ldd)
+        need(ldd.count("not found") == 0 and res and os.path.realpath(res[0]) == str(lib), "libgromacs resolution")
+        ver = subprocess.run([str(exe), "--version"], capture_output=True, text=True, timeout=120,
+                             env=clean_env(os.environ, None) | {"CUDA_VISIBLE_DEVICES": ""})
+        text = ver.stdout + ver.stderr
+        vline = re.search(r"(?m)^GROMACS version:\s*(\S+)", text)
+        need(vline and vline[1] == b["version_line"], f"version line {vline[1] if vline else None}")
+        bad = [r for r in self.plan["version_require"] if not re.search(r, text)]
+        need(not bad, f"version requirements {bad}")
+        top = self.build / "share" / "gromacs" / "top"
+        nfiles = sum(1 for p in top.rglob("*") if p.is_file()) if top.is_dir() else 0
+        need(nfiles >= b["min_data_files"] and (top / "residuetypes.dat").is_file(), "stock share/gromacs/top")
+        rec.update(version_line=vline[1], data_files=nfiles, ok=True)
+        keep = "\n".join(x for x in text.splitlines()
+                         if not re.match(r"^\s*(Executable|Data prefix|Working dir|Command line)", x))
+        (self.state / "version.txt").write_text(redact(keep) + "\n")
+        self.outbox(self.state / "version.txt", "stock/version.txt")
+        return rec
+
+    def host_record(self):
+        rec = {}
+        try:
+            q = subprocess.run(["nvidia-smi", "--query-gpu=name,driver_version,memory.total,clocks.max.sm,power.limit,"
+                                "pcie.link.gen.max,pcie.link.width.max", "--format=csv,noheader"],
+                               capture_output=True, text=True, timeout=60)
+            rec["gpu"] = redact(q.stdout.strip())[:300]
+        except (OSError, subprocess.TimeoutExpired) as e:
+            rec["gpu"] = f"unavailable: {type(e).__name__}"
+        try:
+            rec["cpu_model"] = next((ln.split(":", 1)[1].strip() for ln in Path("/proc/cpuinfo").read_text().splitlines()
+                                     if ln.startswith("model name")), None)
+        except OSError:
+            rec["cpu_model"] = None
+        rec["affinity_cpus"] = len(os.sched_getaffinity(0))
+        try:
+            rec["cgroup_cpu_max"] = Path("/sys/fs/cgroup/cpu.max").read_text().strip()
+        except OSError:
+            rec["cgroup_cpu_max"] = None
+        rec["vcpu_effective"] = self.vcpu
+        return rec
+
+    # ------------------------------------------------------------------ phase 1: TPRs
+    def grompp(self, sysk, ens, mdp_text, out_dir, *, start_gro, cpt=None, tag=None):
+        s = self.plan["systems"][sysk]
+        out_dir.mkdir(parents=True, exist_ok=True)
+        name = tag or ens
+        mdp = out_dir / f"{name}.mdp"
+        mdp.write_text(mdp_text)
+        inp = self.root / "in" / s["dir"]
+        argv = [self.gmx, "grompp", "-f", str(mdp), "-c", str(start_gro), "-p", str(inp / s["top"]),
+                "-o", str(out_dir / f"{name}.tpr"), "-po", str(out_dir / f"{name}_mdout.mdp"), "-maxwarn", "0"]
+        if s["ndx"]:
+            argv += ["-n", str(inp / s["ndx"])]
+        if cpt:
+            argv += ["-t", str(cpt)]
+        rc, wall = self.run(argv, inp, out_dir / f"{name}_grompp.txt", env=clean_env(os.environ) |
+                            {"CUDA_VISIBLE_DEVICES": ""}, timeout=600)
+        text = (out_dir / f"{name}_grompp.txt").read_text(errors="replace")
+        msgs = grompp_messages(text)
+        rec = {"system": sysk, "tpr": name, "rc": rc, "wall_s": wall,
+               "warnings": [m["text"][:400] for m in msgs if m["kind"] == "WARNING"],
+               "notes": [m["text"][:400] for m in msgs if m["kind"] == "NOTE"]}
+        self.outbox(out_dir / f"{name}_grompp.txt", f"tpr/{sysk}/{name}_grompp.txt")
+        self.outbox(mdp, f"tpr/{sysk}/{name}.mdp")
+        need(rc == 0 and (out_dir / f"{name}.tpr").exists(), f"grompp {sysk}/{name} failed rc={rc}: "
+             f"{(rec['warnings'] or [text[-300:]])[0][:300]}")
+        need(not rec["warnings"], f"grompp {sysk}/{name} produced WARNINGs (fail closed)")
+        dump = out_dir / f"{name}_dump.txt"
+        rc2, _ = self.run([self.gmx, "dump", "-s", str(out_dir / f"{name}.tpr")], out_dir, dump,
+                          env=clean_env(os.environ) | {"CUDA_VISIBLE_DEVICES": ""}, timeout=600)
+        need(rc2 == 0, f"gmx dump of {sysk}/{name} failed")
+        fields = parse_tpr_dump(dump.read_text(errors="replace"))
+        expect = dict(self.plan["tpr_expect"]["common"]) if ens != "em" else {}
+        expect.update(self.plan["tpr_expect"].get(ens, {}))
+        bad = tpr_problems(fields, expect)
+        if fields.get("natoms") != s["natoms"]:
+            bad.append(f"natoms={fields.get('natoms')} != {s['natoms']}")
+        rec.update(sha256=sha256_file(out_dir / f"{name}.tpr"), natoms=fields.get("natoms"), problems=bad,
+                   resolved={k: fields.get(k) for k in RESOLVED_KEYS})
+        self.outbox(out_dir / f"{name}.tpr", f"tpr/{sysk}/{name}.tpr")
+        if (out_dir / f"{name}_mdout.mdp").exists():
+            self.outbox(out_dir / f"{name}_mdout.mdp", f"tpr/{sysk}/{name}_mdout.mdp")
+        self.outbox(dump, f"tpr/{sysk}/{name}_dump.txt", compress=True)
+        need(not bad, f"TPR {sysk}/{name} expectations: {bad}")
+        return rec
+
+    def prepare_system(self, sysk):
+        s = self.plan["systems"][sysk]
+        inp = self.root / "in" / s["dir"]
+        d = self.work / sysk
+        rec = {"tprs": {}}
+        self.save(phase=f"prepare:{sysk}")
+        rec["tprs"]["em"] = self.grompp(sysk, "em", (inp / "em.mdp").read_text(), d, start_gro=inp / s["gro"])
+        ok, why = self.can_start(120, f"{sysk} EM")
+        need(ok, why)
+        rc, wall = self.run([self.gmx, "mdrun", "-s", str(d / "em.tpr"), "-deffnm", "em", "-ntomp", str(self.ntomp_em()),
+                             *self.plan["flags"]["em"]], d, d / "em_console.txt", env=clean_env(os.environ), timeout=1200)
+        log = (d / "em.log").read_text(errors="replace") if (d / "em.log").exists() else ""
+        p = parse_mdlog(log)
+        rec["em"] = {"rc": rc, "wall_s": wall, "result": p["em"], "fatal": p["fatal"]}
+        for nm, rel in (("em.log", "em.log"), ("em_console.txt", "em_console.txt")):
+            if (d / nm).exists():
+                self.outbox(d / nm, f"tpr/{sysk}/{rel}", compress=True)
+        need(rc == 0 and p["em"] and "converged to" in p["em"] and (d / "em.gro").exists(), f"{sysk} EM did not converge")
+        rec["tprs"]["npt"] = self.grompp(sysk, "npt", (inp / "npt.mdp").read_text(), d, start_gro=d / "em.gro")
+        # 100 ps NPT equilibration (stock GPU, arm g0) from the minimized bundle structure
+        eq = self.mdrun_leg(sysk, "npt", "g0", self.plan["equil_nsteps"], None, kind="equil", tpr=d / "npt.tpr")
+        rec["equil"] = eq
+        need(eq["verdict"] == "OK", f"{sysk} NPT equilibration failed: {eq.get('why')}")
+        legd = Path(eq["dir"])
+        # formal TPRs, both from the equilibrated state: npt_eq = npt.mdp verbatim (gen-vel = yes, x + box from the
+        # checkpoint); nvt = md.mdp verbatim (continuation = yes, x + v + box from the checkpoint)
+        rec["tprs"]["npt_eq"] = self.grompp(sysk, "npt", (inp / "npt.mdp").read_text(), d, start_gro=legd / "leg.gro",
+                                            cpt=legd / "leg.cpt", tag="npt_eq")
+        rec["tprs"]["nvt"] = self.grompp(sysk, "nvt", (inp / "md.mdp").read_text(), d, start_gro=legd / "leg.gro",
+                                         cpt=legd / "leg.cpt")
+        self.results["systems"][sysk] = rec
+        return rec
+
+    def tpr_for(self, sysk, ens):
+        return self.work / sysk / ("npt_eq.tpr" if ens == "npt" else "nvt.tpr")
+
+    def ntomp_em(self):
+        return int(min(8, max(1, self.vcpu)))
+
+    # ------------------------------------------------------------------ phase 2: MD legs
+    def leg_flags(self, sysk, arm):
+        s = self.plan["systems"][sysk]
+        flags = list(self.plan["flags"]["gpu"]) + ["-bonded", "gpu" if s["bonded_gpu"] else "cpu"]
+        a = self.plan["arms"][arm]
+        flags += list(a["extra"])
+        env = a["env"] if isinstance(a["env"], dict) else self.plan["arms"][self.best_graph_arm()]["env"]
+        return flags, dict(env)
+
+    def best_graph_arm(self):
+        best = {}
+        for leg in self.results["legs"]:
+            if leg["kind"] == "formal" and leg["verdict"] == "OK" and leg["arm"] in ("g0", "g1"):
+                best.setdefault(leg["arm"], []).append(leg["ns_day"])
+        g0 = sorted(best.get("g0", []))
+        g1 = sorted(best.get("g1", []))
+        if not g0 or not g1:
+            return "g1" if g1 else "g0"
+        return "g1" if g1[len(g1) // 2] > g0[len(g0) // 2] else "g0"
+
+    def mdrun_leg(self, sysk, ens, arm, nsteps, resetstep, *, kind, tpr=None, ntomp=None, rep=0, nsys=False,
+                  extra_flags=()):
+        idx = len(self.results["legs"]) + len(self.results["nsys"]) + 1
+        leg_id = f"{idx:03d}_{kind}_{sysk}_{ens}_{arm}" + (f"_nt{ntomp}" if ntomp else "") + (f"_r{rep}" if rep else "")
+        d = self.work / sysk / "legs" / leg_id
+        d.mkdir(parents=True, exist_ok=True)
+        tpr = tpr or self.tpr_for(sysk, ens)
+        nt = int(ntomp or self.ntomp or self.ntomp_em())
+        flags, env = self.leg_flags(sysk, arm)
+        argv = [self.gmx, "mdrun", "-s", str(tpr), "-deffnm", "leg", "-nsteps", str(int(nsteps)), "-ntomp", str(nt),
+                *flags]
+        argv += [str(x) for x in extra_flags]
+        if kind != "equil":
+            argv.append("-noconfout")  # timing legs: no final .gro (cupot-bench convention); equil keeps it
+        if resetstep:
+            argv += ["-resetstep", str(int(resetstep))]
+        if nsys:
+            argv = [self.nsys or "nsys", "profile", "--trace=cuda,nvtx", "--sample=none", "--cpuctxsw=none",
+                    "--cuda-graph-trace=node", "--capture-range=cudaProfilerApi", "--capture-range-end=stop",
+                    "--force-overwrite=true", "-o", str(d / "prof")] + argv
+        rate = self.rate.get((sysk, ens)) or self.rate.get(("ddao", "npt")) or 8700.0
+        est = float(nsteps) / rate + float(self.plan["startup_s"]) + (60.0 if nsys else 0.0)
+        rec = {"id": leg_id, "kind": kind, "system": sysk, "ens": ens, "arm": arm, "nsteps": int(nsteps),
+               "resetstep": resetstep, "ntomp": nt, "argv": [Path(argv[0]).name] + argv[1:], "env": env,
+               "tpr_sha256": sha256_file(tpr), "dir": str(d), "est_s": round(est, 1)}
+        ok, why = self.can_start(est, leg_id)
+        if not ok:
+            rec.update(verdict="NOT_RUN", why=why)
+            self.event(event="leg_skipped", leg=leg_id, why=why)
+            return rec
+        self.save(phase=f"leg:{leg_id}")
+        rec["start_utc"] = utc_now()
+        rc, wall = self.run(argv, d, d / "console.txt", env=clean_env(os.environ, env), timeout=max(600, 6 * est))
+        log = (d / "leg.log").read_text(errors="replace") if (d / "leg.log").exists() else ""
+        console = (d / "console.txt").read_text(errors="replace")
+        p = parse_mdlog(log)
+        rec.update(rc=rc, wall_s=wall, end_utc=utc_now(), **{k: p[k] for k in (
+            "ns_day", "hour_ns", "ms_step", "core_s", "nstlist_change", "lists", "pairlist_setup", "pme_tune_optimal",
+            "pme_tune_final", "pme_tune_timed", "pme_tune_last_step", "reset_lines", "graph_lines", "graph_env_seen",
+            "gpu_lines", "constraint_warnings", "finished")})
+        rec["mdrun_wall_s"] = p["wall_s"]
+        rec["pme_tuned_off_tpr"] = pme_tuning_changed(p)
+        fatal = p["fatal"] + [redact(x)[:200] for x in FATAL_RE.findall(console)][:4]
+        rec["fatal"] = fatal[:6]
+        problems = []
+        if rc != 0:
+            problems.append(f"rc={rc}")
+        if not p["finished"]:
+            problems.append("no 'Finished mdrun' line")
+        if fatal:
+            problems.append("fatal: " + fatal[0])
+        if p["constraint_warnings"]:
+            problems.append(f"{p['constraint_warnings']} constraint warnings")
+        if resetstep and not p["reset_lines"]:
+            problems.append("no counter-reset line")
+        if not nsys and p["ns_day"] is None and kind not in ("smoke",):
+            problems.append("no Performance line")
+        if log and bool(env.get("GMX_CUDA_GRAPH")) != p["graph_env_seen"]:
+            problems.append(f"GMX_CUDA_GRAPH arm mismatch (env set={bool(env.get('GMX_CUDA_GRAPH'))}, "
+                            f"md.log detection line={p['graph_env_seen']})")
+        if resetstep and p["pme_tune_last_step"] is not None and p["pme_tune_last_step"] >= int(resetstep):
+            rec["note"] = f"PME tuning still timing at step {p['pme_tune_last_step']} >= resetstep {resetstep}"
+        rec["verdict"] = "OK" if not problems else "HARD_FAIL"
+        rec["why"] = "; ".join(problems) or None
+        if rec["verdict"] == "OK" and p["ns_day"] and kind in ("probe", "formal", "equil"):
+            self.rate[(sysk, ens)] = p["ns_day"] / 86400.0 * 1000.0 / 0.002  # steps/s at dt = 2 fs
+        base = f"legs/{leg_id}"
+        if kind in ("formal", "nve") and (d / "leg.edr").exists():
+            self.run([self.gmx, "dump", "-e", str(d / "leg.edr")], d, d / "edr_dump.txt",
+                     env=clean_env(os.environ) | {"CUDA_VISIBLE_DEVICES": ""}, timeout=300)
+        for nm, comp in (("leg.log", True), ("console.txt", True), ("leg.edr", False), ("leg.xtc", False),
+                         ("edr_dump.txt", True)):
+            if (d / nm).exists():
+                self.outbox(d / nm, f"{base}/{nm}", compress=comp)
+        if kind == "equil":
+            for nm in ("leg.gro", "leg.cpt"):
+                if (d / nm).exists():
+                    self.outbox(d / nm, f"{base}/{nm}")
+        if p["cycle_table"]:
+            (d / "cycle.txt").write_text(p["cycle_table"])
+        self.event(event="leg", leg=leg_id, verdict=rec["verdict"], ns_day=rec.get("ns_day"), wall_s=wall)
+        return rec
+
+    def formal_nsteps(self):
+        """One (nsteps, resetstep) for every formal leg, fixed from the probe rate at the chosen -ntomp."""
+        if getattr(self, "_formal_n", None) is None:
+            lay = self.results.get("layout") or {}
+            ns_day = (lay.get("ns_day") or {}).get(str(lay.get("chosen_ntomp")))
+            rate = ns_day / 86400.0 * 1000.0 / 0.002 if ns_day else 8700.0
+            self._formal_n = formal_steps(self.plan, rate)
+            self.results["formal_sizing"] = {"probe_steps_per_s": round(rate, 1), "nsteps": self._formal_n[0],
+                                             "resetstep": self._formal_n[1]}
+        return self._formal_n
+
+    def layout_probe(self):
+        pr = self.plan["probe"]
+        cands = [c for c in self.plan["ntomp_candidates"] if c <= max(1, int(self.vcpu))] or [max(1, int(self.vcpu))]
+        rows = []
+        for c in cands:
+            leg = self.mdrun_leg(pr["system"], pr["ens"], pr["arm"], pr["nsteps"], pr["resetstep"], kind="probe",
+                                 ntomp=c)
+            self.results["legs"].append(leg)
+            if leg["verdict"] == "OK" and leg.get("ns_day"):
+                rows.append((leg["ns_day"], c))
+        need(rows, "layout probe: no candidate completed")
+        top = max(r[0] for r in rows)
+        within = sorted(c for v, c in rows if v >= top * (1.0 - float(pr["tie_frac"])))
+        self.ntomp = within[0]
+        self.results["layout"] = {"candidates": cands, "ns_day": {str(c): v for v, c in rows}, "chosen_ntomp": self.ntomp,
+                                  "rule": f"fastest; within {pr['tie_frac']:.0%} of it the fewest threads"}
+        return self.results["layout"]
+
+    def smoke_all(self):
+        out = []
+        for f in self.plan["formal"]:
+            for arm in self.plan["formal_arms"]:
+                leg = self.mdrun_leg(f["system"], f["ens"], arm, self.plan["smoke_nsteps"], None, kind="smoke")
+                self.results["legs"].append(leg)
+                out.append(leg)
+        return out
+
+    def formal_legs(self):
+        smoke_ok = {(l["system"], l["ens"], l["arm"]) for l in self.results["legs"]
+                    if l["kind"] == "smoke" and l["verdict"] == "OK"}
+        order = []
+        for f in self.plan["formal"]:
+            for rep in range(1, int(f["reps"]) + 1):
+                arms = list(self.plan["formal_arms"])
+                if rep % 2 == 0:
+                    arms.reverse()  # ABBA interleave
+                order += [(f["system"], f["ens"], arm, rep) for arm in arms]
+        for sysk, ens, arm, rep in order:
+            if (sysk, ens, arm) not in smoke_ok:
+                self.results["legs"].append({"id": f"skip_{sysk}_{ens}_{arm}_r{rep}", "kind": "formal", "system": sysk,
+                                             "ens": ens, "arm": arm, "verdict": "NOT_RUN",
+                                             "why": "smoke leg did not pass"})
+                continue
+            n, reset = self.formal_nsteps()
+            self.results["legs"].append(self.mdrun_leg(sysk, ens, arm, n, reset, kind="formal", rep=rep))
+
+    def conditional_legs(self):
+        """-notunepme arm (exact TPR Hamiltonian): only where stock PME tuning moved off the TPR grid/cutoff."""
+        for f in self.plan["formal"]:
+            moved = [l for l in self.results["legs"] if l["kind"] == "formal" and l["system"] == f["system"]
+                     and l["ens"] == f["ens"] and l.get("verdict") == "OK" and l.get("pme_tuned_off_tpr")]
+            for arm in self.plan["conditional_arms"]:
+                if not moved:
+                    self.results["legs"].append({"id": f"cond_{f['system']}_{f['ens']}_{arm}", "kind": "formal",
+                                                 "system": f["system"], "ens": f["ens"], "arm": arm,
+                                                 "verdict": "SKIPPED", "why": "PME tuning kept the TPR grid/cutoff"})
+                    continue
+                for rep in range(1, min(int(f["reps"]), int(self.plan["conditional_reps"])) + 1):
+                    n, reset = self.formal_nsteps()
+                    self.results["legs"].append(self.mdrun_leg(f["system"], f["ens"], arm, n, reset, kind="formal",
+                                                               rep=rep))
+
+    # ------------------------------------------------------------------ phase 3: LYRA references (G0 step 0/1, G1 NVE)
+    def lyra_refs(self):
+        """LYRA 0016 note: per system, GPU-a/GPU-b (identical repeats) and CPU-a/CPU-b (different -ntomp) on an
+        output-only variant of the exact NVT TPR (-nsteps 1, every output every step, ld-seed pinned to the base
+        TPR's so the dump diff shows output keys only), then a 100 ps stock NVE leg for the G1 envelope. Every item
+        is non-fatal: a failure is recorded and the formal timing still runs."""
+        cfg, nve = self.plan["step0"], self.plan["nve"]
+        for sysk in self.plan["systems"]:
+            srec = self.results["systems"].get(sysk) or {}
+            if "nvt" not in srec.get("tprs", {}):
+                continue
+            if cfg["enabled"] and sysk in cfg["systems"]:
+                try:
+                    self._step0_for(sysk, srec)
+                except BenchError as e:
+                    self.results["step0"].append({"system": sysk, "verdict": "NOT_RUN", "why": redact(str(e))[:300]})
+            if nve["enabled"] and sysk in nve["systems"]:
+                try:
+                    self._nve_for(sysk, srec)
+                except BenchError as e:
+                    self.results["nve"].append({"system": sysk, "verdict": "NOT_RUN", "why": redact(str(e))[:300]})
+
+    def _variant_tpr(self, sysk, srec, tag, ens, changes, extra_allowed=(), ignore=()):
+        s = self.plan["systems"][sysk]
+        inp = self.root / "in" / s["dir"]
+        legd = Path(srec["equil"]["dir"])
+        base = (inp / "md.mdp").read_text()
+        text = mdp_output_variant(base, changes, extra_allowed=extra_allowed)
+        same, diff = physics_equal(base, text, ignore=ignore)
+        need(same, f"{tag} variant changed physics: {diff}")
+        d = self.work / sysk / tag
+        rec = self.grompp(sysk, ens, text, d, start_gro=legd / "leg.gro", cpt=legd / "leg.cpt", tag=tag)
+        return rec, d
+
+    def _step0_for(self, sysk, srec):
+        cfg = self.plan["step0"]
+        s = self.plan["systems"][sysk]
+        seed = (srec["tprs"]["nvt"].get("resolved") or {}).get("ld-seed")
+        need(seed is not None and re.fullmatch(r"-?\d+", str(seed)), "base NVT TPR has no resolved ld-seed")
+        rec, d = self._variant_tpr(sysk, srec, "nvt_step0", "nvt", dict(cfg["changes"], **{"ld-seed": seed}),
+                                   extra_allowed=("ld-seed",), ignore=("ld-seed",))
+        diff = dump_diff(self.work / sysk / "nvt_dump.txt", d / "nvt_step0_dump.txt")
+        (d / "tpr_dump_diff.txt").write_text("\n".join(diff["lines"]) + "\n")
+        self.outbox(d / "tpr_dump_diff.txt", f"step0/{sysk}/tpr_dump_diff.txt")
+        bad = sorted(set(diff["keys"]) - set(OUTPUT_KEYS))
+        need(diff["aligned"] and not bad, f"step-0 TPR differs from the NVT TPR beyond output keys: {bad[:6]}")
+        base_rec = {"system": sysk, "tpr_sha256": rec["sha256"], "base_tpr_sha256": srec["tprs"]["nvt"]["sha256"],
+                    "dump_diff_keys": sorted(set(diff["keys"])), "nsteps": int(cfg["mdrun_nsteps"])}
+        nt_a = int(min(8, max(1, self.vcpu)))
+        nt_b = nt_a // 2 if nt_a >= 2 else 2
+        runs = [("gpu_a", "gpu", self.ntomp or nt_a), ("gpu_b", "gpu", self.ntomp or nt_a), ("cpu_a", "cpu", nt_a),
+                ("cpu_b", "cpu", nt_b)]
+        tool = clean_env(os.environ) | {"CUDA_VISIBLE_DEVICES": ""}
+        for name, kind, nt in runs:
+            vd = d / name
+            vd.mkdir(parents=True, exist_ok=True)
+            flags = (self.plan["flags"]["gpu"] + ["-bonded", "gpu" if s["bonded_gpu"] else "cpu"]) if kind == "gpu" \
+                else list(self.plan["flags"]["cpu_ref"])
+            argv = [self.gmx, "mdrun", "-s", str(d / "nvt_step0.tpr"), "-deffnm", "s0", "-nsteps",
+                    str(int(cfg["mdrun_nsteps"])), "-ntomp", str(int(nt)), "-noconfout", *flags]
+            env = clean_env(os.environ)
+            r = dict(base_rec, run=name, ntomp=int(nt), argv=[Path(argv[0]).name] + argv[1:],
+                     gmx_env={k: v for k, v in env.items() if k.startswith("GMX")})
+            ok, why = self.can_start(45, f"step0 {sysk} {name}")
+            if not ok:
+                r.update(verdict="NOT_RUN", why=why)
+                self.results["step0"].append(r)
+                continue
+            rc, wall = self.run(argv, vd, vd / "console.txt", env=env, timeout=600)
+            okrun = rc == 0 and (vd / "s0.trr").exists() and (vd / "s0.edr").exists()
+            for src, flag, nm in (("s0.trr", "-f", "trr_dump.txt"), ("s0.edr", "-e", "edr_dump.txt")):
+                if (vd / src).exists():
+                    self.run([self.gmx, "dump", flag, str(vd / src)], vd, vd / nm, env=tool, timeout=300)
+            log = (vd / "s0.log").read_text(errors="replace") if (vd / "s0.log").exists() else ""
+            r.update(rc=rc, wall_s=wall, verdict="OK" if okrun else "HARD_FAIL",
+                     lists=parse_mdlog(log)["lists"], graph_env_seen=bool(GRAPH_ON_RE.search(log)))
+            for nm, comp in (("s0.log", True), ("console.txt", True), ("s0.edr", False), ("s0.trr", True),
+                             ("trr_dump.txt", True), ("edr_dump.txt", True)):
+                if (vd / nm).exists():
+                    self.outbox(vd / nm, f"step0/{sysk}/{name}/{nm}", compress=comp)
+            self.results["step0"].append(r)
+
+    def _nve_for(self, sysk, srec):
+        nve = self.plan["nve"]
+        rec, d = self._variant_tpr(sysk, srec, "nve", "nve", dict(nve["changes"]), extra_allowed=("tcoupl",),
+                                   ignore=("tcoupl",))
+        leg = self.mdrun_leg(sysk, "nve", "g0", int(nve["nsteps"]), None, kind="nve", tpr=d / "nve.tpr",
+                             extra_flags=nve.get("mdrun_flags", ()))
+        legd = Path(leg["dir"])
+        leg.update(tpr_notes=rec.get("notes"), tpr_resolved=rec.get("resolved"),
+                   xtc=(f"legs/{leg['id']}/leg.xtc" if (legd / "leg.xtc").exists() else None))
+        self.results["nve"].append(leg)
+
+    # ------------------------------------------------------------------ phase 4: nsys
+    def nsys_profiles(self):
+        cfg = self.plan["nsys"]
+        if not cfg["enabled"]:
+            return
+        exe = self.nsys or find_nsys()
+        install = None
+        if not exe:
+            ok, why = self.can_start(150, "nsys install")
+            install = {"attempted": ok, "why": why or None, "packages": []}
+            if ok:
+                for pkg in self.plan["nsys_packages"]:
+                    r = subprocess.run(["bash", "-c", "export DEBIAN_FRONTEND=noninteractive; "
+                                        f"apt-get -yq --no-install-recommends install {pkg}"],
+                                       capture_output=True, text=True, timeout=900, stdin=subprocess.DEVNULL)
+                    install["packages"].append({"package": pkg, "rc": r.returncode})
+                    if r.returncode == 0:
+                        break
+                exe = find_nsys()
+        self.results["nsys_install"] = install
+        if not exe:
+            self.results["nsys"].append({"verdict": "NOT_RUN", "why": "nsys unavailable (not found, install failed)"})
+            return
+        self.nsys = exe
+        ver = subprocess.run([exe, "--version"], capture_output=True, text=True, timeout=120)
+        self.results["nsys_version"] = redact((ver.stdout or ver.stderr).strip())[:200]
+        for sysk, ens in cfg["targets"]:
+            if sysk not in self.results["systems"]:
+                continue
+            arm = self.best_graph_arm()
+            leg = self.mdrun_leg(sysk, ens, arm, cfg["nsteps"], cfg["resetstep"], kind="nsys", nsys=True)
+            d = Path(leg["dir"])
+            rep = next(iter(sorted(d.glob("prof*.nsys-rep"))), None)
+            if leg["verdict"] == "OK" and rep is not None:
+                r = subprocess.run([exe, "stats", "--report", "cuda_gpu_trace", "--format", "csv", "--output",
+                                    str(d / "trace"), str(rep)], capture_output=True, text=True, timeout=900,
+                                   stdin=subprocess.DEVNULL)
+                csvs = sorted(d.glob("trace*.csv"))
+                leg["trace_rc"] = r.returncode
+                if csvs:
+                    leg["summary"] = gpu_trace_summary(read_trace_csv(csvs[0]), tuple(cfg["window"]))
+                    leg["summary"]["steps_in_window"] = int(cfg["nsteps"]) - int(cfg["resetstep"])
+                    self.outbox(csvs[0], f"nsys/{leg['id']}/trace.csv", compress=True)
+                self.outbox(rep, f"nsys/{leg['id']}/prof.nsys-rep")
+            elif leg["verdict"] == "OK":
+                leg.update(verdict="HARD_FAIL", why="no nsys report written")
+            self.results["nsys"].append(leg)
+
+    # ------------------------------------------------------------------ driver
+    def main(self):
+        try:
+            self.save(phase="verify_stock")
+            self.results["stock"] = self.verify_stock()
+            self.results["host"] = self.host_record()
+            for sysk in self.plan["systems"]:
+                self.prepare_system(sysk)
+            self.save(phase="layout")
+            self.layout_probe()
+            self.save(phase="smoke")
+            self.smoke_all()
+            self.save(phase="refs")
+            self.lyra_refs()
+            self.save(phase="formal")
+            self.formal_legs()
+            self.save(phase="conditional")
+            self.conditional_legs()  # physics references when stock tuning moved (LYRA 0034): before nsys
+            self.save(phase="nsys")
+            self.nsys_profiles()
+            self.finish("done")
+        except Exception as e:  # noqa: BLE001 - the worker always leaves a result + status behind
+            self.status["problems"].append(redact(f"{type(e).__name__}: {e}")[:400])
+            self.finish("error")
+        return 0 if self.status["state"] == "done" else 1
+
+    def tpr_hamiltonian_refs(self):
+        """First OK formal leg per system/ens, in execution order, that ran at the TPR rc/grid (-notunepme, or no
+        tuning move in md.log): LYRA 0034 / spec 7.3 rule. A pointer for the scorer, not a verdict."""
+        out = {}
+        for l in self.results["legs"]:
+            if l.get("kind") != "formal" or l.get("verdict") != "OK" or not l.get("argv"):
+                continue
+            key = f"{l['system']}/{l['ens']}"
+            if key not in out and ("-notunepme" in l["argv"] or not l.get("pme_tuned_off_tpr")):
+                out[key] = l["id"]
+        return out
+
+    def finish(self, state):
+        legs = self.results["legs"]
+        self.results["counts"] = {}
+        for l in legs:
+            self.results["counts"][l["verdict"]] = self.results["counts"].get(l["verdict"], 0) + 1
+        self.results["summary"] = summarize(legs)
+        self.results["tpr_hamiltonian_refs"] = self.tpr_hamiltonian_refs()
+        self.results["finished_utc"] = utc_now()
+        self.results["state"] = state
+        self.outbox_json(self.results, "results/m0_results.json")
+        tsv = ["id\tkind\tsystem\tens\tarm\tntomp\tnsteps\tresetstep\tverdict\tns_day\twall_s\twhy"]
+        for l in legs:
+            tsv.append("\t".join(str(l.get(k, "")) for k in ("id", "kind", "system", "ens", "arm", "ntomp", "nsteps",
+                                                              "resetstep", "verdict", "ns_day", "wall_s", "why")))
+        (self.state / "legs.tsv").write_text("\n".join(tsv) + "\n")
+        self.outbox(self.state / "legs.tsv", "results/legs.tsv")
+        if (self.state / "events.jsonl").exists():
+            self.outbox(self.state / "events.jsonl", "results/events.jsonl")
+        self.save(state=state, phase="finished")
+
+
+def find_nsys(root=Path("/")):
+    """nsys on PATH, else the CUDA/Nsight install locations (the ASTRA find_nsys search list)."""
+    found = shutil.which("nsys")
+    if found:
+        return found
+    for pattern in ("opt/nvidia/nsight-systems*/bin/nsys", "opt/nvidia/nsight-systems/*/bin/nsys",
+                    "usr/local/cuda*/bin/nsys", "usr/local/cuda*/NsightSystems*/bin/nsys"):
+        for p in sorted(root.glob(pattern), reverse=True):
+            if p.is_file() and os.access(p, os.X_OK):
+                return str(p)
+    return None
+
+
+def read_trace_csv(path):
+    import csv
+    rows = []
+    with open(path, newline="") as f:
+        r = csv.DictReader(f)
+        for row in r:
+            name = row.get("Name") or row.get("name") or ""
+            start = row.get("Start (ns)") or row.get("Start(ns)") or row.get("start")
+            dur = row.get("Duration (ns)") or row.get("Duration(ns)") or row.get("duration")
+            if not start or not dur or not name or name.startswith("[CUDA"):
+                continue  # memcpy/memset rows are labelled [CUDA memcpy ...]
+            s, du = int(float(start)), int(float(dur))
+            rows.append((s, s + du, name))
+    return rows
+
+
+def summarize(legs):
+    """Median ns/day per (system, ens, arm) over OK formal legs, with the spread (descriptive)."""
+    groups = {}
+    for l in legs:
+        if l.get("kind") == "formal" and l.get("verdict") == "OK" and l.get("ns_day"):
+            groups.setdefault(f"{l['system']}/{l['ens']}/{l['arm']}", []).append(float(l["ns_day"]))
+    out = {}
+    for k, v in sorted(groups.items()):
+        v = sorted(v)
+        med = v[len(v) // 2] if len(v) % 2 else 0.5 * (v[len(v) // 2 - 1] + v[len(v) // 2])
+        out[k] = {"n": len(v), "median_ns_day": round(med, 3), "min": v[0], "max": v[-1],
+                  "us_per_step": round(0.002 * 86400.0 / med * 1e6 / 1000.0, 2)}
+    by_se = {}
+    for k, v in out.items():
+        s, e, arm = k.split("/")
+        if arm in ("g0", "g1", "nt"):
+            cur = by_se.get(f"{s}/{e}")
+            if cur is None or v["median_ns_day"] > out[cur]["median_ns_day"]:
+                by_se[f"{s}/{e}"] = k
+    return {"arms": out, "fastest_stock": by_se}
+
+
+# =============================================================================================== VM probe / deadman
+def worker_probe(root):
+    root = Path(root)
+    st = root / "state"
+    status = read_json(st / "status.json") if (st / "status.json").exists() else {}
+    pid = int(status.get("pid") or 0)
+    man = (root / "outbox" / "MANIFEST.tsv")
+    rows = man.read_text().splitlines() if man.exists() else []
+    dm = read_json(st / "deadman.json") if (st / "deadman.json").exists() else {}
+    hb = st / ".local_heartbeat"
+    hb.parent.mkdir(parents=True, exist_ok=True)
+    hb.touch()  # every probe from the local watcher is a heartbeat
+    return {"state": status.get("state", "absent"), "phase": status.get("phase"), "alive": pid_is(pid, WORKER_NEEDLE),
+            "problems": status.get("problems", [])[-3:], "manifest_rows": len(rows),
+            "deadman_alive": pid_is(int(dm.get("pid") or 0), DEADMAN_NEEDLE), "utc": utc_now()}
+
+
+def container_env(name):
+    if os.environ.get(name):
+        return os.environ[name]
+    try:
+        for item in Path("/proc/1/environ").read_bytes().split(b"\0"):
+            if item.startswith(name.encode() + b"="):
+                return item.split(b"=", 1)[1].decode()
+    except OSError:
+        pass
+    return None
+
+
+def vast_api(method, ident, key, body=None):
+    req = urllib.request.Request(f"https://console.vast.ai/api/v0/instances/{int(ident)}/", method=method,
+                                 data=json.dumps(body).encode() if body is not None else None,
+                                 headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=30) as r:
+        rec = json.loads(r.read().decode() or "{}")
+    return rec.get("instances", rec) if isinstance(rec, dict) else rec
+
+
+def deadman_should_stop(*, now, horizon, hb_age, grace_s, worker_alive, state):
+    """Stop this container past the hard horizon, or when the local watcher went quiet and the worker is not working."""
+    if now > horizon:
+        return True, "horizon"
+    if hb_age >= grace_s and (not worker_alive or state in ("done", "error")):
+        return True, "local watcher quiet and worker finished/dead"
+    return False, ""
+
+
+def worker_deadman(root, grace_min, horizon_utc, interval=60, api=vast_api):
+    st = Path(root) / "state"
+    st.mkdir(parents=True, exist_ok=True)
+    expected = (st / "lease_id").read_text().strip() if (st / "lease_id").exists() else ""
+    key, cid = container_env("CONTAINER_API_KEY"), container_env("CONTAINER_ID")
+    info = {"pid": os.getpid(), "grace_min": grace_min, "horizon_utc": horizon_utc, "started_utc": utc_now(),
+            "available": bool(key and cid and expected and cid == expected)}
+
+    def own(rec):
+        return isinstance(rec, dict) and str(rec.get("label") or "").startswith(LABEL_PREFIX) and \
+            str(rec.get("id")) == str(cid)
+
+    if info["available"]:
+        try:
+            info["api_ok"] = own(api("GET", cid, key))
+        except Exception as e:  # noqa: BLE001
+            info.update(api_ok=False, api_error=type(e).__name__)
+    write_json(st / "deadman.json", info)
+    if not (info["available"] and info.get("api_ok")):
+        return 0
+    horizon = parse_utc(horizon_utc)
+    while True:
+        time.sleep(interval)
+        hb = st / ".local_heartbeat"
+        age = time.time() - hb.stat().st_mtime if hb.exists() else float("inf")
+        status = read_json(st / "status.json") if (st / "status.json").exists() else {}
+        wpid = int(status.get("pid") or 0)
+        alive = pid_is(wpid, WORKER_NEEDLE)
+        stop, why = deadman_should_stop(now=time.time(), horizon=horizon, hb_age=age, grace_s=grace_min * 60,
+                                        worker_alive=alive, state=status.get("state", "absent"))
+        if not stop:
+            continue
+        if alive:
+            os.kill(wpid, signal.SIGTERM)
+            for _ in range(24):
+                time.sleep(5)
+                if not pid_is(wpid, WORKER_NEEDLE):
+                    break
+        if not own(api("GET", cid, key)):
+            info.update(refused_utc=utc_now(), reason="label/id check failed")
+            write_json(st / "deadman.json", info)
+            return 2
+        api("PUT", cid, key, {"state": "stopped"})
+        info.update(stopped_utc=utc_now(), reason=why, heartbeat_age_s=None if math.isinf(age) else round(age))
+        write_json(st / "deadman.json", info)
+        return 0
+
+
+# =============================================================================================== CLI
+def build_parser():
+    p = argparse.ArgumentParser(prog="aa_bench.py", description=__doc__.split("\n")[0])
+    sub = p.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("inputs")
+    sub.add_parser("plan")
+    w = sub.add_parser("worker")
+    w.add_argument("--root", required=True)
+    w.add_argument("--deadline-utc", required=True)
+    w.add_argument("--vcpu", type=float, required=True)
+    pr = sub.add_parser("probe")
+    pr.add_argument("--root", required=True)
+    d = sub.add_parser("deadman")
+    d.add_argument("--root", required=True)
+    d.add_argument("--grace-min", type=float, default=12.0)
+    d.add_argument("--horizon-utc", required=True)
+    return p
+
+
+def main(argv=None):
+    a = build_parser().parse_args(argv)
+    if a.cmd == "inputs":
+        return cmd_inputs(a)
+    if a.cmd == "plan":
+        return cmd_plan(a)
+    if a.cmd == "worker":
+        root = Path(a.root)
+        (root / "state").mkdir(parents=True, exist_ok=True)
+        (root / "state" / "worker.pid").write_text(f"{os.getpid()}\n")
+        return Worker(root, a.deadline_utc, a.vcpu, gmx_override=os.environ.get("AA_BENCH_GMX"),
+                      nsys_override=os.environ.get("AA_BENCH_NSYS")).main()
+    if a.cmd == "probe":
+        print(json.dumps(worker_probe(a.root)))
+        return 0
+    if a.cmd == "deadman":
+        return worker_deadman(a.root, a.grace_min, a.horizon_utc)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

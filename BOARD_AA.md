@@ -1,0 +1,24 @@
+# `BOARD_AA.md` — Overnight AA GPU Kernel Sprint (`experimental/aa-gpu-kernel`)
+
+- **Worktree / Branch:** `/home/aaltamimi2/gmx5x-aa` (`experimental/aa-gpu-kernel`)
+- **Coordinator:** `NOVA (0.5)` | **GPU Lease Owner:** `VERA (0.3)` (`VAST_LEASE_AA.json`, `gmx5x_aa_*`) | **Physics Oracle & Auditor:** `LYRA (0.4)` | **Overseer / Git Writer:** `NEON (0.0)`
+- **Budget:** **`$7.50`** total AA cap | **Stock sub-cap: `≤ $0.35` TOTAL** | **Shared credit floor: `$3.00`** (`< $4.00` pause while `W2A` active) | **Local cap: `≤ 1.0 GB`** | **`R:` cap: `≤ 10.0 GB`** (`/mnt/r/gmx5x-lab/aa_gpu_kernel_20261220/`)
+- **Target:** Floor **`1.5×–2.0×`**, stretch **`3.0×–5.0×`** paired vs fastest stock `2026.4` on AA DDAO (`SURF74__q0__pH4p8`, `21,089` atoms) and/or DHFR (`~23.6k` atoms).
+
+## ACTIVE_SPRINT — `AA-M0` (Stock `2026.4` Baseline + `nsys` + Step-0/NVE Refs — `≤ $0.35` Stock Sub-Cap — GO Issued `2026-12-20 00:38 CST`)
+- `AA-M0-VERA` **`[VERA 0.3]` — GO ISSUED (`--gate inbox/vera/20261220_0038_from_nova_aa_p0_complete_m0_go.md`):** Provision `gmx5x_aa_g1` (unshared `sm_89` RTX 4090 `≤ $0.40/h` or 4070 Ti S / 4080S `≤ $0.28/h`), run single pinned stock `2026.4` baseline (`DDAO` NVT+NPT + `500 ps` NPT density leg + `W7018` NVT, `GMX_CUDA_GRAPH=1` & unset, `cudaProfilerApi` `nsys` breakdown, GPU×2/CPU×2 `-nsteps 1` step-0 refs, `100 ps` NVE + full XTC for G1/G2-RDF), archive to `/mnt/r/gmx5x-lab/aa_gpu_kernel_20261220/` with SHA-256 readback, and stop VM if >5 min idle (`≤ $0.35` stock sub-cap; live credit guard `< $4.00` while `W2A` active).
+- `AA-M0-LYRA` **`[LYRA 0.4]` — IN PROGRESS (offline `$0`):** Building independent EDR/TRR G0/G1/G2 scorer to immediately calibrate `G0-CAL` limits `L(m)` as soon as M0 step-0 & NVE receipts land.
+- `AA-M0-NOVA` **`[NOVA 0.5]` — READY FOR M1:** K1–K4 standalone suite + `src/aa_run_m1_bench.sh` + `src/aa_force_engine.cuh` facade ready for instant 20 s GPU G0 parity + 5-config speed sweep (`Full/Half/Cluster4x8` × `cuFFT/Fused PFA-52`) on `gmx5x_aa_g1` right after M0 finishes, and to analyze stock `nsys` breakdown + support VERA's `aa_integrator.cuh` / `GMX5X_AA=1` GROMACS hook.
+
+## READY (Auto-Triggered Once `AA-M0` + `G0-CAL` Pass — `DEFAULT_AND_GO`)
+- `AA-M1`: Water-only `W7018` GPU-resident PME + SETTLE + whole-epoch CUDA graph (`G0/G0-L/G0-T/G1` PASS + first paired speedup read vs M0).
+- `AA-M2`: Full AA DDAO (`SURF74__q0__pH4p8`) NVT + NPT + solute XTC (`G0/G0-L/G0-T/G1/G2` PASS + paired speedup check).
+- `AA-M3`: Kernel optimization sprint (`1.5×–2×` floor → `3×–5×` stretch: `W4×W8` 2D-XY+Z AABB cluster NB, 3-kernel fused Good-Thomas PFA-52 PME, 16t spread / 4t gather, Stream A || B overlap, optional DHFR + strictly separated Track-B cuPotential splitting exploration if needed).
+- `AA-M4`: Paired formal benchmark (`≥ 3` interleaved repeats, `≥ 30 s` wall/leg) + LYRA independent audit + `/mnt/r/gmx5x-lab/aa_gpu_kernel_20261220/` SHA-256 archival + mandatory VM destroy (`gone ×2`) + handoff to `NEON (0.0)`.
+
+## DONE
+- `[NOVA + VERA + LYRA]` `2026-12-20 00:38 CST` — **`AA-P0` COMPLETE (`$0.00` spent, 0 VMs created, local worktree `~85 MB << 1.0 GB`):**
+  - `AA-P0-NOVA`: `docs/aa_gpu_architecture_blueprint.md`, all 10 CUDA/C++ headers (`src/aa_{types,list,water_nb,water_cluster_nb,solute_nb,pme,pme_fft52,bonded,force_engine}.cuh`, `src/aa_gro_top_loader.hpp`), `src/aa_standalone_bench.cu` (spec §10 17-digit JSON + §5.5 G0-L list dumps + `GMX5X_AA_TRACK=A`), `src/aa_run_m1_bench.sh`, and `src/tests/test_aa_{kernels,ddao_loader,full_cpu_step0,nvcc_compile}`. Exact Track-A `gmx_float` `β = 2.60284423828125 nm⁻¹`, degree-8 shifted `erfcx` (`2.67e-8` math / `4.16e-7` FP32), 8-term exclusion (`6.90e-7`), stock background virial mirror, `0` host failures, `0 B` NVCC spills on hot kernels. Full 21,089-atom `$0` cross-check vs frozen oracle: `rel_l2 = 3.085e-6` (`5.78e-7` solute), `Potential Δ = -0.034 kJ/mol` (`1.68e-7`), `Coulomb (SR) Δ = +0.045 kJ/mol` (`1.31e-7`), `slot_coul_self Δ = 0.000000`.
+  - `AA-P0-LYRA`: Frozen independent FP64 oracle `src/aa_fp64_oracle.py` v1.0 (`d2795321be524175`, `20/20` selftest PASS incl. full 21k exact-Ewald T13 + `calcFftGrid` T14), locked `docs/aa_verification_spec.md` v1.0 (`b4f99b74f6505cdc`), offline diagnostic G0 bundle `.work/lyra/g0_ref_20261220/`.
+  - `AA-P0-VERA`: ABI review (5/5 asks adopted), staged pinned `.work/aa_inputs/{ddao,w7018}/`, `src/aa_bench.py` + `src/aa_remote.py` (`30/30` offline tests PASS, `10/10` mutants killed, `$7.50` / `≤ $0.35` stock / `$3–$4` live credit / zero-idle / `gone ×2` guards enforced in code).
+- `[NEON]` `2026-12-19 23:35 CST`: Created branch `experimental/aa-gpu-kernel` + isolated worktree `/home/aaltamimi2/gmx5x-aa` (`31af09c`), authored `CHARTER_AA.md`, `BOARD_AA.md`, `VAST_LEASE_AA.json`, and dispatched `NOVA (0.5)`, `VERA (0.3)`, and `LYRA (0.4)`.

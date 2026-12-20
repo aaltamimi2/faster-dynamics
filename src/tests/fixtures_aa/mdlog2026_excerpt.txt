@@ -1,0 +1,25 @@
+GROMACS version:     2026.4-dev-20261002-6c69f72-unknown
+Using a dual 8x4 pair-list setup updated with dynamic, rolling pruning:
+  outer list: updated every 50 steps, buffer 0.573 nm, rlist 1.673 nm
+  inner list: updated every  4 steps, buffer 0.007 nm, rlist 1.107 nm
+At tolerance 0.005 kJ/mol/ps per atom, equivalent classical 1x1 list would be:
+  outer list: updated every 50 steps, buffer 0.749 nm, rlist 1.849 nm
+  inner list: updated every  4 steps, buffer 0.058 nm, rlist 1.158 nm
+step 8600: timed with pme grid 192 192 192, coulomb cutoff 1.100: 98.8 M-cycles
+step 8700: timed with pme grid 160 160 160, coulomb cutoff 1.260: 85.2 M-cycles
+step 8800: timed with pme grid 144 144 144, coulomb cutoff 1.400: 82.0 M-cycles
+step 8900: timed with pme grid 128 128 128, coulomb cutoff 1.575: 81.5 M-cycles
+              optimal pme grid 128 128 128, coulomb cutoff 1.575
+step 20000: resetting all time and cycle counters
+ Breakdown of PME mesh activities
+--------------------------------------------------------------------------------
+ Wait PME GPU gather       1   16      90001       1.709         92.982   4.6
+ Reduce GPU PME F          1   16      90001       0.459         24.963   1.2
+ Launch PME GPU ops.       1   16     720008       1.921        104.478   5.1
+--------------------------------------------------------------------------------
+
+               Core t (s)   Wall t (s)        (%)
+       Time:      598.934       37.445     1599.5
+                 (ns/day)    (hour/ns)    (ms/step)  (Matom*steps/s) 
+Performance:     4153.320        0.006        0.416          217.480 
+Finished mdrun on rank 0 Fri Dec 18 04:08:58 2026
