@@ -21,8 +21,8 @@ relative to the entry's run_root, the gating run's directory that holds bin/aa_m
   {"receipts": {"G0":     [{"receipt": R, "run_root": D, "engine_json": REL}],
                 "G0-T":   [{"receipt": R, "run_root": D, "spot_jsons": [REL, ...]}],
                 "G1-NVE": [{"receipt": R, "run_root": D, "run_summary": REL}],  (also G1-NVT, G1-NPT)
-                "G2":     [{"receipt": R}]},
-   "g2_extension_exhausted": false}
+                "G2":     [{"receipt": R}, ...]}}  (every G2-NVT, G2-NPT and G2-RDF receipt, every attempt)
+  v1.0's "g2_extension_exhausted" flag is retired in v1.1 and ignored: exhaustion is read from each receipt (M10).
 
 Conventions (fixed before any M4 result exists; recorded in every receipt)
   M1  ns/day = measured steps * dt [ps] / 1000 * 86400 / measured wall [s]. Stock: measured steps = -nsteps minus
@@ -49,7 +49,7 @@ Conventions (fixed before any M4 result exists; recorded in every receipt)
       clocks, draw, temperature, throttle fractions and the stock arm vs AA-M0 are descriptive.
   M9  Claim status (spec 4 claim rule, 9.5): with --gate-records for a config, "claimable" iff the headline is of
       record and every required receipt (G0, G0-T, G1-NVE, G1-NVT; DDAO also G1-NPT and G2) has verdict PASS (G2:
-      or INCONCLUSIVE with g2_extension_exhausted true) and, except G2, is linked to the config's timed ELF and timed
+      decided per part, M10) and, except G2, is linked to the config's timed ELF and timed
       configuration: the run_root's bin/aa_md_cli[.gz] ELF SHA-256 equals the timed ELF's; G0: sha256 of
       run_root/engine_json equals the receipt's engine_json_sha256; G0-T: >= 3 per-spot receipts, each intact
       (sha256 as the receipt lists) and citing (engine_json_sha256) one of run_root/spot_jsons; G0 and G0-T engine
@@ -57,6 +57,13 @@ Conventions (fixed before any M4 result exists; recorded in every receipt)
       of run_root/run_summary equals the receipt's engine_summary.sha256, its M7 physics fields equal the gated
       summary's, and the receipt's addendum2.engine_bin.sha256_binary equals the timed ELF. Otherwise "not
       claimable" with every reason; without records, "not evaluated".
+  M10 G2 (spec 4 and 7.1; v1.1, fixed 2026-12-20 before any M4 or G2-extension result existed): every "G2" receipt
+      must have gate G2-NVT, G2-NPT or G2-RDF and attempt 1 or 2 (1 if absent), and DDAO needs all three parts. Per
+      part the deciding receipt is its single receipt at the highest attempt: PASS counts; INCONCLUSIVE counts only
+      at attempt 2 (the one extension is used, so the rule is exhausted); any other verdict does not count. An
+      attempt-2 receipt counts only with exactly one attempt-1 receipt of that part listed too (7.1: every attempt
+      is reported) whose rows are exactly the rows attempt 2 carries over, with equal statuses (attempt1.status).
+      v1.0 accepted any PASS receipt listed under G2, so a lone G2-RDF PASS, or a G1 receipt, read as G2 PASS.
 """
 import argparse
 import gzip
@@ -88,7 +95,7 @@ _gspec = importlib.util.spec_from_file_location("aa_gate_score", _GS)
 G = importlib.util.module_from_spec(_gspec)
 _gspec.loader.exec_module(G)
 
-SCORER_VERSION = "aa_m4_score/1.0"
+SCORER_VERSION = "aa_m4_score/1.1"
 CONFIGS = ("w7018/nvt", "ddao/nvt")
 VERDICTS = ("OK", "FAILED", "TIMEOUT", "NOT_RUN_BUDGET")
 MIN_WALL_S = 30.0
@@ -111,6 +118,7 @@ REQ_RUN = ("t0_utc", "t1_utc", "dir", "argv", "env", "cadence", "nvml_before", "
 REQ_ARM = {"stock": ("tpr_sha256",), "engine": ("engine_bin",)}
 CLAIM_NEEDS = {"w7018/nvt": ("G0", "G0-T", "G1-NVE", "G1-NVT"),
                "ddao/nvt": ("G0", "G0-T", "G1-NVE", "G1-NVT", "G1-NPT", "G2")}
+G2_PARTS = ("G2-NVT", "G2-NPT", "G2-RDF")
 EXIT = {"OK": 0, "BLOCKED": 3}
 
 
@@ -547,8 +555,8 @@ def score(a):
     return rec
 
 
-def _link(k, e, timed_elf, gs, cache, exhausted):
-    """One required receipt: (info, reasons). M9."""
+def _link(k, e, timed_elf, gs, cache):
+    """One required receipt: (info, reasons). M9; the G2 parts are decided together in _g2_reasons (M10)."""
     rp = e.get("receipt") if isinstance(e, dict) else None
     if not rp or not Path(rp).is_file():
         return dict(entry=e), [f"{k}: receipt file missing"]
@@ -556,8 +564,14 @@ def _link(k, e, timed_elf, gs, cache, exhausted):
     v = r.get("verdict")
     info = dict(receipt=rp, sha256=_sha256_file(rp), verdict=v)
     if k == "G2":
-        ok = v == "PASS" or (v == "INCONCLUSIVE" and exhausted is True)
-        return info, ([] if ok else [f"G2 verdict {v}" + ("" if v != "INCONCLUSIVE" else " without exhaustion")])
+        att = r.get("attempt", 1)
+        info.update(gate=r.get("gate"), attempt=att)
+        why = []
+        if r.get("gate") not in G2_PARTS:
+            why.append(f"G2: {Path(rp).name} is not a G2 part receipt (gate {r.get('gate')!r})")
+        if type(att) is not int or att not in (1, 2):
+            why.append(f"G2: {Path(rp).name} has attempt {att!r} (only 1 or 2)")
+        return info, why
     why = [] if v == "PASS" else [f"{k} verdict {v}"]
     if not e.get("run_root"):
         return info, why + [f"{k}: the records entry has no run_root"]
@@ -617,6 +631,46 @@ def _link(k, e, timed_elf, gs, cache, exhausted):
     return info, why
 
 
+def _g2_reasons(infos):
+    """M10: decide each G2 part from every listed receipt of it."""
+    def st(x):
+        return x.get("status") if isinstance(x, dict) else None
+
+    why, by = [], {}
+    for i in infos:
+        if i.get("gate") in G2_PARTS and type(i.get("attempt")) is int and i["attempt"] in (1, 2):
+            by.setdefault(i["gate"], []).append(i)
+    for part in G2_PARTS:
+        L = by.get(part, [])
+        if not L:
+            why.append(f"G2: no {part} receipt")
+            continue
+        top = max(i["attempt"] for i in L)
+        dec = [i for i in L if i["attempt"] == top]
+        if len(dec) != 1:
+            why.append(f"G2: {part} has {len(dec)} receipts at attempt {top}")
+            continue
+        d = dec[0]
+        if top == 2:
+            a1 = [i for i in L if i["attempt"] == 1]
+            if len(a1) != 1:
+                why.append(f"G2: {part} attempt 2 needs exactly one listed attempt-1 receipt (7.1), found {len(a1)}")
+                continue
+            r2 = json.loads(Path(d["receipt"]).read_text()).get("rows") or {}
+            r1 = json.loads(Path(a1[0]["receipt"]).read_text()).get("rows") or {}
+            carried = {k: st(row.get("attempt1")) for k, row in r2.items() if isinstance(row, dict) and "attempt1" in row}
+            bad = sorted(set(carried) ^ set(r1)) + sorted(k for k in set(carried) & set(r1) if st(r1[k]) != carried[k])
+            if bad:
+                why.append(f"G2: {part} attempt 2 does not extend the listed attempt-1 receipt (rows {bad})")
+                continue
+        v = d.get("verdict")
+        if v == "PASS" or (v == "INCONCLUSIVE" and top == 2):
+            continue
+        why.append(f"G2: {part} INCONCLUSIVE at attempt 1; the extension rule is not exhausted (7.1)"
+                   if v == "INCONCLUSIVE" else f"G2: {part} verdict {v}")
+    return why
+
+
 def claim_status(cfg, path, timed_elf, gs, of_record, cache):
     recs = json.loads(Path(path).read_text())
     why = [] if of_record else ["headline not of record"]
@@ -631,10 +685,16 @@ def claim_status(cfg, path, timed_elf, gs, of_record, cache):
             why.append(f"no {k} receipt")
             continue
         for e in ents:
-            info, w = _link(k, e, timed_elf, gs, cache, recs.get("g2_extension_exhausted"))
+            info, w = _link(k, e, timed_elf, gs, cache)
             got.setdefault(k, []).append(info)
             why += w
-    return dict(status="not claimable" if why else "claimable", reasons=why, receipts=got, timed_elf=timed_elf)
+        if k == "G2":
+            why += _g2_reasons(got[k])
+    res = dict(status="not claimable" if why else "claimable", reasons=why, receipts=got, timed_elf=timed_elf)
+    if "g2_extension_exhausted" in recs:
+        res["notes"] = ["g2_extension_exhausted is retired in v1.1 and ignored: exhaustion is read from each G2 "
+                        "receipt's attempt (M10)"]
+    return res
 
 
 def cmd_score(a):
@@ -817,8 +877,24 @@ def _gate_run(base, cfg, mut=None):
     (rc / "g0t.json").write_text(json.dumps(dict(verdict="PASS", spots=spots, steps=[99, 124, 249])))
     recs["G0-T"] = [dict(receipt=str(rc / "g0t.json"), run_root=str(D), spot_jsons=sj)]
     if s == "ddao" and not mut.get("no_g2"):
-        (rc / "g2.json").write_text(json.dumps(dict(verdict=mut.get("g2_verdict", "PASS"))))
-        recs["G2"] = [dict(receipt=str(rc / "g2.json"))]
+        recs["G2"] = []
+        for part in mut.get("g2_parts", G2_PARTS):
+            tag = part.lower().replace("-", "_")
+            v1 = mut.get("g2_verdicts", {}).get(part, "PASS")
+            r1 = dict(gate=part, verdict=v1, rows={"X1": dict(status=v1)})
+            if part != "G2-RDF":
+                r1["attempt"] = 1
+            (rc / f"{tag}_a1.json").write_text(json.dumps(r1))
+            if part not in mut.get("g2_drop_attempt1", ()):
+                recs["G2"].append(dict(receipt=str(rc / f"{tag}_a1.json")))
+            if part in mut.get("g2_attempt2", {}):
+                v2 = mut["g2_attempt2"][part]
+                carried = "PASS" if part in mut.get("g2_mismatch_a1", ()) else v1
+                (rc / f"{tag}_a2.json").write_text(json.dumps(dict(
+                    gate=part, attempt=2, verdict=v2, rows={"X1": dict(status=v2, attempt1=dict(status=carried))})))
+                recs["G2"].append(dict(receipt=str(rc / f"{tag}_a2.json")))
+        if mut.get("g2_extra_g1"):
+            recs["G2"].append(dict(receipt=str(rc / "g1_nve.json")))
     out = dict(receipts=recs)
     if mut.get("g2_exhausted"):
         out["g2_extension_exhausted"] = True
@@ -982,13 +1058,42 @@ def cmd_selftest(a):
     rec("M4C4_spot_mode_and_altered_engine_json_not_claimable",
         any("spot JSON spot_124.json differs" in w and "ewald_mode" in w for w in rw)
         and any("engine_json is not the file the receipt scored" in w for w in rd), W=rw, D=rd)
-    rc, r, _ = run("claim_g2", records={D_: dict(g2_verdict="INCONCLUSIVE", g2_exhausted=True)})
-    rc2, r2, _ = run("claim_g2_open", records={D_: dict(g2_verdict="INCONCLUSIVE")})
-    rec("M4C5_G2_inconclusive_needs_exhaustion", C(r, D_)["claim"]["status"] == "claimable"
-        and C(r2, D_)["claim"]["reasons"] == ["G2 verdict INCONCLUSIVE without exhaustion"]
-        and C(r, W_)["claim"]["status"] == "not evaluated")
+    rc, r, _ = run("claim_g2", records={D_: dict(g2_verdicts={"G2-NPT": "INCONCLUSIVE"},
+                                                g2_attempt2={"G2-NPT": "INCONCLUSIVE"})})
+    rc2, r2, _ = run("claim_g2_open", records={D_: dict(g2_verdicts={"G2-NPT": "INCONCLUSIVE"}, g2_exhausted=True)})
+    rec("M4C5_G2_inconclusive_counts_only_at_attempt2", C(r, D_)["claim"]["status"] == "claimable"
+        and C(r2, D_)["claim"]["reasons"] == [
+            "G2: G2-NPT INCONCLUSIVE at attempt 1; the extension rule is not exhausted (7.1)"]
+        and len(C(r2, D_)["claim"].get("notes", [])) == 1 and C(r, W_)["claim"]["status"] == "not evaluated",
+        D=C(r2, D_)["claim"]["reasons"])
     rc, r, _ = run("claim_unrecorded", dict(stock_wall={"04_w7018_stock_r3": 29.0}), records={W_: {}})
     rec("M4C6_not_of_record_not_claimable", C(r, W_)["claim"]["reasons"] == ["headline not of record"])
+    rc, r, _ = run("claim_g2_rdf_only", records={D_: dict(g2_parts=("G2-RDF",))})
+    rec("M4C7_G2_partial_coverage_not_claimable", C(r, D_)["claim"]["reasons"] == [
+        "G2: no G2-NVT receipt", "G2: no G2-NPT receipt"], D=C(r, D_)["claim"]["reasons"])
+    rc, r, _ = run("claim_g2_g1", records={D_: dict(g2_parts=(), g2_extra_g1=True)})
+    rd = C(r, D_)["claim"]["reasons"]
+    rec("M4C8_non_G2_receipt_under_G2_not_claimable", rd == [
+        "G2: g1_nve.json is not a G2 part receipt (gate None)", "G2: no G2-NVT receipt", "G2: no G2-NPT receipt",
+        "G2: no G2-RDF receipt"], D=rd)
+    rc, r, _ = run("claim_g2_ext", records={D_: dict(g2_verdicts={"G2-NVT": "INCONCLUSIVE"},
+                                                    g2_attempt2={"G2-NVT": "PASS"})})
+    rec("M4C9_G2_extension_to_PASS_claimable", C(r, D_)["claim"]["status"] == "claimable",
+        D=C(r, D_)["claim"]["reasons"])
+    rc, r, _ = run("claim_g2_unreported", records={D_: dict(g2_verdicts={"G2-NVT": "INCONCLUSIVE"},
+                                                           g2_attempt2={"G2-NVT": "PASS"},
+                                                           g2_drop_attempt1=("G2-NVT",))})
+    rc2, r2, _ = run("claim_g2_mismatch", records={D_: dict(g2_verdicts={"G2-NVT": "INCONCLUSIVE"},
+                                                          g2_attempt2={"G2-NVT": "PASS"},
+                                                          g2_mismatch_a1=("G2-NVT",))})
+    rec("M4C10_G2_attempt2_needs_its_reported_attempt1", C(r, D_)["claim"]["reasons"] == [
+        "G2: G2-NVT attempt 2 needs exactly one listed attempt-1 receipt (7.1), found 0"]
+        and C(r2, D_)["claim"]["reasons"] == [
+            "G2: G2-NVT attempt 2 does not extend the listed attempt-1 receipt (rows ['X1'])"],
+        D=C(r, D_)["claim"]["reasons"] + C(r2, D_)["claim"]["reasons"])
+    rc, r, _ = run("claim_g2_incomplete", records={D_: dict(g2_verdicts={"G2-NPT": "INCOMPLETE", "G2-RDF": "FAIL"})})
+    rec("M4C11_G2_incomplete_or_fail_not_claimable", C(r, D_)["claim"]["reasons"] == [
+        "G2: G2-NPT verdict INCOMPLETE", "G2: G2-RDF verdict FAIL"], D=C(r, D_)["claim"]["reasons"])
     for p in out_dir.rglob("*"):
         if p.is_file() and p.suffix in (".log", ".gz", ".csv"):
             p.unlink()
