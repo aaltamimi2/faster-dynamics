@@ -75,6 +75,16 @@ Conventions (fixed before any engine or AA-M0 result exists; recorded in every r
       by a number) or audit_enabled (followed by true/false). The receipt records the file and binary SHA-256 and
       the literal fields; a literal makes the row it feeds (H2, H3, H4, H6) NOT-RUN if it would pass. H7 is
       NOT-RUN when literals are found or no binary is given.
+  D19 (Addendum 3 A3.1, v1.4) T4/P4 LINCS evidence. With LINCS constraints the engine Constr. rmsd series counts
+      only if it is not one value (for example identically 0) over the T4 window; otherwise that sub-check is
+      NOT-RUN ("structural"). The oracle sub-check T4o is always required: on the engine trr frames with time >=
+      series t0 + 20 ps (>= 3, else NOT-RUN) it computes d_c = |r_c/b_c - 1| (FP64, minimum image, topology
+      lengths) and the per-frame RMS; the stock value is the same RMS on the AA-M0 step-1 frames (--stock-step1
+      frame 1; fallback 2.92e-6); the limits are the spec T4 numbers (mean <= max(2 stock, 1e-5), max <= 3e-5).
+      T4 is PASS iff T4o is PASS and the series sub-check is PASS or structural; any FAIL is FAIL; otherwise
+      NOT-RUN. P4 inherits it. The per-constraint maximum is descriptive.
+  D20 (Addendum 3 A3.1(d), v1.4) T5 frames. T5 needs >= 3 engine trr frames with step > 0 (the step-0 frame is
+      the input); every frame, step 0 included, stays in the engine maximum.
 """
 from __future__ import annotations
 
@@ -96,7 +106,7 @@ import numpy as np
 
 _HERE = Path(__file__).resolve().parent
 _ROOT = _HERE.parent
-GATE_SCORE_SHA256 = "ac658a52f7c166d9bea867bd11c73860eaf91a6bd2c0031e726f0ed38e726f5a"
+GATE_SCORE_SHA256 = "ab0942d1bf450ab304aae0f81a3826b2e69a9d9894df682b68633e34bf084319"
 
 
 def _sha256_file(p):
@@ -115,7 +125,7 @@ G = importlib.util.module_from_spec(_gspec)
 _gspec.loader.exec_module(G)
 O = G.O
 
-SCORER_VERSION = "aa_dyn_score/1.3"
+SCORER_VERSION = "aa_dyn_score/1.4"
 TMP_DIR = G.TMP_DIR
 AMU_KG = 1.66053906660e-27
 KB_J = 1.380649e-23
@@ -596,6 +606,18 @@ def settle_dev(S, x, H):
     return dict(max=float(r.max()), rms=float(np.sqrt(np.mean(r * r))), float32_floor=floor)
 
 
+def lincs_dev(S, x, H):
+    """D19: FP64 |r_c / b_c - 1| over the LINCS constraints (stock cconerr), minimum image; per-frame RMS and max."""
+    c = np.asarray(S["cons"], int)
+    b = np.asarray(S["cons_par"], float).reshape(len(c), -1)[:, 0]
+    Hinv = np.linalg.inv(H)
+    r = np.linalg.norm(O.min_image(x[c[:, 1]] - x[c[:, 0]], H, Hinv), axis=1)
+    d = np.abs(r / b - 1.0)
+    xmax = float(np.max(np.abs(x[c.ravel()])))
+    floor = float(2.0 * math.sqrt(3.0) * 0.5 * np.spacing(np.float32(xmax)) / float(np.min(b)))
+    return dict(rms=float(np.sqrt(np.mean(d * d))), max=float(d.max()), float32_floor=floor)
+
+
 # ---------------------------------------------------------------------------------------------------------------
 # G1 (section 6).
 # ---------------------------------------------------------------------------------------------------------------
@@ -709,7 +731,15 @@ def cmd_g1(a):
                 lim = max(2.0 * abs(D_s), 1e-4)
                 rows["P2_drift"] = dict(status="PASS" if abs(D_e) <= lim and abs(D_e) <= 1e-3 else "FAIL",
                                         D_engine=D_e, D_stock=D_s, limit=min(lim, 1e-3))
-        # T4 (D4) and T5 (D13), also for NPT (P4)
+        # T4 (D4, D19) and T5 (D13, D20), also for NPT (P4)
+        eng_frames = []
+        if a.engine_trr:
+            eng_frames = [fr for fr in G.read_trr_any(a.engine_trr) if fr["natoms"] == natoms]
+        stock_frames = []
+        for p in a.stock_step1 or []:
+            frs = G.read_trr_any(p)
+            if len(frs) >= 2 and frs[1]["natoms"] == natoms:
+                stock_frames.append((p, _sha256_file(p), frs[1]))
         if n_lincs == 0:
             rows["T4_lincs"] = dict(status="N/A", why="no LINCS constraints")
         else:
@@ -721,25 +751,48 @@ def cmd_g1(a):
                     vals.append(s["Constr. rmsd"][ws])
             rs, rlabel = (float(np.mean(np.concatenate(vals))), "stock") if vals else (RMSD_FALLBACK, "fallback")
             if R is None:
-                rows["T4_lincs"] = dict(status="NOT-RUN", why="engine series lacks Constr. rmsd")
+                ser = dict(status="NOT-RUN", why="engine series lacks Constr. rmsd")
+            elif float(np.ptp(R[w])) == 0.0:
+                ser = dict(status="NOT-RUN", structural=True, value=float(R[w][0]),
+                           why="engine Constr. rmsd is one value over the T4 window (D19 structural)")
             else:
                 lim = max(2.0 * rs, 1e-5)
                 rm, rx = float(R[w].mean()), float(R[w].max())
-                rows["T4_lincs"] = dict(status="PASS" if rm <= lim and rx <= 3e-5 else "FAIL", mean_engine=rm,
-                                        max_engine=rx, stock=rs, label=rlabel, limit_mean=lim, limit_max=3e-5)
-        stock_dev = []
-        for p in a.stock_step1 or []:
-            frs = G.read_trr_any(p)
-            if len(frs) >= 2 and frs[1]["natoms"] == natoms:
-                stock_dev.append(dict(trr=p, trr_sha256=_sha256_file(p), step=frs[1]["step"],
-                                      **settle_dev(S, frs[1]["x"], frs[1]["box"])))
-        eng_dev = []
-        if a.engine_trr:
-            for fr in G.read_trr_any(a.engine_trr):
-                if fr["natoms"] == natoms:
-                    eng_dev.append(dict(step=fr["step"], **settle_dev(S, fr["x"], fr["box"])))
-        if len(eng_dev) < 3:
-            rows["T5_settle"] = dict(status="NOT-RUN", why=f"{len(eng_dev)} engine trr frames (>= 3 required)")
+                ser = dict(status="PASS" if rm <= lim and rx <= 3e-5 else "FAIL", mean_engine=rm, max_engine=rx,
+                           stock=rs, label=rlabel, limit_mean=lim, limit_max=3e-5)
+            t_lo = float(t[0]) + 20.0 - 1e-6
+            o_eng = [dict(step=int(fr["step"]), time=float(fr["time"]), **lincs_dev(S, fr["x"], fr["box"]))
+                     for fr in eng_frames if float(fr["time"]) >= t_lo]
+            o_stk = [dict(trr=p, trr_sha256=h, step=int(fr["step"]), **lincs_dev(S, fr["x"], fr["box"]))
+                     for p, h, fr in stock_frames]
+            ors, olabel = (float(np.mean([d["rms"] for d in o_stk])), "stock_step1") if o_stk else (RMSD_FALLBACK,
+                                                                                                   "fallback")
+            if len(o_eng) < 3:
+                orc = dict(status="NOT-RUN", why=f"{len(o_eng)} engine trr frames at t >= t0 + 20 ps (>= 3 required,"
+                                                 f" D19)", frames=o_eng, stock=ors, label=olabel)
+            else:
+                olim = max(2.0 * ors, 1e-5)
+                om, ox = float(np.mean([d["rms"] for d in o_eng])), float(max(d["rms"] for d in o_eng))
+                orc = dict(status="PASS" if om <= olim and ox <= 3e-5 else "FAIL", mean_rms=om, max_rms=ox, stock=ors,
+                           label=olabel, limit_mean=olim, limit_max=3e-5,
+                           max_constraint_dev=float(max(d["max"] for d in o_eng)), frames=o_eng, stock_frames=o_stk)
+            if "FAIL" in (ser["status"], orc["status"]):
+                st4 = "FAIL"
+            elif orc["status"] == "PASS" and (ser["status"] == "PASS" or ser.get("structural")):
+                st4 = "PASS"
+            else:
+                st4 = "NOT-RUN"
+            rows["T4_lincs"] = dict(status=st4, basis="oracle+series" if ser["status"] == "PASS" else "oracle",
+                                    series=ser, oracle=orc, **{k: ser[k] for k in ("mean_engine", "max_engine", "stock",
+                                                                                   "label", "limit_mean", "limit_max")
+                                                                if k in ser})
+        stock_dev = [dict(trr=p, trr_sha256=h, step=fr["step"], **settle_dev(S, fr["x"], fr["box"]))
+                     for p, h, fr in stock_frames]
+        eng_dev = [dict(step=fr["step"], **settle_dev(S, fr["x"], fr["box"])) for fr in eng_frames]
+        n_pos = sum(1 for d in eng_dev if int(d["step"]) > 0)
+        if n_pos < 3:
+            rows["T5_settle"] = dict(status="NOT-RUN", why=f"{n_pos} engine trr frames with step > 0 (>= 3 required,"
+                                                           f" D20)", engine_frames=eng_dev)
         elif not stock_dev:
             rows["T5_settle"] = dict(status="NOT-RUN", why="no AA-M0 step-1 frames (no fallback for T5)")
         else:
@@ -1272,6 +1325,25 @@ def _pg(step, grid, rc, kind="timed with"):
         ": 12.3 M-cycles" if step is not None else "")
 
 
+def _write_trr_steps(path, H32, frames, steps, dt=0.002):
+    """Selftest frames at explicit steps, time = step * float32(dt) (an engine's D16 time stamps)."""
+    parts = []
+    for k, (xk, st) in enumerate(zip(frames, steps)):
+        tmp = Path(str(path) + f".s{k}")
+        O.write_trr(tmp, xk, H32, step=int(st), t=float(st * np.float32(dt)))
+        parts.append(tmp.read_bytes())
+        tmp.unlink()
+    Path(path).write_bytes(b"".join(parts))
+
+
+def _hbond_project(S, x, H):
+    """Selftest geometry: the LINCS constraints put exactly at their lengths (oracle shake_exact, FP64)."""
+    c = np.asarray(S["cons"], int)
+    b = np.asarray(S["cons_par"], float).reshape(len(c), -1)[:, 0]
+    xn = O.shake_exact(x, x.copy(), np.asarray(S["mass"], float), c[:, 0], c[:, 1], b, H)[0]
+    return xn
+
+
 def cmd_selftest(a):
     out_dir = Path(a.out)
     if out_dir.exists():
@@ -1472,16 +1544,17 @@ def cmd_selftest(a):
         blocked=r["blocked"])
     # S4: G1-NVT (T1-T5) with real SETTLE geometry for T5
     x, H, _, _ = O.read_gro(str(inp / "pre_em.gro"))
-    xp = O.settle_project(S, x, H)
+    xp = _hbond_project(S, O.settle_project(S, x, H), H)
     H32 = H.astype(np.float32)
-    frames = [(xp + 0.01 * k).astype(np.float32) for k in range(3)]
-    G._write_trr_frames(out_dir / "eng_t5.trr", H32, [(f, None, None) for f in frames])
+    frames = [(xp + 0.01 * k).astype(np.float32) for k in range(4)]
+    steps4 = [0, 50000, 100000, 150000]
+    _write_trr_steps(out_dir / "eng_t5.trr", H32, frames, steps4)
     G._write_trr_frames(out_dir / "stk_s1.trr", H32, [(frames[0], None, None), (frames[1], None, None)])
     bad = [f.copy() for f in frames]
     o0 = int(np.asarray(S["settles"])[0, 0])
     vb = bad[1][o0 + 1].astype(np.float64) - bad[1][o0].astype(np.float64)
     bad[1][o0 + 1] = (bad[1][o0].astype(np.float64) + vb * (1 + 3e-5)).astype(np.float32)
-    G._write_trr_frames(out_dir / "eng_t5_bad.trr", H32, [(f, None, None) for f in bad])
+    _write_trr_steps(out_dir / "eng_t5_bad.trr", H32, bad, steps4)
     t_nvt = np.round(np.arange(0, 260001, 100) * 0.002, 6)
     sdT = REF_T * math.sqrt(2.0 / 42188)
 
@@ -1793,6 +1866,83 @@ def cmd_selftest(a):
     h6 = r["rows"]["H6_audit_coverage"]
     rec("S10q_npt_full_coverage_H6_PASS", h6["status"] == "PASS" and h6["boundaries_required"] == 52000
         and r["rows"]["H4_missed_pairs"]["status"] == "PASS", H6=h6, verdict=r["verdict"])
+    # S11: Addendum 3 A3.1 (D19 T4/P4 LINCS evidence, D20 T5 frame count)
+    cfr = np.asarray(S["cons"], int)
+    rec("S11a_fixture_hbonds_at_length", max(lincs_dev(S, f.astype(np.float64), H)["rms"] for f in frames) < 5e-6,
+        rms=[lincs_dev(S, f.astype(np.float64), H)["rms"] for f in frames])
+    n_t = len(t_nvt)
+
+    def nvt_series(tag, rmsd_col):
+        series(out_dir / f"{tag}.csv", t_nvt, {
+            "Conserved En.": -211600.0 + 1e-5 * natoms * t_nvt + 2.0 * rng.standard_normal(n_t),
+            "Temperature": 300.0 + sdT * rng.standard_normal(n_t), "Constr. rmsd": rmsd_col})
+        summ(out_dir / f"{tag}.json", _n=260000)
+        return str(out_dir / f"{tag}.csv"), str(out_dir / f"{tag}.json")
+
+    zero, live = 0.0 * t_nvt, 4e-6 * (1 + 0.1 * rng.random(n_t))
+    _, r = run_g1("a3_zero_ok", "nvt", *nvt_series("e_a3_zero_ok", zero), legs=[leg_nvt],
+                  trr=str(out_dir / "eng_t5.trr"), s1=s1)
+    t4 = r["rows"]["T4_lincs"]
+    rec("S11b_zero_series_oracle_PASS", t4["status"] == "PASS" and t4["basis"] == "oracle"
+        and t4["series"].get("structural") is True and len(t4["oracle"]["frames"]) == 3
+        and t4["oracle"]["label"] == "stock_step1" and r["verdict"] == "PASS", T4=dict(
+            status=t4["status"], mean=t4["oracle"].get("mean_rms"), max=t4["oracle"].get("max_rms"),
+            limit=t4["oracle"].get("limit_mean")), verdict=r["verdict"])
+    _, r = run_g1("a3_zero_notrr", "nvt", *nvt_series("e_a3_zero_notrr", zero), legs=[leg_nvt], s1=s1)
+    st = {k: v["status"] for k, v in r["rows"].items()}
+    rec("S11c_zero_series_no_frames_NOT_RUN", st["T4_lincs"] == "NOT-RUN" and st["T5_settle"] == "NOT-RUN"
+        and r["verdict"] == "INCOMPLETE", rows=st)
+    stretch = [f.copy() for f in frames]
+    for f in stretch[1:]:
+        for i, j in cfr[:4]:
+            dv = f[j].astype(np.float64) - f[i].astype(np.float64)
+            f[j] = (f[i].astype(np.float64) + dv * (1 + 1e-4)).astype(np.float32)
+    _write_trr_steps(out_dir / "eng_a3_stretch.trr", H32, stretch, steps4)
+    _, r = run_g1("a3_zero_stretch", "nvt", *nvt_series("e_a3_zero_stretch", zero), legs=[leg_nvt],
+                  trr=str(out_dir / "eng_a3_stretch.trr"), s1=s1)
+    t4 = r["rows"]["T4_lincs"]
+    rec("S11d_zero_series_stretched_FAIL", t4["status"] == "FAIL" and t4["oracle"]["status"] == "FAIL"
+        and r["verdict"] == "FAIL", oracle=dict(mean=t4["oracle"].get("mean_rms"), max=t4["oracle"].get("max_rms")))
+    _, r = run_g1("a3_live_stretch", "nvt", *nvt_series("e_a3_live_stretch", live), legs=[leg_nvt],
+                  trr=str(out_dir / "eng_a3_stretch.trr"), s1=s1)
+    t4 = r["rows"]["T4_lincs"]
+    rec("S11e_live_series_PASS_oracle_FAIL_is_FAIL", t4["series"]["status"] == "PASS" and t4["status"] == "FAIL",
+        series=t4["series"]["status"], oracle=t4["oracle"]["status"])
+    _, r = run_g1("a3_const", "nvt", *nvt_series("e_a3_const", 2.6439761313667987e-06 + 0.0 * t_nvt),
+                  legs=[leg_nvt], trr=str(out_dir / "eng_t5.trr"), s1=s1)
+    t4 = r["rows"]["T4_lincs"]
+    rec("S11f_stale_constant_series_structural", t4["series"].get("structural") is True and t4["status"] == "PASS"
+        and t4["basis"] == "oracle", series=t4["series"])
+    _, r = run_g1("a3_live_ok", "nvt", *nvt_series("e_a3_live_ok", live), legs=[leg_nvt],
+                  trr=str(out_dir / "eng_t5.trr"), s1=s1)
+    t4 = r["rows"]["T4_lincs"]
+    rec("S11g_live_series_and_oracle_PASS", t4["status"] == "PASS" and t4["basis"] == "oracle+series"
+        and t4["label"] == "fallback", basis=t4["basis"])
+    G._write_trr_frames(out_dir / "eng_a3_early.trr", H32, [(f, None, None) for f in frames[:3]])
+    _, r = run_g1("a3_early", "nvt", *nvt_series("e_a3_early", live), legs=[leg_nvt],
+                  trr=str(out_dir / "eng_a3_early.trr"), s1=s1)
+    st = {k: v["status"] for k, v in r["rows"].items()}
+    rec("S11h_frames_inside_20ps_T4o_and_T5_NOT_RUN", st["T4_lincs"] == "NOT-RUN" and st["T5_settle"] == "NOT-RUN"
+        and r["rows"]["T4_lincs"]["series"]["status"] == "PASS" and r["verdict"] == "INCOMPLETE", rows=st)
+    _write_trr_steps(out_dir / "eng_a3_t5_3.trr", H32, frames[:3], [0, 50000, 100000])
+    _, r = run_g1("a3_t5_two", "nvt", *nvt_series("e_a3_t5_two", live), legs=[leg_nvt],
+                  trr=str(out_dir / "eng_a3_t5_3.trr"), s1=s1)
+    st = {k: v["status"] for k, v in r["rows"].items()}
+    rec("S11i_T5_two_frames_after_step0_NOT_RUN", st["T5_settle"] == "NOT-RUN" and st["T4_lincs"] == "NOT-RUN",
+        rows=st, why=r["rows"]["T5_settle"]["why"])
+    bad0 = [f.copy() for f in frames]
+    vb0 = bad0[0][o0 + 1].astype(np.float64) - bad0[0][o0].astype(np.float64)
+    bad0[0][o0 + 1] = (bad0[0][o0].astype(np.float64) + vb0 * (1 + 3e-5)).astype(np.float32)
+    _write_trr_steps(out_dir / "eng_a3_bad0.trr", H32, bad0, steps4)
+    _, r = run_g1("a3_bad_step0", "nvt", *nvt_series("e_a3_bad0", live), legs=[leg_nvt],
+                  trr=str(out_dir / "eng_a3_bad0.trr"), s1=s1)
+    rec("S11j_T5_step0_stays_in_max", r["rows"]["T5_settle"]["status"] == "FAIL",
+        T5=dict(max=r["rows"]["T5_settle"].get("engine_max"), limit=r["rows"]["T5_settle"].get("limit")))
+    _, r = run_g1("a3_npt_zero", "npt", *npt_engine("e_a3_npt"), legs=[leg_npt], trr=str(out_dir / "eng_t5.trr"),
+                  s1=s1)
+    t4 = r["rows"]["T4_lincs"]
+    rec("S11k_npt_P4_inherits", t4["status"] == "PASS" and t4["series"].get("structural") is True
+        and r["rows"]["T5_settle"]["status"] == "PASS", T4=t4["status"], basis=t4["basis"])
     for pat in ("*.trr", "*.xtc", "*.f32", "*.edr", "*.csv"):
         for p in out_dir.rglob(pat):
             p.unlink()

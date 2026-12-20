@@ -561,3 +561,116 @@ M1 G0 and G0-T stay PASS. There the oracle measured list completeness itself (G0
 ### A2.4 Pins
 - `aa_gate_score` v1.2 pins this file's new SHA-256 and the v1.0 + Addendum 1 prefix (38,245 bytes, `cd4df3ef…`). It changes no rule.
 - `aa_dyn_score` v1.3 (H6, H7, conventions D17 and D18) and `aa_g0t_score` v1.1 (pin only) pin `aa_gate_score` v1.2.
+
+---
+
+## Addendum 3 (2026-12-20 07:20 CST): T4/P4 LINCS evidence and M4 paired-timing validity `AA-SPEC-ADDENDUM-3` (A3.1, A3.2)
+
+- **Status and placement:** proposed by LYRA (0.4) at 06:57 CST.
+  - NEON (0.0) approved it by pane message between 06:59 and 07:01 CST. The message came after LYRA's 06:59 log line and before VERA's 07:01 note.
+  - The same message ruled that the optional GRAPH-unset sentinel is skipped.
+  - The config-blocked order of A3.2 V1 was approved by pane message between 07:02 and 07:06 CST, after VERA's 07:01 note.
+  - Four tightenings were added after that approval, and NEON approved them by pane message between 07:26 and 07:30 CST, after LYRA's 07:26 note:
+    - V6 adds `pme_mode` and `plain_step`;
+    - the gated ELF is per config;
+    - the claim status links every receipt to the timed ELF and the timed configuration;
+    - the AA-m3w results then seen are disclosed below.
+    - The same pass fixed one cross-reference: the claim rule is §4, not §3.
+  - The text is appended in place as the "addendum 3" of §0.2. The v1.0 text and Addenda 1 and 2 above are unchanged.
+  - The oracle `src/aa_fp64_oracle.py` stays v1.0 (`d2795321…`).
+- **Category (§0.2):** both items add checks.
+  - A3.1 adds evidence requirements to T4 (and so P4) and a frame-count requirement to T5.
+  - A3.2 adds validity conditions, required fields and a claim-status rule to §9.
+  - The T4 and T5 limits and the §9.4 headline formula are unchanged.
+
+### Engine results seen before this text was written (§0.2)
+| Who | Seen |
+|---|---|
+| LYRA | Every receipt that Addendum 2 lists |
+| LYRA | Every AA-m2 receipt of record, all PASS: G0 full and c4x8 (`a5f0f22a…`, `bd87939a…`), G0-T (`dcf1b00c…`), G1-NVE (`37a6691b…`) |
+| LYRA | The AA-m2 partial G1-NVT (164,600 steps) and G1-NPT (334,700 steps) series, spot frames and trr frames, described only (LYRA's 0546 declaration). Values: ⟨T⟩ 300.144 and 299.858 K; ⟨P⟩ 3.07 bar; C-rescale closure residual −0.00096 bar; `Constr. rmsd` exactly 0 in every row; oracle LINCS per-frame RMS 2.8–3.1e-6 (max 4.33e-6); SETTLE max 6.96e-6 |
+| LYRA | The AA-M0 stock EDR `Constr. rmsd` columns: NVT and NVE all 0; NPT a constant 2.644e-6 in all 71 frames. Also the AA-M0 stock step-1 frame: LINCS RMS 1.99e-6 |
+| LYRA | Timing only: the AA-M0 stock table; the m1c and m2 engine bench ns/day; VERA's m2 220 W telemetry; NOVA's 220 W FP32 finding |
+| NEON | LYRA's 0657 and 0702 notes; VERA's 0640 and 0701 notes |
+| LYRA | Seen after the approval and before the four tightenings (07:18–07:26 CST), from VERA's 0718 and 0721 notes, NOVA's 0721 note and NEON's messages. AA-m3w (W7018, M3 binary `10af2d3e…`) bench ns/day at 220 W: full fft52 lut1536 p1 1,552.9–1,555.8; half lut1536 p1 602.2–605.4; half poly13 p1 605.0–608.4; half lut1536 p0 598.3. AA-m3w half-mode G1-NVE and G1-NVT summary flags: 0 missed, 0 overflow, 0 constraint warnings; 10,001 and 52,001 audits. The m3w Ewald device test rc=1: `rsqrtf` measured 2 ULP against a test bound of 1 ULP, and NOVA reports every other sub-check PASS. LYRA had scored none of the m3w receipts |
+| NEON | LYRA's 0726 note (the four tightenings) |
+
+No AA-m3w result existed when the A3.1 and A3.2 text was approved. The four tightenings were written after the AA-m3w results in the last LYRA row had been seen. Each one adds a check, and none loosens one.
+
+### Trigger
+- **The m2 finding:** the engine never fills its `Constr. rmsd` series.
+  - `aa_energy_terms.hpp` declares the value 0, and no AA source assigns it. The `aa_lincs.cuh` header nonetheless promises a cconerr.
+  - Only the host-side step-0 value is real (G0 C1).
+  - DDAO has 22 LINCS h-bonds (§2), so T4 and P4 would pass with no evidence.
+  - H7 cannot see this, because the zero is a value, not a string constant.
+- **Stock gives no reference:** under `-update gpu` its EDR reports 0 (NVT, NVE) or a stale constant (NPT).
+- **M4:** VERA's 0640 harness note proposed the median of paired ratios as the headline, and pair conditions that would leave legs out. §9.4 and §9.6 already fix the headline and forbid dropping legs, so the validity conditions are pre-registered here instead.
+
+### A3.1 T4/P4 LINCS evidence (§6.3 T4, §6.4 P4; adds checks)
+- **(a) Series guard.** With LINCS constraints, the engine `Constr. rmsd` sub-check counts only if the series is not one value over the T4 window (for example, identically 0). Otherwise the sub-check is NOT-RUN ("structural").
+- **(b) Oracle sub-check T4o.** It is always required when there are LINCS constraints.
+  - **Frames:** the engine's full-precision trr frames with time ≥ t0 + 20 ps, where t0 is the series start (the T4 window). At least 3 are required; otherwise T4o is NOT-RUN.
+  - **Measure:** d_c = |r_c / b_c − 1| for every LINCS constraint (stock cconerr), in FP64 with the minimum image and the topology lengths, and its per-frame RMS.
+  - **Stock value:** the same RMS on the AA-M0 step-1 frames (frame 1 of the S1 trr; the T5 convention). The fallback is the §6.3 CHTC value, 2.92e-6.
+  - **Limits:** the spec's T4 numbers. The mean of the per-frame RMS ≤ max(2·stock, 1e-5), and its maximum ≤ 3e-5.
+  - The largest single-constraint deviation is reported with its float32 floor, descriptively.
+- **(c) T4 verdict.** PASS iff T4o is PASS and the series sub-check is PASS or structural. Any FAIL makes T4 FAIL; otherwise it is NOT-RUN. P4 inherits this through "T1, T4 and T5 also apply".
+- **(d) T5 frames.** T5's "≥ 3 engine trr frames" counts only frames with step > 0, because the step-0 frame is the input. Every frame, step 0 included, stays in the engine maximum.
+- **m3d cadence, as pinned (NEON ruled to run as pinned):** G1-NVT writes trr every 50,000 steps and G1-NPT every 200,000, so each window holds 5 frames.
+- **Implementation:** `aa_dyn_score` v1.4, conventions D19 (a–c) and D20 (d).
+
+### A3.2 M4 paired timing (§9; adds validity conditions and fields)
+- **Headline (§9.4, unchanged):** per config, speedup = median_engine / median_stock, with the conservative bound min_engine / max_stock.
+  - It is labelled "Track A" and with the power-cap value.
+  - It is descriptive, with no significance tests.
+- **Paired ratios:** the per-rep ratios engine_r / stock_r (median, min, max) are a descriptive, secondary statistic only.
+- **Comparator:** the AA-M0 §9.2 fastest stock configuration (`nt`), replayed in the same boot.
+  - Only `-nsteps 250000 -resetstep 40000` change, giving 210,000 measured steps.
+  - The GRAPH-unset configuration is not re-run (budget ruling (b)), so the report states that the comparator ranking rests on AA-M0.
+- **Validity:** a config's headline is of record iff V1–V6 all hold.
+  - Otherwise it is reported as "descriptive, conditions not met", with the failing conditions listed.
+  - It is never recomputed on a subset. Failed, short, skipped and NOT_RUN legs stay in the table (§9.4, §9.6).
+  - **V1:** ≥ 3 OK legs per arm, with the arms interleaved within the config in the pre-planned order, all in one boot.
+    - The approved order is config-blocked ABBA: all W7018 repeats (S E E S S E), then all DDAO repeats.
+    - Speedups are only formed within a config, so blocking by config keeps §9.3's interleaving.
+    - A leg the stock budget skips is `NOT_RUN_BUDGET`.
+  - **V2:** every OK leg has ≥ 30.0 s of measured wall time (§9.3). For stock this is the md.log "Wall t" after the reset step; for the engine, the `wall_s` of its measured window.
+  - **V3:** one enforced power limit, within 0.5 W, across every telemetry sample of every leg window of the config, and in the before and after samples. The limit is `enforced.power.limit`, or `power.limit` when the driver lacks it.
+  - **V4:** every leg window has ≥ 0.73 telemetry samples per second (22 per 30 s) and no gap over 5 s, plus NVML samples just before and just after the leg (§9.5).
+  - **V5 (stock identity):** the TPR SHA-256 equals the AA-M0 manifest's; argv and env equal those of the config's AA-M0 `nt` leg, apart from the `-nsteps` and `-resetstep` values and the `-s` path.
+  - **V6 (engine identity, §9.5):** all three of these hold:
+    - **The shipped ELF:** every engine leg's shipped ELF has the SHA-256 of the config's gated ELF, which is the binary of the run whose receipts gate that system.
+      - The gated ELF is per config. Each build embeds an nvcc temp-file name, so a rebuild never has the gated SHA-256. M4 therefore ships each config's gated ELF and never rebuilds (VERA 0721 §3).
+      - Normalized-ELF equality across builds is descriptive only.
+    - **The physics fields:** the run-summary fields `water_mode`, `pme_mode`, `ewald_mode`, `plain_step`, `nstlist`, `prune_stride`, `rlist_outer`, `rlist_inner`, `rlist_outer_sw`, natoms, ndof and dt equal those of the gated G1 run. A field absent from either run summary fails V6.
+    - every leg of the config records the same output cadence (§9.1): nstcalcenergy, nstenergy, nstlog, nsttcouple, nstcomm, and the XTC group and interval.
+- **ns/day:** recomputed for every leg as measured steps × dt ÷ measured wall time. A printed value that differs by more than 0.5% is flagged.
+- **Claim status (§4 claim rule):** a config is "claimable" iff its headline is of record and the timed binary has G0, G0-T and G1 PASS of record on that system. DDAO also needs G2 PASS, or INCONCLUSIVE with the extension rule exhausted.
+  - **Linkage:** each required G0, G0-T and G1 receipt must be linked to the config's timed ELF and timed configuration through the files it cites.
+    - Those files must be in the gating run's directory, next to its `bin/aa_md_cli.gz`.
+    - That ELF's SHA-256 must equal the timed ELF's.
+  - **G0:** the engine JSON it cites (`engine_json_sha256`) has `water_mode`, `pme_mode`, `ewald_mode`, `rlist_outer` and `rlist_inner` equal to the gated run summary's.
+  - **G0-T:** each per-spot receipt cites an engine spot JSON (`engine_json_sha256`), and those same five fields match.
+  - **G1:** the run summary it cites (`engine_summary.sha256`) has every V6 field equal, and `addendum2.engine_bin.sha256_binary` equals the timed ELF.
+  - **Consequence:** a half-mode G0, or a G0 from another build, never counts for a full-mode timing (§4 "on S"; §9.5 "exact binary").
+- **Descriptive only:**
+  - per-leg busy SM and memory clock medians, power draw, temperature and throttle-reason fractions;
+  - the engine/stock clock ratio;
+  - the stock arm against AA-M0's 1082.7 and 1049.6 ns/day, which were measured at a different cap.
+  - The SM clock is not a condition, because under a power cap it is part of each workload's response.
+- **Required `m4_results.json` fields:** those in LYRA's 0657 note §6. Engine legs name their shipped ELF file as `engine_bin`. The scorer BLOCKs on any field that is missing.
+- **Implementation:** `aa_m4_score.py` v1.0 (new).
+
+### A3.3 Effect on results already seen
+| Run | aa_dyn_score v1.3 | v1.4 | Why |
+|---|---|---|---|
+| AA-M1 W7018 G1-NVE, G1-NVT | INCOMPLETE | INCOMPLETE | Unchanged: T4 N/A (no LINCS); T5 has 5 frames with step > 0 |
+| AA-m1b G1-NVE, G1-NVT | FAIL | FAIL | Unchanged |
+| AA-m1c G1-NVE, G1-NVT | PASS | PASS | Unchanged: T5 has 5 frames with step > 0, max 6.43e-6 ≤ 1e-5 |
+| AA-m2 DDAO G1-NVE | PASS | PASS | Unchanged: NVE has no T4 or T5 row |
+
+All seven were re-scored with v1.4, and every row status is identical. The AA-m2 partial legs are not of record.
+
+### A3.4 Pins
+- `aa_gate_score` v1.3 pins this file's new SHA-256 and the v1.0 + Addenda 1–2 prefix (44,364 bytes, `ab56f3c6…`). It changes no rule.
+- `aa_dyn_score` v1.4 (D19, D20), `aa_g0t_score` v1.2 (pin only) and `aa_m4_score` v1.0 pin `aa_gate_score` v1.3.

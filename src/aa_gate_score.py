@@ -79,13 +79,15 @@ _ROOT = _HERE.parent
 ORACLE_PATH = _HERE / "aa_fp64_oracle.py"
 SPEC_PATH = _ROOT / "docs" / "aa_verification_spec.md"
 ORACLE_SHA256 = "d2795321be524175a061ca1133436044e26e998616a23cc77933706c4ed82ab1"
-SPEC_SHA256 = "ab56f3c6f730fa0928f662fa80ca89fe96c0f7a5e7855cb08273997f21754573"  # v1.0 + Addenda 1-2
+SPEC_SHA256 = "07d1afdf451af47f4e0bfcf6ffd28af37b8c76cb8c07f760b336fe26b679ca0f"  # v1.0 + Addenda 1-3
 SPEC_A1_SHA256 = "cd4df3ef1e4912fdf1a24cccd9177b331ab0fd44b07419af7d644704f1d91650"  # the v1.0 + Addendum 1 prefix
 SPEC_A1_BYTES = 38245
+SPEC_A2_SHA256 = "ab56f3c6f730fa0928f662fa80ca89fe96c0f7a5e7855cb08273997f21754573"  # the v1.0 + Addenda 1-2 prefix
+SPEC_A2_BYTES = 44364
 SPEC_V10_SHA256 = "b4f99b74f6505cdc6ff0cf385d0e0c3d3dbaf2f8766596b4a473b617e40bda1c"  # the locked v1.0 prefix
 SPEC_V10_BYTES = 33486
 ADDENDUM = "AA-SPEC-ADDENDUM-1 (2026-12-20 04:40 CST)"  # the G0-CAL addendum; Addendum 2 changes no G0-CAL rule
-SCORER_VERSION = "aa_gate_score/1.2"
+SCORER_VERSION = "aa_gate_score/1.3"
 TMP_DIR = _ROOT / ".work" / "lyra" / "tmp"
 
 
@@ -106,11 +108,13 @@ if sha256_file(ORACLE_PATH) != ORACLE_SHA256:
                      "needs a spec addendum and a new scorer pin)")
 if not SPEC_PATH.is_file() or sha256_file(SPEC_PATH) != SPEC_SHA256:
     raise SystemExit("aa_gate_score: docs/aa_verification_spec.md is missing or differs from the LOCKED v1.0 + "
-                     "Addenda 1-2; refusing")
+                     "Addenda 1-3; refusing")
 if sha256_bytes(SPEC_PATH.read_bytes()[:SPEC_V10_BYTES]) != SPEC_V10_SHA256:
     raise SystemExit("aa_gate_score: the LOCKED v1.0 text above Addendum 1 was altered; refusing")
 if sha256_bytes(SPEC_PATH.read_bytes()[:SPEC_A1_BYTES]) != SPEC_A1_SHA256:
     raise SystemExit("aa_gate_score: the v1.0 + Addendum 1 text above Addendum 2 was altered; refusing")
+if sha256_bytes(SPEC_PATH.read_bytes()[:SPEC_A2_BYTES]) != SPEC_A2_SHA256:
+    raise SystemExit("aa_gate_score: the v1.0 + Addenda 1-2 text above Addendum 3 was altered; refusing")
 _spec = importlib.util.spec_from_file_location("aa_fp64_oracle", ORACLE_PATH)
 O = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(O)
