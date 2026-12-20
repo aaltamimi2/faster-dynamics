@@ -1071,6 +1071,7 @@ class VmClockTrack:
         self.base_source = "launch" if self.base is not None else None
         self.prev = (lc.get("vm_epoch"), lc.get("local_epoch")) if self.base is not None else None
         self.first = self.base
+        self.resumed = 0
 
     def probe(self, vm_utc, t_a, t_b, tag):
         try:
@@ -1106,6 +1107,46 @@ class VmClockTrack:
                 "last_offset_s": offs[-1] if offs else None, "max_dev_s": None if dev is None else round(dev, 2),
                 "samples": len(offs), "steps": len(self.steps)}
 
+    def state(self):
+        """The exact level, last probe and origin a restarted watch continues from (the rounded fields are for reading)."""
+        return {"base": self.base, "base_unc": self.base_unc, "base_source": self.base_source, "first": self.first,
+                "prev": list(self.prev) if self.prev else None, "resumed": self.resumed}
+
+    @classmethod
+    def resume(cls, tag, launch):
+        """The track a watch starts with. A restarted watch continues RUN/vm_clock_<tag>.json of the same launch (its
+        probes, steps, level and last probe, so a step during the gap is measured from the last probe before it); a
+        record of another launch, or one that cannot be read, is set aside and the track starts at the launch's clock."""
+        tr = cls(launch.get("vm_clock"))
+        path = RUN / f"vm_clock_{tag}.json"
+        if not path.exists():
+            return tr
+        try:
+            old = read_json(path)
+            st = old["track_state"]
+            keep = same_launch(old, launch)
+            got = (list(old["probes"]), list(old["steps"]), st["base"], float(st["base_unc"]), st["base_source"],
+                   st["first"], tuple(st["prev"]) if st["prev"] else None, int(st["resumed"]) + 1)
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            keep = False
+        if keep:
+            tr.samples, tr.steps, tr.base, tr.base_unc, tr.base_source, tr.first, tr.prev, tr.resumed = got
+            event(event="vm_clock_resumed", tag=tag, samples=len(tr.samples), steps=len(tr.steps))
+            return tr
+        stamp, k = _aside_stamp(), 0
+        aside = path.with_name(f"vm_clock_{tag}.superseded-{stamp}.json")
+        while aside.exists():  # never rename over an earlier set-aside
+            k += 1
+            aside = path.with_name(f"vm_clock_{tag}.superseded-{stamp}-{k}.json")
+        path.rename(aside)
+        event(event="vm_clock_set_aside", tag=tag, to=aside.name)
+        return tr
+
+
+def same_launch(rec, launch):
+    """A clock record belongs to the launch whose measured clock and deadline it carries."""
+    return rec.get("launch_vm_clock") == launch.get("vm_clock") and rec.get("deadline_utc") == launch.get("deadline_utc")
+
 
 def legs_in_step_windows(tag, steps):
     """Timed legs (results legs with t0_utc / t1_utc, VM clock) whose window meets a step's VM-clock window; None when
@@ -1129,30 +1170,51 @@ def legs_in_step_windows(tag, steps):
     return out
 
 
-def vm_clock_record(tag, launch, track, pulled):
-    """RUN/vm_clock_<tag>.json and, after a pull, R: vm_clock/<tag>_vm_clock.json (indexed, read back with the run)."""
-    rec = {"schema": "vera.aa.vm_clock/1", "tag": tag, "rule": VM_CLOCK_RULE, "step_threshold_s": VM_CLOCK_STEP_S,
-           "launch_vm_clock": launch.get("vm_clock"), "launch_vm_tz": launch.get("vm_tz"),
-           "deadline_utc": launch.get("deadline_utc"), "deadline_vm_utc": launch.get("deadline_vm_utc"),
-           "horizon_utc": launch.get("horizon_utc"), "horizon_vm_utc": launch.get("horizon_vm_utc"),
-           **track.summary(), "steps": track.steps,
-           "legs_in_step_windows": legs_in_step_windows(tag, track.steps) if pulled else None,
-           "probes": track.samples}
+def vm_clock_doc(tag, launch, track, legs=None):
+    return {"schema": "vera.aa.vm_clock/1", "tag": tag, "rule": VM_CLOCK_RULE, "step_threshold_s": VM_CLOCK_STEP_S,
+            "launch_vm_clock": launch.get("vm_clock"), "launch_vm_tz": launch.get("vm_tz"),
+            "deadline_utc": launch.get("deadline_utc"), "deadline_vm_utc": launch.get("deadline_vm_utc"),
+            "horizon_utc": launch.get("horizon_utc"), "horizon_vm_utc": launch.get("horizon_vm_utc"),
+            **track.summary(), "steps": track.steps, "legs_in_step_windows": legs, "probes": track.samples,
+            "track_state": track.state()}
+
+
+def vm_clock_save(tag, launch, track):
+    """RUN/vm_clock_<tag>.json, after every sample: a watch that dies, or whose pull fails, leaves its record."""
+    write_json(RUN / f"vm_clock_{tag}.json", vm_clock_doc(tag, launch, track))
+
+
+def vm_clock_archive(tag, launch=None):
+    """Complete RUN/vm_clock_<tag>.json (legs_in_step_windows from the pulled results on R:) and archive it as R:
+    vm_clock/<tag>_vm_clock.json (indexed, read back; an identical copy is kept, an older one superseded). The watch
+    calls it after its pull; a manual pull calls it when the watch's own pull failed or was skipped (LYRA 1428 sec 2.1,
+    NEON-ratified: a run without its R: record is not of record). A record of another launch is never archived."""
     path = RUN / f"vm_clock_{tag}.json"
-    write_json(path, rec)
+    launch = read_json(launch_path(tag)) if launch is None else launch
+    rec = read_json(path)
+    need(same_launch(rec, launch), f"RUN/vm_clock_{tag}.json is the record of another launch: not archived")
+    legs = legs_in_step_windows(tag, rec.get("steps") or [])
+    if legs != rec.get("legs_in_step_windows"):
+        rec["legs_in_step_windows"] = legs
+        write_json(path, rec)
     rel = f"vm_clock/{tag}_vm_clock.json"
+    data = path.read_bytes()
+    how = stream_to_r(["cat", str(path)], rel, hashlib.sha256(data).hexdigest(), len(data))
+    event(event="vm_clock_archived", tag=tag, r_rel=rel, how=how)
+    return rel, legs
+
+
+def vm_clock_record(tag, launch, track, pulled):
+    """The watch's last word: RUN/vm_clock_<tag>.json and, after a pull, R: vm_clock/<tag>_vm_clock.json."""
+    vm_clock_save(tag, launch, track)
+    rel = legs = None
     if pulled and r_ready():
         try:
-            data = path.read_bytes()
-            stream_to_r(["cat", str(path)], rel, hashlib.sha256(data).hexdigest(), len(data))
+            rel, legs = vm_clock_archive(tag, launch)
         except (AaError, OSError) as e:
             event(event="vm_clock_record_failed", tag=tag, why=redact(str(e))[:160])
-            rel = None
-    else:
-        rel = None
-    out = {k: rec[k] for k in ("base_source", "base_offset_s", "last_offset_s", "max_dev_s", "samples",
-                               "legs_in_step_windows")}
-    return dict(out, steps=len(track.steps), r_rel=rel)
+    out = {k: v for k, v in track.summary().items() if k != "steps"}
+    return dict(out, legs_in_step_windows=legs, steps=len(track.steps), r_rel=rel)
 
 
 def launch_suite(tag, fresh=False):
@@ -1612,7 +1674,15 @@ def readback_all():
 
 def cmd_pull(a):
     rem = Remote()
-    print(json.dumps(pull_outbox(rem, a.tag)))
+    out = pull_outbox(rem, a.tag)
+    if (RUN / f"vm_clock_{a.tag}.json").exists():  # the watch's own pull failed or was skipped: its record follows
+        try:
+            rel, legs = vm_clock_archive(a.tag)
+            out["vm_clock"] = {"r_rel": rel, "legs_in_step_windows": legs}
+        except (AaError, OSError, ValueError) as e:
+            out["vm_clock"] = {"r_rel": None, "why": redact(str(e))[:160]}
+            print(f"WARNING: no VM clock record archived for {a.tag}: {redact(str(e))[:160]}", file=sys.stderr)
+    print(json.dumps(out))
     return 0
 
 
@@ -1626,11 +1696,12 @@ def cmd_readback(a):
 def watch(poll_s=60.0, *, tag="m0", sleep=time.sleep, clock=time.time, wall=time.time):
     """Heartbeat probes, credit/cap/stock guards; at worker end (or deadline + grace): pull -> readback -> stop.
     Each probe also places the VM clock; a step beyond VM_CLOCK_STEP_S is recorded with its VM-clock window, and the
-    record (vm_clock/<tag>_vm_clock.json on R:) lists the timed legs it touches (VM_CLOCK_RULE)."""
+    record (vm_clock/<tag>_vm_clock.json on R:) lists the timed legs it touches (VM_CLOCK_RULE). The record is on disk
+    after every sample, a restarted watch continues it, and it is written even when the pull or the stop fails."""
     launch = read_json(launch_path(tag))
     hard_end = parse_utc(launch["horizon_utc"])
     root = root_for(tag)
-    track = VmClockTrack(launch.get("vm_clock"))
+    track = VmClockTrack.resume(tag, launch)
     last_credit = 0.0
     reason = None
     fails = absent = 0
@@ -1667,7 +1738,8 @@ def watch(poll_s=60.0, *, tag="m0", sleep=time.sleep, clock=time.time, wall=time
                     break
         if probe:
             fails = 0
-            track.probe(probe.get("utc"), t_a, t_b, tag)
+            if track.probe(probe.get("utc"), t_a, t_b, tag) is not None:
+                vm_clock_save(tag, launch, track)
             write_json(RUN / ("probe.json" if tag == "m0" else f"probe_{tag}.json"), probe)
             absent = absent + 1 if probe["state"] == "absent" and not probe["alive"] else 0
             if probe["state"] in ("done", "error") or (not probe["alive"] and probe["state"] != "absent") \
@@ -1679,13 +1751,15 @@ def watch(poll_s=60.0, *, tag="m0", sleep=time.sleep, clock=time.time, wall=time
             break
         sleep(poll_s)
     event(event="watch_end", reason=reason, vm_clock_steps=len(track.steps))
-    pulled = None
+    pulled = vmc = None
     try:
-        if "credit" not in (reason or "") and "not running" not in (reason or ""):
-            pulled = pull_outbox(Remote(), tag)
-    finally:
-        stop_instance(f"watch: {reason}")
-    vmc = vm_clock_record(tag, launch, track, pulled)  # before the readback, which then covers it
+        try:
+            if "credit" not in (reason or "") and "not running" not in (reason or ""):
+                pulled = pull_outbox(Remote(), tag)
+        finally:
+            stop_instance(f"watch: {reason}")
+    finally:  # even when the pull or the stop raised: the record is the pre-data re-run rule's input
+        vmc = vm_clock_record(tag, launch, track, pulled)  # before the readback, which then covers it
     rb = readback_all() if pulled else None
     paired_s = reconcile_paired_stock(tag) if pulled and not (rb or {}).get("bad") else None
     return {"reason": reason, "pulled": pulled, "readback_bad": (rb or {}).get("bad"), "paired_stock_s": paired_s,

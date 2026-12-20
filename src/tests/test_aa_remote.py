@@ -1545,3 +1545,147 @@ def test_vm_clock_track_threshold_rebase_and_windows(tmp_path, monkeypatch):
     ar.write_json(ar.R_DEST / "m5" / "results" / "m5_results.json", {"legs": legs})
     assert ar.legs_in_step_windows("m5", tr.steps) == ["b", "c"]
     assert ar.legs_in_step_windows("m5", []) == []
+
+
+class _WatchDied(Exception):
+    pass
+
+
+def _clock_run(env):
+    """A suite worker stub whose probe reports the real UTC; results with a near, a far and a skipped leg; the launch
+    record of a measured clock (offset 0)."""
+    assert create(env) == 0
+    m1 = env["remote"] / "m1"
+    (m1 / "state").mkdir(parents=True)
+    (m1 / "aa_bench.py").write_text(STUB_BENCH_CLOCK)
+    (m1 / "state" / "status.json").write_text(json.dumps({"state": "running"}))
+    now = time.time()
+    iso = lambda x: datetime.fromtimestamp(x, timezone.utc).isoformat(timespec="microseconds")  # noqa: E731
+    legs = [{"id": "near", "t0_utc": iso(now - 30), "t1_utc": iso(now + 600)},
+            {"id": "far", "t0_utc": iso(now - 7200), "t1_utc": iso(now - 7000)},
+            {"id": "skipped", "verdict": "NOT_RUN_BUDGET"}]
+    put_outbox(m1, {"results/m1_results.json": json.dumps({"state": "done", "tag": "m1", "legs": legs}).encode()})
+    ar.write_json(ar.RUN / "launch_m1.json", {
+        "horizon_utc": ar.fmt_utc(now + 3600), "deadline_utc": ar.fmt_utc(now + 2700),
+        "vm_clock": {"offset_s": 0.0, "rtt_s": 0.01, "vm_epoch": now, "local_epoch": now}})
+    return m1
+
+
+def _naps(m1, done_at=None, die_at=None):
+    n = [0]
+
+    def nap(_):
+        n[0] += 1
+        if n[0] == die_at:
+            raise _WatchDied("the watch process died")
+        if n[0] == done_at:
+            (m1 / "state" / "status.json").write_text(json.dumps({"state": "done"}))
+    return n, nap
+
+
+@pytest.mark.parametrize("fail", ["pull", "stop"])
+def test_the_vm_clock_record_survives_a_failed_pull_or_stop(env, monkeypatch, capsys, fail):
+    """LYRA 1428 sec 2.1 (NEON-ratified): a run without its R: clock record is not of record. A watch whose pull fails
+    still leaves RUN/vm_clock_<tag>.json and the manual pull that follows archives it, step legs included; a stop that
+    fails after a good pull still archives it. A later pull keeps the archived record as it is."""
+    m1 = _clock_run(env)
+    n, nap = _naps(m1, done_at=4)
+    wall = lambda: time.time() + (20.0 if n[0] >= 2 else 0.0)  # noqa: E731  (+20 s step: the near leg is in it)
+    if fail == "pull":
+        flaky = env["tmp"] / "flaky"
+        flaky.write_text("99")
+        monkeypatch.setenv("FAKE_SSH_FLAKY", "m1_results.json")
+        monkeypatch.setenv("FAKE_SSH_FLAKY_FILE", str(flaky))
+        monkeypatch.setattr(ar, "PULL_ATTEMPTS", 1)
+        with pytest.raises(ar.AaError, match="rc=255"):
+            ar.watch(0.0, tag="m1", sleep=nap, wall=wall)
+    else:
+        real_stop = ar.stop_instance
+
+        def stop_then_fail(why):
+            real_stop(why)
+            raise ar.AaError("vastai stop: exit 1")
+        monkeypatch.setattr(ar, "stop_instance", stop_then_fail)
+        with pytest.raises(ar.AaError, match="stop: exit 1"):
+            ar.watch(0.0, tag="m1", sleep=nap, wall=wall)
+        monkeypatch.setattr(ar, "stop_instance", real_stop)
+    assert json.loads(ar.LEASE_PATH.read_text())["active_instance"]["segments"][-1]["state"] == "stopped"
+    local = json.loads((ar.RUN / "vm_clock_m1.json").read_text())
+    assert local["schema"] == "vera.aa.vm_clock/1" and local["tag"] == "m1"
+    assert local["samples"] == len(local["probes"]) == 5 and len(local["steps"]) == 1
+    rel = "vm_clock/m1_vm_clock.json"
+    assert (rel in ar.r_index()) == (fail == "stop")
+    assert ar.main(["start", "--reason", "re-pull"]) == 0
+    capsys.readouterr()
+    if fail == "pull":
+        monkeypatch.delenv("FAKE_SSH_FLAKY")
+        assert ar.main(["pull", "--tag", "m1"]) == 0
+        assert json.loads(capsys.readouterr().out)["vm_clock"] == {"r_rel": rel, "legs_in_step_windows": ["near"]}
+    rec = json.loads((ar.R_DEST / rel).read_text())
+    assert rel in ar.r_index() and ar.readback_all()["bad"] == []
+    assert rec["legs_in_step_windows"] == ["near"] and rec["steps"] == local["steps"] and len(rec["probes"]) == 5
+    assert ar.main(["pull", "--tag", "m1"]) == 0
+    assert json.loads(capsys.readouterr().out)["vm_clock"]["r_rel"] == rel
+    assert ar.sha256_file(ar.R_DEST / rel) == ar.r_index()[rel] and not list((ar.R_DEST / "vm_clock").glob("*.sup*"))
+    _ = n
+
+
+def test_a_restarted_watch_continues_the_vm_clock_record_of_its_launch(env):
+    """A watch that dies mid-run leaves its probes on disk; the watch restarted for the same launch continues them, so
+    a step during the gap is caught with a window reaching back to the last probe before it, and the R: record
+    covers the whole run."""
+    m1 = _clock_run(env)
+    _, nap = _naps(m1, die_at=2)
+    with pytest.raises(_WatchDied):
+        ar.watch(0.0, tag="m1", sleep=nap)
+    first = json.loads((ar.RUN / "vm_clock_m1.json").read_text())
+    assert first["samples"] == 2 and first["steps"] == [] and first["track_state"]["resumed"] == 0
+    last_vm = ar.parse_utc(first["probes"][-1]["vm_utc"])
+    _, nap = _naps(m1, done_at=2)
+    out = ar.watch(0.0, tag="m1", sleep=nap, wall=lambda: time.time() + 20.0)  # the clock stepped during the gap
+    vmc = out["vm_clock"]
+    assert vmc["samples"] == 5 and vmc["steps"] == 1 and vmc["r_rel"] == "vm_clock/m1_vm_clock.json"
+    rec = json.loads((ar.R_DEST / vmc["r_rel"]).read_text())
+    assert rec["track_state"]["resumed"] == 1 and rec["probes"][:2] == first["probes"]
+    assert abs(rec["steps"][0]["dev_s"] + 20.0) < 1.0 and rec["steps"][0]["local_from_utc"] is not None
+    assert ar.parse_utc(rec["steps"][0]["vm_window_utc"][0]) <= last_vm - 20.0
+    assert rec["legs_in_step_windows"] == vmc["legs_in_step_windows"] == ["near"]
+    ev = [json.loads(x)["event"] for x in (ar.RUN / "events.jsonl").read_text().splitlines()]
+    assert ev.count("vm_clock_resumed") == 1 and ev.count("vm_clock_step") == 1
+
+
+def test_vm_clock_resume_and_archive_belong_to_one_launch(tmp_path, monkeypatch):
+    """Exact state round trip through the record; another launch's record (or an unreadable one) is set aside, never
+    continued, and never archived as this launch's."""
+    monkeypatch.setattr(ar, "RUN", tmp_path / "run")
+    monkeypatch.setattr(ar, "R_DEST", tmp_path / "rdest")
+    t0 = 1_800_000_000.0
+    la = {"deadline_utc": ar.fmt_utc(t0 + 2700),
+          "vm_clock": {"offset_s": -1115.0, "rtt_s": 0.2, "vm_epoch": t0 - 1115.0, "local_epoch": t0}}
+    lb = dict(la, vm_clock=dict(la["vm_clock"], local_epoch=t0 + 5.0))
+    ta = ar.VmClockTrack.resume("m5", la)
+    assert ta.samples == [] and ta.resumed == 0 and ta.base == -1115.0
+    for k, off in ((1, -1115.0), (2, -1100.0)):
+        mid = t0 + 60.0 * k
+        ta.probe(ar.fmt_utc(math.floor(mid + off)), mid - 0.1, mid + 0.1, "m5")
+        ar.vm_clock_save("m5", la, ta)
+    assert [s["dev_s"] for s in ta.steps] == [15.5]
+    tb = ar.VmClockTrack.resume("m5", la)
+    assert tb.state() == dict(ta.state(), resumed=1) and tb.samples == ta.samples and tb.steps == ta.steps
+    mid = t0 + 180.0
+    tb.probe(ar.fmt_utc(math.floor(mid - 1099.0)), mid - 0.1, mid + 0.1, "m5")  # 1 s from the continued level
+    assert tb.steps == ta.steps and tb.summary()["samples"] == 3
+    tc = ar.VmClockTrack.resume("m5", lb)  # another launch: a fresh track, the old record set aside
+    assert tc.samples == [] and tc.resumed == 0 and not (ar.RUN / "vm_clock_m5.json").exists()
+    aside = list(ar.RUN.glob("vm_clock_m5.superseded-*.json"))
+    assert len(aside) == 1 and json.loads(aside[0].read_text())["samples"] == 2
+    ar.vm_clock_save("m5", la, ta)
+    with pytest.raises(ar.AaError, match="another launch"):
+        ar.vm_clock_archive("m5", lb)
+    assert not (ar.R_DEST / "vm_clock").exists()
+    rel, legs = ar.vm_clock_archive("m5", la)
+    assert rel == "vm_clock/m5_vm_clock.json" and legs is None  # steps, but no pulled results to place them in
+    assert ar.r_index()[rel] == ar.sha256_file(ar.R_DEST / rel)
+    (ar.RUN / "vm_clock_m5.json").write_text("{not json")
+    assert ar.VmClockTrack.resume("m5", la).samples == []  # unreadable: set aside too, never continued
+    assert len(list(ar.RUN.glob("vm_clock_m5.superseded-*.json"))) == 2
