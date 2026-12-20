@@ -922,6 +922,18 @@ def test_plan_suite_m2_ddao_takes_its_inputs_start_script_and_extra_sources(tmp_
         pm = json.loads((run / f"plan_{tag}.json").read_text())
         assert pm["suite"]["script"] == script and pm["telemetry"] == {"period_ms": 1000, "required": True}
         assert "expect_power_limit_w" not in pm and "power_limit_refuse" not in pm
+    # AA-M5 (NEON M5 approval): m5 tags plan beside m1..m4; NOVA's M5-1 probe stages both device tests with their closures
+    assert ab.main(["plan-suite", "--tag", "m5p", "--start-cpt", "ddao", "--script", "src/aa_run_v5_probe.sh",
+                    "--extra", "src/tests/aa_ewald_device_test.cu",
+                    "--extra", "src/tests/aa_plain_step_device_test.cu"]) == 0
+    p5 = json.loads((run / "plan_m5p.json").read_text())
+    assert p5["tag"] == "m5p" and p5["suite"]["script"] == "src/aa_run_v5_probe.sh"
+    assert {"src/aa_run_v5_probe.sh", "src/tests/aa_ewald_device_test.cu", "src/tests/aa_plain_step_device_test.cu",
+            "src/aa_md_cli.cu", "src/aa_standalone_bench.cu", "src/aa_md_gpu.hpp", "src/aa_lincs.cuh",
+            "src/aa_integrator.cuh"} <= {f["rel"] for f in p5["files"]}
+    for bad in ("m6", "m6p", "m5pp", "m5a", "m0"):
+        with pytest.raises(ab.BenchError, match="tag must be"):
+            ab.main(["plan-suite", "--tag", bad, "--start-cpt", "ddao"])
     assert ab.main(["plan-suite", "--tag", "m3x", "--start-cpt", "ddao", "--telemetry-ms", "500", "--telemetry-optional",
                     "--expect-power-w", "220", "--power-refuse"]) == 0
     px = json.loads((run / "plan_m3x.json").read_text())

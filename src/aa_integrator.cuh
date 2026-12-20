@@ -526,6 +526,62 @@ __global__ void __launch_bounds__(BlockSize)
     }
 }
 
+// M5 Pillar 1 (VERA 0910 / NOVA 0911): K5 water on plain steps only, i.e. where AaMdIntegrator::plainStepOk(rel)
+// holds (no TC, half-step KE, COM removal, virial, energy record or C-rescale; lambda already 1). It makes the same
+// aaWaterStep<false> call as aaWaterUpdateSettleKernel there (lambda 1.0f, doTC false) and the same loads and stores,
+// so it is bitwise identical to it, but reads neither the flags table nor cs->currentStep and carries no reduction.
+// ZeroNb false only in waterMode Full, where K2_WW stores (never accumulates) every water's fNb row each step (NOVA
+// 0911). IncStep: block 0 thread 0 advances the step counter (advanceStepKernel, fused) when no solute kernel follows;
+// nothing in a plain step reads the counter.
+template<int BlockSize, bool ZeroNb, bool IncStep>
+__global__ void __launch_bounds__(BlockSize)
+        aaWaterUpdateSettlePlainKernel(AaWaterArrays W,
+                                       const AaSettleParams sp,
+                                       const float dt,
+                                       const float invdt,
+                                       const float invMO,
+                                       const float invMH,
+                                       const AaBoxState* __restrict__ d_box,
+                                       gmx5x::CouplingState* __restrict__ cs,
+                                       AaAccumulators* __restrict__ acc)
+{
+    if (IncStep && blockIdx.x == 0 && threadIdx.x == 0)
+    {
+        cs->currentStep += 1;
+    }
+    const int w = blockIdx.x * BlockSize + threadIdx.x;
+    if (w >= W.nWaters)
+    {
+        return;
+    }
+    const float3 box    = d_box->box;
+    const float3 invBox = d_box->invBox;
+    const float4 xO = W.wO[w], xH1 = W.wH1[w], xH2 = W.wH2[w];
+    float3       x[3] = { aaXyz(xO), aaXyz(xH1), aaXyz(xH2) };
+    float3       v[3] = { aaXyz(W.vO[w]), aaXyz(W.vH1[w]), aaXyz(W.vH2[w]) };
+    const float3 f[3] = { aaAdd(aaXyz(W.fNbO[w]), aaXyz(W.fPmeO[w])),
+                          aaAdd(aaXyz(W.fNbH1[w]), aaXyz(W.fPmeH1[w])),
+                          aaAdd(aaXyz(W.fNbH2[w]), aaXyz(W.fPmeH2[w])) };
+    if (ZeroNb)
+    {
+        const float4 z = make_float4(0.f, 0.f, 0.f, 0.f);
+        W.fNbO[w]      = z;
+        W.fNbH1[w]     = z;
+        W.fNbH2[w]     = z;
+    }
+    float vir[6];
+    if (aaWaterStep<false>(sp, dt, invdt, invMO, invMH, 1.0f, false, box, invBox, x, v, f, vir))
+    {
+        atomicAdd(&acc->constraintWarnings, 1);
+    }
+    W.wO[w]  = make_float4(x[0].x, x[0].y, x[0].z, xO.w);
+    W.wH1[w] = make_float4(x[1].x, x[1].y, x[1].z, xH1.w);
+    W.wH2[w] = make_float4(x[2].x, x[2].y, x[2].z, xH2.w);
+    W.vO[w]  = make_float4(v[0].x, v[0].y, v[0].z, 0.f);
+    W.vH1[w] = make_float4(v[1].x, v[1].y, v[1].z, 0.f);
+    W.vH2[w] = make_float4(v[2].x, v[2].y, v[2].z, 0.f);
+}
+
 // One thread. The virials are this step's (doPC steps are calcVir steps); the force virial is NB + PME as the host
 // energy terms sum it.
 __global__ void aaPcoupleKernel(const gmx5x::CouplingParams* __restrict__ params, gmx5x::CouplingState* __restrict__ cs,

@@ -1620,7 +1620,7 @@ SUITE_ENTRIES = ("src/aa_md_cli.cu", "src/aa_standalone_bench.cu")
 SUITE_SCRIPT = "src/aa_run_m1_suite.sh"
 INCLUDE_RE = re.compile(r'(?m)^\s*#\s*include\s+"([^"]+)"')
 SUITE_ENV_RE = re.compile(r"^AA_[A-Z0-9_]{1,40}$")
-SUITE_TAG_RE = re.compile(r"m[1-4][b-z]?|g2[a-z]")  # g2<x>: a G2-only run of a shipped gated ELF (LYRA 0808)
+SUITE_TAG_RE = re.compile(r"m[1-5][b-z]?|g2[a-z]")  # g2<x>: a G2-only run of a shipped gated ELF (LYRA 0808); m5<x>: AA-M5 (NEON 0938)
 SUITE_RESERVED_ENV = ("AA_NVCC_ARCH", "AA_MD_BIN")
 EXTRA_NAME_RE = re.compile(r"[A-Za-z0-9_.-]{1,80}")
 ALREADY_COMPRESSED = (".gz", ".xtc", ".zst", ".png", ".nsys-rep")
@@ -1653,7 +1653,7 @@ def include_closure(entries, root=ROOT):
 
 def cmd_plan_suite(a):
     """plan_<tag>.json for one engine suite leg on the M0 VM (inputs, stock tools and start state already there)."""
-    need(SUITE_TAG_RE.fullmatch(a.tag), "tag must be m1..m4 (a re-check: m1b..m4z) or g2<x> (a G2-only run)")
+    need(SUITE_TAG_RE.fullmatch(a.tag), "tag must be m1..m5 (a re-check: m1b..m5z) or g2<x> (a G2-only run)")
     need(a.tag.startswith("g") == bool(a.gated), "a g2<x> tag runs a shipped gated ELF (--gated) and only it does")
     m0 = read_json(PLAN_PATH)
     man_path = LOCAL_RUN / "m0" / "MANIFEST.tsv"

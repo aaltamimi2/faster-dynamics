@@ -495,17 +495,20 @@ constexpr int c_lincsThreads = 32;
 // scaled constraint virial (lane-0 double sums in constraint order, ABI order) and on needKE steps the half-step
 // KE + momentum go to the same accumulators as the water kernel. Runs beside aaWaterUpdateSettleKernel (disjoint
 // atoms); both must finish before aaCommitKineticKernel.
-__global__ void __launch_bounds__(c_lincsThreads)
-        aaSoluteUpdateLincsKernel(AaSoluteArrays S,
-                                  const AaLincsView L,
-                                  const float dt,
-                                  const float invdt,
-                                  const AaBoxState* __restrict__ d_box,
-                                  const AaStepFlags* __restrict__ d_flags,
-                                  const int64_t initStep,
-                                  gmx5x::CouplingState* __restrict__ cs,
-                                  AaAccumulators* __restrict__ acc,
-                                  const int zeroNb)
+// The kernel body, shared by the general kernel (Plain false: flags from the table) and the M5 plain kernel (Plain
+// true: the plain-step flags, all zero, as constants, so neither the table nor cs->currentStep nor cs->lambda is read
+// and the KE / virial code is dead; the per-atom and per-constraint arithmetic is the same code).
+template<bool Plain, bool IncStep>
+__device__ __forceinline__ void aaSoluteUpdateLincsBody(AaSoluteArrays S,
+                                                        const AaLincsView L,
+                                                        const float dt,
+                                                        const float invdt,
+                                                        const AaBoxState* __restrict__ d_box,
+                                                        const AaStepFlags* __restrict__ d_flags,
+                                                        const int64_t initStep,
+                                                        gmx5x::CouplingState* __restrict__ cs,
+                                                        AaAccumulators* __restrict__ acc,
+                                                        const int zeroNb)
 {
     __shared__ float3 sx0[c_lincsMaxAtoms];
     __shared__ float3 sxp[c_lincsMaxAtoms];
@@ -516,7 +519,7 @@ __global__ void __launch_bounds__(c_lincsThreads)
     __shared__ float  srhs[2][c_lincsMaxCons];
     __shared__ float  svir[c_lincsMaxCons][6];
 
-    const AaStepFlags fl     = aaFlagsNow(d_flags, cs, initStep);
+    const AaStepFlags fl     = Plain ? AaStepFlags{} : aaFlagsNow(d_flags, cs, initStep);
     const float       lambda = fl.doTC ? cs->lambda[0] : 1.0f;
     const int         lane   = threadIdx.x;
     const float3      box    = d_box->box;
@@ -692,6 +695,42 @@ __global__ void __launch_bounds__(c_lincsThreads)
             }
         });
     }
+    if (IncStep && lane == 0)
+    {
+        cs->currentStep += 1;  // advanceStepKernel, fused into the last kernel of a plain step
+    }
+}
+
+__global__ void __launch_bounds__(c_lincsThreads)
+        aaSoluteUpdateLincsKernel(AaSoluteArrays S,
+                                  const AaLincsView L,
+                                  const float dt,
+                                  const float invdt,
+                                  const AaBoxState* __restrict__ d_box,
+                                  const AaStepFlags* __restrict__ d_flags,
+                                  const int64_t initStep,
+                                  gmx5x::CouplingState* __restrict__ cs,
+                                  AaAccumulators* __restrict__ acc,
+                                  const int zeroNb)
+{
+    aaSoluteUpdateLincsBody<false, false>(S, L, dt, invdt, d_box, d_flags, initStep, cs, acc, zeroNb);
+}
+
+// M5 Pillar 1 (VERA 0910 / NOVA 0911): the solute update on plain steps only (AaMdIntegrator::plainStepOk), bitwise
+// identical to aaSoluteUpdateLincsKernel there; zeroes the solute fNb (K2_SW / K2_SS / K4 accumulate into it).
+// IncStep: it advances the step counter (the last kernel of the plain step; concurrent with the water plain kernel,
+// which does not read the counter).
+template<bool IncStep>
+__global__ void __launch_bounds__(c_lincsThreads)
+        aaSoluteUpdateLincsPlainKernel(AaSoluteArrays S,
+                                       const AaLincsView L,
+                                       const float dt,
+                                       const float invdt,
+                                       const AaBoxState* __restrict__ d_box,
+                                       gmx5x::CouplingState* __restrict__ cs,
+                                       AaAccumulators* __restrict__ acc)
+{
+    aaSoluteUpdateLincsBody<true, IncStep>(S, L, dt, invdt, d_box, nullptr, 0, cs, acc, 1);
 }
 #endif // __CUDACC__
 

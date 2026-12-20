@@ -5,12 +5,18 @@
 // nstcomm = nstenergy 100, initStep 1000, 400 steps; 343 TIP3P waters + a 6-atom solute with 4 X-H constraints.
 // After every step B must equal A bitwise in x, v, fNb, fPme, CouplingState, box and accumulators; at the end in
 // every energy record. C must differ from A somewhere (the test sees what the rel-1 terms protect).
+// M5 Pillar 1 (VERA 0910 / NOVA 0911): B runs the default plain path (plainBlock 64, serial); ten more runs step in
+// the same lockstep with every enqueueStepPlain option (plainBlock 0 = the M3/M4 path, 32 / 64 / 128; the solute
+// kernel concurrent on an aux stream; zeroWaterNb false; plain steps captured into CUDA graphs) and must equal A
+// bitwise the same way, except that with zeroWaterNb false the water fNb rows keep the forces the step was given
+// (checked, and required to differ from A's zeroed rows somewhere). enqueueStepPlain's refusals are checked too.
 // One JSON line; exit 0 iff it passes.
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstdio>
 #include <cstring>
+#include <memory>
 #include <random>
 #include <stdexcept>
 #include <string>
@@ -255,6 +261,15 @@ size_t firstDiff(const std::vector<unsigned char>& a, const std::vector<unsigned
 }
 } // namespace
 
+struct Variant
+{
+    const char* name;
+    int         block;   // enqueueStepPlain plainBlock
+    bool        zeroNb;  // zeroWaterNb
+    bool        conc;    // the solute plain kernel on the aux stream
+    bool        graph;   // each plain step captured into a CUDA graph and launched
+};
+
 int main()
 {
     AaMdConfig cfg;
@@ -280,12 +295,30 @@ int main()
     cfg.compress                    = 4.5e-5;
     cfg.refP                        = 1.0;
     const Start  s0                 = makeStart(7);
-    cudaStream_t st;
+    cudaStream_t st, stAux;
     CK(cudaStreamCreateWithFlags(&st, cudaStreamNonBlocking));
+    CK(cudaStreamCreateWithFlags(&stAux, cudaStreamNonBlocking));
+    cudaEvent_t evFork, evJoin;
+    CK(cudaEventCreateWithFlags(&evFork, cudaEventDisableTiming));
+    CK(cudaEventCreateWithFlags(&evJoin, cudaEventDisableTiming));
+    const std::vector<Variant> vs = { { "legacy0", 0, true, false, false },  { "b32", 32, true, false, false },
+                                      { "b128", 128, true, false, false },   { "b32c", 32, true, true, false },
+                                      { "b64c", 64, true, true, false },     { "b128c", 128, true, true, false },
+                                      { "b64z", 64, false, false, false },   { "b64zc", 64, false, true, false },
+                                      { "b64cg", 64, true, true, true },     { "b64zcg", 64, false, true, true } };
     Run A, B, C;
     A.init(s0, cfg, st);
     B.init(s0, cfg, st);
     C.init(s0, cfg, st);
+    std::vector<std::unique_ptr<Run>> R;
+    for (size_t i = 0; i < vs.size(); ++i)
+    {
+        R.push_back(std::make_unique<Run>());
+        R.back()->init(s0, cfg, st);
+    }
+    std::vector<long long>   vMis(vs.size(), -1);
+    std::vector<std::string> vWhat(vs.size());
+    std::vector<int>         vKeptNb(vs.size(), 0);
     CK(cudaStreamSynchronize(st));
     const auto&                       fl = A.integ.flags();
     std::mt19937_64                   rng(11);
@@ -315,7 +348,12 @@ int main()
             x = make_float4(uf(rng), uf(rng), uf(rng), 0.0F);
         }
         const AaStepFlags& f = fl[size_t(rel)];
-        for (Run* r : { &A, &B, &C })
+        std::vector<Run*> all = { &A, &B, &C };
+        for (auto& r : R)
+        {
+            all.push_back(r.get());
+        }
+        for (Run* r : all)
         {
             r->forces(fw, fs, st);
             if (f.calcVir)  // the CLI zeroes the energy/virial accumulators before calcEV steps
@@ -334,6 +372,37 @@ int main()
         {
             C.integ.enqueueStep(st, C.box, C.acc);
         }
+        for (size_t i = 0; i < vs.size(); ++i)
+        {
+            const Variant& v   = vs[i];
+            Run&           r   = *R[i];
+            cudaStream_t   aux = v.conc ? stAux : nullptr;
+            if (!r.integ.plainStepOk(rel))
+            {
+                r.integ.enqueueStep(st, r.box, r.acc);
+            }
+            else if (!v.graph)
+            {
+                r.integ.enqueueStepAuto(st, r.box, r.acc, rel, v.zeroNb, v.block, aux, evFork, evJoin);
+            }
+            else
+            {
+                cudaGraph_t     g  = nullptr;
+                cudaGraphExec_t ge = nullptr;
+                CK(cudaStreamBeginCapture(st, cudaStreamCaptureModeThreadLocal));
+                r.integ.enqueueStepPlain(st, r.box, r.acc, v.zeroNb, v.block, aux, evFork, evJoin);
+                CK(cudaStreamEndCapture(st, &g));
+#if CUDART_VERSION >= 12000
+                CK(cudaGraphInstantiate(&ge, g, 0));
+#else
+                CK(cudaGraphInstantiate(&ge, g, nullptr, nullptr, 0));
+#endif
+                CK(cudaGraphLaunch(ge, st));
+                CK(cudaStreamSynchronize(st));
+                CK(cudaGraphExecDestroy(ge));
+                CK(cudaGraphDestroy(g));
+            }
+        }
         CK(cudaGetLastError());
         CK(cudaStreamSynchronize(st));
         plain += B.integ.plainStepOk(rel) ? 1 : 0;
@@ -346,6 +415,26 @@ int main()
             mismatchWhat = where(d);
         }
         negDiff += firstDiff(sa, sc) != size_t(-1) ? 1 : 0;
+        const size_t wb = size_t(c_nw) * sizeof(float4);
+        for (size_t i = 0; i < vs.size(); ++i)
+        {
+            const auto sv     = R[i]->snapshot();
+            auto       expect = sa;
+            if (!vs[i].zeroNb && R[i]->integ.plainStepOk(rel))  // the water fNb rows keep this step's forces
+            {
+                for (int k = 0; k < 3; ++k)
+                {
+                    std::memcpy(expect.data() + (6 + k) * wb, fw[k].data(), wb);
+                }
+                vKeptNb[i] += std::memcmp(sv.data() + 6 * wb, sa.data() + 6 * wb, 3 * wb) != 0 ? 1 : 0;
+            }
+            const size_t dv = firstDiff(expect, sv);
+            if (dv != size_t(-1) && vMis[i] < 0)
+            {
+                vMis[i]  = cfg.initStep + rel;
+                vWhat[i] = where(dv);
+            }
+        }
     }
     const auto ra = A.integ.drainEnergy(st), rb = B.integ.drainEnergy(st);
     bool       recEq = ra.size() == rb.size() && !ra.empty();
@@ -353,6 +442,46 @@ int main()
     {
         recEq = std::memcmp(&ra[k], &rb[k], sizeof(AaEnergyRecord)) == 0;
     }
+    std::vector<int> vRecEq(vs.size(), 0);
+    bool             vOk = true;
+    for (size_t i = 0; i < vs.size(); ++i)
+    {
+        const auto rv = R[i]->integ.drainEnergy(st);
+        bool       eq = rv.size() == ra.size() && !rv.empty();
+        for (size_t k = 0; eq && k < rv.size(); ++k)
+        {
+            eq = std::memcmp(&ra[k], &rv[k], sizeof(AaEnergyRecord)) == 0;
+        }
+        vRecEq[i] = eq ? 1 : 0;
+        vOk       = vOk && eq && vMis[i] < 0 && (vs[i].zeroNb || vKeptNb[i] > 0);
+    }
+    // enqueueStepPlain refuses bad options before it launches anything (on a run that is not compared afterwards)
+    int refusals = 0;
+    {
+        Run X;
+        X.init(s0, cfg, st);
+        CK(cudaStreamSynchronize(st));
+        const auto x0 = X.snapshot();
+        auto refused = [&](auto&& call) {
+            try
+            {
+                call();
+            }
+            catch (const std::runtime_error&)
+            {
+                return 1;
+            }
+            return 0;
+        };
+        refusals += refused([&] { X.integ.enqueueStepPlain(st, X.box, X.acc, true, 48); });
+        refusals += refused([&] { X.integ.enqueueStepPlain(st, X.box, X.acc, false, 0); });
+        refusals += refused([&] { X.integ.enqueueStepPlain(st, X.box, X.acc, true, 0, stAux, evFork, evJoin); });
+        refusals += refused([&] { X.integ.enqueueStepPlain(st, X.box, X.acc, true, 64, stAux, nullptr, evJoin); });
+        refusals += refused([&] { X.integ.enqueueStepPlain(st, X.box, X.acc, true, 64, stAux, evFork, nullptr); });
+        CK(cudaStreamSynchronize(st));
+        refusals += firstDiff(x0, X.snapshot()) == size_t(-1) ? 1 : 0;  // nothing was launched
+    }
+    const bool refusalsOk = refusals == 6;
     bool finite = true;
     for (const float4& x : down(A.W.wO, c_nw))
     {
@@ -378,13 +507,25 @@ int main()
         }
     }
     const bool pass = b0 && mismatchStep < 0 && recEq && finite && refuses65 && maskOr == 0 && plain >= 100
-                      && negDiff > 0 && naivePlain > plain;
+                      && negDiff > 0 && naivePlain > plain && vOk && refusalsOk;
+    std::string vj = "[";
+    for (size_t i = 0; i < vs.size(); ++i)
+    {
+        vj += std::string(i ? ", " : "") + "{\"name\": \"" + vs[i].name + "\", \"block\": " + std::to_string(vs[i].block)
+              + ", \"zero_water_nb\": " + (vs[i].zeroNb ? "true" : "false") + ", \"concurrent\": "
+              + (vs[i].conc ? "true" : "false") + ", \"graph\": " + (vs[i].graph ? "true" : "false")
+              + ", \"first_mismatch_step\": " + std::to_string(vMis[i]) + ", \"first_mismatch\": \"" + vWhat[i]
+              + "\", \"records_equal\": " + (vRecEq[i] ? "true" : "false") + ", \"kept_nb_steps\": "
+              + std::to_string(vKeptNb[i]) + "}";
+    }
+    vj += "]";
     std::printf("{\"waters\": %d, \"solute\": %d, \"steps\": %lld, \"plain_steps\": %d, \"naive_plain_steps\": %d, "
                 "\"first_mismatch_step\": %lld, \"first_mismatch\": \"%s\", \"records\": %zu, \"records_equal\": %s, "
                 "\"neg_control_differing_steps\": %d, \"mask_ok\": %s, \"refuses_len_65\": %s, \"finite\": %s, "
-                "\"start_equal\": %s, \"pass\": %s}\n",
+                "\"start_equal\": %s, \"m5_variants\": %s, \"refusals_ok\": %s, \"pass\": %s}\n",
                 c_nw, c_ns, (long long)(cfg.nsteps + 1), plain, naivePlain, mismatchStep, mismatchWhat.c_str(),
                 ra.size(), recEq ? "true" : "false", negDiff, maskOr == 0 ? "true" : "false",
-                refuses65 ? "true" : "false", finite ? "true" : "false", b0 ? "true" : "false", pass ? "true" : "false");
+                refuses65 ? "true" : "false", finite ? "true" : "false", b0 ? "true" : "false", vj.c_str(),
+                refusalsOk ? "true" : "false", pass ? "true" : "false");
     return pass ? 0 : 1;
 }

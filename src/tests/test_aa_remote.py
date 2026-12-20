@@ -894,7 +894,8 @@ def test_stock_window_opens_and_closes_on_a_running_vm_and_bills_only_its_span(e
 
 def test_recheck_tags_get_their_own_root():
     assert ar.root_for("m1b") == f"{ar.REMOTE_ROOT}/m1b" and ar.root_for("s0") == f"{ar.REMOTE_ROOT}/s0"
-    for bad in ("m1bb", "m0b", "m1a", "m5", "m1/b", "m1B"):
+    assert ar.root_for("m5p") == f"{ar.REMOTE_ROOT}/m5p" and ar.root_for("m5") == f"{ar.REMOTE_ROOT}/m5"  # AA-M5
+    for bad in ("m1bb", "m0b", "m1a", "m6", "m6p", "m5pp", "m5a", "m1/b", "m1B"):
         with pytest.raises(ar.AaError, match="bad tag"):
             ar.root_for(bad)
 

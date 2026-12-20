@@ -18,6 +18,7 @@
 #ifndef GMX5X_AA_MD_GPU_HPP
 #define GMX5X_AA_MD_GPU_HPP
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <stdexcept>
@@ -263,13 +264,72 @@ public:
         gmx5x::advanceStepKernel<<<1, 32, 0, stream>>>(d_state_);
     }
 
-    // M3 plain step: the update (water SETTLE + solute LINCS) and the step counter only. Use it only where
+    // Plain step: the update (water SETTLE + solute LINCS) and the step counter only. Use it only where
     // plainStepOk(rel) holds: there it leaves the device bitwise as enqueueStep does (x, v, fNb, CouplingState,
-    // accumulators, box, energy ring).
-    void enqueueStepPlain(cudaStream_t stream, AaBoxState* d_box, AaAccumulators* d_acc) const
+    // accumulators, box, energy ring; with zeroWaterNb false, all but the water fNb rows).
+    //  plainBlock 0: the M3/M4 path (enqueueUpdate, then advanceStepKernel), kept for A/B timing.
+    //  plainBlock 32 / 64 / 128 (M5 Pillar 1, VERA 0910 / NOVA 0911): aaWaterUpdateSettlePlainKernel<plainBlock> and
+    //    aaSoluteUpdateLincsPlainKernel: no flags-table or currentStep reads, no reductions; the last kernel of the step
+    //    advances the step counter (advanceStepKernel fused).
+    //  zeroWaterNb false: only in waterMode Full, where K2_WW stores every water's fNb row each step (NOVA 0911); half-
+    //    list modes accumulate into fNb and need true. The solute fNb is always zeroed (K2_SW/SS/K4 accumulate).
+    //  streamAux (with caller-owned evFork and evJoin, cudaEventDisableTiming; capture-safe): with a solute, the solute
+    //    plain kernel runs on streamAux beside the water kernel on `stream` (disjoint atoms and fNb rows, no
+    //    accumulators on plain steps) and the step ends joined on `stream`. The caller makes `stream` follow every
+    //    force kernel the update reads (K2_SW reads water x: it must be complete).
+    void enqueueStepPlain(cudaStream_t    stream,
+                          AaBoxState*     d_box,
+                          AaAccumulators* d_acc,
+                          bool            zeroWaterNb = true,
+                          int             plainBlock  = 64,
+                          cudaStream_t    streamAux   = nullptr,
+                          cudaEvent_t     evFork      = nullptr,
+                          cudaEvent_t     evJoin      = nullptr) const
     {
-        enqueueUpdate(stream, d_box, d_acc);
-        gmx5x::advanceStepKernel<<<1, 32, 0, stream>>>(d_state_);
+        const bool solute = S_.nSolute > 0;
+        const bool conc   = solute && streamAux != nullptr && streamAux != stream;
+        if (plainBlock == 0)
+        {
+            if (!zeroWaterNb || conc)
+            {
+                throw std::runtime_error("AaMdIntegrator::enqueueStepPlain: plainBlock 0 (the M3/M4 path) zeroes the "
+                                         "water fNb and runs serially");
+            }
+            enqueueUpdate(stream, d_box, d_acc);
+            gmx5x::advanceStepKernel<<<1, 32, 0, stream>>>(d_state_);
+            return;
+        }
+        if (solute && !soluteReady_)
+        {
+            throw std::runtime_error("AaMdIntegrator: call initSolute() before stepping a system with a solute");
+        }
+        if (conc && (evFork == nullptr || evJoin == nullptr))
+        {
+            throw std::runtime_error("AaMdIntegrator::enqueueStepPlain: a concurrent plain step needs evFork and evJoin");
+        }
+        if (conc)
+        {
+            AA_MD_CHECK(cudaEventRecord(evFork, stream));
+            AA_MD_CHECK(cudaStreamWaitEvent(streamAux, evFork, 0));
+        }
+        switch (plainBlock)
+        {
+            case 32: launchWaterPlain<32>(stream, d_box, d_acc, zeroWaterNb, !solute); break;
+            case 64: launchWaterPlain<64>(stream, d_box, d_acc, zeroWaterNb, !solute); break;
+            case 128: launchWaterPlain<128>(stream, d_box, d_acc, zeroWaterNb, !solute); break;
+            default:
+                throw std::runtime_error("AaMdIntegrator::enqueueStepPlain: plainBlock must be 0, 32, 64 or 128");
+        }
+        if (solute)
+        {
+            aaSoluteUpdateLincsPlainKernel<true><<<1, c_lincsThreads, 0, conc ? streamAux : stream>>>(
+                    S_, lincs_.view, dt_, invdt_, d_box, d_state_, d_acc);
+        }
+        if (conc)
+        {
+            AA_MD_CHECK(cudaEventRecord(evJoin, streamAux));
+            AA_MD_CHECK(cudaStreamWaitEvent(stream, evJoin, 0));
+        }
     }
 
     // May step rel (= step - initStep, 0..nsteps) use enqueueStepPlain? True iff every kernel the plain step skips
@@ -317,11 +377,19 @@ public:
     }
 
     // Uncaptured steps: plain where allowed, else the full step.
-    void enqueueStepAuto(cudaStream_t stream, AaBoxState* d_box, AaAccumulators* d_acc, int64_t rel) const
+    void enqueueStepAuto(cudaStream_t    stream,
+                         AaBoxState*     d_box,
+                         AaAccumulators* d_acc,
+                         int64_t         rel,
+                         bool            zeroWaterNb = true,
+                         int             plainBlock  = 64,
+                         cudaStream_t    streamAux   = nullptr,
+                         cudaEvent_t     evFork      = nullptr,
+                         cudaEvent_t     evJoin      = nullptr) const
     {
         if (plainStepOk(rel))
         {
-            enqueueStepPlain(stream, d_box, d_acc);
+            enqueueStepPlain(stream, d_box, d_acc, zeroWaterNb, plainBlock, streamAux, evFork, evJoin);
         }
         else
         {
@@ -391,6 +459,33 @@ private:
             // disjoint atoms from the water kernel; zeroes the solute fNb after reading it (as the water kernel)
             aaSoluteUpdateLincsKernel<<<1, c_lincsThreads, 0, stream>>>(S_, lincs_.view, dt_, invdt_, d_box, d_flags_,
                                                                         cfg_.initStep, d_state_, d_acc, 1);
+        }
+    }
+
+    // M5 plain water kernel launch; at least one block, so the fused step increment also runs with no waters.
+    template<int B>
+    void launchWaterPlain(cudaStream_t stream, AaBoxState* d_box, AaAccumulators* d_acc, bool zeroNb, bool incStep) const
+    {
+        const int grid = std::max(1, (W_.nWaters + B - 1) / B);
+        if (zeroNb && incStep)
+        {
+            aaWaterUpdateSettlePlainKernel<B, true, true>
+                    <<<grid, B, 0, stream>>>(W_, sp_, dt_, invdt_, invMO_, invMH_, d_box, d_state_, d_acc);
+        }
+        else if (zeroNb)
+        {
+            aaWaterUpdateSettlePlainKernel<B, true, false>
+                    <<<grid, B, 0, stream>>>(W_, sp_, dt_, invdt_, invMO_, invMH_, d_box, d_state_, d_acc);
+        }
+        else if (incStep)
+        {
+            aaWaterUpdateSettlePlainKernel<B, false, true>
+                    <<<grid, B, 0, stream>>>(W_, sp_, dt_, invdt_, invMO_, invMH_, d_box, d_state_, d_acc);
+        }
+        else
+        {
+            aaWaterUpdateSettlePlainKernel<B, false, false>
+                    <<<grid, B, 0, stream>>>(W_, sp_, dt_, invdt_, invMO_, invMH_, d_box, d_state_, d_acc);
         }
     }
 

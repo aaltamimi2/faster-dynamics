@@ -704,7 +704,7 @@ def cmd_stage(a):
     return 0
 
 
-TAG_RE = re.compile(r"m[0-4]|m[1-4][b-z]|s0|g2[a-z]")  # g2<x>: G2-only runs of a shipped ELF  # s0: M0-S0 stock refs (NEON option A); m1b..: milestone re-checks
+TAG_RE = re.compile(r"m[0-5]|m[1-5][b-z]|s0|g2[a-z]")  # g2<x>: G2-only runs of a shipped ELF  # s0: M0-S0 stock refs (NEON option A); m1b..: milestone re-checks
 
 
 def root_for(tag):
