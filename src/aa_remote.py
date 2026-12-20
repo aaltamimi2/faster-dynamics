@@ -516,7 +516,10 @@ def stop_instance(reason):
     check_record(show_instance(ident), lease, strict=False)
     res = subprocess.run([VASTAI, "stop", "instance", str(ident)], stdin=subprocess.DEVNULL, capture_output=True,
                          text=True, timeout=90)
-    need(res.returncode == 0, "vastai stop failed: " + redact((res.stderr or "")[-200:]))
+    # require the acceptance line, not exit 0: vastai refuses with exit 0, and only an accepted explicit stop cancels a
+    # queued start ("state change queued" can still start the VM minutes later; lab VAL-S5/S5b 2026-12-19)
+    need(res.returncode == 0 and accepted(res.stdout, "stopping", ident),
+         "vastai stop refused: " + redact(f"{res.stdout or ''} {res.stderr or ''}".strip()[-200:]))
     stopped = False
     for _ in range(8):
         after = show_instance(ident)
@@ -541,7 +544,7 @@ def stop_instance(reason):
     return True
 
 
-def start_instance(reason):
+def start_instance(reason, stock_session=False):
     lease = load_lease()
     act = lease.get("active_instance")
     need(act, "no active AA instance to start")
@@ -562,12 +565,15 @@ def start_instance(reason):
     now = utc_now()
 
     def mark(d):
-        segs = d["active_instance"].setdefault("segments", [])
+        act2 = d["active_instance"]
+        segs = act2.setdefault("segments", [])
         if segs and not segs[-1].get("end_utc"):
             segs[-1]["end_utc"] = now
         segs.append({"state": "running", "start_utc": now, "reason": reason[:160]})
+        if stock_session:  # resume the M0 stock session: a new window, counted against the same $0.35 sub-cap
+            act2.setdefault("stock_windows", []).append({"start_utc": now, "reason": reason[:160]})
     update_lease(mark)
-    event(event="start", reason=reason[:160])
+    event(event="start", reason=reason[:160], stock_session=bool(stock_session))
     return True
 
 
@@ -578,7 +584,7 @@ def cmd_stop(a):
 
 
 def cmd_start(a):
-    start_instance(a.reason)
+    start_instance(a.reason, stock_session=a.stock_session)
     print("start accepted")
     return 0
 
@@ -664,11 +670,15 @@ def cmd_launch(a):
     deadline = worker_deadline(lease)
     horizon = deadline + 15 * 60
     vcpu = max(1, int(math.floor(float(act.get("vcpu") or 8))))
-    w = (f"cd {REMOTE_ROOT} && setsid nohup python3 -B aa_bench.py worker --root {REMOTE_ROOT} --deadline-utc "
+    # each background job is a simple command with its own redirections, and cd runs in the foreground shell: bash
+    # runs a backgrounded `cd X && cmd &` list in a subshell that keeps ssh's stdout open until cmd exits (live
+    # 2026-12-20: launch ssh timed out after 60 s although the worker and deadman had both started)
+    w = (f"setsid nohup python3 -B aa_bench.py worker --root {REMOTE_ROOT} --deadline-utc "
          f"{fmt_utc(deadline)} --vcpu {vcpu} > state/worker.out 2>&1 < /dev/null &")
-    dm = (f"cd {REMOTE_ROOT} && setsid nohup python3 -B aa_bench.py deadman --root {REMOTE_ROOT} --grace-min "
+    dm = (f"setsid nohup python3 -B aa_bench.py deadman --root {REMOTE_ROOT} --grace-min "
           f"{WORKER_GRACE_MIN} --horizon-utc {fmt_utc(horizon)} > state/deadman.out 2>&1 < /dev/null &")
-    rem.run(f"touch {REMOTE_ROOT}/state/.local_heartbeat; {dm} sleep 2; {w}", timeout=60)
+    rem.run(f"cd {REMOTE_ROOT} || exit 1; touch state/.local_heartbeat; {dm} sleep 2; {w} sleep 1; echo launched",
+            timeout=60)
     time.sleep(5)
     probe = json.loads(rem.text(f"cd {REMOTE_ROOT} && python3 -B aa_bench.py probe --root {REMOTE_ROOT}", timeout=60))
     need(probe["alive"] or probe["state"] in ("done", "error"), f"worker did not start: {probe}")
@@ -880,14 +890,26 @@ def cmd_watch(a):
 
 
 # =============================================================================================== destroy
-def destroy_instance(reason, confirm_label):
+def destroy_instance(reason, confirm_label, no_readback_auth=None):
     lease = load_lease()
     act = lease.get("active_instance")
     need(act, "no active AA instance")
     ident, label = int(act["id"]), act["label"]
     need(confirm_label == label and LABEL_RE.fullmatch(label), "confirm-label must equal the lease label")
-    rb = readback_all()
-    need(rb["files"] > 0 and not rb["bad"], f"R: readback is not complete and clean: {rb['bad'][:3]}")
+    if no_readback_auth:
+        # waiver for a VM that cannot start (so nothing can be pulled): NEON's written authorization must name the
+        # label and say "without readback"; a VM that runs is pulled and read back instead (charter rule)
+        auth = gate_ok(no_readback_auth)
+        text = Path(auth["path"]).read_text(errors="replace")
+        need(label in text and re.search(r"(?i)without\s+(r:\s+)?(sha-?256\s+)?readback", text),
+             "the authorization note must name the label and authorize destroy without readback")
+        cur = show_instance(ident)
+        need(str(cur.get("actual_status") or "") not in ("running", "loading", "created"),
+             "the instance is up: pull + readback instead of the no-readback waiver")
+        rb = {"files": 0, "bad": [], "waiver": auth}
+    else:
+        rb = readback_all()
+        need(rb["files"] > 0 and not rb["bad"], f"R: readback is not complete and clean: {rb['bad'][:3]}")
     check_record(show_instance(ident), lease, strict=False)
     res = subprocess.run([VASTAI, "destroy", "instance", str(ident), "-y"], stdin=subprocess.DEVNULL,
                          capture_output=True, text=True, timeout=120)
@@ -913,7 +935,7 @@ def destroy_instance(reason, confirm_label):
             "label": a2["label"], "id": ident, "gpu_name": a2.get("gpu_name"), "created_utc": a2.get("created_utc"),
             "destroyed_utc": now, "destroyed": True, "cost_usd": round(spend_estimate(tmp), 4),
             "stock_usd": round(stock_spend(tmp), 4), "segments": a2.get("segments"), "reason": reason[:200],
-            "readback_files": rb["files"]})
+            "readback_files": rb["files"], "readback_waiver": rb.get("waiver")})
         d["active_instance"] = None
     update_lease(close)
     event(event="destroyed", label=label, gone=gone)
@@ -921,7 +943,8 @@ def destroy_instance(reason, confirm_label):
 
 
 def cmd_destroy(a):
-    print(json.dumps({"destroyed": True, "gone_checks": destroy_instance(a.reason, a.confirm_label)}))
+    print(json.dumps({"destroyed": True, "gone_checks": destroy_instance(a.reason, a.confirm_label,
+                                                                          no_readback_auth=a.no_readback_auth)}))
     return 0
 
 
@@ -951,9 +974,15 @@ def build_parser():
     for name in ("stop", "start"):
         s = sub.add_parser(name)
         s.add_argument("--reason", required=True)
+        if name == "start":
+            s.add_argument("--stock-session", action="store_true",
+                           help="reopen the M0 stock window (stop closes it); spend still counts against the sub-cap")
     d = sub.add_parser("destroy")
     d.add_argument("--reason", required=True)
     d.add_argument("--confirm-label", required=True)
+    d.add_argument("--no-readback-auth", default=None,
+                   help="NEON's written authorization (a gate-dir note naming the label) to destroy a VM that cannot "
+                        "start without R: readback")
     return p
 
 

@@ -3,6 +3,9 @@ foreign rows present), and fake ssh/scp that map /root/aa onto a sandbox. Run: p
 """
 import itertools
 import json
+import threading
+import signal
+import os
 import shutil
 import sys
 import time
@@ -50,6 +53,8 @@ elif a[:2] == ["create", "instance"]:
                             "ports": {"22/tcp": [{"HostIp": "0.0.0.0", "HostPort": "40022"}]}})
     save(); print(json.dumps({"success": True, "new_contract": ident}))
 elif a[:2] == ["stop", "instance"]:
+    if st.get("stop_refuse"):
+        print("failed to stop instance %s: try again later" % a[2]); sys.exit(0)
     r = row(a[2]); r["actual_status"] = "exited"; r["intended_status"] = "stopped"; save()
     print("stopping instance %s." % a[2])
 elif a[:2] == ["start", "instance"]:
@@ -233,6 +238,10 @@ def test_stop_start_and_exit0_refusal(env):
     segs = lease["active_instance"]["segments"]
     assert [s["state"] for s in segs] == ["running", "stopped"] and segs[0]["end_utc"]
     assert lease["active_instance"]["stock_windows"][0]["end_utc"]  # stop closes the stock window
+    set_state(env, stop_refuse=True)  # exit-0 stop refusal on an already-stopped VM: it must not read as accepted
+    assert ar.main(["stop", "--reason", "cancel queued start"]) == 2
+    assert len(json.loads(ar.LEASE_PATH.read_text())["active_instance"]["segments"]) == 2
+    set_state(env, stop_refuse=False)
     set_state(env, start_refuse=True)
     assert ar.main(["start", "--reason", "resume"]) == 2  # exit-0 refusal is a refusal
     assert len(json.loads(ar.LEASE_PATH.read_text())["active_instance"]["segments"]) == 2
@@ -241,6 +250,55 @@ def test_stop_start_and_exit0_refusal(env):
     set_state(env, credit=14.0)
     assert ar.main(["start", "--reason", "resume"]) == 0
     assert json.loads(ar.LEASE_PATH.read_text())["active_instance"]["segments"][-1]["state"] == "running"
+
+
+STUB_BENCH = r"""import json, os, sys, time
+from pathlib import Path
+cmd = sys.argv[1]
+root = Path(sys.argv[sys.argv.index("--root") + 1])
+if cmd in ("worker", "deadman"):  # stay alive the way the real worker and deadman do
+    (root / "state" / (cmd + ".stubpid")).write_text(str(os.getpid()))
+    time.sleep(30)
+    sys.exit(0)
+if cmd == "probe":
+    print(json.dumps({"state": "running", "phase": "stub", "alive": True, "deadman_alive": True}))
+    sys.exit(0)
+sys.exit(3)
+"""
+
+
+def test_launch_returns_while_worker_runs_after_stock_reopen(env):
+    """Live 2026-12-20: (1) a backgrounded `cd && cmd &` list held ssh open until the deadman exited (launch timed
+    out after 60 s); (2) stop closes the stock window, so relaunching M0 needs start --stock-session."""
+    assert create(env) == 0
+    remote = env["remote"]
+    (remote / "state").mkdir()
+    (remote / "aa_bench.py").write_text(STUB_BENCH)
+    assert ar.main(["stop", "--reason", "zero idle"]) == 0
+    assert ar.main(["start", "--reason", "plain resume"]) == 0
+    assert ar.main(["launch"]) == 2  # M0 launch needs an open stock window
+    assert ar.main(["stop", "--reason", "zero idle"]) == 0
+    assert ar.main(["start", "--reason", "resume M0", "--stock-session"]) == 0
+    wins = json.loads(ar.LEASE_PATH.read_text())["active_instance"]["stock_windows"]
+    assert len(wins) == 2 and wins[0]["end_utc"] and not wins[1].get("end_utc")
+    pids = [remote / "state" / "worker.stubpid", remote / "state" / "deadman.stubpid"]
+    try:
+        t0 = time.monotonic()
+        assert ar.main(["launch"]) == 0
+        assert time.monotonic() - t0 < 20.0  # returned while both stubs still run (they sleep 30 s)
+        end = time.monotonic() + 10.0
+        while not all(p.exists() for p in pids) and time.monotonic() < end:
+            threading.Event().wait(0.1)
+        assert all(p.exists() for p in pids)
+        launch = json.loads((ar.RUN / "launch.json").read_text())
+        assert ar.parse_utc(launch["deadline_utc"]) > time.time()
+    finally:
+        for p in pids:
+            if p.exists():
+                try:
+                    os.kill(int(p.read_text()), signal.SIGTERM)
+                except (ProcessLookupError, ValueError):
+                    pass
 
 
 def test_label_mismatch_refused(env):
@@ -285,6 +343,32 @@ def put_outbox(remote, files):
         p.write_bytes(data)
         rows.append(f"{rel}\t{len(data)}\t{ar.sha256_file(p)}")
     (ob / "MANIFEST.tsv").write_text("\n".join(rows) + "\n")
+
+
+def test_destroy_without_readback_needs_neon_waiver_and_a_down_vm(env):
+    """Live 2026-12-20: a stopped VM lost its GPU (start refused) before anything was pulled, so the readback gate can
+    never pass; only NEON's written waiver naming the label may destroy it, and never while it runs."""
+    assert create(env) == 0
+    dz = ["destroy", "--reason", "host lost", "--confirm-label", "gmx5x_aa_g1"]
+    assert ar.main(dz) == 2  # running and nothing read back
+    gates = env["gate"].parent
+    vague = gates / "neon_vague.md"
+    vague.write_text("ok to destroy it\n")
+    good = gates / "neon_waiver.md"
+    good.write_text("NEON: authorize destroy of gmx5x_aa_g1 without R: readback (attempt-1 files only).\n")
+    assert ar.main(dz + ["--no-readback-auth", str(good)]) == 2  # still running: pull + readback instead
+    assert ar.main(["stop", "--reason", "zero idle"]) == 0
+    assert ar.main(dz) == 2  # stopped, but no readback and no waiver
+    assert ar.main(dz + ["--no-readback-auth", str(vague)]) == 2  # waiver must name the label + without readback
+    outside = env["tmp"] / "not_a_gate.md"
+    outside.write_text(good.read_text())
+    assert ar.main(dz + ["--no-readback-auth", str(outside)]) == 2  # only gate-dir notes count
+    assert ar.main(dz + ["--no-readback-auth", str(good)]) == 0
+    lease = json.loads(ar.LEASE_PATH.read_text())
+    h = lease["history"][-1]
+    assert lease["active_instance"] is None and h["readback_files"] == 0
+    assert h["readback_waiver"]["sha256"] == ar.sha256_file(good)
+    assert any(c[:2] == ["destroy", "instance"] for c in vast_calls(env))
 
 
 def test_put_verifies_and_skips_present(env):

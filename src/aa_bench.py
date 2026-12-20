@@ -90,6 +90,8 @@ LIST_RE = re.compile(r"(?m)^\s*(outer|inner) list: updated every\s+(\d+) steps, 
 DUAL_RE = re.compile(r"(?m)^Using a (dual )?(\d+x\d+) pair-list setup[^\n]*")
 PME_TUNE_RE = re.compile(r"(?m)^\s*optimal pme grid (\d+) (\d+) (\d+), coulomb cutoff ([\d.]+)")
 PME_TIMED_RE = re.compile(r"(?m)^\s*step\s+(\d+): timed with pme grid[^\n]*")
+# upstream printGrid: "%-11s%10s pme grid %d %d %d, coulomb cutoff %.3f" with pre "step %4d: ", desc "timed with"
+PME_TIMED_GRID_RE = re.compile(r"(?m)^\s*step\s+(\d+): timed with pme grid (\d+) (\d+) (\d+), coulomb cutoff ([\d.]+)")
 PME_FINAL_RE = re.compile(r"(?m)^\s+final\s+([\d.]+) nm\s+([\d.]+) nm\s+(\d+)\s+(\d+)\s+(\d+)\s+([\d.]+) nm\s+([\d.]+) nm")
 RESET_RE = re.compile(r"(?mi)^.*resetting all time and cycle counters.*$")
 GRAPH_RE = re.compile(r"(?mi)^.*cuda graph.*$")
@@ -381,8 +383,8 @@ def cmd_plan(a):
         "apt": APT, "nsys_packages": NSYS_PACKAGES, "inputs": files, "systems": SYSTEMS, "tpr_expect": TPR_EXPECT,
         "flags": {"gpu": GPU_FLAGS, "cpu_ref": CPU_REF_FLAGS, "em": EM_FLAGS}, "arms": ARMS,
         "ntomp_candidates": [6, 8, 12, 16],  # filtered to <= vCPU on the VM; 6 = physical cores of a 6C/12T host
-        "probe": {"system": "ddao", "ens": "npt", "arm": "g0", "nsteps": 70000, "resetstep": 30000,
-                  "tie_frac": 0.02},
+        # probe legs: reset_s (see below) at the probe system's equilibration rate, then count_s of counted wall
+        "probe": {"system": "ddao", "ens": "npt", "arm": "g0", "count_s": 10.0, "tie_frac": 0.02},
         "smoke_nsteps": 500,
         "equil_nsteps": 50000,
         # formal legs: the counted window (after -resetstep) is >= 30 s wall so the M0 stock legs already meet the
@@ -390,11 +392,17 @@ def cmd_plan(a):
         "formal": [{"system": "ddao", "ens": "npt", "reps": 3}, {"system": "ddao", "ens": "nvt", "reps": 3},
                    {"system": "w7018", "ens": "nvt", "reps": 2}],
         "formal_arms": ["g0", "g1"], "conditional_arms": ["nt"], "conditional_reps": 2,
-        "count_target_s": 33.0, "reset_steps": 40000, "min_nsteps": 150000, "max_nsteps": 900000,
+        # every -resetstep is reset_s of wall at the measured rate, never a fixed count: 2026 PME tuning (GPU PME, no
+        # PME ranks) starts only after c_startupTimeDelay = 5 s wall AND 5 nstlist intervals, then times each setup
+        # for 2 intervals in 2 stages, and a counter reset while tuning is active is fatal (resethandler.cpp). Live
+        # 2026-12-20: the fixed 30000-step probe reset hit active tuning on an RTX 4080S (5.1k steps/s).
+        # count_target_s 40: one nsteps for all formal legs is sized at the DDAO probe rate; W7018 runs ~1.2x faster,
+        # so its counted window is still >= 30 s wall (charter M4).
+        "count_target_s": 40.0, "reset_s": 20.0, "min_nsteps": 150000, "max_nsteps": 2000000,
         "nsteps_round": 1000, "startup_s": 7.0,
         # nsys: capture only the post-reset window (2026 resethandler.cpp -> resetGpuProfiler -> cudaProfilerStart when
-        # NSYS_PROFILING_SESSION_ID is set; gpu_utils.cu), i.e. nsteps - resetstep steady-state steps after PME tuning
-        "nsys": {"enabled": True, "nsteps": 40000, "resetstep": 30000,
+        # NSYS_PROFILING_SESSION_ID is set; gpu_utils.cu): the formal reset (past PME tuning), then window_steps
+        "nsys": {"enabled": True, "window_steps": 10000,
                  "targets": [["ddao", "npt"], ["ddao", "nvt"], ["w7018", "nvt"]], "window": [0.0, 1.0]},
         # G0 references (LYRA 0016): output-only variant of the exact NVT TPR (ld-seed pinned to the base TPR's),
         # -nsteps 1 so frame 1 gives x(dt), v(dt/2) after SETTLE/LINCS (G0-U); GPU-a/GPU-b repeat + CPU-a/CPU-b ntomp
@@ -419,13 +427,30 @@ def cmd_plan(a):
     return 0
 
 
+def steps_for(seconds, rate_steps_s, q):
+    """Steps covering `seconds` of wall at rate_steps_s, rounded up to a multiple of q."""
+    return int(math.ceil(float(seconds) * float(rate_steps_s) / q) * q)
+
+
+def reset_steps(plan, rate_steps_s):
+    """-resetstep of a stock leg: reset_s of wall at the measured rate (past the 5 s tuning delay + the tuning scan)."""
+    return steps_for(plan["reset_s"], rate_steps_s, int(plan["nsteps_round"]))
+
+
+def probe_steps(plan, rate_steps_s):
+    """(nsteps, resetstep) of a layout probe leg, at the probe system's equilibration rate."""
+    reset = reset_steps(plan, rate_steps_s)
+    return reset + steps_for(plan["probe"]["count_s"], rate_steps_s, int(plan["nsteps_round"])), reset
+
+
 def formal_steps(plan, rate_steps_s):
-    """(nsteps, resetstep) of a formal leg: a fixed pre-reset span that covers stock PME tuning, then a counted
-    window of count_target_s wall at the measured rate (rounded up to nsteps_round, clamped)."""
+    """(nsteps, resetstep) of a formal leg: reset_s of wall at the measured rate (covers stock PME tuning), then a
+    counted window of count_target_s wall (rounded up to nsteps_round, clamped)."""
     q = int(plan["nsteps_round"])
-    reset = int(plan["reset_steps"])
-    counted = int(math.ceil(float(plan["count_target_s"]) * float(rate_steps_s) / q) * q)
+    reset = reset_steps(plan, rate_steps_s)
+    counted = steps_for(plan["count_target_s"], rate_steps_s, q)
     n = int(min(plan["max_nsteps"], max(plan["min_nsteps"], reset + counted)))
+    need(n - reset >= q, f"formal sizing: reset {reset} leaves no counted window in nsteps {n}")
     return n, reset
 
 
@@ -435,10 +460,11 @@ def estimate(plan, rate_steps_s=8700.0):
     leg = n / rate_steps_s + plan["startup_s"]
     n_formal = sum(f["reps"] for f in plan["formal"]) * len(plan["formal_arms"])
     n_cond = sum(min(f["reps"], plan["conditional_reps"]) for f in plan["formal"]) * len(plan["conditional_arms"])
-    probe = len(plan["ntomp_candidates"]) * (plan["probe"]["nsteps"] / rate_steps_s + plan["startup_s"])
+    probe = len(plan["ntomp_candidates"]) * (probe_steps(plan, rate_steps_s)[0] / rate_steps_s + plan["startup_s"])
     smoke = len(plan["formal"]) * len(plan["formal_arms"]) * (plan["startup_s"] + 1.0)
     prep = len(plan["systems"]) * (plan["equil_nsteps"] / rate_steps_s + plan["startup_s"] + 60.0 + 25.0)
-    nsys = len(plan["nsys"]["targets"]) * 45.0 + 120.0
+    nsys_steps = reset_steps(plan, rate_steps_s) + int(plan["nsys"]["window_steps"])
+    nsys = len(plan["nsys"]["targets"]) * (1.3 * nsys_steps / rate_steps_s + 45.0) + 120.0
     step0 = len(plan["step0"]["systems"]) * (4 * 15.0 + 20.0)
     nve = len(plan["nve"]["systems"]) * (plan["nve"]["nsteps"] / rate_steps_s + plan["startup_s"] + 25.0)
     base = n_formal * leg + probe + smoke + prep + nsys + step0 + nve
@@ -462,6 +488,8 @@ def parse_mdlog(text):
         "pme_tune_optimal": [list(m) for m in PME_TUNE_RE.findall(text)] or None,
         "pme_tune_final": [list(m) for m in PME_FINAL_RE.findall(text)] or None,
         "pme_tune_timed": len(timed), "pme_tune_last_step": max(timed) if timed else None,
+        "pme_tune_timed_setups": [[int(st), int(x), int(y), int(z), float(c)]
+                                  for st, x, y, z, c in PME_TIMED_GRID_RE.findall(text)] or None,
         "reset_lines": RESET_RE.findall(text)[-2:],
         "graph_lines": [x.strip()[:200] for x in GRAPH_RE.findall(text)][:6],
         "graph_env_seen": bool(GRAPH_ON_RE.search(text)),
@@ -477,7 +505,12 @@ def parse_mdlog(text):
 
 
 def pme_tuning_changed(parsed, rc=1.2, grid=(52, 52, 52)):
-    """True iff stock's PME load balancing settled on a grid/cutoff other than the TPR's (then the nt arm runs)."""
+    """True iff any step of the leg ran at a grid/cutoff other than the TPR's: a timed trial, the optimal or the final
+    setup (LYRA 0119, spec 9.2: a trial that returns to 52^3/1.200 still ran off the TPR Hamiltonian). Then the leg is
+    no physics reference and the -notunepme arm runs."""
+    for _step, nx, ny, nz, cut in parsed.get("pme_tune_timed_setups") or []:
+        if (int(nx), int(ny), int(nz)) != tuple(grid) or abs(float(cut) - rc) > 5e-4:
+            return True
     for nx, ny, nz, cut in parsed.get("pme_tune_optimal") or []:
         if (int(nx), int(ny), int(nz)) != tuple(grid) or abs(float(cut) - rc) > 5e-4:
             return True
@@ -912,7 +945,8 @@ class Worker:
         p = parse_mdlog(log)
         rec.update(rc=rc, wall_s=wall, end_utc=utc_now(), **{k: p[k] for k in (
             "ns_day", "hour_ns", "ms_step", "core_s", "nstlist_change", "lists", "pairlist_setup", "pme_tune_optimal",
-            "pme_tune_final", "pme_tune_timed", "pme_tune_last_step", "reset_lines", "graph_lines", "graph_env_seen",
+            "pme_tune_final", "pme_tune_timed", "pme_tune_timed_setups", "pme_tune_last_step", "reset_lines",
+            "graph_lines", "graph_env_seen",
             "gpu_lines", "constraint_warnings", "finished")})
         rec["mdrun_wall_s"] = p["wall_s"]
         rec["pme_tuned_off_tpr"] = pme_tuning_changed(p)
@@ -972,9 +1006,14 @@ class Worker:
         pr = self.plan["probe"]
         cands = [c for c in self.plan["ntomp_candidates"] if c <= max(1, int(self.vcpu))] or [max(1, int(self.vcpu))]
         rows = []
+        # sized from the probe system's equilibration leg (whole-run ns/day incl. startup + tuning, i.e. low, so the
+        # reset lands later in wall than reset_s, never earlier); no equilibration rate -> a fast-GPU anchor (later)
+        rate = self.rate.get((pr["system"], pr["ens"])) or 15000.0
+        n_probe, reset_probe = probe_steps(self.plan, rate)
+        self.results["probe_sizing"] = {"equil_steps_per_s": round(rate, 1), "nsteps": n_probe,
+                                        "resetstep": reset_probe}
         for c in cands:
-            leg = self.mdrun_leg(pr["system"], pr["ens"], pr["arm"], pr["nsteps"], pr["resetstep"], kind="probe",
-                                 ntomp=c)
+            leg = self.mdrun_leg(pr["system"], pr["ens"], pr["arm"], n_probe, reset_probe, kind="probe", ntomp=c)
             self.results["legs"].append(leg)
             if leg["verdict"] == "OK" and leg.get("ns_day"):
                 rows.append((leg["ns_day"], c))
@@ -1015,7 +1054,7 @@ class Worker:
             self.results["legs"].append(self.mdrun_leg(sysk, ens, arm, n, reset, kind="formal", rep=rep))
 
     def conditional_legs(self):
-        """-notunepme arm (exact TPR Hamiltonian): only where stock PME tuning moved off the TPR grid/cutoff."""
+        """-notunepme arm (exact TPR Hamiltonian): where any stock PME tuning step ran off the TPR grid/cutoff."""
         for f in self.plan["formal"]:
             moved = [l for l in self.results["legs"] if l["kind"] == "formal" and l["system"] == f["system"]
                      and l["ens"] == f["ens"] and l.get("verdict") == "OK" and l.get("pme_tuned_off_tpr")]
@@ -1074,6 +1113,8 @@ class Worker:
         diff = dump_diff(self.work / sysk / "nvt_dump.txt", d / "nvt_step0_dump.txt")
         (d / "tpr_dump_diff.txt").write_text("\n".join(diff["lines"]) + "\n")
         self.outbox(d / "tpr_dump_diff.txt", f"step0/{sysk}/tpr_dump_diff.txt")
+        # LYRA 0112: the g0-cal receipt pins the stock 2026.4 dump of this exact output-only TPR; keep it beside the runs
+        self.outbox(d / "nvt_step0_dump.txt", f"step0/{sysk}/nvt_step0_dump.txt", compress=True)
         bad = sorted(set(diff["keys"]) - set(OUTPUT_KEYS))
         need(diff["aligned"] and not bad, f"step-0 TPR differs from the NVT TPR beyond output keys: {bad[:6]}")
         base_rec = {"system": sysk, "tpr_sha256": rec["sha256"], "base_tpr_sha256": srec["tprs"]["nvt"]["sha256"],
@@ -1153,7 +1194,8 @@ class Worker:
             if sysk not in self.results["systems"]:
                 continue
             arm = self.best_graph_arm()
-            leg = self.mdrun_leg(sysk, ens, arm, cfg["nsteps"], cfg["resetstep"], kind="nsys", nsys=True)
+            reset = self.formal_nsteps()[1]
+            leg = self.mdrun_leg(sysk, ens, arm, reset + int(cfg["window_steps"]), reset, kind="nsys", nsys=True)
             d = Path(leg["dir"])
             rep = next(iter(sorted(d.glob("prof*.nsys-rep"))), None)
             if leg["verdict"] == "OK" and rep is not None:
@@ -1164,7 +1206,7 @@ class Worker:
                 leg["trace_rc"] = r.returncode
                 if csvs:
                     leg["summary"] = gpu_trace_summary(read_trace_csv(csvs[0]), tuple(cfg["window"]))
-                    leg["summary"]["steps_in_window"] = int(cfg["nsteps"]) - int(cfg["resetstep"])
+                    leg["summary"]["steps_in_window"] = int(cfg["window_steps"])
                     self.outbox(csvs[0], f"nsys/{leg['id']}/trace.csv", compress=True)
                 self.outbox(rep, f"nsys/{leg['id']}/prof.nsys-rep")
             elif leg["verdict"] == "OK":

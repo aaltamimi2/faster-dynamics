@@ -126,13 +126,33 @@ def test_staged_inputs_match_manifest_and_w7018_shape():
 
 
 # ------------------------------------------------------------------------------------------------ sizing / summaries
-def test_formal_steps_counted_window_at_least_30s():
-    plan = {"nsteps_round": 1000, "reset_steps": 40000, "count_target_s": 33.0, "min_nsteps": 150000,
-            "max_nsteps": 900000}
-    for rate in (6000.0, 8700.0, 11000.0):
+def test_resets_by_wall_time_and_counted_windows():
+    plan = {"nsteps_round": 1000, "reset_s": 20.0, "count_target_s": 40.0, "min_nsteps": 150000,
+            "max_nsteps": 2000000, "probe": {"count_s": 10.0}}
+    for rate in (5120.0, 8700.0, 11000.0, 20000.0):
         n, reset = ab.formal_steps(plan, rate)
-        assert reset == 40000 and (n - reset) / rate >= 33.0 and (n - reset) / (rate * 1.09) >= 30.0
-    assert ab.formal_steps(plan, 40000.0)[0] == 900000
+        # past the 5 s tuning delay + scan at any rate (v1's fixed 30000 was 5.9 s at the live 4080S 5.1k steps/s)
+        assert reset / rate >= 20.0 and reset % 1000 == 0
+        # one nsteps for all formal legs at the DDAO rate: W7018 (~1.2x faster) still counts >= 30 s (charter M4)
+        assert (n - reset) / rate >= 40.0 and (n - reset) / (rate * 1.2) >= 30.0
+        pn, preset = ab.probe_steps(plan, rate)
+        assert preset == reset and (pn - preset) / rate >= 10.0
+    assert ab.formal_steps(plan, 60000.0)[0] == 2000000
+
+
+def test_nt_trigger_fires_on_any_trial_off_the_tpr_setup():
+    """LYRA 0119 / spec 9.2: a leg whose tuning timed 48^3/1.287 and settled back on 52^3/1.200 still ran steps off the
+    TPR Hamiltonian, so it is no physics reference and the -notunepme arm must run."""
+    t52 = "step  800: timed with pme grid 52 52 52, coulomb cutoff 1.200: 50.0 M-cycles"
+    t48 = "step 30000: timed with pme grid 48 48 48, coulomb cutoff 1.287: 48.5 M-cycles"
+    opt52 = "              optimal pme grid 52 52 52, coulomb cutoff 1.200"
+    back = ab.parse_mdlog("\n".join([t52, t48, opt52]) + "\n")
+    assert back["pme_tune_timed"] == 2 and back["pme_tune_timed_setups"] == [[800, 52, 52, 52, 1.2],
+                                                                              [30000, 48, 48, 48, 1.287]]
+    assert ab.pme_tuning_changed(back)  # v1 (optimal/final only) said False here
+    assert not ab.pme_tuning_changed(ab.parse_mdlog("\n".join([t52, opt52]) + "\n"))
+    assert not ab.pme_tuning_changed(ab.parse_mdlog("no tuning lines at all\n"))
+    assert ab.pme_tuning_changed(ab.parse_mdlog("\n".join([t52, "     optimal pme grid 48 48 48, coulomb cutoff 1.287"])))
 
 
 def test_gpu_trace_summary_union_and_categories():
@@ -268,9 +288,17 @@ if a[0] == "mdrun":
               "step 3200: timed with pme grid 48 48 48, coulomb cutoff 1.287: 48.0 M-cycles",
               "              optimal pme grid 48 48 48, coulomb cutoff 1.287"]
     r = opt("-resetstep")
+    nsd = 1600.0 * (1.03 if graph else 1.0) * (0.97 if "-notunepme" in a else 1.0)
+    # stock 2026 (pme_load_balancing.cpp, resethandler.cpp): tuning starts after 5 s wall, the scan takes ~3 s more,
+    # and a counter reset while it is active is fatal (live 2026-12-20, fixed 30000-step reset on a 4080S)
+    if r and n >= 20000 and "-notunepme" not in a and int(r) / (nsd / 86400.0 * 1000.0 / 0.002) < 8.0:
+        L += ["", "Fatal error:", "PME tuning was still active when attempting to reset mdrun counters at step",
+              "%s. Try resetting counters later in the run, e.g. with gmx mdrun -resetstep." % r]
+        Path(d + ".log").write_text("\n".join(L) + "\n")
+        sys.stderr.write("Fatal error:\nPME tuning was still active when attempting to reset mdrun counters\n")
+        sys.exit(1)
     if r:
         L.append("step %s: resetting all time and cycle counters" % r)
-    nsd = 1600.0 * (1.03 if graph else 1.0) * (0.97 if "-notunepme" in a else 1.0)
     L += ["", "               Core t (s)   Wall t (s)        (%)", "       Time:      300.000       30.000     1000.0",
           "                 (ns/day)    (hour/ns)    (ms/step)  (Matom*steps/s) ",
           "Performance:     %.3f        0.015        0.108          195.000 " % nsd,
@@ -351,7 +379,11 @@ def test_worker_end_to_end(tmp_path, monkeypatch):
     assert len(formal) == 16 and all(l["verdict"] == "OK" for l in formal)
     nt = [l for l in legs if l["arm"] == "nt"]
     assert len(nt) == 6 and all(l["verdict"] == "OK" and "-notunepme" in l["argv"] for l in nt)  # fake tuning moved
-    assert {l["nsteps"] for l in formal} == {res["formal_sizing"]["nsteps"]} and {l["resetstep"] for l in formal} == {40000}
+    fs, ps = res["formal_sizing"], res["probe_sizing"]
+    assert {l["nsteps"] for l in formal} == {fs["nsteps"]} and {l["resetstep"] for l in formal} == {fs["resetstep"]}
+    assert fs["resetstep"] / fs["probe_steps_per_s"] >= 20.0 and ps["resetstep"] / ps["equil_steps_per_s"] >= 20.0
+    assert all(l["resetstep"] == ps["resetstep"] for l in legs if l["kind"] == "probe")
+    assert all(n["resetstep"] == fs["resetstep"] and n["nsteps"] == fs["resetstep"] + 10000 for n in res["nsys"])
     for l in legs:
         if l.get("argv"):
             b = l["argv"][l["argv"].index("-bonded") + 1]
@@ -361,7 +393,10 @@ def test_worker_end_to_end(tmp_path, monkeypatch):
             assert ("-notunepme" in l["argv"]) == (l["arm"] == "nt" or l["kind"] == "nve"), l["id"]  # LYRA 0034
     g1 = [l for l in formal if l["arm"] == "g1"]
     assert all(l["env"] == {"GMX_CUDA_GRAPH": "1"} for l in g1)
-    assert res["layout"]["chosen_ntomp"] in (8, 12, 16) and len([l for l in legs if l["kind"] == "probe"]) == 3
+    lay = res["layout"]
+    assert lay["candidates"] == [c for c in (6, 8, 12, 16) if c <= w.vcpu]
+    assert len([l for l in legs if l["kind"] == "probe"]) == len(lay["candidates"])
+    assert lay["chosen_ntomp"] == min(lay["candidates"])  # fake: equal speed, so the tie rule takes the fewest threads
     s0r = res["step0"]
     assert len(s0r) == 8 and all(r["verdict"] == "OK" for r in s0r), s0r
     for r in s0r:
@@ -372,6 +407,9 @@ def test_worker_end_to_end(tmp_path, monkeypatch):
         else:
             assert a[a.index("-bonded") + 1] == ("cpu" if r["system"] == "w7018" else "gpu")
         assert set(r["dump_diff_keys"]) <= ab.OUTPUT_KEYS and r["tpr_sha256"] != r["base_tpr_sha256"]
+    for sysk in ("ddao", "w7018"):  # LYRA 0112: the output-only TPR's dump sits beside the step-0 runs, in MANIFEST
+        assert (root / "outbox" / "step0" / sysk / "nvt_step0_dump.txt.gz").exists()
+        assert f"step0/{sysk}/nvt_step0_dump.txt.gz" in (root / "outbox" / "MANIFEST.tsv").read_text()
     by = {(r["system"], r["run"]): r["ntomp"] for r in s0r}
     assert by[("ddao", "cpu_a")] != by[("ddao", "cpu_b")]
     nve = res["nve"]
@@ -428,6 +466,16 @@ def test_worker_smoke_failure_blocks_formal_arm(tmp_path, monkeypatch):
     g1 = [l for l in res["legs"] if l["kind"] == "formal" and l["arm"] == "g1" and l["system"] == "ddao"]
     assert g1 and all(l["verdict"] == "NOT_RUN" and "smoke" in l["why"] for l in g1)
     assert all(l["verdict"] == "OK" for l in res["legs"] if l["kind"] == "formal" and l["arm"] == "g0")
+
+
+@need_inputs
+def test_reset_inside_pme_tuning_is_fatal_like_stock(tmp_path, monkeypatch):
+    """Live 2026-12-20 regression: resets that land inside stock PME tuning kill every probe leg (and the worker)."""
+    rc, w, res, calls, root = run_worker(tmp_path, monkeypatch, plan_edit=lambda p: p.update(reset_s=3.0))
+    assert rc != 0 and res["state"] == "error"
+    assert any("layout probe: no candidate completed" in x for x in w.status["problems"])
+    probes = [l for l in res["legs"] if l["kind"] == "probe"]
+    assert probes and all(l["verdict"] == "HARD_FAIL" for l in probes)
 
 
 @need_inputs
