@@ -13,6 +13,8 @@
 //   6. aaRecordEnergyKernel           doEne steps: one AaEnergyRecord into a device ring
 //   7. advanceStepKernel              currentStep += 1
 // Before step 0: aaReduceKineticKernel + aaCommitInitialKineticKernel (stock's pre-loop compute_globals).
+// M3 plain steps (NOVA 0452): enqueueStepPlain launches only 2, 3 and 7, on steps where plainStepOk(rel) proves
+// every other kernel a no-op (see there); enqueueStepAuto picks per step. Captured graphs: key them by plainMask().
 #ifndef GMX5X_AA_MD_GPU_HPP
 #define GMX5X_AA_MD_GPU_HPP
 
@@ -186,11 +188,14 @@ public:
         AA_MD_CHECK(cudaMalloc(&d_flags_, table.size() * sizeof(AaStepFlags)));
         AA_MD_CHECK(cudaMalloc(&d_ring_, size_t(ringSize) * sizeof(AaEnergyRecord)));
         AA_MD_CHECK(cudaMalloc(&d_ringCount_, sizeof(int)));
+        hp_ = p;  // host copy: plainStepOk() evaluates updateVRescale's own TC test from it
         AA_MD_CHECK(cudaMemcpyAsync(d_params_, &p, sizeof(p), cudaMemcpyHostToDevice, stream));
         AA_MD_CHECK(cudaMemcpyAsync(d_state_, st, sizeof(gmx5x::CouplingState), cudaMemcpyHostToDevice, stream));
         AA_MD_CHECK(cudaMemcpyAsync(d_flags_, table.data(), table.size() * sizeof(AaStepFlags),
                                     cudaMemcpyHostToDevice, stream));
         AA_MD_CHECK(cudaMemsetAsync(d_ringCount_, 0, sizeof(int), stream));
+        // deterministic ring bytes (pad fields included), so records compare bitwise
+        AA_MD_CHECK(cudaMemsetAsync(d_ring_, 0, size_t(ringSize) * sizeof(AaEnergyRecord), stream));
         // lab lesson (lab stream upload race): uploads finish before any kernel or graph uses them
         AA_MD_CHECK(cudaStreamSynchronize(stream));
     }
@@ -241,20 +246,9 @@ public:
     // d_box: C-rescale writes the scaled box on doPC steps (the force kernels read it every step).
     void enqueueStep(cudaStream_t stream, AaBoxState* d_box, AaAccumulators* d_acc) const
     {
-        const int nw = W_.nWaters, n = W_.nWaters + S_.nSolute;
+        const int n = W_.nWaters + S_.nSolute;
         gmx5x::updateVRescaleFromStateKernel<<<1, 32, 0, stream>>>(d_params_, d_state_);
-        aaWaterUpdateSettleKernel<c_block><<<(nw + c_block - 1) / c_block, c_block, 0, stream>>>(
-                W_, sp_, dt_, invdt_, invMO_, invMH_, d_box, d_flags_, cfg_.initStep, d_state_, d_acc, 1);
-        if (S_.nSolute > 0)
-        {
-            if (!soluteReady_)
-            {
-                throw std::runtime_error("AaMdIntegrator: call initSolute() before stepping a system with a solute");
-            }
-            // disjoint atoms from the water kernel; zeroes the solute fNb after reading it (as the water kernel)
-            aaSoluteUpdateLincsKernel<<<1, c_lincsThreads, 0, stream>>>(S_, lincs_.view, dt_, invdt_, d_box, d_flags_,
-                                                                        cfg_.initStep, d_state_, d_acc, 1);
-        }
+        enqueueUpdate(stream, d_box, d_acc);
         aaCommitKineticKernel<<<1, 32, 0, stream>>>(d_state_, d_flags_, cfg_.initStep);
         aaStopCmKernel<c_block><<<(n + c_block - 1) / c_block, c_block, 0, stream>>>(W_, S_, d_state_, d_flags_,
                                                                                     cfg_.initStep);
@@ -267,6 +261,72 @@ public:
         aaRecordEnergyKernel<<<1, 32, 0, stream>>>(d_state_, d_flags_, cfg_.initStep, d_acc, d_box, d_ring_,
                                                   ringSize_, d_ringCount_, cfg_.crescale ? 1 : 0);
         gmx5x::advanceStepKernel<<<1, 32, 0, stream>>>(d_state_);
+    }
+
+    // M3 plain step: the update (water SETTLE + solute LINCS) and the step counter only. Use it only where
+    // plainStepOk(rel) holds: there it leaves the device bitwise as enqueueStep does (x, v, fNb, CouplingState,
+    // accumulators, box, energy ring).
+    void enqueueStepPlain(cudaStream_t stream, AaBoxState* d_box, AaAccumulators* d_acc) const
+    {
+        enqueueUpdate(stream, d_box, d_acc);
+        gmx5x::advanceStepKernel<<<1, 32, 0, stream>>>(d_state_);
+    }
+
+    // May step rel (= step - initStep, 0..nsteps) use enqueueStepPlain? True iff every kernel the plain step skips
+    // would change nothing on the device:
+    //  - flags[rel]: no TC, half-step KE, COM removal, virial, energy record or C-rescale, so the commit, stop-CM,
+    //    scale and record kernels are no-ops except that the commit re-zeroes ekinAccum/vcmAccum, which nothing
+    //    accumulated into (the update accumulates on needKE/calcVir only);
+    //  - updateVRescale's own TC test (p.nsttcouple and the absolute step, not the flags table) is false at rel and
+    //    rel - 1, and flags[rel - 1].doTC == 0: lambda is already 1, the value the skipped kernel would write;
+    //  - with C-rescale, flags[rel - 1].doPC == 0: lastBox already equals box, the value aaPcoupleStep would write;
+    //  - rel > 0.
+    // Per absolute step: a captured graph replayed for several epochs must be keyed by plainMask() of each epoch it
+    // runs (TC/KE/COM-removal are decided per absolute step, and their period need not divide nstlist).
+    bool plainStepOk(int64_t rel) const
+    {
+        if (rel <= 0 || rel > cfg_.nsteps || size_t(rel) >= flags_.size())
+        {
+            return false;
+        }
+        const AaStepFlags& f = flags_[size_t(rel)];
+        const AaStepFlags& g = flags_[size_t(rel - 1)];
+        if (f.doTC || f.needKE || f.stopCM || f.calcVir || f.doEne || f.doPC || g.doTC || (cfg_.crescale && g.doPC))
+        {
+            return false;
+        }
+        return !deviceTcStep(cfg_.initStep + rel) && !deviceTcStep(cfg_.initStep + rel - 1);
+    }
+
+    // Bit k = plainStepOk(relBase + k), k < len <= 64: the key of the captured epoch graph that starts at relBase.
+    uint64_t plainMask(int64_t relBase, int len) const
+    {
+        if (len < 0 || len > 64)
+        {
+            throw std::runtime_error("AaMdIntegrator::plainMask: 0 <= len <= 64");
+        }
+        uint64_t m = 0;
+        for (int k = 0; k < len; ++k)
+        {
+            if (plainStepOk(relBase + k))
+            {
+                m |= uint64_t(1) << k;
+            }
+        }
+        return m;
+    }
+
+    // Uncaptured steps: plain where allowed, else the full step.
+    void enqueueStepAuto(cudaStream_t stream, AaBoxState* d_box, AaAccumulators* d_acc, int64_t rel) const
+    {
+        if (plainStepOk(rel))
+        {
+            enqueueStepPlain(stream, d_box, d_acc);
+        }
+        else
+        {
+            enqueueStep(stream, d_box, d_acc);
+        }
     }
 
     // Host copy of the records written since the last drain (call between graph launches, stream synchronized).
@@ -316,6 +376,30 @@ public:
     const AaSettleParams& settleParams() const { return sp_; }
 
 private:
+    // Steps 2 + 3 of the header list, shared by enqueueStep and enqueueStepPlain (identical launches).
+    void enqueueUpdate(cudaStream_t stream, AaBoxState* d_box, AaAccumulators* d_acc) const
+    {
+        const int nw = W_.nWaters;
+        aaWaterUpdateSettleKernel<c_block><<<(nw + c_block - 1) / c_block, c_block, 0, stream>>>(
+                W_, sp_, dt_, invdt_, invMO_, invMH_, d_box, d_flags_, cfg_.initStep, d_state_, d_acc, 1);
+        if (S_.nSolute > 0)
+        {
+            if (!soluteReady_)
+            {
+                throw std::runtime_error("AaMdIntegrator: call initSolute() before stepping a system with a solute");
+            }
+            // disjoint atoms from the water kernel; zeroes the solute fNb after reading it (as the water kernel)
+            aaSoluteUpdateLincsKernel<<<1, c_lincsThreads, 0, stream>>>(S_, lincs_.view, dt_, invdt_, d_box, d_flags_,
+                                                                        cfg_.initStep, d_state_, d_acc, 1);
+        }
+    }
+
+    // updateVRescale's own test (neon_coupling_kernels.cuh), evaluated as the device does.
+    bool deviceTcStep(int64_t step) const
+    {
+        return hp_.nsttcouple > 0 && ((step + hp_.nsttcouple - 1) % hp_.nsttcouple) == 0;
+    }
+
     AaMdConfig             cfg_{};
     std::vector<AaStepFlags> flags_;
     AaWaterArrays          W_{};
@@ -325,6 +409,7 @@ private:
     bool                   soluteReady_ = false;
     AaSettleParams         sp_{};
     float                  dt_ = 0, invdt_ = 0, invMO_ = 0, invMH_ = 0;
+    gmx5x::CouplingParams  hp_{};
     gmx5x::CouplingParams* d_params_ = nullptr;
     gmx5x::CouplingState*  d_state_  = nullptr;
     AaStepFlags*           d_flags_  = nullptr;

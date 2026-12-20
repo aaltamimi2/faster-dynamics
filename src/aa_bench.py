@@ -668,6 +668,230 @@ def effective_cpus():
     return max(1.0, n)
 
 
+# =============================================================================================== GPU telemetry
+# Boot D 2026-12-20: the host lowered g2's power cap from 285 to 220 W between boots (default 285, max 320), halving
+# the m1c bench. NEON's M4 ruling: the paired stock arm counts only with a 1 Hz telemetry/gpu.csv proving the same
+# power cap and clocks for both arms. Every worker whose plan carries "telemetry" samples the board for its whole run.
+NVSMI = "nvidia-smi"
+TELEMETRY_FIELDS = ("timestamp", "power.draw", "power.limit", "enforced.power.limit", "clocks.sm", "clocks.gr",
+                    "clocks.mem", "temperature.gpu", "clocks_throttle_reasons.active", "utilization.gpu", "pstate")
+TELEMETRY_CORE_FIELDS = ("timestamp", "power.draw", "power.limit", "clocks.sm", "clocks.mem", "temperature.gpu",
+                         "clocks_throttle_reasons.active", "utilization.gpu")  # verified on g2's driver 2026-12-20
+TELEMETRY_REL = "telemetry/gpu.csv"
+TELEMETRY_ERR_REL = "telemetry/gpu_stderr.txt"
+TELEMETRY_GZIP_BYTES = 1 << 20
+BUSY_UTIL_PCT = 50.0
+POWER_TOL_W = 0.5
+THROTTLE_BITS = ((0x1, "gpu_idle"), (0x2, "applications_clocks_setting"), (0x4, "sw_power_cap"),
+                 (0x8, "hw_slowdown"), (0x10, "sync_boost"), (0x20, "sw_thermal_slowdown"),
+                 (0x40, "hw_thermal_slowdown"), (0x80, "hw_power_brake_slowdown"), (0x100, "display_clock_setting"))
+GPU_POWER_FIELDS = (("power.limit", "limit_w"), ("enforced.power.limit", "enforced_w"),
+                    ("power.default_limit", "default_w"), ("power.min_limit", "min_w"), ("power.max_limit", "max_w"),
+                    ("clocks.max.sm", "max_sm_mhz"), ("clocks.max.mem", "max_mem_mhz"), ("pstate", "pstate"))
+
+
+def nvsmi_env():
+    """nvidia-smi stamps rows in local time: TZ=UTC lines them up with the worker's UTC leg windows."""
+    env = dict(os.environ)
+    env.update(TZ="UTC", LC_ALL="C")
+    return env
+
+
+def num_or_none(v):
+    try:
+        x = float(str(v).strip())
+    except (TypeError, ValueError):
+        return None  # "[N/A]", "[Not Supported]", ""
+    return x if math.isfinite(x) else None
+
+
+def nvsmi_epoch(s):
+    try:
+        return datetime.strptime(str(s).strip(), "%Y/%m/%d %H:%M:%S.%f").replace(tzinfo=timezone.utc).timestamp()
+    except ValueError:
+        return None
+
+
+def fmt_epoch_ms(t):
+    return datetime.fromtimestamp(t, timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+
+
+def gpu_power_state():
+    """The board's power cap beside its default/min/max and max clocks (one query): a host can lower the cap."""
+    q = ",".join(f for f, _ in GPU_POWER_FIELDS)
+    try:
+        p = subprocess.run([NVSMI, f"--query-gpu={q}", "--format=csv,noheader,nounits", "-i", "0"],
+                           capture_output=True, text=True, timeout=60, env=nvsmi_env(), stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return {"error": f"unavailable: {type(e).__name__}"}
+    lines = p.stdout.strip().splitlines()
+    vals = [x.strip() for x in lines[0].split(",")] if lines else []
+    if p.returncode != 0 or len(vals) != len(GPU_POWER_FIELDS):
+        return {"error": redact(f"rc={p.returncode}: {(p.stderr or p.stdout).strip()[:160]}")}
+    return {k: (v if k == "pstate" else num_or_none(v)) for (_, k), v in zip(GPU_POWER_FIELDS, vals)}
+
+
+def die_with_parent():
+    """preexec: the sampler gets SIGTERM when the worker dies (PR_SET_PDEATHSIG); best effort."""
+    try:
+        import ctypes
+        ctypes.CDLL(None, use_errno=True).prctl(1, signal.SIGTERM, 0, 0, 0)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+class GpuSampler:
+    """nvidia-smi in loop mode (one process keeps its NVML handle: ~1 ms a sample, flushed per row) into a CSV under
+    our own header line. The field set is probed first; an older driver falls back to the core set."""
+
+    def __init__(self, path, period_ms=1000):
+        self.path = Path(path)
+        self.err_path = self.path.with_name(self.path.stem + "_stderr.txt")
+        self.period_ms = int(period_ms)
+        self.fields, self.proc, self.error, self.fallback_from, self.rc = (), None, None, None, None
+        self.started_utc = self.stopped_utc = self.t0 = self.t1 = None
+        self.died_early = False
+        self._files = []
+
+    def _probe(self, fields):
+        try:
+            p = subprocess.run([NVSMI, "--query-gpu=" + ",".join(fields), "--format=csv,noheader,nounits", "-i", "0"],
+                               capture_output=True, text=True, timeout=60, env=nvsmi_env(), stdin=subprocess.DEVNULL)
+        except (OSError, subprocess.TimeoutExpired) as e:
+            return f"probe: {type(e).__name__}"
+        first = p.stdout.strip().splitlines()[:1]
+        if p.returncode != 0 or not first or len(first[0].split(",")) != len(fields):
+            return redact(f"probe rc={p.returncode}: {(p.stderr or p.stdout).strip()[:160]}")
+        return None
+
+    def start(self):
+        errs = []
+        for fields in (TELEMETRY_FIELDS, TELEMETRY_CORE_FIELDS):
+            e = self._probe(fields)
+            if e is None:
+                self.fields = fields
+                break
+            errs.append(e)
+        else:
+            self.error = "; ".join(errs)[:300]
+            return False
+        if errs:
+            self.fallback_from = errs[0][:200]
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.path.write_text(",".join(self.fields) + "\n")
+        out, err = open(self.path, "a"), open(self.err_path, "w")
+        self._files = [out, err]
+        try:
+            self.proc = subprocess.Popen([NVSMI, "--query-gpu=" + ",".join(self.fields), "--format=csv,noheader,nounits",
+                                          "-i", "0", "-lms", str(self.period_ms)], stdout=out, stderr=err,
+                                         stdin=subprocess.DEVNULL, env=nvsmi_env(), preexec_fn=die_with_parent)
+        except OSError as e:
+            self.error = f"popen: {type(e).__name__}"
+            self._close()
+            return False
+        self.t0, self.started_utc = time.time(), utc_now()
+        return True
+
+    def _close(self):
+        for f in self._files:
+            try:
+                f.close()
+            except OSError:
+                pass
+        self._files = []
+
+    def stop(self):
+        if self.proc is None:
+            return
+        if self.proc.poll() is not None:
+            self.died_early = True
+        else:
+            try:
+                self.proc.send_signal(signal.SIGINT)
+                self.proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                self.proc.kill()
+                self.proc.wait(timeout=5)
+        self.rc = self.proc.returncode
+        self.t1, self.stopped_utc = time.time(), utc_now()
+        self._close()
+
+    def expected_samples(self):
+        if self.t0 is None or self.t1 is None:
+            return 0
+        return int((self.t1 - self.t0) * 1000.0 / self.period_ms)
+
+
+def telemetry_summary(path, window=None):
+    """Ranges of a sampler CSV (optionally only rows with window[0] <= t <= window[1], epoch s): the evidence that two
+    arms ran under one power cap and clock state. Busy rows (utilization >= 50%) carry the clock/draw ranges."""
+    lines = Path(path).read_text(errors="replace").splitlines()
+    head = [h.strip() for h in lines[0].split(",")] if lines else []
+    rows, bad = [], 0
+    for ln in lines[1:]:
+        vals = [v.strip() for v in ln.split(",")]
+        t = nvsmi_epoch(vals[0]) if len(vals) == len(head) and head and head[0] == "timestamp" else None
+        if t is None:
+            bad += 1
+            continue
+        if window is not None and not (window[0] <= t <= window[1]):
+            continue
+        r = dict(zip(head, vals))
+        r["_t"] = t
+        rows.append(r)
+    busy = [r for r in rows if (num_or_none(r.get("utilization.gpu")) or 0.0) >= BUSY_UTIL_PCT]
+
+    def col(rs, key):
+        return [v for v in (num_or_none(r.get(key)) for r in rs) if v is not None]
+
+    def rng(rs, key):
+        v = sorted(col(rs, key))
+        return {"min": v[0], "median": v[len(v) // 2], "max": v[-1]} if v else None
+
+    def reasons(rs):
+        union, counts = 0, {}
+        for r in rs:
+            try:
+                m = int(r.get("clocks_throttle_reasons.active", ""), 16)
+            except ValueError:
+                continue
+            union |= m
+            for bit, name in THROTTLE_BITS:
+                if m & bit:
+                    counts[name] = counts.get(name, 0) + 1
+        return f"0x{union:x}", counts
+
+    ts = [r["_t"] for r in rows]
+    u_all, c_all = reasons(rows)
+    u_busy, c_busy = reasons(busy)
+    return {"samples": len(rows), "bad_rows": bad, "busy_samples": len(busy),
+            "first_utc": fmt_epoch_ms(ts[0]) if ts else None, "last_utc": fmt_epoch_ms(ts[-1]) if ts else None,
+            "max_gap_s": round(max(b - a for a, b in zip(ts, ts[1:])), 3) if len(ts) > 1 else None,
+            "power_limit_w": sorted(set(col(rows, "power.limit"))),
+            "enforced_power_limit_w": sorted(set(col(rows, "enforced.power.limit"))),
+            "pstates": sorted({r["pstate"] for r in rows if r.get("pstate")}),
+            "throttle_union": u_all, "throttle_counts": c_all,
+            "busy": {"power_draw_w": rng(busy, "power.draw"), "clocks_sm_mhz": rng(busy, "clocks.sm"),
+                     "clocks_gr_mhz": rng(busy, "clocks.gr"), "clocks_mem_mhz": rng(busy, "clocks.mem"),
+                     "temperature_c": rng(busy, "temperature.gpu"), "utilization_pct": rng(busy, "utilization.gpu"),
+                     "throttle_union": u_busy, "throttle_counts": c_busy}}
+
+
+def telemetry_problems(rec, tel, expect_w=None):
+    probs = []
+    caps = rec.get("enforced_power_limit_w") or rec.get("power_limit_w") or []
+    if len(caps) > 1:
+        probs.append(f"GPU power cap changed during the run: {caps} W")
+    if expect_w is not None and any(abs(c - float(expect_w)) > POWER_TOL_W for c in caps):
+        probs.append(f"GPU power cap {caps} W during the run is not the plan's {float(expect_w):g} W")
+    if tel.get("required"):
+        n, want = rec.get("samples") or 0, rec.get("expected_samples") or 0
+        if rec.get("error") or rec.get("died_early") or n < max(1, int(0.8 * want) - 2):
+            why = rec.get("error") or ("sampler exited early" if rec.get("died_early") else "sampler gap")
+            probs.append(f"GPU telemetry incomplete: {n} of ~{want} samples ({why})"[:300])
+    return probs
+
+
 class Worker:
     def __init__(self, root, deadline_utc, vcpu, *, gmx_override=None, nsys_override=None, plan_name="plan_m0.json"):
         self.root = Path(root)
@@ -691,10 +915,68 @@ class Worker:
         self.ntomp = None
         self.rate = {}
         self.stop_requested = False
+        self.telemetry = None
         signal.signal(signal.SIGTERM, self._on_term)
 
     def _on_term(self, *_):
         self.stop_requested = True
+
+    # ------------------------------------------------------------------ GPU power state + telemetry (boot D lesson)
+    def power_gate(self):
+        """A plan may pin the board's enforced power cap: flag a mismatch, or refuse before any leg."""
+        exp = self.plan.get("expect_power_limit_w")
+        if exp is None:
+            return
+        gp = (self.results.get("host") or {}).get("gpu_power") or {}
+        have = gp.get("enforced_w") if gp.get("enforced_w") is not None else gp.get("limit_w")
+        if have is not None and abs(float(have) - float(exp)) <= POWER_TOL_W:
+            return
+        msg = f"GPU power cap {have} W is not the plan's {float(exp):g} W"
+        self.event(event="power_cap_mismatch", have_w=have, expect_w=float(exp))
+        if self.plan.get("power_limit_refuse"):
+            raise BenchError(msg + ": refused before any leg (power_limit_refuse)")
+        self.status["problems"].append(msg)
+
+    def telemetry_start(self):
+        tel = self.plan.get("telemetry")
+        if not tel:
+            return
+        period = int(tel.get("period_ms", 1000))
+        need(100 <= period <= 60000, f"telemetry period {period} ms is outside 100..60000")
+        s = GpuSampler(self.work / "telemetry" / "gpu.csv", period)
+        ok = s.start()
+        self.telemetry = s
+        self.event(event="telemetry_start", ok=ok, period_ms=period, fields=len(s.fields), error=s.error,
+                   fallback_from=s.fallback_from)
+        need(ok or not tel.get("required"), f"GPU telemetry is required by the plan but unavailable: {s.error}")
+
+    def telemetry_finish(self):
+        """Stop the sampler, summarize, outbox telemetry/gpu.csv. Never raises: telemetry never costs a run its results."""
+        s, self.telemetry = self.telemetry, None
+        if s is None:
+            return
+        tel = self.plan.get("telemetry") or {}
+        rec = {"period_ms": s.period_ms, "fields": list(s.fields), "error": s.error, "fallback_from": s.fallback_from}
+        try:
+            s.stop()
+            rec.update(started_utc=s.started_utc, stopped_utc=s.stopped_utc, sampler_rc=s.rc,
+                       died_early=s.died_early, expected_samples=s.expected_samples())
+            if s.proc is not None and s.path.is_file():
+                rec.update(telemetry_summary(s.path))
+                rec["outbox_rel"] = self.outbox(s.path, TELEMETRY_REL,
+                                                compress=s.path.stat().st_size >= TELEMETRY_GZIP_BYTES)
+                if s.err_path.is_file() and s.err_path.stat().st_size:
+                    rec["stderr_rel"] = self.outbox(s.err_path, TELEMETRY_ERR_REL)
+            probs = telemetry_problems(rec, tel, self.plan.get("expect_power_limit_w"))
+        except Exception as e:  # noqa: BLE001
+            rec["error"] = redact(f"{type(e).__name__}: {e}")[:200]
+            probs = [f"GPU telemetry incomplete: {rec['error']}"] if tel.get("required") else []
+        for p in probs:
+            if p not in self.status["problems"]:
+                self.status["problems"].append(p)
+        self.results["telemetry"] = rec
+        self.event(event="telemetry_end", samples=rec.get("samples"), caps=rec.get("enforced_power_limit_w")
+                   or rec.get("power_limit_w"), problems=len(probs))
 
     # ------------------------------------------------------------------ bookkeeping
     def save(self, **kw):
@@ -841,12 +1123,13 @@ class Worker:
     def host_record(self):
         rec = {}
         try:
-            q = subprocess.run(["nvidia-smi", "--query-gpu=name,driver_version,memory.total,clocks.max.sm,power.limit,"
+            q = subprocess.run([NVSMI, "--query-gpu=name,driver_version,memory.total,clocks.max.sm,power.limit,"
                                 "pcie.link.gen.max,pcie.link.width.max", "--format=csv,noheader"],
                                capture_output=True, text=True, timeout=60)
             rec["gpu"] = redact(q.stdout.strip())[:300]
         except (OSError, subprocess.TimeoutExpired) as e:
             rec["gpu"] = f"unavailable: {type(e).__name__}"
+        rec["gpu_power"] = gpu_power_state()
         try:
             rec["cpu_model"] = next((ln.split(":", 1)[1].strip() for ln in Path("/proc/cpuinfo").read_text().splitlines()
                                      if ln.startswith("model name")), None)
@@ -1273,6 +1556,8 @@ class Worker:
             self.save(phase="verify_stock")
             self.results["stock"] = self.verify_stock()
             self.results["host"] = self.host_record()
+            self.power_gate()
+            self.telemetry_start()
             for sysk in self.plan["systems"]:
                 self.prepare_system(sysk)
             self.save(phase="layout")
@@ -1306,6 +1591,7 @@ class Worker:
         return out
 
     def finish(self, state):
+        self.telemetry_finish()
         legs = self.results["legs"]
         self.results["counts"] = {}
         for l in legs:
@@ -1385,8 +1671,9 @@ def cmd_plan_suite(a):
         start = m0_cpt_start(read_json(res_path), rows, a.start_cpt)
     sysk = a.start_cpt or "w7018"
     script = a.script or SUITE_SCRIPT
-    need(re.fullmatch(r"src/aa_run_(m[1-4]_suite|v[1-9]_(probe|w7018|ddao))\.sh", script) and (ROOT / script).is_file(),
-         f"suite script {script!r} is not an existing src/aa_run_m<k>_suite.sh or src/aa_run_v<k>_<probe|w7018|ddao>.sh")
+    need(re.fullmatch(r"src/aa_run_(m[1-4]_(suite|w7018|ddao)|v[1-9]_(probe|w7018|ddao))\.sh", script)
+         and (ROOT / script).is_file(), f"suite script {script!r} is not an existing src/aa_run_m<k>_<suite|w7018|ddao>.sh"
+                                        " or src/aa_run_v<k>_<probe|w7018|ddao>.sh")
     extra = tuple(a.extra or ())
     for e in extra:
         need(re.fullmatch(r"src/[A-Za-z0-9_./-]+\.(cu|cuh|hpp|h|cpp)", e) and ".." not in e.split("/")
@@ -1412,11 +1699,20 @@ def cmd_plan_suite(a):
             "stock": stock, "version_require": m0["version_require"],
             "suite": {"script": script, "timeout_s": float(a.timeout_s), "env": env},
             "reserve_s": 120.0, "compress_min_bytes": 1 << 20, "outbox_max_bytes": 3 << 30}
+    need(100 <= a.telemetry_ms <= 60000, "--telemetry-ms is outside 100..60000")
+    plan["telemetry"] = {"period_ms": int(a.telemetry_ms), "required": not a.telemetry_optional}
+    if a.expect_power_w is not None:
+        need(50.0 <= a.expect_power_w <= 1000.0, "--expect-power-w is outside 50..1000")
+        plan["expect_power_limit_w"] = float(a.expect_power_w)
+        plan["power_limit_refuse"] = bool(a.power_refuse)
+    else:
+        need(not a.power_refuse, "--power-refuse needs --expect-power-w")
     out = LOCAL_RUN / f"plan_{a.tag}.json"
     write_json(out, plan)
     print(json.dumps({"plan": out.name, "sha256": sha256_file(out), "files": len(files),
                       "inputs": len(inputs), "start": a.start_rel or start["cpt"],
-                      "timeout_s": plan["suite"]["timeout_s"]}, indent=1))
+                      "timeout_s": plan["suite"]["timeout_s"], "telemetry": plan["telemetry"],
+                      "expect_power_limit_w": plan.get("expect_power_limit_w")}, indent=1))
     return 0
 
 
@@ -1541,6 +1837,7 @@ class SuiteWorker(Worker):
         return rec
 
     def finish_suite(self, state):
+        self.telemetry_finish()
         self.results["finished_utc"] = utc_now()
         self.results["state"] = state
         self.results["problems"] = self.status["problems"]
@@ -1554,6 +1851,8 @@ class SuiteWorker(Worker):
             self.save(phase="verify_stock")
             self.results["stock"] = self.verify_stock()
             self.results["host"] = self.host_record()
+            self.power_gate()
+            self.telemetry_start()
             self.save(phase="inputs")
             self.results["inputs"] = self.verify_files()
             self.save(phase="suite")
@@ -1694,6 +1993,7 @@ class Step0Worker(Worker):
         return out
 
     def finish_s0(self, state):
+        self.telemetry_finish()
         self.results["finished_utc"] = utc_now()
         self.results["state"] = state
         self.results["problems"] = self.status["problems"]
@@ -1707,6 +2007,8 @@ class Step0Worker(Worker):
             self.save(phase="verify_stock")
             self.results["stock"] = self.verify_stock()
             self.results["host"] = self.host_record()
+            self.power_gate()
+            self.telemetry_start()
             self.save(phase="inputs")
             self.results["inputs"] = self.verify_m0_state()
             self.save(phase="step0")
@@ -1903,6 +2205,10 @@ def build_parser():
     p0.add_argument("--timeout-s", type=float, default=600.0)
     ps.add_argument("--timeout-s", type=float, default=2700.0)
     ps.add_argument("--arch", default="sm_89")
+    ps.add_argument("--telemetry-ms", type=int, default=1000, help="GPU sampler period (nvidia-smi loop), ms")
+    ps.add_argument("--telemetry-optional", action="store_true", help="run on when the GPU cannot be sampled")
+    ps.add_argument("--expect-power-w", type=float, help="flag a board power cap other than this (W)")
+    ps.add_argument("--power-refuse", action="store_true", help="refuse the suite on a power-cap mismatch")
     w = sub.add_parser("worker")
     w.add_argument("--root", required=True)
     w.add_argument("--deadline-utc", required=True)

@@ -586,6 +586,72 @@ def suite_root(tmp_path, *, timeout_s=600.0, env_extra=None, start_sha=None):
     return root, raw
 
 
+FAKE_NVSMI = r"""#!/usr/bin/env python3
+import os, signal, sys, time
+args = sys.argv[1:]
+fields = next(a.split("=", 1)[1] for a in args if a.startswith("--query-gpu=")).split(",")
+loop = int(args[args.index("-lms") + 1]) if "-lms" in args else None
+units = "nounits" not in next((a for a in args if a.startswith("--format=")), "")
+if os.environ.get("FAKE_NVSMI_FAIL"):
+    print("NVIDIA-SMI has failed because it couldn't communicate with the NVIDIA driver.", file=sys.stderr)
+    sys.exit(9)
+known = os.environ.get("FAKE_NVSMI_KNOWN")
+for f in fields:
+    if known and f not in known.split(","):
+        print(f'Field "{f}" is not a valid field to query.', file=sys.stderr)
+        sys.exit(2)
+limits = [float(x) for x in os.environ.get("FAKE_NVSMI_LIMITS", "220").split(",")]
+if loop is not None and os.environ.get("FAKE_NVSMI_PIDFILE"):
+    with open(os.environ["FAKE_NVSMI_PIDFILE"], "a") as pf:
+        pf.write(f"{os.getpid()}\n")
+die_after = int(os.environ.get("FAKE_NVSMI_DIE_AFTER", "0"))
+signal.signal(signal.SIGINT, lambda *_: sys.exit(0))
+
+
+def row(i):
+    now = time.time()
+    busy = loop is None or i > 0  # the first loop row is an idle sample
+    lim = f"{limits[min(i, len(limits) - 1)]:.2f}"
+    v = {"timestamp": time.strftime("%Y/%m/%d %H:%M:%S", time.localtime(now)) + f".{int(now * 1000) % 1000:03d}",
+         "power.draw": "177.50" if busy else "21.30", "power.limit": lim, "enforced.power.limit": lim,
+         "power.default_limit": "285.00", "power.min_limit": "100.00", "power.max_limit": "320.00",
+         "clocks.sm": "2865" if busy else "210", "clocks.gr": "2865" if busy else "210",
+         "clocks.mem": "10251" if busy else "405", "clocks.max.sm": "3135", "clocks.max.mem": "10501",
+         "temperature.gpu": "52", "utilization.gpu": "100" if busy else "0", "pstate": "P2" if busy else "P8",
+         "clocks_throttle_reasons.active": "0x0000000000000004" if busy and i % 3 == 2 else
+         ("0x0000000000000000" if busy else "0x0000000000000001"),
+         "name": "NVIDIA GeForce RTX 4070 Ti SUPER", "driver_version": "570.00", "memory.total": "16376",
+         "pcie.link.gen.max": "4", "pcie.link.width.max": "16"}
+    if units:
+        for k in ("power.draw", "power.limit", "power.default_limit", "power.min_limit", "power.max_limit"):
+            v[k] += " W"
+    return ", ".join(v[f] for f in fields)
+
+
+i = 0
+while True:
+    print(row(i), flush=True)
+    i += 1
+    if loop is None or (die_after and i >= die_after):
+        break
+    time.sleep(loop / 1000.0)
+"""
+
+
+@pytest.fixture(autouse=True)
+def fake_nvsmi(tmp_path_factory, monkeypatch):
+    """No test here queries the real GPU: the worker's NVSMI is a deterministic fake (220 W cap, idle first row)."""
+    exe = tmp_path_factory.getbasetemp() / "fake_nvsmi" / "nvidia-smi"
+    if not exe.exists():
+        exe.parent.mkdir(exist_ok=True)
+        exe.write_text(FAKE_NVSMI)
+        exe.chmod(0o755)
+    monkeypatch.setattr(ab, "NVSMI", str(exe))
+    for k in ("FAKE_NVSMI_FAIL", "FAKE_NVSMI_KNOWN", "FAKE_NVSMI_LIMITS", "FAKE_NVSMI_PIDFILE", "FAKE_NVSMI_DIE_AFTER"):
+        monkeypatch.delenv(k, raising=False)
+    return exe
+
+
 def run_suite_worker(root, monkeypatch, deadline_s=3600):
     monkeypatch.setattr(ab, "effective_cpus", lambda: 8.0)
     monkeypatch.setattr(ab.Worker, "verify_stock", lambda self: {"ok": True, "stubbed": True})
@@ -844,10 +910,27 @@ def test_plan_suite_m2_ddao_takes_its_inputs_start_script_and_extra_sources(tmp_
     assert "src/aa_run_v2_probe.sh" in {f["rel"] for f in json.loads((run / "plan_m1c.json").read_text())["files"]}
     assert ab.main(["plan-suite", "--tag", "m1d", "--start-cpt", "ddao", "--script", "src/aa_run_v3_w7018.sh"]) == 0
     assert json.loads((run / "plan_m1d.json").read_text())["suite"]["script"] == "src/aa_run_v3_w7018.sh"
+    for tag, script in (("m3w", "src/aa_run_m3_w7018.sh"), ("m3d", "src/aa_run_m3_ddao.sh")):  # NOVA's M3 suites
+        assert ab.main(["plan-suite", "--tag", tag, "--start-cpt", "ddao", "--script", script]) == 0
+        pm = json.loads((run / f"plan_{tag}.json").read_text())
+        assert pm["suite"]["script"] == script and pm["telemetry"] == {"period_ms": 1000, "required": True}
+        assert "expect_power_limit_w" not in pm and "power_limit_refuse" not in pm
+    assert ab.main(["plan-suite", "--tag", "m3x", "--start-cpt", "ddao", "--telemetry-ms", "500", "--telemetry-optional",
+                    "--expect-power-w", "220", "--power-refuse"]) == 0
+    px = json.loads((run / "plan_m3x.json").read_text())
+    assert px["telemetry"] == {"period_ms": 500, "required": False}
+    assert px["expect_power_limit_w"] == 220.0 and px["power_limit_refuse"] is True
+    for bad, why in ((["--telemetry-ms", "50"], "telemetry-ms"), (["--telemetry-ms", "70000"], "telemetry-ms"),
+                     (["--expect-power-w", "5"], "expect-power-w"), (["--power-refuse"], "needs --expect-power-w")):
+        with pytest.raises(ab.BenchError, match=why):
+            ab.main(["plan-suite", "--tag", "m3x", "--start-cpt", "ddao", *bad])
     for bad, why in ((["--script", "src/../x.sh"], "not an existing"), (["--script", "src/aa_run_v2_probe.py"], "not an"),
                      (["--script", "src/aa_run_vx_probe.sh"], "not an existing"), (["--script", "src/aa_bench.py"], "not an existing"),
                      (["--script", "src/aa_run_v3_bogus.sh"], "not an existing"),
                      (["--script", "src/aa_run_v9_ddao.sh"], "not an existing"),
+                     (["--script", "src/aa_run_m3_bogus.sh"], "not an existing"),
+                     (["--script", "src/aa_run_m5_ddao.sh"], "not an existing"),
+                     (["--script", "src/aa_run_m9_w7018.sh"], "not an existing"),
                      (["--extra", "src/../../etc/passwd.cu"], "not a source file"), (["--extra", "src/nope.cu"], "not a source")):
         with pytest.raises(ab.BenchError, match=why):
             ab.main(["plan-suite", "--tag", "m2", "--start-cpt", "ddao", *bad])
@@ -1050,3 +1133,170 @@ def test_plan_step0_pins_the_m0_manifest_and_plan(tmp_path, monkeypatch):
     (run / "plan_m0.json").write_text((run / "plan_m0.json").read_text().replace('"', '"', 1) + " ")
     with pytest.raises(ab.BenchError, match="not the plan M0 ran"):
         ab.main(["plan-step0"])
+
+
+# ================================================================================ GPU telemetry (boot D power cap)
+def telemetry_plan(root, **extra):
+    pp = root / "in" / "plan_m1.json"
+    plan = json.loads(pp.read_text())
+    plan["telemetry"] = {"period_ms": 100, "required": True}
+    plan.update(extra)
+    pp.write_text(json.dumps(plan))
+
+
+def sampler_pids(path):
+    return [int(x) for x in path.read_text().split()] if path.exists() else []
+
+
+def assert_dead(pids):
+    assert pids, "the fake sampler never started"
+    for pid in pids:
+        with pytest.raises(ProcessLookupError):
+            os.kill(pid, 0)
+
+
+def test_suite_worker_samples_the_gpu_into_telemetry_gpu_csv_in_utc(tmp_path, monkeypatch):
+    root, _ = suite_root(tmp_path)
+    telemetry_plan(root)
+    monkeypatch.setenv("SUITE_SLEEP", "1.5")
+    monkeypatch.setenv("TZ", "Asia/Kolkata")  # +05:30: the sampler must still stamp UTC
+    monkeypatch.setenv("FAKE_NVSMI_PIDFILE", str(tmp_path / "pids"))
+    rc, status, man, res = run_suite_worker(root, monkeypatch)
+    assert rc == 0 and res["state"] == "done" and res["problems"] == []
+    assert "telemetry/gpu.csv" in man and "telemetry/gpu_stderr.txt" not in man
+    lines = (root / "outbox" / "telemetry" / "gpu.csv").read_text().splitlines()
+    assert lines[0] == ",".join(ab.TELEMETRY_FIELDS) and len(lines) >= 11
+    tel = res["telemetry"]
+    assert tel["fields"] == list(ab.TELEMETRY_FIELDS) and tel["fallback_from"] is None and tel["error"] is None
+    assert tel["samples"] == len(lines) - 1 and tel["bad_rows"] == 0 and not tel["died_early"]
+    assert tel["samples"] >= 0.8 * tel["expected_samples"] - 2 and tel["expected_samples"] >= 12
+    assert tel["power_limit_w"] == [220.0] and tel["enforced_power_limit_w"] == [220.0]
+    assert tel["busy_samples"] == tel["samples"] - 1 and tel["pstates"] == ["P2", "P8"]
+    assert tel["busy"]["clocks_sm_mhz"]["min"] == 2865.0 and tel["busy"]["power_draw_w"]["max"] == 177.5
+    assert tel["throttle_counts"]["gpu_idle"] == 1 and "gpu_idle" not in tel["busy"]["throttle_counts"]
+    assert tel["busy"]["throttle_counts"]["sw_power_cap"] >= 3 and tel["throttle_union"] == "0x5"
+    started = ab.parse_utc(status["started_utc"])
+    first = ab.nvsmi_epoch(lines[1].split(",")[0])
+    assert abs(first - started) < 60.0, "sampler rows are not stamped in UTC"
+    assert tel["max_gap_s"] < 1.0
+    gp = res["host"]["gpu_power"]
+    assert gp == {"limit_w": 220.0, "enforced_w": 220.0, "default_w": 285.0, "min_w": 100.0, "max_w": 320.0,
+                  "max_sm_mhz": 3135.0, "max_mem_mhz": 10501.0, "pstate": "P2"}
+    assert_dead(sampler_pids(tmp_path / "pids"))
+    ev = [json.loads(x) for x in (root / "outbox" / "results" / "m1_events.jsonl").read_text().splitlines()]
+    assert [e["event"] for e in ev if e["event"].startswith("telemetry")] == ["telemetry_start", "telemetry_end"]
+
+
+def test_a_power_cap_change_or_mismatch_is_a_problem_and_a_pinned_cap_can_refuse(tmp_path, monkeypatch):
+    root, _ = suite_root(tmp_path / "a")
+    telemetry_plan(root)
+    monkeypatch.setenv("SUITE_SLEEP", "1.0")
+    monkeypatch.setenv("FAKE_NVSMI_LIMITS", "220,220,220,285")
+    rc, status, man, res = run_suite_worker(root, monkeypatch)
+    assert res["state"] == "done" and res["telemetry"]["power_limit_w"] == [220.0, 285.0]
+    assert "GPU power cap changed during the run: [220.0, 285.0] W" in res["problems"]
+    monkeypatch.delenv("FAKE_NVSMI_LIMITS")
+    root, _ = suite_root(tmp_path / "b")  # pinned 285 W, refuse: nothing runs on a 220 W board
+    telemetry_plan(root, expect_power_limit_w=285.0, power_limit_refuse=True)
+    rc, status, man, res = run_suite_worker(root, monkeypatch)
+    assert rc == 1 and res["state"] == "error" and "suite" not in res and "telemetry" not in res
+    assert len(res["problems"]) == 1 and "220.0 W is not the plan's 285 W: refused before any leg" in res["problems"][0]
+    assert not any(r.startswith("m1/") for r in man)
+    root, _ = suite_root(tmp_path / "c")  # pinned 285 W, flag only: the suite runs, both checks say so
+    telemetry_plan(root, expect_power_limit_w=285.0, power_limit_refuse=False)
+    rc, status, man, res = run_suite_worker(root, monkeypatch)
+    assert res["state"] == "done" and res["suite"]["rc"] == 0 and "m1/env.txt" in man
+    assert res["problems"] == ["GPU power cap 220.0 W is not the plan's 285 W",
+                               "GPU power cap [220.0] W during the run is not the plan's 285 W"]
+    root, _ = suite_root(tmp_path / "d")  # pinned 220 W on a 220 W board: clean
+    telemetry_plan(root, expect_power_limit_w=220.0, power_limit_refuse=True)
+    rc, status, man, res = run_suite_worker(root, monkeypatch)
+    assert rc == 0 and res["state"] == "done" and res["problems"] == []
+
+
+def test_required_telemetry_refuses_without_a_sampler_and_optional_runs_on(tmp_path, monkeypatch):
+    monkeypatch.setenv("FAKE_NVSMI_FAIL", "1")
+    root, _ = suite_root(tmp_path / "a")
+    telemetry_plan(root)
+    rc, status, man, res = run_suite_worker(root, monkeypatch)
+    assert rc == 1 and res["state"] == "error" and "suite" not in res
+    assert any("GPU telemetry is required by the plan but unavailable" in x for x in res["problems"])
+    assert "couldn't communicate" in res["telemetry"]["error"] and "telemetry/gpu.csv" not in man
+    assert res["host"]["gpu_power"]["error"].startswith("rc=9")
+    root, _ = suite_root(tmp_path / "b")
+    telemetry_plan(root, telemetry={"period_ms": 100, "required": False})
+    rc, status, man, res = run_suite_worker(root, monkeypatch)
+    assert rc == 0 and res["state"] == "done" and res["problems"] == [] and res["suite"]["rc"] == 0
+    assert res["telemetry"]["error"] and "telemetry/gpu.csv" not in man
+
+
+def test_the_sampler_falls_back_to_core_fields_and_stops_when_the_worker_errs(tmp_path, monkeypatch):
+    monkeypatch.setenv("FAKE_NVSMI_KNOWN", ",".join(ab.TELEMETRY_CORE_FIELDS))
+    monkeypatch.setenv("FAKE_NVSMI_PIDFILE", str(tmp_path / "pids"))
+    root, _ = suite_root(tmp_path, start_sha="0" * 64)  # inputs fail after the sampler started
+    telemetry_plan(root)
+    rc, status, man, res = run_suite_worker(root, monkeypatch)
+    assert rc == 1 and res["state"] == "error"
+    assert any("start trr.gz is not the pinned" in x for x in res["problems"])
+    tel = res["telemetry"]
+    assert tel["fields"] == list(ab.TELEMETRY_CORE_FIELDS) and "not a valid field" in tel["fallback_from"]
+    assert "telemetry/gpu.csv" in man
+    head = (root / "outbox" / "telemetry" / "gpu.csv").read_text().splitlines()[0]
+    assert head == ",".join(ab.TELEMETRY_CORE_FIELDS) and tel["enforced_power_limit_w"] == []
+    assert tel["sampler_rc"] is not None  # reaped by stop(), however early it was signalled
+    for pid in sampler_pids(tmp_path / "pids"):  # it may be stopped before it wrote its pid
+        with pytest.raises(ProcessLookupError):
+            os.kill(pid, 0)
+
+
+def test_a_sampler_that_dies_early_makes_required_telemetry_incomplete(tmp_path, monkeypatch):
+    monkeypatch.setenv("FAKE_NVSMI_DIE_AFTER", "2")
+    monkeypatch.setenv("SUITE_SLEEP", "1.5")
+    root, _ = suite_root(tmp_path)
+    telemetry_plan(root)
+    rc, status, man, res = run_suite_worker(root, monkeypatch)
+    tel = res["telemetry"]
+    assert res["state"] == "done" and tel["died_early"] and tel["samples"] == 2
+    assert any(x.startswith("GPU telemetry incomplete: 2 of ~") and "exited early" in x for x in res["problems"])
+
+
+def test_plans_without_telemetry_run_no_sampler(tmp_path, monkeypatch):
+    monkeypatch.setenv("FAKE_NVSMI_PIDFILE", str(tmp_path / "pids"))
+    root, _ = suite_root(tmp_path)
+    rc, status, man, res = run_suite_worker(root, monkeypatch)
+    assert rc == 0 and res["problems"] == [] and "telemetry" not in res and "telemetry/gpu.csv" not in man
+    assert not (tmp_path / "pids").exists() and res["host"]["gpu_power"]["enforced_w"] == 220.0
+
+
+def test_telemetry_summary_windows_busy_rows_and_bad_lines(tmp_path):
+    f = tmp_path / "gpu.csv"
+    f.write_text(",".join(ab.TELEMETRY_FIELDS) + "\n"
+                 "2026/12/20 11:00:00.000, 20.0, 220.00, 220.00, 210, 210, 405, 40, 0x0000000000000001, 0, P8\n"
+                 "2026/12/20 11:00:01.000, 177.5, 220.00, 220.00, 2865, 2865, 10251, 51, 0x0000000000000000, 100, P2\n"
+                 "2026/12/20 11:00:02.000, 219.9, 220.00, 220.00, 2790, 2790, 10251, 55, 0x0000000000000004, 100, P2\n"
+                 "2026/12/20 11:00:03.000, [N/A], 220.00, 220.00, 2865, 2865, 10251, 52, 0x0000000000000000, 100, P2\n"
+                 "garbage line\n"
+                 "2026/12/20 11:00:09.000, 177.5, 285.00, 285.00, 3105, 3105, 10501, 56, 0x0000000000000000, 100, P2\n")
+    s = ab.telemetry_summary(f)
+    assert s["samples"] == 5 and s["bad_rows"] == 1 and s["busy_samples"] == 4 and s["max_gap_s"] == 6.0
+    assert s["power_limit_w"] == [220.0, 285.0] and s["enforced_power_limit_w"] == [220.0, 285.0]
+    assert s["first_utc"] == "2026-12-20T11:00:00.000Z" and s["last_utc"] == "2026-12-20T11:00:09.000Z"
+    assert s["throttle_union"] == "0x5" and s["throttle_counts"] == {"gpu_idle": 1, "sw_power_cap": 1}
+    b = s["busy"]
+    assert b["power_draw_w"] == {"min": 177.5, "median": 177.5, "max": 219.9}  # [N/A] dropped, not read as 0
+    assert b["clocks_sm_mhz"]["min"] == 2790.0 and b["clocks_sm_mhz"]["max"] == 3105.0
+    assert b["throttle_counts"] == {"sw_power_cap": 1} and b["throttle_union"] == "0x4"
+    t0 = ab.nvsmi_epoch("2026/12/20 11:00:00.500")
+    w = ab.telemetry_summary(f, window=(t0, t0 + 3.0))  # one arm's leg window
+    assert w["samples"] == 3 and w["power_limit_w"] == [220.0] and w["busy_samples"] == 3
+    assert w["first_utc"] == "2026-12-20T11:00:01.000Z" and w["throttle_counts"] == {"sw_power_cap": 1}
+    assert ab.telemetry_problems(s, {"required": False}) == ["GPU power cap changed during the run: [220.0, 285.0] W"]
+    assert ab.telemetry_problems(w, {"required": False}, 220.0) == []
+    req = {"required": True}  # a sampler that exits by itself is flagged even with a full sample count
+    assert ab.telemetry_problems({"samples": 10, "expected_samples": 10, "died_early": True}, req) == \
+        ["GPU telemetry incomplete: 10 of ~10 samples (sampler exited early)"]
+    assert ab.telemetry_problems({"samples": 10, "expected_samples": 10}, req) == []
+    assert ab.telemetry_problems({"samples": 6, "expected_samples": 10}, req) == []  # threshold int(0.8*10)-2 = 6
+    assert ab.telemetry_problems({"samples": 5, "expected_samples": 10}, req) == \
+        ["GPU telemetry incomplete: 5 of ~10 samples (sampler gap)"]
+    assert ab.telemetry_problems({"samples": 0, "expected_samples": 0, "died_early": True}, {"required": False}) == []
