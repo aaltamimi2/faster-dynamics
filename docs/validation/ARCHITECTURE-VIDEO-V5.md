@@ -2,7 +2,7 @@
 
 **Director’s brief · 19 December 2026** · [V4](ARCHITECTURE-VIDEO-V4.md) · [V3](ARCHITECTURE-VIDEO-V3.md) · [Engineering guide](ENGINE.md) · [Source snapshot](https://github.com/aaltamimi2/faster-dynamics/tree/b064a43b17f81c448a7525ece87c326fcf40afee)
 
-**Count the steps that need the CPU, then take them away one at a time.** V4 put the story in the right order: stock GROMACS first, then Faster Dynamics, the surfactant mixture, the membrane and the GPU survey. V5 keeps that order and gives the offload a scoreboard. A three-row chart under the map counts how many of 50 steps send work back to the CPU. Stock fills it. Each change in Faster Dynamics empties one row. Then the same ten steps play twice, so the viewer feels the difference before any benchmark appears.
+**Count the steps that need the CPU, then take them away one at a time — contrasting Stock (CPU + GPU) against Faster Dynamics (GPU-only loop).** V4 put the story in the right order: stock GROMACS first, then Faster Dynamics, the surfactant mixture, the membrane and the GPU survey. V5 keeps that order and gives the offload a scoreboard. A three-row chart under the map counts how many of 50 steps send work back to the CPU. Stock fills it, showing why even stock’s GPU-update mode remains a hybrid **CPU + GPU** split. Each change in Faster Dynamics empties one row until the CPU lane goes quiet and the GPU lane runs a **GPU-only** step loop. Then the same ten steps play twice, so the viewer feels the difference before any benchmark appears.
 
 Keep V4’s 2:36 runtime, its build attributions and its limits. For the first 83 seconds the frame holds no molecule, system name or timing. Every count in that stretch comes from one example schedule.
 
@@ -35,32 +35,32 @@ No V4 cut was supplied, so this reviews its plan. Its order, sources and caveats
 
 **Master** · 1920 × 1080 · 30 fps · 4,680 frames · 2:36 · silent · 5 sections · 24 beats. Count frames from zero. The out frame starts the next beat. Each line break in the copy column separates text elements. The **fixed line** is the 36 px line above the headline. It changes only with the section. The copy column lists every new text element. Map labels, chart rows and tallies persist until the direction removes them. An empty headline cell keeps the previous headline. Keep beat IDs, frame numbers and counts off screen.
 
-### A · Stock GROMACS
+### A · Stock GROMACS (CPU + GPU)
 
-Frames 0–1,200 · Fixed line: Stock GROMACS 2026.4
+Frames 0–1,200 · Fixed line: Stock GROMACS 2026.4 · CPU + GPU split
 
 | Beat | Frames | Starts | Headline | New screen copy | New | Direction |
 |---|---|---|---|---|---:|---|
-| A1 | 0–210 | 00:00.0 | How does GROMACS split a step? | CPU<br>PCIe<br>GPU<br>Update<br>Pair and bonded forces<br>Positions<br>Forces | 19 | Frame 0 is a finished poster of the map. Forces run on the GPU and the update on the CPU. The square makes two round trips. |
+| A1 | 0–210 | 00:00.0 | How does stock split a step across CPU and GPU? | CPU<br>PCIe<br>GPU<br>Update<br>Pair and bonded forces<br>Positions<br>Forces | 22 | Frame 0 is a finished poster of the map. Forces run on the GPU and the update on the CPU. Both lanes stay visibly active (`SLATE` CPU accent). The square makes two round trips. |
 | A2 | 210–360 | 00:07.0 | Stock can keep the update on the GPU | | 8 | Slide the update tile to the GPU with a slate edge. Fade the two tracks. The square now laps inside the GPU. |
 | A3 | 360–540 | 00:12.0 | The CPU still launches every step | Launch<br>50 steps · example schedule<br>CPU steps<br>Launch<br>50 | 15 | A hollow arrow from the Launch tile starts each lap. The chart appears. Its first row fills with 50 ticks. |
 | A4 | 540–735 | 00:18.0 | Twice every 5 steps, pressure control needs the CPU | Coupling<br>Velocities<br>Scaling<br>Coupling<br>20 | 14 | Trace one trip: velocities to the CPU, scaling back to the update. The second row fills with 20 marks in pairs. |
 | A5 | 735–915 | 00:24.5 | Every 50 steps, the neighbor search needs the CPU | Neighbor search<br>Positions<br>List<br>Search<br>1 | 15 | Trace one trip: positions to the CPU, the list back to the forces. The third row gets one mark. |
-| A6 | 915–1,200 | 00:30.5 | Ten stock steps, five trips to the CPU | | 8 | Play steps 0–9 under a cursor. The square leaves the GPU for the search at step 0 and for coupling at steps 0, 4, 5 and 9. |
+| A6 | 915–1,200 | 00:30.5 | Ten stock steps · CPU + GPU · five trips | | 8 | Play steps 0–9 under a cursor. The square leaves the GPU for the search at step 0 and for coupling at steps 0, 4, 5 and 9. |
 
-### B · Faster Dynamics
+### B · Faster Dynamics (GPU-Only Loop)
 
-Frames 1,200–2,490 · Fixed line: Faster Dynamics · V71.4-SC13 · selected neutral Martini 3 inputs
+Frames 1,200–2,490 · Fixed line: Faster Dynamics · GPU-only loop · V71.4-SC13 · neutral Martini 3
 
 | Beat | Frames | Starts | Headline | New screen copy | New | Direction |
 |---|---|---|---|---|---:|---|
-| B1 | 1,200–1,380 | 00:40.0 | The neighbor search moves to the GPU | 0 | 16 | Slide the search tile to the GPU with a terracotta edge. Its chart mark turns hollow. The tally reads 1 → 0. |
+| B1 | 1,200–1,380 | 00:40.0 | The neighbor search moves to the GPU | 0 | 18 | Slide the search tile to the GPU with a terracotta edge. Its chart mark turns hollow. The tally reads 1 → 0. |
 | B2 | 1,380–1,560 | 00:46.0 | Temperature and pressure control move to the GPU | 0 | 9 | Slide the coupling tile to the GPU. Ten marks vanish and ten turn hollow. The tally reads 20 → 0. |
-| B3 | 1,560–1,740 | 00:52.0 | One launch now covers all 50 steps | One CUDA graph<br>1 | 11 | Forty-nine ticks fade. A bracket spans the chart. The tally reads 50 → 1. |
+| B3 | 1,560–1,740 | 00:52.0 | One launch now covers all 50 GPU-only steps | One CUDA graph<br>1 | 12 | Forty-nine ticks fade. A bracket spans the chart. The tally reads 50 → 1. The CPU lane softens to quiet `PAPER` with a faint dashed outline while the GPU lane gains a crisp `3 px` `TERRA` frame. |
 | B4 | 1,740–1,950 | 00:58.0 | A shorter list feeds the forces | Outer list<br>Inner list<br>1.1 nm cutoff | 13 | The search tile opens onto the detail stage. Three rings, no scale. Four sage refresh marks land on the chart. |
 | B5 | 1,950–2,130 | 01:05.0 | Pair and bonded forces run side by side | Pair forces<br>Bonded forces | 12 | Split the force tile. On one slow lap the square divides, the early half waits at the join and the two merge before the update. |
-| B6 | 2,130–2,370 | 01:11.0 | The same ten steps, then the whole block | | 8 | One launch. Steps 0–9 at the pace of A6, with no trip. Then steps 10–49 at speed. |
-| B7 | 2,370–2,490 | 01:19.0 | The CPU keeps setup and output | Setup<br>Scheduled output | 9 | Two host tiles appear. One solid arrow copies a snapshot to the output tile. The loop keeps running. |
+| B6 | 2,130–2,370 | 01:11.0 | Same ten steps · GPU only · then all 50 | | 9 | One launch. Steps 0–9 at the pace of A6, with zero CPU trips (PCIe lane stays completely empty, GPU lane framed in `TERRA`). Then steps 10–49 at speed. |
+| B7 | 2,370–2,490 | 01:19.0 | The CPU keeps only setup and output | Setup<br>Scheduled output | 10 | Two host tiles appear. One solid arrow copies a snapshot to the output tile. The GPU-only loop keeps running. |
 
 ### C · Solubilization
 
@@ -78,19 +78,19 @@ Frames 3,060–3,855 · Fixed line: 2×2 membranes · V71.4-SC13
 
 | Beat | Frames | Starts | Headline | New screen copy | New | Direction |
 |---|---|---|---|---|---:|---|
-| D1 | 3,060–3,225 | 01:42.0 | Stock updates this membrane on the CPU | Constraints | 11 | The map returns exactly as in A1. The square makes two round trips. One small label gives the reason. |
-| D2 | 3,225–3,360 | 01:47.5 | Faster Dynamics keeps that update on the GPU | | 8 | Slide the update tile to the GPU with a terracotta edge. The rest of the B7 map fades in around it and the loop closes. |
+| D1 | 3,060–3,225 | 01:42.0 | Stock updates this membrane on the CPU | Constraints | 11 | The map returns exactly as in A1 (active `CPU + GPU` split). The square makes two round trips. One small label gives the reason. *(Verified in 6/6 M2 A2 stock logs: CPU update & 1,152 triangle constraints.)* |
+| D2 | 3,225–3,360 | 01:47.5 | Faster Dynamics keeps the whole loop GPU-only | | 8 | Slide the update tile to the GPU with a terracotta edge. The CPU lane quiets, the GPU lane frames in `TERRA`, the rest of the B7 map fades in around it and the GPU-only loop closes. |
 | D3 | 3,360–3,555 | 01:52.0 | Short runs on one RTX 4090 | 20,540 beads · µs/day<br>Stock 2026.4 · 5 ns<br>11.8–12.0<br>SC13 · 20 ns<br>51.2–52.5 | 18 | Two observed ranges on a shared zero. Solid to the minimum, outlined to the maximum. |
 | D4 | 3,555–3,855 | 01:58.5 | Two separate runs reached 1 µs | Water_v4<br>SURF1319<br>Conserved-energy slope · 2–1,000 ns<br>0<br>kJ mol⁻¹ bead⁻¹ ns⁻¹<br>Stock 2025.4<br>SC13<br>+0.5988<br>+0.6224<br>−0.4446<br>+0.5206<br>Opposite signs | 26 | A dot plot on one axis with a zero line. The Water_v4 pair lands together. The SURF1319 dots land on opposite sides of zero. |
 
 ### E · Benchmarks
 
-Frames 3,855–4,680 · Fixed line: Earlier V71.3 survey · GROMACS 2026.4 · neutral micelles
+Frames 3,855–4,680 · Fixed line: Earlier V71.3 survey · Stock CPU+GPU vs Patch GPU-only · neutral micelles
 
 | Beat | Frames | Starts | Headline | New screen copy | New | Direction |
 |---|---|---|---|---|---:|---|
-| E1 | 3,855–4,065 | 02:08.5 | One benchmark on four GPU models | Stock already updates on the GPU | 19 | Show the deposited SURF1268 cell. Draw a small slate loop beside the line to recall A2. |
-| E2 | 4,065–4,260 | 02:15.5 | | Same board<br>Median µs/day<br>Stock<br>Patch<br>RTX 4090<br>9.42<br>79.05<br>RTX 5090<br>8.31<br>92.77 | 14 | Clear the cell. Build the chart one row at a time. Each row’s two bars grow together. |
+| E1 | 3,855–4,065 | 02:08.5 | One benchmark on four GPU models | Stock still needs CPU launches and coupling | 22 | Show the deposited SURF1268 cell. Draw a small slate loop beside the line to recall A2–A6 (GPU update active, yet CPU+GPU split remains). |
+| E2 | 4,065–4,260 | 02:15.5 | | Same board<br>Median µs/day<br>Stock<br>Patch<br>RTX 4090<br>9.42<br>79.05<br>RTX 5090<br>8.31<br>92.77 | 14 | Clear the cell. Build the chart one row at a time. Each row’s two bars grow together (`SLATE` Stock CPU+GPU vs `TERRA` Patch GPU-only). |
 | E3 | 4,260–4,425 | 02:22.0 | | Different hosts<br>RTX 3090<br>6.63<br>38.36<br>H100 NVL<br>11.23<br>58.22 | 10 | Add a second group under its own label. Same axis, same marks. |
 | E4 | 4,425–4,680 | 02:27.5 | Paired speedup on the same board | 95% interval<br>8.3× [7.9–8.7]<br>11.2× [11.0–11.4]<br>Timing only · production equivalence unverified | 17 | Add the paired estimates beside the two same-board rows only. Add the limit under the chart. Hold all four rows to the last frame. |
 
@@ -104,7 +104,7 @@ Reuse V3’s paper, type, flat tiles, chip icons and gold square. Colors use the
 |---|---|
 | Titles | Keep text within x = 96–1,824 and y = 60–944. Fixed line 36 px in MUTED at baseline 96. Headline 60 px at baseline 170. Split the rule at y = 202 into five segments, x = 96–527, 539–1,002, 1,014–1,218, 1,230–1,516 and 1,528–1,824. Draw the current section in 3 px INK and the rest in 2 px RULE. |
 | Type | Liberation Sans Regular. Lane names and row names 40 px. Tile labels and tallies 36 px. Track labels, chart labels, units and column heads 32 px. Ranges 72 px, single rates 60 px, survey rates 44 px. Nothing under 32 px. |
-| Lanes | CPU x = 96–704, PCIe x = 728–1,000, GPU x = 1,024–1,824. All span y = 232–732 with a 64 px header. SURFACE fill for CPU and GPU, WHITE for PCIe. |
+| Lanes | CPU x = 96–704, PCIe x = 728–1,000, GPU x = 1,024–1,824. All span y = 232–732 with a 64 px header. In Section A and D1 (Stock CPU+GPU), both CPU and GPU use SURFACE fill with a `SLATE` accent on CPU (`2 px` top bar) and `WHITE` for PCIe. From B3 through B6 and D2 (GPU-only loop), soften the CPU lane to `PAPER` fill with a faint dashed `RULE` outline and frame the GPU lane in a crisp `3 px` `TERRA` border so the visual contrast between hybrid CPU+GPU and GPU-only execution is immediate even without reading text. |
 | Rows | Four rows at y = 324–400, 424–500, 524–600 and 624–700: search, forces, update, coupling. Launch sits on the CPU in row two. |
 | Tiles | CPU tiles span x = 120–600 with the slot at x = 556. GPU tiles span x = 1,112–1,800 with the slot at x = 1,156 and the label from x = 1,196. Split force tiles span x = 1,112–1,444 and 1,468–1,800, with the second slot at x = 1,512. A slot is a 36 px RULE outline. Launch, setup, output and the GPU search and coupling tiles have none. |
 | Edges | A 10 px left edge marks a tile that moved. SLATE means stock moved it. TERRA means Faster Dynamics moved it. The force tile never moved and has none. |
@@ -214,7 +214,7 @@ Each row’s two bars grow for 30 frames with one shared scale factor and the ra
 
 **Mixture.** The [neutral pilot](../../results/astra_s2/public/binary2_pilot_20261219/summary.json) has 89,194 beads and one 350 ns trajectory on V71.3. Aggregate sizes at the 0.60 nm contact cutoff were 84, 82, 41, 32 and 31 at 250 ns and 115, 79 and 77 at 350 ns. The [timing record](../../results/public_binary2_stock_20261219/rates.tsv) gives 7,774.478 and 53,549.426 ns/day on one RTX 4080 SUPER. The stock rate covers 490,000 steps, 9.8 ns. The stock control ended with `stabilized=false`. Show both rates and no speedup.
 
-**Membrane.** Stock 2026.4 rejects GPU update for triangular constraints and virtual sites, and `mdrun` reported both on the 1×1 membrane. See the [stock path audit](../../notes/astra_gpu_pipeline.md). The SC13 patch admits a semi-isotropic input only with constraints, through `constrained == !isotropic` in `optionsFor`. The public 2×2 tables do not record stock’s task assignment. Confirm CPU update in the M2 stock logs before rendering D1. If stock updated on the GPU there, cut D1 and D2 and give their time to D3 and D4. D3 uses the [M2 runs](../../results/public_val_s6_20261219/legs_all_55.tsv) for A2 on one RTX 4090. Stock pools S and L and spans 11.7976–12.0233 µs/day. SC13 P4 spans 51.1816–52.5407. D4 uses [the comparison table](../../results/public_val_s6_20261219/m1r_vs_ref.tsv), quantity `Conserved En. b m1r_log vs ref_log`, window `drift_2ns_1us_1ns_grid`. The reference is archived stock 2025.4. Mean area per lipid differed by +0.002% and +0.020% over the same window. The [sensitivity analysis](DRIFT.md#22-bilayers) gives +0.0184 for SURF1319. Penetration and chain order remain open. Keep these three facts in the transcript.
+**Membrane.** Stock 2026.4 rejects GPU update for triangular constraints and virtual sites, and `mdrun` reported both on the 1×1 membrane. See the [stock path audit](../../notes/astra_gpu_pipeline.md). The SC13 patch admits a semi-isotropic input only with constraints, through `constrained == !isotropic` in `optionsFor`. **Verified directly in all 6/6 archived M2 A2 stock `2026.4` logs (`core.A2.D01..D03.NPT.20fs.{S,L}`):** every segment logs `"PP task will update and constrain coordinates on the CPU"` and `"1152 constraints are involved in constraint triangles"`. Therefore **D1 and D2 are confirmed and retained** (with the single word `"Constraints"` in D1). D3 uses the [M2 runs](../../results/public_val_s6_20261219/legs_all_55.tsv) for A2 on one RTX 4090. Stock pools S and L and spans 11.7976–12.0233 µs/day. SC13 P4 spans 51.1816–52.5407. D4 uses [the comparison table](../../results/public_val_s6_20261219/m1r_vs_ref.tsv), quantity `Conserved En. b m1r_log vs ref_log`, window `drift_2ns_1us_1ns_grid`. The reference is archived stock 2025.4. Mean area per lipid differed by +0.002% and +0.020% over the same window. The [sensitivity analysis](DRIFT.md#22-bilayers) gives +0.0184 for SURF1319. Penetration and chain order remain open. Keep these three facts in the transcript.
 
 **Survey.** Use [the four-model summary](../../results/public_4arch_stock_20261219/stock_vs_patched_4arch_comparison.json), `speed`, `system=B`, and divide the medians by 1,000. All four `stock_winner` strings contain `_ugpu_`. The RTX 4090 and RTX 5090 rows used the same board for both engines. The RTX 3090 and H100 NVL rows used a different stock host. The [paired estimates](../../release/figures/measured.csv) are 8.25496× [7.87052, 8.65818] and 11.16281× [10.97141, 11.35755]. They are geometric means of six within-block ratios. Dividing the medians gives a different number. All eight complete cells are labeled timing only.
 
