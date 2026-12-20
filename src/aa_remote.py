@@ -63,6 +63,7 @@ SPEND_MARGIN_USD = 0.10   # never start work that leaves less than this under th
 STOCK_TEARDOWN_USD = 0.02  # reserved from the stock sub-cap for pull + stop
 CREDIT_POLL_S = 300.0
 WORKER_GRACE_MIN = 12.0
+SUITE_SLACK_S = 900.0  # suite legs: verify + gunzip + collect around the script's own timeout
 SAFE_REL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_./@+-]{0,220}$")
 PRIVATE_RE = re.compile(r"\b\d{1,3}(?:\.\d{1,3}){3}\b|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.I)
 GATE_DIRS = (ROOT / "inbox", ROOT / "docs", Path("/home/aaltamimi2/gmx5x-lab/inbox/neon"))
@@ -603,6 +604,9 @@ def stage_files(plan, plan_path, bench_path, inputs_root):
 
 
 def cmd_stage(a):
+    root_for(a.tag)  # validates the tag before any file is read
+    if a.tag != "m0":
+        return stage_suite(a.tag)
     plan_path = RUN / "plan_m0.json"
     plan = read_json(plan_path)
     bench = ROOT / "src" / "aa_bench.py"
@@ -643,6 +647,118 @@ def cmd_stage(a):
     return 0
 
 
+TAG_RE = re.compile(r"m[0-4]")
+
+
+def root_for(tag):
+    """M0 owns REMOTE_ROOT itself; later suite legs get their own run root (state, outbox, deadman) beside it."""
+    need(TAG_RE.fullmatch(tag or ""), f"bad tag {tag!r}")
+    return REMOTE_ROOT if tag == "m0" else f"{REMOTE_ROOT}/{tag}"
+
+
+def launch_path(tag):
+    return RUN / ("launch.json" if tag == "m0" else f"launch_{tag}.json")
+
+
+def stage_suite(tag):
+    """Engine suite leg (M1+): the pinned aa_bench.py, plan and sources into <root>/<tag>; inputs, stock tools and the
+    M0 start state must already sit on this VM with the plan's digests (nothing stock is re-staged)."""
+    plan_path = RUN / f"plan_{tag}.json"
+    plan = read_json(plan_path)
+    need(plan.get("kind") == "suite" and plan.get("tag") == tag, f"{plan_path.name} is not a {tag} suite plan")
+    bench = ROOT / "src" / "aa_bench.py"
+    need(plan["tool_sha256"] == sha256_file(bench), "aa_bench.py changed after the plan was written: re-plan")
+    root = root_for(tag)
+    files = [(bench, f"{root}/aa_bench.py", plan["tool_sha256"]),
+             (plan_path, f"{root}/in/plan_{tag}.json", sha256_file(plan_path))]
+    for f in plan["files"]:
+        rel = f["rel"]
+        need(rel.startswith("src/") and ".." not in rel.split("/") and SAFE_REL_RE.fullmatch(rel), f"bad file {rel}")
+        local = ROOT / rel
+        need(local.is_file() and sha256_file(local) == f["sha256"], f"{rel} changed after the plan was written: re-plan")
+        files.append((local, f"{root}/{rel}", f["sha256"]))
+    rem = Remote()
+    rem.run(f"mkdir -p {root}/in {root}/state {root}/src", timeout=60)
+    # the VM deadman arms only when <root>/state/lease_id names this container (live M1 2026-12-20: without it the
+    # deadman exited unarmed and the local watch was the only stop)
+    rem.run(f"printf '%s\\n' {int(rem.ident)} > {root}/state/lease_id", timeout=60)
+    got = {}
+    for local, remote, sha in files:
+        got[remote] = rem.put(local, remote, sha)
+    want = dict(plan["inputs"])
+    start = plan["start"]
+    if start.get("kind") == "cpt":  # trjconv on the VM from the M0 equilibration checkpoint (no stock MD)
+        want[start["tpr"]] = start["tpr_sha256"]
+        need(re.fullmatch(r"\.\./[A-Za-z0-9_./-]+/leg\.cpt", start["cpt"]) and ".." not in start["cpt"].split("/")[1:],
+             f"bad checkpoint path {start['cpt']}")
+        here = rem.text(f"cd {root} && if test -s {start['cpt']}; then echo present; else echo absent; fi", timeout=60)
+        need(here.strip() == "present", "the M0 equilibration checkpoint is not on this VM (M0 state gone?)")
+    else:
+        want[start["rel"]] = start["sha256"]
+    st = plan["stock"]
+    want[f"{st['dir']}/bin/gmx"] = st["gmx_sha256"]
+    want[f"{st['dir']}/lib/libgromacs.so.{st['so']}.0.0"] = st["lib_sha256"]
+    for rel in want:
+        need(re.fullmatch(r"[A-Za-z0-9_./-]+", rel) and rel.startswith("../"), f"bad pinned path {rel}")
+    txt = rem.text(f"cd {root} && sha256sum {' '.join(sorted(want))} 2>/dev/null; true", timeout=300)
+    have = dict((path, h) for h, path in re.findall(r"(?m)^([0-9a-f]{64})\s+(\S+)$", txt))
+    bad = [rel for rel, sha in sorted(want.items()) if have.get(rel) != sha]
+    need(not bad, f"VM files differ from the plan (M0 state gone?): {bad[:4]}")
+    event(event="staged", tag=tag, files=len(files), verified=len(want))
+    print(json.dumps({"staged": len(files), "uploaded": sum(v == "uploaded" for v in got.values()),
+                      "verified_on_vm": len(want), "tag": tag}, indent=1))
+    return 0
+
+
+def suite_deadline(lease, timeout_s, now=None):
+    """Engine-only legs: the suite timeout plus setup/collect slack, capped by what is left of the track cap."""
+    now = now or time.time()
+    a = lease["active_instance"]
+    cap_left = float(lease["budget_cap_usd"]) - spend_estimate(lease, now) - SPEND_MARGIN_USD
+    need(cap_left > 0.05, f"track cap nearly spent (${cap_left:.3f} left)")
+    return now + min(float(timeout_s) + SUITE_SLACK_S, cap_left / float(a["dph_total"]) * 3600.0)
+
+
+DEADMAN_PROBES = 4
+DEADMAN_PROBE_S = 10.0
+
+
+def launch_suite(tag):
+    rem = Remote()
+    lease = rem.lease
+    act = lease["active_instance"]
+    wins = act.get("stock_windows") or []
+    need(not wins or wins[-1].get("end_utc"),
+         "suite legs are engine-only: the stock window is open (stop, then start without --stock-session)")
+    root = root_for(tag)
+    plan = read_json(RUN / f"plan_{tag}.json")
+    st = rem.text(f"cat {root}/state/status.json 2>/dev/null || true", timeout=60)
+    need(not st.strip(), f"a {tag} worker already ran (or runs) here: inspect before relaunching")
+    deadline = suite_deadline(lease, plan["suite"]["timeout_s"])
+    horizon = deadline + 15 * 60
+    vcpu = max(1, int(math.floor(float(act.get("vcpu") or 8))))
+    w = (f"setsid nohup python3 -B aa_bench.py worker --root {root} --plan-name plan_{tag}.json --deadline-utc "
+         f"{fmt_utc(deadline)} --vcpu {vcpu} > state/worker.out 2>&1 < /dev/null &")
+    dm = (f"setsid nohup python3 -B aa_bench.py deadman --root {root} --grace-min "
+          f"{WORKER_GRACE_MIN} --horizon-utc {fmt_utc(horizon)} > state/deadman.out 2>&1 < /dev/null &")
+    rem.run(f"cd {root} || exit 1; touch state/.local_heartbeat; {dm} sleep 2; {w} sleep 1; echo launched", timeout=60)
+    time.sleep(5)
+    probe = json.loads(rem.text(f"cd {root} && python3 -B aa_bench.py probe --root {root}", timeout=60))
+    need(probe["alive"] or probe["state"] in ("done", "error"), f"worker did not start: {probe}")
+    for _ in range(DEADMAN_PROBES):  # the deadman writes its pid after one API round trip
+        if probe.get("deadman_alive"):
+            break
+        time.sleep(DEADMAN_PROBE_S)
+        probe = json.loads(rem.text(f"cd {root} && python3 -B aa_bench.py probe --root {root}", timeout=60))
+    if not probe.get("deadman_alive"):  # warn, never fail: the worker already runs and still needs its watch
+        print(f"WARNING: the {tag} VM deadman is not armed: the local watch is the only stop", file=sys.stderr)
+    event(event="launched", tag=tag, deadline=fmt_utc(deadline), deadman_alive=probe.get("deadman_alive"))
+    write_json(launch_path(tag), {"tag": tag, "deadline_utc": fmt_utc(deadline), "horizon_utc": fmt_utc(horizon),
+                                  "vcpu": vcpu, "launched_utc": utc_now()})
+    print(json.dumps({"launched": True, "tag": tag, "deadline_utc": fmt_utc(deadline), "probe": probe}))
+    return 0
+
+
 def worker_deadline(lease, now=None):
     """Stock sub-cap left (minus a teardown reserve) converted to wall seconds at this lease's dph."""
     now = now or time.time()
@@ -655,6 +771,9 @@ def worker_deadline(lease, now=None):
 
 
 def cmd_launch(a):
+    root_for(a.tag)
+    if a.tag != "m0":
+        return launch_suite(a.tag)
     rem = Remote()
     lease = rem.lease
     act = lease["active_instance"]
@@ -760,12 +879,20 @@ LOCAL_KEEP = re.compile(r"^(results/[^/]+|stock/version\.txt|tpr/[^/]+/[^/]+_(gr
                         r"tpr/[^/]+/[^/]+\.mdp)$")
 
 
-def pull_outbox(rem, tag="m0"):
-    """Every outbox file (MANIFEST.tsv) -> R_DEST/tag/rel with readback; small result files also kept locally."""
+PULL_ATTEMPTS = 4
+PULL_BACKOFF_S = 15.0
+TRANSPORT_FAIL_RE = re.compile(r"\(rc=(?!0,)-?\d+,")  # stream_to_r's message for a non-zero ssh exit
+
+
+def pull_outbox(rem, tag="m0", *, sleep=time.sleep):
+    """Every outbox file (MANIFEST.tsv) -> R_DEST/tag/rel with readback; small result files also kept locally.
+    A file whose ssh stream exits non-zero is re-streamed with backoff (live M0 2026-12-20: one refused connection
+    aborted a 252-file pull and the watch stopped the VM); a clean stream with a wrong digest or size fails at once."""
     need(r_ready(), "R: is not mounted")
     lease = rem.lease
     quota = float(lease.get("r_quota_gb", 10.0)) * 1e9
-    man = rem.text(f"cat {REMOTE_ROOT}/outbox/MANIFEST.tsv 2>/dev/null || true", timeout=120)
+    root = root_for(tag)
+    man = rem.text(f"cat {root}/outbox/MANIFEST.tsv 2>/dev/null || true", timeout=120)
     rows = {}
     for line in man.splitlines():
         parts = line.split("\t")
@@ -778,8 +905,16 @@ def pull_outbox(rem, tag="m0"):
     for rel, (size, sha) in sorted(rows.items()):
         need(SAFE_REL_RE.fullmatch(rel) and ".." not in rel.split("/"), f"unsafe outbox path {rel!r}")
         argv = [SSH, *ssh_opts(rem.ident), "-T", "-p", str(rem.port), f"root@{rem.ip}",
-                f"cat {shlex.quote(f'{REMOTE_ROOT}/outbox/{rel}')}"]
-        done[stream_to_r(argv, f"{tag}/{rel}", sha, size)] += 1
+                f"cat {shlex.quote(f'{root}/outbox/{rel}')}"]
+        for attempt in range(PULL_ATTEMPTS):
+            try:
+                done[stream_to_r(argv, f"{tag}/{rel}", sha, size)] += 1
+                break
+            except AaError as e:
+                if attempt + 1 >= PULL_ATTEMPTS or not TRANSPORT_FAIL_RE.search(str(e)):
+                    raise
+                event(event="stream_retry", rel=rel, attempt=attempt + 1, why=redact(str(e))[:160])
+                sleep(PULL_BACKOFF_S * (attempt + 1))
         if LOCAL_KEEP.match(rel) and size <= 4 << 20:
             local = RUN / tag / rel
             local.parent.mkdir(parents=True, exist_ok=True)
@@ -826,8 +961,9 @@ def cmd_readback(a):
 # =============================================================================================== watch
 def watch(poll_s=60.0, *, tag="m0", sleep=time.sleep, clock=time.time):
     """Heartbeat probes, credit/cap/stock guards; at worker end (or deadline + grace): pull -> readback -> stop."""
-    launch = read_json(RUN / "launch.json")
+    launch = read_json(launch_path(tag))
     hard_end = parse_utc(launch["horizon_utc"])
+    root = root_for(tag)
     last_credit = 0.0
     reason = None
     fails = absent = 0
@@ -850,8 +986,7 @@ def watch(poll_s=60.0, *, tag="m0", sleep=time.sleep, clock=time.time):
             break
         try:
             rem = Remote()
-            probe = json.loads(rem.text(f"cd {REMOTE_ROOT} && python3 -B aa_bench.py probe --root {REMOTE_ROOT}",
-                                        timeout=90))
+            probe = json.loads(rem.text(f"cd {root} && python3 -B aa_bench.py probe --root {root}", timeout=90))
         except (AaError, subprocess.TimeoutExpired, json.JSONDecodeError) as e:
             event(event="probe_failed", why=redact(str(e))[:160])
             probe = None
@@ -863,7 +998,7 @@ def watch(poll_s=60.0, *, tag="m0", sleep=time.sleep, clock=time.time):
                     break
         if probe:
             fails = 0
-            write_json(RUN / "probe.json", probe)
+            write_json(RUN / ("probe.json" if tag == "m0" else f"probe_{tag}.json"), probe)
             absent = absent + 1 if probe["state"] == "absent" and not probe["alive"] else 0
             if probe["state"] in ("done", "error") or (not probe["alive"] and probe["state"] != "absent") \
                     or absent >= 3:
@@ -962,9 +1097,11 @@ def build_parser():
     c.add_argument("--execute", action="store_true")
     w = sub.add_parser("wait")
     w.add_argument("--timeout", type=float, default=900)
-    sub.add_parser("stage")
+    sg = sub.add_parser("stage")
+    sg.add_argument("--tag", default="m0")
     la = sub.add_parser("launch")
     la.add_argument("--fresh", action="store_true")
+    la.add_argument("--tag", default="m0")
     wa = sub.add_parser("watch")
     wa.add_argument("--poll", type=float, default=60.0)
     wa.add_argument("--tag", default="m0")

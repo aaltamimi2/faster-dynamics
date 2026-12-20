@@ -5,7 +5,12 @@
 #ifndef GMX5X_AA_INTEGRATOR_CUH
 #define GMX5X_AA_INTEGRATOR_CUH
 
+#include <cstdint>
+#include <vector>
+
 #include "aa_types.cuh"
+#include "neon_coupling_kernels.cuh"  // lab (NEON) stock-exact V-rescale / C-rescale / Ekin commit, ThreeFry
+#include "neon_epoch_scheduler.hpp"   // lab (NEON) stock-exact md.cpp step flags
 
 namespace gmx5x
 {
@@ -226,21 +231,17 @@ AA_HD void aaLeapFrogAtom(float3& x, float3& v, float3 f, float im, float dt, fl
 }
 
 // One complete water step on the host/device: update the three atoms, SETTLE, correct v (stock: v = dx*invdt + v).
-// vcm is the pending linear COM velocity of the previous global step (stock subtracts it from v before this update).
+// Stock removes COM motion after compute_globals, never inside the update (see aaStopCmKernel).
 template<bool CalcVir>
 AA_HD void aaWaterStep(const AaSettleParams& sp,
                        float dt, float invdt, float invMO, float invMH,
-                       float lambda, bool scaleV, float3 vcm, bool removeVcm,
+                       float lambda, bool scaleV,
                        float3 box, float3 invBox,
                        float3 xo[3], float3 v[3], const float3 f[3], float vir[6])
 {
     float3 x0[3] = { xo[0], xo[1], xo[2] };
     for (int a = 0; a < 3; ++a)
     {
-        if (removeVcm)
-        {
-            v[a] = aaSub(v[a], vcm);
-        }
         aaLeapFrogAtom(xo[a], v[a], f[a], a == 0 ? invMO : invMH, dt, lambda, scaleV);
     }
     float3 d[3];
@@ -253,26 +254,50 @@ AA_HD void aaWaterStep(const AaSettleParams& sp,
     }
 }
 
-// ------------------------------------------------------------------------------------------------ device kernels
-// Per-step flags, decided on the device from the step counter (one captured graph serves every epoch).
+// ------------------------------------------------------------------------------------------------ step schedule
+// Per-step decisions from the lab's stock-exact md.cpp flag generator (neon_epoch_scheduler.hpp), tabulated on the
+// host for step_rel = 0..nsteps and indexed on the device through CouplingState::currentStep, so one captured
+// graph serves every epoch with no parameter updates.
 struct AaStepFlags
 {
-    int scaleV;     // V-rescale lambda applies at this update: (step + nsttcouple - 1) % nsttcouple == 0
-    int global;     // bGStat: accumulate the half-step KE tensor and the momentum of v(n+1/2)
-    int calcVir;    // bCalcVir: accumulate the constraint virial
-    int removeVcm;  // a COM velocity from the previous stopCM step is pending (subtract before the update)
+    int8_t doTC;     // V-rescale: v = lambda*v in this update (md.cpp: do_per_step(step + nsttcouple - 1, nsttcouple))
+    int8_t needKE;   // compute_globals runs after this update (bGStat || needHalfStepKE): half-step KE tensor
+    int8_t stopCM;   // bStopCM: COM momentum of v(n+1/2), removed by aaStopCmKernel after the commit
+    int8_t calcVir;  // bCalcVir: constraint virial
+    int8_t doEne;    // energy record after this step (doPerStep(s, nstenergy) || last step), md.cpp:1060
+    int8_t pad[3];
 };
 
-// Device accumulators written by the fused update (double; zeroed by the coupling glue before a global step).
-// ekin: (xx, yy, zz, xy, xz, yz) of sum 1/2 m v v (CouplingState::ekinAccum layout); vcm: (px, py, pz, M);
-// virC: stock's unscaled constraint virial terms (xx, xy, xz, yy, yz, zz), scaled by 0.5f/(dt*dt) on finalize.
-struct AaUpdateAccum
+inline AaStepFlags aaStepFlagsFrom(const gmx5x::StepFlags& f)
 {
-    double ekin[6];
-    double vcm[4];
-    double virC[6];
-};
+    return { int8_t(f.doTC ? 1 : 0), int8_t(f.needKE ? 1 : 0), int8_t(f.bStopCM ? 1 : 0), int8_t(f.bCalcVir ? 1 : 0),
+             int8_t(f.doEne ? 1 : 0), { 0, 0, 0 } };
+}
 
+// Flags for step_rel = 0..cfg.nsteps inclusive (mdrun -nsteps N runs N + 1 iterations).
+inline std::vector<AaStepFlags> aaBuildFlagsTable(const gmx5x::ScheduleConfig& cfg)
+{
+    std::vector<AaStepFlags> t;
+    t.reserve(size_t(cfg.nsteps + 1));
+    for (int64_t rel = 0; rel <= cfg.nsteps; ++rel)
+    {
+        t.push_back(aaStepFlagsFrom(gmx5x::computeStepFlags(cfg, cfg.initStep + rel, rel)));
+    }
+    return t;
+}
+
+// SETTLE's virial terms (xx, xy, xz, yy, yz, zz) -> scaled, in ABI order (xx, yy, zz, xy, xz, yz).
+AA_HD void aaSettleVirToAbi(const float vir[6], double scale, double out[6])
+{
+    out[0] = scale * double(vir[0]);  // xx
+    out[1] = scale * double(vir[3]);  // yy
+    out[2] = scale * double(vir[5]);  // zz
+    out[3] = scale * double(vir[1]);  // xy
+    out[4] = scale * double(vir[2]);  // xz
+    out[5] = scale * double(vir[4]);  // yz
+}
+
+// ------------------------------------------------------------------------------------------------ device kernels
 #ifdef __CUDACC__
 AA_D double aaWarpSum(double v)
 {
@@ -283,9 +308,10 @@ AA_D double aaWarpSum(double v)
     return v;
 }
 
-// Block reduction of N doubles per thread into global accumulators (one atomic per value per block).
-template<int N, int BlockSize>
-AA_D void aaBlockReduceAdd(double (&val)[N], double* __restrict__ out)
+// Block reduction of N doubles per thread; warp 0 lane 0 hands each block total to put(k, total). Must be reached
+// by every thread of the block (callers branch on block-uniform step flags only).
+template<int N, int BlockSize, typename Put>
+AA_D void aaBlockReduce(double (&val)[N], Put put)
 {
     static_assert(BlockSize % 32 == 0 && BlockSize <= 1024, "block size");
     __shared__ double sm[N][BlockSize / 32];
@@ -309,15 +335,42 @@ AA_D void aaBlockReduceAdd(double (&val)[N], double* __restrict__ out)
             w        = aaWarpSum(w);
             if (lane == 0 && w != 0.0)
             {
-                aaAtomicAddDouble(&out[k], w);
+                put(k, w);
             }
         }
     }
 }
 
-// K5 water: one thread per rigid TIP3P water. Reads x, v, fNb + fPme; zeroes fNb (K5 owns it, NOVA 0054: the
-// engine runs with zeroWaterNbBuffers = false after one zeroing before step 0); COM correction, lambda, leap-frog,
-// SETTLE and the stock velocity correction; x and v written once; KE/momentum/virial on flagged steps only.
+AA_D AaStepFlags aaFlagsNow(const AaStepFlags* __restrict__ table, const gmx5x::CouplingState* __restrict__ cs,
+                            int64_t initStep)
+{
+    return table[cs->currentStep - initStep];
+}
+
+// Half-step KE tensor (xx, yy, zz, xy, xz, yz) and momentum + mass of one atom, accumulated in double.
+AA_D void aaAddKinetic(double (&red)[16], float3 v, double m, bool momentum)
+{
+    const double hm = 0.5 * m, vx = v.x, vy = v.y, vz = v.z;
+    red[0] += hm * vx * vx;
+    red[1] += hm * vy * vy;
+    red[2] += hm * vz * vz;
+    red[3] += hm * vx * vy;
+    red[4] += hm * vx * vz;
+    red[5] += hm * vy * vz;
+    if (momentum)
+    {
+        red[6] += m * vx;
+        red[7] += m * vy;
+        red[8] += m * vz;
+        red[9] += m;
+    }
+}
+
+// K5 water: one thread per rigid TIP3P water. Reads x, v, fNb + fPme and zeroes fNb (K5 owns it, NOVA 0054: the
+// engine runs computeForces(..., zeroWaterNbBuffers = false) after one zeroing before step 0); lambda, leap-frog,
+// SETTLE and the stock velocity correction; x and v written once. On flagged steps: half-step KE + momentum into
+// CouplingState::ekinAccum/vcmAccum (committed by aaCommitKineticKernel), constraint virial (scaled 0.5/dt^2, ABI
+// order) into AaAccumulators::virialConstraint (zeroed by the caller with the force accumulators).
 template<int BlockSize>
 __global__ void __launch_bounds__(BlockSize)
         aaWaterUpdateSettleKernel(AaWaterArrays W,
@@ -327,30 +380,31 @@ __global__ void __launch_bounds__(BlockSize)
                                   const float invMO,
                                   const float invMH,
                                   const AaBoxState* __restrict__ d_box,
-                                  const float* __restrict__ d_lambda,
-                                  const float* __restrict__ d_vcm,
                                   const AaStepFlags* __restrict__ d_flags,
-                                  AaUpdateAccum* __restrict__ d_acc,
+                                  const int64_t initStep,
+                                  gmx5x::CouplingState* __restrict__ cs,
+                                  AaAccumulators* __restrict__ acc,
                                   const int zeroNb)
 {
-    const AaStepFlags fl  = *d_flags;
-    const int         w   = blockIdx.x * BlockSize + threadIdx.x;
-    const bool        act = w < W.nWaters;
+    const AaStepFlags fl     = aaFlagsNow(d_flags, cs, initStep);
+    const float       lambda = fl.doTC ? cs->lambda[0] : 1.0f;
+    const int         w      = blockIdx.x * BlockSize + threadIdx.x;
     double            red[16];
 #pragma unroll
     for (int k = 0; k < 16; ++k)
     {
         red[k] = 0.0;
     }
-    if (act)
+    if (w < W.nWaters)
     {
         const float3 box    = d_box->box;
         const float3 invBox = d_box->invBox;
-        float3       x[3]   = { aaXyz(W.wO[w]), aaXyz(W.wH1[w]), aaXyz(W.wH2[w]) };
-        float3       v[3]   = { aaXyz(W.vO[w]), aaXyz(W.vH1[w]), aaXyz(W.vH2[w]) };
-        const float3 f[3]   = { aaAdd(aaXyz(W.fNbO[w]), aaXyz(W.fPmeO[w])),
-                                aaAdd(aaXyz(W.fNbH1[w]), aaXyz(W.fPmeH1[w])),
-                                aaAdd(aaXyz(W.fNbH2[w]), aaXyz(W.fPmeH2[w])) };
+        const float4 xO = W.wO[w], xH1 = W.wH1[w], xH2 = W.wH2[w];
+        float3       x[3] = { aaXyz(xO), aaXyz(xH1), aaXyz(xH2) };
+        float3       v[3] = { aaXyz(W.vO[w]), aaXyz(W.vH1[w]), aaXyz(W.vH2[w]) };
+        const float3 f[3] = { aaAdd(aaXyz(W.fNbO[w]), aaXyz(W.fPmeO[w])),
+                              aaAdd(aaXyz(W.fNbH1[w]), aaXyz(W.fPmeH1[w])),
+                              aaAdd(aaXyz(W.fNbH2[w]), aaXyz(W.fPmeH2[w])) };
         if (zeroNb)
         {
             const float4 z = make_float4(0.f, 0.f, 0.f, 0.f);
@@ -358,54 +412,161 @@ __global__ void __launch_bounds__(BlockSize)
             W.fNbH1[w]     = z;
             W.fNbH2[w]     = z;
         }
-        const float3 vcm = fl.removeVcm ? make_float3(d_vcm[0], d_vcm[1], d_vcm[2]) : make_float3(0.f, 0.f, 0.f);
-        float        vir[6];
+        float vir[6];
         if (fl.calcVir)
         {
-            aaWaterStep<true>(sp, dt, invdt, invMO, invMH, d_lambda[0], fl.scaleV != 0, vcm, fl.removeVcm != 0,
-                              box, invBox, x, v, f, vir);
+            aaWaterStep<true>(sp, dt, invdt, invMO, invMH, lambda, fl.doTC != 0, box, invBox, x, v, f, vir);
+            double abi[6];
+            aaSettleVirToAbi(vir, double(0.5F / (dt * dt)), abi);  // stock's float scaleFactor (LYRA 0151 A7)
 #pragma unroll
             for (int k = 0; k < 6; ++k)
             {
-                red[10 + k] = double(vir[k]);
+                red[10 + k] = abi[k];
             }
         }
         else
         {
-            aaWaterStep<false>(sp, dt, invdt, invMO, invMH, d_lambda[0], fl.scaleV != 0, vcm, fl.removeVcm != 0,
-                               box, invBox, x, v, f, vir);
+            aaWaterStep<false>(sp, dt, invdt, invMO, invMH, lambda, fl.doTC != 0, box, invBox, x, v, f, vir);
         }
-        const float wO = W.wO[w].w, wH1 = W.wH1[w].w, wH2 = W.wH2[w].w;  // keep the .w payload (cell key)
-        W.wO[w]  = make_float4(x[0].x, x[0].y, x[0].z, wO);
-        W.wH1[w] = make_float4(x[1].x, x[1].y, x[1].z, wH1);
-        W.wH2[w] = make_float4(x[2].x, x[2].y, x[2].z, wH2);
+        W.wO[w]  = make_float4(x[0].x, x[0].y, x[0].z, xO.w);  // keep the .w payload
+        W.wH1[w] = make_float4(x[1].x, x[1].y, x[1].z, xH1.w);
+        W.wH2[w] = make_float4(x[2].x, x[2].y, x[2].z, xH2.w);
         W.vO[w]  = make_float4(v[0].x, v[0].y, v[0].z, 0.f);
         W.vH1[w] = make_float4(v[1].x, v[1].y, v[1].z, 0.f);
         W.vH2[w] = make_float4(v[2].x, v[2].y, v[2].z, 0.f);
-        if (fl.global)
+        if (fl.needKE)
         {
-#pragma unroll
-            for (int a = 0; a < 3; ++a)
-            {
-                const double m  = a == 0 ? double(sp.mO) : double(sp.mH);
-                const double hm = 0.5 * m;
-                const double vx = v[a].x, vy = v[a].y, vz = v[a].z;
-                red[0] += hm * vx * vx;
-                red[1] += hm * vy * vy;
-                red[2] += hm * vz * vz;
-                red[3] += hm * vx * vy;
-                red[4] += hm * vx * vz;
-                red[5] += hm * vy * vz;
-                red[6] += m * vx;
-                red[7] += m * vy;
-                red[8] += m * vz;
-                red[9] += m;
-            }
+            aaAddKinetic(red, v[0], double(sp.mO), fl.stopCM != 0);
+            aaAddKinetic(red, v[1], double(sp.mH), fl.stopCM != 0);
+            aaAddKinetic(red, v[2], double(sp.mH), fl.stopCM != 0);
         }
     }
-    if (fl.global || fl.calcVir)  // uniform across the grid (one flags word per step)
+    if (fl.needKE || fl.calcVir)  // block-uniform: one flags entry per step
     {
-        aaBlockReduceAdd<16, BlockSize>(red, &d_acc->ekin[0]);
+        aaBlockReduce<16, BlockSize>(red, [&](int k, double t) {
+            if (k < 6)
+            {
+                aaAtomicAddDouble(&cs->ekinAccum[0][k], t);
+            }
+            else if (k < 10)
+            {
+                aaAtomicAddDouble(&cs->vcmAccum[k - 6], t);
+            }
+            else
+            {
+                aaAtomicAddDouble(&acc->virialConstraint[k - 10], t);
+            }
+        });
+    }
+}
+
+// compute_globals epilogue (one thread): on needKE steps ekinhOld <- ekinh <- accumulated KE (lab
+// commitHalfStepEkin); on stopCM steps the COM velocity of v(n+1/2) for aaStopCmKernel. Accumulators are zeroed
+// here for the next global step.
+__global__ void aaCommitKineticKernel(gmx5x::CouplingState* __restrict__ cs, const AaStepFlags* __restrict__ d_flags,
+                                      const int64_t initStep)
+{
+    if (threadIdx.x != 0 || blockIdx.x != 0)
+    {
+        return;
+    }
+    const AaStepFlags fl = aaFlagsNow(d_flags, cs, initStep);
+    if (fl.needKE)
+    {
+        gmx5x::commitHalfStepEkin(*cs, 1);
+    }
+    if (fl.stopCM)
+    {
+        const double m = cs->vcmAccum[3];
+        for (int d = 0; d < 3; ++d)
+        {
+            cs->vcm[d] = m > 0.0 ? float(cs->vcmAccum[d] / m) : 0.0f;
+        }
+    }
+    for (int k = 0; k < 6; ++k)
+    {
+        cs->ekinAccum[0][k] = 0.0;
+    }
+    for (int k = 0; k < 4; ++k)
+    {
+        cs->vcmAccum[k] = 0.0;
+    }
+}
+
+// Stock linear COM removal (vcm.cpp, single System group, no freeze groups): v -= vcm for every atom, x untouched.
+// Threads [0, nWaters) take waters, [nWaters, nWaters + nSolute) solute atoms.
+template<int BlockSize>
+__global__ void __launch_bounds__(BlockSize)
+        aaStopCmKernel(AaWaterArrays W, AaSoluteArrays S, const gmx5x::CouplingState* __restrict__ cs,
+                       const AaStepFlags* __restrict__ d_flags, const int64_t initStep)
+{
+    const AaStepFlags fl = aaFlagsNow(d_flags, cs, initStep);
+    if (!fl.stopCM)
+    {
+        return;
+    }
+    const float vx = cs->vcm[0], vy = cs->vcm[1], vz = cs->vcm[2];
+    const int   i  = blockIdx.x * BlockSize + threadIdx.x;
+    if (i < W.nWaters)
+    {
+        float4* vs[3] = { W.vO, W.vH1, W.vH2 };
+        for (int a = 0; a < 3; ++a)
+        {
+            float4 t = vs[a][i];
+            vs[a][i] = make_float4(t.x - vx, t.y - vy, t.z - vz, t.w);
+        }
+    }
+    else if (i < W.nWaters + S.nSolute)
+    {
+        const int j = i - W.nWaters;
+        float4    t = S.vm[j];
+        S.vm[j]     = make_float4(t.x - vx, t.y - vy, t.z - vz, t.w);  // .w = invMass, kept
+    }
+}
+
+// Initial compute_globals (before step 0): KE of the start velocities v(-1/2) into ekinAccum; the following
+// aaCommitInitialKineticKernel makes it ekinh (and ekinhOld), so the step-0 report averages KE(-1/2) and KE(+1/2)
+// as stock does. No COM removal and no constraining here (continuation = yes).
+template<int BlockSize>
+__global__ void __launch_bounds__(BlockSize)
+        aaReduceKineticKernel(AaWaterArrays W, AaSoluteArrays S, const float mO, const float mH,
+                              gmx5x::CouplingState* __restrict__ cs)
+{
+    double    red[16];
+#pragma unroll
+    for (int k = 0; k < 16; ++k)
+    {
+        red[k] = 0.0;
+    }
+    const int i = blockIdx.x * BlockSize + threadIdx.x;
+    if (i < W.nWaters)
+    {
+        aaAddKinetic(red, aaXyz(W.vO[i]), double(mO), false);
+        aaAddKinetic(red, aaXyz(W.vH1[i]), double(mH), false);
+        aaAddKinetic(red, aaXyz(W.vH2[i]), double(mH), false);
+    }
+    else if (i < W.nWaters + S.nSolute)
+    {
+        const float4 t = S.vm[i - W.nWaters];
+        aaAddKinetic(red, make_float3(t.x, t.y, t.z), 1.0 / double(t.w), false);
+    }
+    aaBlockReduce<16, BlockSize>(red, [&](int k, double t) {
+        if (k < 6)
+        {
+            aaAtomicAddDouble(&cs->ekinAccum[0][k], t);
+        }
+    });
+}
+
+__global__ void aaCommitInitialKineticKernel(gmx5x::CouplingState* __restrict__ cs)
+{
+    if (threadIdx.x == 0 && blockIdx.x == 0)
+    {
+        gmx5x::commitHalfStepEkin(*cs, 1);
+        for (int k = 0; k < 6; ++k)
+        {
+            cs->ekinAccum[0][k] = 0.0;
+        }
     }
 }
 #endif // __CUDACC__

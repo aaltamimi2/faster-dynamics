@@ -51,6 +51,7 @@ def run_host(host_bin, x, v, f, lam=1.0, scale=False):
     params = [float(t) for t in rows[0].split()[1:]]
     data = np.array([[float(t) for t in ln.split()] for ln in rows[1:1 + 3 * n]]).reshape(n, 3, 6)
     vir = np.array([float(t) for t in rows[1 + 3 * n].split()[1:]])
+    run_host.abi = np.array([float(t) for t in rows[2 + 3 * n].split()[1:]])  # ABI order (xx, yy, zz, xy, xz, yz)
     return params, data[..., :3], data[..., 3:], vir
 
 
@@ -112,6 +113,9 @@ def test_water_step_matches_fp64_oracle(host_bin, seed):
     full = -0.5 * np.einsum("wia,wib->ab", rel, m[None, :, None] * dxc) / DT ** 2
     want = np.array([full[0, 0], full[0, 1], full[0, 2], full[1, 1], full[1, 2], full[2, 2]])
     assert np.abs(virh - want).max() < 2e-3 * np.abs(want).max(), (virh, want)
+    want_abi = np.array([full[0, 0], full[1, 1], full[2, 2], full[0, 1], full[0, 2], full[1, 2]])
+    assert np.abs(run_host.abi - want_abi).max() < 2e-3 * np.abs(want_abi).max(), (run_host.abi, want_abi)
+    assert not np.allclose(run_host.abi, virh)  # the ABI order really differs from SETTLE's (negative control)
     # 5. COM of each water is conserved by the constraint step (sum m dx = 0)
     com_shift = np.einsum("i,wia->wa", m, xh - (x0 + DT * vh)) / m.sum()
     assert np.abs(com_shift).max() < 2e-6
@@ -130,3 +134,20 @@ def test_lambda_scales_velocity_before_the_kick(host_bin):
     assert np.abs(xh - xc).max() < 2e-6
     xwrong = orc.settle_analytic(x0, x0 + DT * lam * (v + DT * f / m[None, :, None]), M_O, M_H, D_OH, D_HH)
     assert np.abs(xh - xwrong).max() > 1e-5  # negative control: lambda applied after the kick is distinguishable
+
+
+def test_step_schedule_table_matches_stock_md_cpp_flags(host_bin):
+    """W7018/DDAO md.mdp: nstcalcenergy 1000, nstenergy 5000, nstlog 5000, nsttcouple 10, nstcomm 100, nstlist 100
+    (nstglobalcomm = gcd(1000, 10, 100) = 10). Rows are step_rel 0..nsteps (mdrun -nsteps N runs N + 1 steps)."""
+    r = subprocess.run([str(host_bin), "flags", "1000", "1000", "5000", "5000", "10", "100", "100"],
+                       capture_output=True, text=True, check=True)
+    rows = [tuple(int(t) for t in ln.split()) for ln in r.stdout.splitlines()]
+    assert len(rows) == 1001
+    tc, ke, cm, vir = (np.array([row[k] for row in rows]) for k in range(4))
+    steps = np.arange(1001)
+    assert list(np.flatnonzero(tc)[:4]) == [1, 11, 21, 31] and tc.sum() == 100  # lambda applied at s = 1 (mod 10)
+    assert all(cm[s] == (s % 100 == 0) for s in steps)  # COM removal every nstcomm, incl. step 0
+    # half-step KE: every global step (s % 10 == 0) and the step before it (needHalfStepKE)
+    assert all(ke[s] == (s % 10 == 0 or (s + 1) % 10 == 0) for s in steps)
+    # virial on energy steps only (no barostat): step 0, 1000 (nstcalcenergy + last step)
+    assert list(np.flatnonzero(vir)) == [0, 1000]

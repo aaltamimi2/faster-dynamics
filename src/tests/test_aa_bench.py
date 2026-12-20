@@ -1,6 +1,8 @@
 """Offline tests for src/aa_bench.py (VERA AA-M0 harness): parsers on real GROMACS text, input builders, and the
 VM worker end to end against a fake gmx / nsys (no GPU, no network). Run: python3 -m pytest -q src/tests/test_aa_bench.py
 """
+import gzip
+import hashlib
 import json
 import os
 import shutil
@@ -122,7 +124,11 @@ def test_staged_inputs_match_manifest_and_w7018_shape():
         same, diff = ab.physics_equal((INPUTS / "ddao" / name).read_text(), (INPUTS / "w7018" / name).read_text())
         assert same, diff
     plan = json.loads(PLAN.read_text())
-    assert plan["tool_sha256"] == ab.sha256_file(SRC / "aa_bench.py"), "plan is stale: rerun aa_bench.py plan"
+    done = PLAN.parent / "m0" / "results" / "m0_results.json"
+    if done.exists():  # M0 ran: its plan is the frozen record of that run (tool pinned in git e7c201e), never re-planned
+        assert json.loads(done.read_text())["plan_sha256"] == ab.sha256_file(PLAN), "M0 plan altered after the run"
+    else:
+        assert plan["tool_sha256"] == ab.sha256_file(SRC / "aa_bench.py"), "plan is stale: rerun aa_bench.py plan"
 
 
 # ------------------------------------------------------------------------------------------------ sizing / summaries
@@ -239,6 +245,15 @@ if a[0] == "dump":
     if a[1] != "-s":
         print("frame 0 dump of " + Path(a[2]).name)
         sys.exit(0)
+    # live 2026.4 capture shape (stdout+stderr merged): stderr header with the cwd and the command line, two
+    # "Reading file" lines, the path title on stdout, the body, a random closing quote on stderr
+    sys.stderr.write("                      :-) GROMACS - gmx dump, 2026.4-dev-20261002-6c69f72-unknown (-:\n\n"
+                     "Executable:   /opt/gmx/bin/gmx\nData prefix:  /opt/gmx\nWorking dir:  %s\nCommand line:\n"
+                     "  gmx dump -s %s\n\n" % (os.getcwd(), a[2]))
+    for _ in range(2):
+        sys.stderr.write("Reading file %s, VERSION 2026.4-dev-20261002-6c69f72-unknown (single precision)\n" % a[2])
+    sys.stderr.flush()
+    print("%s:" % a[2])
     t = json.loads(Path(a[2]).read_text()); m = t["mdp"]
     npt = m.get("pcoupl", "no").lower() == "c-rescale"
     em = m.get("integrator") == "steep"
@@ -259,6 +274,26 @@ if a[0] == "dump":
     print("   compressibility (3x3):\n      compressibility[    0]={ %s,  0.00000e+00,  0.00000e+00}" % c)
     print("   ref-p (3x3):\n      ref-p[    0]={ %s,  0.00000e+00,  0.00000e+00}" % ("1.00000e+00" if npt else "0.00000e+00"))
     print("grpopts:\n   nrdf:       42188\n   ref-t:         300\n   tau-t:           1")
+    sys.stdout.flush()
+    q = ['"Big Data is like teenage sex" (Dan Ariely)', '"It\'s almost like LINPACK" (Jeff Hammond)',
+         '"Everything Must Go" (Manic Street Preachers)'][os.urandom(1)[0] % 3]
+    sys.stderr.write("\nGROMACS reminds you: %s\n\n" % q)
+    sys.exit(0)
+if a[0] == "trjconv":  # live 2026.4: prompts for the output group on stdin; a .cpt is read as one frame
+    import struct
+    if sys.stdin.read().strip() != "0":
+        print("Fatal error:\nno output group selected")
+        sys.exit(1)
+    if not Path(opt("-f")).read_bytes().startswith(b"CPT"):
+        print("Fatal error:\nnot a checkpoint")
+        sys.exit(1)
+    n = json.loads(Path(opt("-s")).read_text())["natoms"]
+    hdr = struct.pack(">iii", 1993, 13, 12) + b"GMX_trn_file" + struct.pack(
+        ">13i", 0, 0, 36, 0, 0, 0, 0, 12 * n, 12 * n, 0, n, 50000, 0) + struct.pack(">ff", 100.0, 0.0)
+    body = struct.pack(">9f", 3.0, 0, 0, 0, 3.0, 0, 0, 0, 3.0) + struct.pack(
+        ">%df" % (6 * n), *([0.1 + 0.1 * i for i in range(3 * n)] + [0.01 * (i - 4) for i in range(3 * n)]))
+    Path(opt("-o")).write_bytes(hdr + body)
+    print("Select a group: Selected 0: 'System'\nLast frame          0 time  100.000")
     sys.exit(0)
 if a[0] == "mdrun":
     t = json.loads(Path(opt("-s")).read_text()); m = t["mdp"]
@@ -487,3 +522,298 @@ def test_worker_deadline_skips_instead_of_overrunning(tmp_path, monkeypatch):
     formal = [l for l in res["legs"] if l["kind"] == "formal"]
     assert formal and all(l["verdict"] in ("NOT_RUN", "SKIPPED") for l in formal)
     assert any("stock deadline" in (l.get("why") or "") for l in formal)
+
+
+
+# ------------------------------------------------------------------------------------------------ M1+ suite leg
+STUB_SUITE = r"""#!/usr/bin/env bash
+set -u
+IN="$1"; START="$2"; OUT="$3"; GRO="$4"
+mkdir -p "$OUT/g0" "$OUT/bench_r1"
+test -f "$IN/$GRO" || { echo "no gro"; exit 7; }
+head -c 4 "$START" | od -An -tx1 > "$OUT/g0/start_magic.txt"
+echo "arch=$AA_NVCC_ARCH gmx=$GMX_BIN" > "$OUT/env.txt"
+head -c 3000 /dev/zero > "$OUT/g0/forces.f64"
+head -c 2000000 /dev/zero > "$OUT/g1.trr"
+printf '#!/bin/sh\necho engine\n' > "$OUT/aa_md_cli"; chmod +x "$OUT/aa_md_cli"
+echo '{"steps": [{"step": "g0", "rc": 0}]}' > "$OUT/suite_summary.json"
+echo "host 10.1.2.3 done" > "$OUT/g0.log"
+echo "suite stdout line"
+if [ -n "${SUITE_SLEEP:-}" ]; then sleep "$SUITE_SLEEP"; fi
+exit "${SUITE_RC:-0}"
+"""
+
+
+def suite_root(tmp_path, *, timeout_s=600.0, env_extra=None, start_sha=None):
+    vm = tmp_path / "vm"
+    root = vm / "m1"
+    (vm / "in" / "w7018").mkdir(parents=True)
+    gro = vm / "in" / "w7018" / "w7018.gro"
+    gro.write_text("w7018\n    3\n    1SOL     OW    1   1.000   1.000   1.000\n   3.0   3.0   3.0\n")
+    start = vm / "outbox" / "step0" / "w7018" / "gpu_a" / "s0.trr.gz"
+    start.parent.mkdir(parents=True)
+    raw = bytes([0, 0, 7, 0xC9]) + b"trr-frame-bytes"
+    with gzip.open(start, "wb") as g:
+        g.write(raw)
+    (root / "src").mkdir(parents=True)
+    (root / "in").mkdir()
+    (root / "src" / "aa_run_m1_suite.sh").write_text(STUB_SUITE)
+    (root / "src" / "aa_x.cuh").write_text("// engine header\n")
+    files = [{"rel": r, "sha256": ab.sha256_file(root / r), "size": (root / r).stat().st_size}
+             for r in ("src/aa_run_m1_suite.sh", "src/aa_x.cuh")]
+    plan = {"schema": ab.SUITE_SCHEMA, "kind": "suite", "tag": "m1", "files": files,
+            "inputs": {"../in/w7018/w7018.gro": ab.sha256_file(gro)}, "inputs_dir": "../in/w7018", "gro": "w7018.gro",
+            "start": {"rel": "../outbox/step0/w7018/gpu_a/s0.trr.gz", "m0_rel": "step0/w7018/gpu_a/s0.trr.gz",
+                      "sha256": start_sha or ab.sha256_file(start), "size": start.stat().st_size},
+            "stock": {"dir": "../stock"}, "version_require": [],
+            "suite": {"script": "src/aa_run_m1_suite.sh", "timeout_s": timeout_s,
+                      "env": {"AA_NVCC_ARCH": "sm_89", **(env_extra or {})}},
+            "reserve_s": 1.0, "compress_min_bytes": 1 << 20, "outbox_max_bytes": 3 << 30}
+    (root / "in" / "plan_m1.json").write_text(json.dumps(plan))
+    return root, raw
+
+
+def run_suite_worker(root, monkeypatch, deadline_s=3600):
+    monkeypatch.setattr(ab, "effective_cpus", lambda: 8.0)
+    monkeypatch.setattr(ab.Worker, "verify_stock", lambda self: {"ok": True, "stubbed": True})
+    deadline = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + deadline_s))
+    rc = ab.main(["worker", "--root", str(root), "--plan-name", "plan_m1.json", "--deadline-utc", deadline,
+                  "--vcpu", "4"])
+    status = json.loads((root / "state" / "status.json").read_text())
+    man = {}
+    for line in (root / "outbox" / "MANIFEST.tsv").read_text().splitlines():
+        rel, size, sha = line.split("\t")
+        man[rel] = (int(size), sha)
+    res = json.loads((root / "outbox" / "results" / "m1_results.json").read_text())
+    return rc, status, man, res
+
+
+def test_suite_worker_runs_pinned_suite_and_collects_everything(tmp_path, monkeypatch):
+    root, raw = suite_root(tmp_path)
+    rc, status, man, res = run_suite_worker(root, monkeypatch)
+    assert rc == 0 and status["state"] == "done" and res["state"] == "done"
+    assert res["suite"]["rc"] == 0 and not res["suite"]["timed_out"]
+    assert res["inputs"]["start_trr_sha256"] == hashlib.sha256(raw).hexdigest()
+    for rel in ("m1/g0/start_magic.txt", "m1/env.txt", "m1/g0/forces.f64", "m1/g1.trr.gz", "m1/aa_md_cli",
+                "m1/suite_summary.json", "m1/g0.log", "m1/suite.log", "results/m1_results.json"):
+        assert rel in man, rel
+    for rel, (size, sha) in man.items():
+        p = root / "outbox" / rel
+        assert p.stat().st_size == size and ab.sha256_file(p) == sha, rel
+    assert "m1/g1.trr" not in man  # >= 1 MiB and not already compressed -> gzip
+    with gzip.open(root / "outbox" / "m1" / "g1.trr.gz", "rb") as g:
+        assert g.read() == b"\0" * 2000000
+    ob = root / "outbox" / "m1"
+    assert (ob / "g0" / "start_magic.txt").read_text().split() == ["00", "00", "07", "c9"]
+    env_txt = (ob / "env.txt").read_text()
+    assert "arch=sm_89" in env_txt and env_txt.strip().endswith("/stock/bin/gmx")
+    assert "10.1.2.3" not in (ob / "g0.log").read_text()  # text receipts pass the privacy filter
+    assert "suite stdout line" in (ob / "suite.log").read_text()
+    assert res["collected"]["binaries"] == {"aa_md_cli": ab.sha256_file(root / "work" / "suite_out" / "aa_md_cli")}
+    assert res["collected"]["suite_summary"] == {"steps": [{"step": "g0", "rc": 0}]}
+
+
+def test_suite_worker_timeout_keeps_receipts(tmp_path, monkeypatch):
+    root, _ = suite_root(tmp_path, timeout_s=2.0)
+    monkeypatch.setattr(ab, "SUITE_MIN_TIMEOUT_S", 1.0)
+    monkeypatch.setenv("SUITE_SLEEP", "30")
+    t0 = time.monotonic()
+    rc, status, man, res = run_suite_worker(root, monkeypatch)
+    assert time.monotonic() - t0 < 25.0
+    assert status["state"] == "done" and res["suite"]["rc"] != 0 and res["suite"]["timed_out"]
+    assert "m1/g0/forces.f64" in man and "m1/suite.log" in man  # written before the hang: kept as receipts
+
+
+def test_suite_worker_refuses_wrong_start_and_foreign_env(tmp_path, monkeypatch):
+    root, _ = suite_root(tmp_path / "a", start_sha="0" * 64)
+    rc, status, man, res = run_suite_worker(root, monkeypatch)
+    assert rc == 1 and status["state"] == "error" and "start trr.gz" in " ".join(res["problems"])
+    assert "suite" not in res and not (root / "work" / "suite.log").exists()
+    root2, _ = suite_root(tmp_path / "b", env_extra={"LD_PRELOAD": "/x.so"})
+    rc, status, man, res = run_suite_worker(root2, monkeypatch)
+    assert rc == 1 and "suite env LD_PRELOAD refused" in " ".join(res["problems"])
+    root3, _ = suite_root(tmp_path / "c")
+    (root3 / "src" / "aa_x.cuh").write_text("// edited after the plan\n")
+    rc, status, man, res = run_suite_worker(root3, monkeypatch)
+    assert rc == 1 and "staged files differ" in " ".join(res["problems"])
+
+
+def test_plan_suite_pins_include_closure_start_and_stock(tmp_path, monkeypatch):
+    run = tmp_path / "run"
+    (run / "m0").mkdir(parents=True)
+    m0 = {"inputs": {"in/w7018/w7018.gro": "a" * 64, "in/w7018/md.mdp": "b" * 64, "in/ddao/pre_em.gro": "c" * 64},
+          "stock": {"dir": "gmx-2026.4", "so": "11", "gmx_sha256": "d" * 64, "lib_sha256": "e" * 64},
+          "version_require": ["CUDA"]}
+    (run / "plan_m0.json").write_text(json.dumps(m0))
+    start = "step0/w7018/gpu_a/s0.trr.gz"
+    (run / "m0" / "MANIFEST.tsv").write_text(f"{start}\t123\t{'f' * 64}\nstep0/ddao/gpu_a/s0.trr.gz\t9\t{'1' * 64}\n")
+    monkeypatch.setattr(ab, "LOCAL_RUN", run)
+    monkeypatch.setattr(ab, "PLAN_PATH", run / "plan_m0.json")
+    assert ab.main(["plan-suite", "--start-rel", start, "--timeout-s", "1800"]) == 0
+    plan = json.loads((run / "plan_m1.json").read_text())
+    rels = {f["rel"] for f in plan["files"]}
+    assert {"src/aa_md_cli.cu", "src/aa_standalone_bench.cu", "src/aa_run_m1_suite.sh", "src/aa_md_gpu.hpp",
+            "src/aa_integrator.cuh", "src/aa_trr_io.hpp", "src/neon_coupling_kernels.cuh"} <= rels
+    for f in plan["files"]:
+        assert f["sha256"] == ab.sha256_file(ab.ROOT / f["rel"])
+    assert plan["inputs"] == {"../in/w7018/w7018.gro": "a" * 64, "../in/w7018/md.mdp": "b" * 64}
+    assert plan["start"] == {"rel": "../outbox/" + start, "m0_rel": start, "sha256": "f" * 64, "size": 123}
+    assert plan["stock"]["dir"] == "../gmx-2026.4" and plan["suite"]["timeout_s"] == 1800.0
+    assert plan["tool_sha256"] == ab.sha256_file(SRC / "aa_bench.py")
+    for bad in ("step0/ddao/gpu_a/s0.trr.gz", "step0/w7018/gpu_b/s0.trr.gz"):
+        with pytest.raises(ab.BenchError):
+            ab.main(["plan-suite", "--start-rel", bad])
+
+
+LIVE_DUMP_HEAD = """                      :-) GROMACS - gmx dump, 2026.4-dev-20261002-6c69f72-unknown (-:
+
+Executable:   /opt/gmx/bin/gmx
+Data prefix:  /opt/gmx
+Working dir:  {wd}
+Command line:
+  gmx dump -s {tpr}
+
+Reading file {tpr}, VERSION 2026.4-dev-20261002-6c69f72-unknown (single precision)
+Reading file {tpr}, VERSION 2026.4-dev-20261002-6c69f72-unknown (single precision)
+{tpr}:
+header:
+   natoms = 21054
+inputrec:
+   integrator                     = md
+   nsteps                         = {nsteps}
+   nstxout                        = {nstx}
+   rcoulomb                       = {rc}
+grpopts:
+   nrdf:       42105
+x (21054x3):
+   x[    0]={{ 1.00000e+00,  2.00000e+00,  3.00000e+00}}
+   x[    1]={{ 1.10000e+00,  2.10000e+00,  3.10000e+00}}
+"""
+
+
+def _live_dump(path, *, wd, tpr, nsteps="5000000", nstx="0", rc="1.2", quote='"Big Data" (Dan Ariely)', split=None):
+    text = LIVE_DUMP_HEAD.format(wd=wd, tpr=tpr, nsteps=nsteps, nstx=nstx, rc=rc)
+    if split is not None:  # a stderr quote landing inside a block-buffered stdout body (fail-closed case)
+        text = text[:split] + f"\nGROMACS reminds you: {quote}\n\n" + text[split:]
+    else:
+        text += f"\nGROMACS reminds you: {quote}\n\n"
+    path.write_text(text)
+    return path
+
+
+def test_dump_diff_ignores_live_capture_noise_but_not_the_tpr(tmp_path):
+    base = _live_dump(tmp_path / "a.txt", wd="/root/aa/work/w7018", tpr="/root/aa/work/w7018/nvt.tpr")
+    same = _live_dump(tmp_path / "b.txt", wd="/root/aa/work/w7018/nvt_step0",
+                      tpr="/root/aa/work/w7018/nvt_step0/nvt_step0.tpr", quote='"LINPACK" (Jeff Hammond)')
+    d = ab.dump_diff(base, same)
+    assert d["aligned"] and d["keys"] == [], d  # live M0: these lines alone made both step-0 legs NOT_RUN
+    out = _live_dump(tmp_path / "c.txt", wd="/x", tpr="/x/s0.tpr", nsteps="1", nstx="1")
+    d = ab.dump_diff(base, out)
+    assert d["aligned"] and sorted(d["keys"]) == ["nsteps", "nstxout"] and set(d["keys"]) <= ab.OUTPUT_KEYS
+    phys = _live_dump(tmp_path / "d.txt", wd="/x", tpr="/x/s0.tpr", nsteps="1", rc="1.1")
+    assert "rcoulomb" in ab.dump_diff(base, phys)["keys"]  # negative control: physics still flagged
+    body = LIVE_DUMP_HEAD.format(wd="/x", tpr="/x/s0.tpr", nsteps="5000000", nstx="0", rc="1.2")
+    torn = _live_dump(tmp_path / "e.txt", wd="/x", tpr="/x/s0.tpr", split=body.index("   rcoulomb") + 9)
+    d = ab.dump_diff(base, torn)
+    assert not d["aligned"] or set(d["keys"]) - ab.OUTPUT_KEYS, d  # a torn body line fails closed
+    old = ab.dump_body(base)
+    assert old[0] == "                      :-) GROMACS - gmx dump, 2026.4-dev-20261002-6c69f72-unknown (-:"
+    assert not any(ln.startswith(("Working dir", "Reading file", "GROMACS reminds")) for ln in old)
+
+
+def _fake_trr_body(n):
+    import struct
+    return struct.pack(">9f", 3.0, 0, 0, 0, 3.0, 0, 0, 0, 3.0) + struct.pack(
+        ">%df" % (6 * n), *([0.1 + 0.1 * i for i in range(3 * n)] + [0.01 * (i - 4) for i in range(3 * n)]))
+
+
+def cpt_suite_root(tmp_path, *, tpr_sha=None, natoms_plan=3, drop_cpt=False):
+    root, _ = suite_root(tmp_path)
+    vm = root.parent
+    tpr = vm / "outbox" / "tpr" / "w7018" / "nvt.tpr"
+    tpr.parent.mkdir(parents=True)
+    tpr.write_text(json.dumps({"mdp": {}, "natoms": 3, "cpt": None, "gro": "w7018.gro"}))
+    cpt = vm / "legs" / "004_equil_w7018" / "leg.cpt"
+    cpt.parent.mkdir(parents=True)
+    if not drop_cpt:
+        cpt.write_bytes(b"CPT" + b"\0" * 61)
+    gmx = vm / "stock" / "bin" / "gmx"
+    gmx.parent.mkdir(parents=True)
+    gmx.write_text(FAKE_GMX)
+    gmx.chmod(0o755)
+    plan_p = root / "in" / "plan_m1.json"
+    plan = json.loads(plan_p.read_text())
+    plan["start"] = {"kind": "cpt", "system": "w7018", "cpt": "../legs/004_equil_w7018/leg.cpt",
+                     "tpr": "../outbox/tpr/w7018/nvt.tpr", "tpr_m0_rel": "tpr/w7018/nvt.tpr",
+                     "tpr_sha256": tpr_sha or ab.sha256_file(tpr), "natoms": natoms_plan, "frame_step": 0,
+                     "frame_time": 0.0}
+    plan_p.write_text(json.dumps(plan))
+    return root
+
+
+def test_suite_worker_starts_from_the_m0_checkpoint_without_stock_md(tmp_path, monkeypatch):
+    monkeypatch.setenv("FAKE_LOG", str(tmp_path / "gmx_calls.jsonl"))
+    root = cpt_suite_root(tmp_path)
+    rc, status, man, res = run_suite_worker(root, monkeypatch)
+    assert rc == 0 and status["state"] == "done", res.get("problems")
+    inp = res["inputs"]
+    assert inp["start_kind"] == "cpt" and inp["start_frame"]["cpt_step"] == 50000
+    assert inp["start_frame"]["cpt_time"] == 100.0 and inp["start_frame"]["natoms"] == 3
+    assert inp["start_frame"]["step"] == 0 and inp["start_frame"]["time"] == 0.0
+    start = root / "work" / "start.trr"
+    info = ab.trr_frame0_info(start)
+    assert info["step"] == 0 and info["time"] == 0.0 and info["frames"] == 1 and info["box"][0] == 3.0
+    assert start.read_bytes()[84:] == _fake_trr_body(3)  # x, v, box bytes untouched by the clock reset
+    calls = [json.loads(ln)["argv"] for ln in (tmp_path / "gmx_calls.jsonl").read_text().splitlines()]
+    assert [c[0] for c in calls] == ["trjconv"]  # no stock MD: one format conversion only
+    with gzip.open(root / "outbox" / "m1" / "start" / "start.trr.gz", "rb") as g:
+        assert g.read() == start.read_bytes()
+    assert "m1/start/trjconv.txt" in man
+    assert inp["start_trr_sha256"] == ab.sha256_file(start) != inp["start_trjconv_trr_sha256"]
+    assert (root / "outbox" / "m1" / "g0" / "start_magic.txt").read_text().split() == ["00", "00", "07", "c9"]
+
+
+def test_suite_worker_cpt_start_refuses_wrong_tpr_missing_cpt_and_atom_count(tmp_path, monkeypatch):
+    monkeypatch.setenv("FAKE_LOG", str(tmp_path / "gmx_calls.jsonl"))
+    for sub, kw, needle in (("a", {"tpr_sha": "0" * 64}, "start TPR is not the pinned M0 file"),
+                            ("b", {"drop_cpt": True}, "checkpoint is gone"),
+                            ("c", {"natoms_plan": 4}, "not one x+v frame of 4 atoms")):
+        root = cpt_suite_root(tmp_path / sub, **kw)
+        rc, status, man, res = run_suite_worker(root, monkeypatch)
+        assert rc == 1 and status["state"] == "error", sub
+        assert needle in " ".join(res["problems"]), (sub, res["problems"])
+        assert "suite" not in res and not (root / "work" / "suite.log").exists()
+
+
+def test_plan_suite_cpt_start_pins_the_m0_tpr(tmp_path, monkeypatch):
+    run = tmp_path / "run"
+    (run / "m0" / "results").mkdir(parents=True)
+    m0 = {"inputs": {"in/w7018/w7018.gro": "a" * 64, "in/w7018/md.mdp": "b" * 64},
+          "stock": {"dir": "gmx-2026.4", "so": "11", "gmx_sha256": "d" * 64, "lib_sha256": "e" * 64},
+          "version_require": ["CUDA"]}
+    (run / "plan_m0.json").write_text(json.dumps(m0))
+    (run / "m0" / "MANIFEST.tsv").write_text(f"tpr/w7018/nvt.tpr\t509420\t{'7' * 64}\n")
+    res = {"systems": {"w7018": {"equil": {"dir": "/root/aa/legs/004_equil_w7018"},
+                                 "tprs": {"nvt": {"sha256": "7" * 64, "natoms": "21054"}}}}}
+    rp = run / "m0" / "results" / "m0_results.json"
+    rp.write_text(json.dumps(res))
+    monkeypatch.setattr(ab, "LOCAL_RUN", run)
+    monkeypatch.setattr(ab, "PLAN_PATH", run / "plan_m0.json")
+    assert ab.main(["plan-suite", "--start-cpt", "w7018"]) == 0
+    plan = json.loads((run / "plan_m1.json").read_text())
+    assert plan["start"] == {"kind": "cpt", "system": "w7018", "cpt": "../legs/004_equil_w7018/leg.cpt",
+                             "tpr": "../outbox/tpr/w7018/nvt.tpr", "tpr_m0_rel": "tpr/w7018/nvt.tpr",
+                             "tpr_sha256": "7" * 64, "natoms": 21054, "frame_step": 0, "frame_time": 0.0}
+    with pytest.raises(ab.BenchError, match="exactly one"):
+        ab.main(["plan-suite", "--start-cpt", "w7018", "--start-rel", "step0/w7018/gpu_a/s0.trr.gz"])
+    with pytest.raises(ab.BenchError, match="water-only"):
+        ab.main(["plan-suite", "--start-cpt", "ddao"])
+    res["systems"]["w7018"]["tprs"]["nvt"]["sha256"] = "8" * 64
+    rp.write_text(json.dumps(res))
+    with pytest.raises(ab.BenchError, match="disagree"):
+        ab.main(["plan-suite", "--start-cpt", "w7018"])
+    res["systems"]["w7018"]["tprs"]["nvt"]["sha256"] = "7" * 64
+    res["systems"]["w7018"]["equil"]["dir"] = "/root/aa/../etc"
+    rp.write_text(json.dumps(res))
+    with pytest.raises(ab.BenchError, match="not under"):
+        ab.main(["plan-suite", "--start-cpt", "w7018"])

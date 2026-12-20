@@ -26,6 +26,7 @@ import os
 import re
 import shutil
 import signal
+import struct
 import subprocess
 import sys
 import time
@@ -542,6 +543,12 @@ def grompp_messages(text):
 
 DUMP_FIELD_RE = re.compile(r"(?m)^\s{0,6}([A-Za-z][\w\-]*)\s*=\s*(\S+)\s*$")
 DUMP_GRPOPT_RE = re.compile(r"(?m)^\s{0,6}(nrdf|ref-t|tau-t):\s+(\S+)\s*$")  # one tc group -> one value
+# Lines of a merged stdout+stderr `gmx dump -s` capture that differ between two dumps of one build without any TPR
+# difference (live M0 2026-12-20: Working dir, the command line, "Reading file ..., VERSION", the dump's own path
+# title, and the random closing quote); blank lines go too. Everything else is compared line by line, so a quote
+# that lands inside the body splits a line and fails closed.
+DUMP_NOISE_RE = re.compile(r"^(?:\s*|\s*Working dir:.*|\s+gmx\S* dump(?: .*)?|Reading file .*, VERSION .*"
+                           r"|GROMACS reminds you: .*|\S[^=]*\.tpr:\s*)$")
 DUMP_TENSOR_RE = re.compile(r"(?m)^\s+(compressibility|ref-p)\[\s*(\d)\]=\{\s*([-+\d.eE]+),\s*([-+\d.eE]+),\s*"
                             r"([-+\d.eE]+)\}")
 
@@ -561,11 +568,16 @@ def parse_tpr_dump(text):
     return out
 
 
+def dump_body(path):
+    """The lines of a gmx dump -s capture that describe the TPR (DUMP_NOISE_RE lines dropped)."""
+    return [ln for ln in Path(path).read_text(errors="replace").splitlines() if not DUMP_NOISE_RE.match(ln)]
+
+
 def dump_diff(a_path, b_path, max_lines=60):
-    """Line-aligned diff of two gmx dump -s listings (first line = file path, skipped). Returns the differing
-    inputrec keys (key = value lines) and up to max_lines raw differing lines; aligned=False if lengths differ."""
-    a = Path(a_path).read_text(errors="replace").splitlines()[1:]
-    b = Path(b_path).read_text(errors="replace").splitlines()[1:]
+    """Line-aligned diff of two gmx dump -s captures (dump_body). Returns the differing inputrec keys (key = value
+    lines) and up to max_lines raw differing lines; aligned=False if lengths differ."""
+    a = dump_body(a_path)
+    b = dump_body(b_path)
     out = {"aligned": len(a) == len(b), "keys": [], "lines": []}
     if not out["aligned"]:
         out["lines"].append(f"line counts differ: {len(a)} vs {len(b)}")
@@ -657,9 +669,10 @@ def effective_cpus():
 
 
 class Worker:
-    def __init__(self, root, deadline_utc, vcpu, *, gmx_override=None, nsys_override=None):
+    def __init__(self, root, deadline_utc, vcpu, *, gmx_override=None, nsys_override=None, plan_name="plan_m0.json"):
         self.root = Path(root)
-        self.plan = read_json(self.root / "in" / "plan_m0.json")
+        self.plan_name = plan_name
+        self.plan = read_json(self.root / "in" / plan_name)
         self.deadline = parse_utc(deadline_utc)
         self.vcpu = min(float(vcpu), effective_cpus())
         self.state = self.root / "state"
@@ -673,7 +686,7 @@ class Worker:
         self.nsys = nsys_override
         self.status = {"state": "running", "phase": "init", "started_utc": utc_now(), "pid": os.getpid(),
                        "deadline_utc": deadline_utc, "legs": {}, "problems": []}
-        self.results = {"schema": SCHEMA, "plan_sha256": sha256_file(self.root / "in" / "plan_m0.json"),
+        self.results = {"schema": SCHEMA, "plan_sha256": sha256_file(self.root / "in" / plan_name),
                         "systems": {}, "legs": [], "nsys": [], "step0": [], "nve": [], "layout": None}
         self.ntomp = None
         self.rate = {}
@@ -1272,6 +1285,284 @@ class Worker:
         self.save(state=state, phase="finished")
 
 
+# =============================================================================================== M1+: engine suite leg
+SUITE_SCHEMA = "vera.aa.suite/1"
+SUITE_ENTRIES = ("src/aa_md_cli.cu", "src/aa_standalone_bench.cu")
+SUITE_SCRIPT = "src/aa_run_m1_suite.sh"
+INCLUDE_RE = re.compile(r'(?m)^\s*#\s*include\s+"([^"]+)"')
+SUITE_ENV_RE = re.compile(r"^AA_[A-Z0-9_]{1,40}$")
+ALREADY_COMPRESSED = (".gz", ".xtc", ".zst", ".png", ".nsys-rep")
+SUITE_MIN_TIMEOUT_S = 60.0
+
+
+def include_closure(entries, root=ROOT):
+    """Repo-relative paths of the entries plus every quoted #include they reach (next to the includer, then src/)."""
+    base = root.resolve()
+    src = base / "src"
+    seen, todo, missing = set(), [base / e for e in entries], []
+    while todo:
+        p = todo.pop().resolve()
+        need(p.is_file(), f"suite file not found: {p.name}")
+        need(src in p.parents, f"suite file outside src/: {p.name}")
+        rel = p.relative_to(base).as_posix()
+        if rel in seen:
+            continue
+        seen.add(rel)
+        for inc in INCLUDE_RE.findall(p.read_text(errors="replace")):
+            cands = [p.parent / inc, src / inc]
+            hit = next((c for c in cands if c.is_file()), None)
+            if hit is None:
+                missing.append(f"{p.name}:{inc}")
+            else:
+                todo.append(hit)
+    need(not missing, f"unresolved quoted includes {missing[:5]}")
+    return sorted(seen)
+
+
+def cmd_plan_suite(a):
+    """plan_<tag>.json for one engine suite leg on the M0 VM (inputs, stock tools and start state already there)."""
+    need(re.fullmatch(r"m[1-4]", a.tag), "tag must be m1..m4")
+    m0 = read_json(PLAN_PATH)
+    man_path = LOCAL_RUN / "m0" / "MANIFEST.tsv"
+    need(man_path.is_file(), "no local M0 manifest (pull M0 first)")
+    rows = {}
+    for line in man_path.read_text().splitlines():
+        parts = line.split("\t")
+        if len(parts) == 3:
+            rows[parts[0]] = (int(parts[1]), parts[2])
+    need(bool(a.start_rel) != bool(a.start_cpt), "give exactly one of --start-rel / --start-cpt")
+    if a.start_rel:
+        need(a.start_rel in rows and
+             re.fullmatch(r"step0/w7018/[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)?\.trr\.gz", a.start_rel),
+             f"start {a.start_rel!r} is not an M0 W7018 step-0 trr in the manifest")
+        size, sha = rows[a.start_rel]
+        start = {"rel": "../outbox/" + a.start_rel, "m0_rel": a.start_rel, "sha256": sha, "size": size}
+    else:
+        need(a.start_cpt == "w7018", "the engine suite is water-only: --start-cpt w7018")
+        res_path = LOCAL_RUN / "m0" / "results" / "m0_results.json"
+        need(res_path.is_file(), "no local M0 results (pull M0 first)")
+        srec = (read_json(res_path).get("systems") or {}).get(a.start_cpt) or {}
+        eq = str((srec.get("equil") or {}).get("dir") or "")
+        need(re.fullmatch(re.escape(M0_ROOT) + r"(/[A-Za-z0-9_.-]+)+", eq) and ".." not in eq.split("/"),
+             f"M0 equilibration dir {eq!r} is not under {M0_ROOT}")
+        nvt = (srec.get("tprs") or {}).get("nvt") or {}
+        trel = f"tpr/{a.start_cpt}/nvt.tpr"
+        need(trel in rows and rows[trel][1] == nvt.get("sha256"), "M0 manifest and results disagree on the NVT TPR")
+        natoms = int(nvt.get("natoms") or 0)
+        need(natoms > 0, "M0 results carry no NVT natoms")
+        start = {"kind": "cpt", "system": a.start_cpt, "cpt": "../" + eq[len(M0_ROOT) + 1:] + "/leg.cpt",
+                 "tpr": "../outbox/" + trel, "tpr_m0_rel": trel, "tpr_sha256": rows[trel][1], "natoms": natoms,
+                 "frame_step": 0, "frame_time": 0.0}
+    rels = include_closure(SUITE_ENTRIES) + [SUITE_SCRIPT]
+    files = [{"rel": r, "sha256": sha256_file(ROOT / r), "size": (ROOT / r).stat().st_size} for r in sorted(set(rels))]
+    inputs = {f"../{k}": v for k, v in m0["inputs"].items() if k.startswith("in/w7018/")}
+    need(any(k.endswith("/w7018.gro") for k in inputs), "M0 plan pins no W7018 inputs")
+    stock = dict(m0["stock"])
+    stock["dir"] = "../" + stock["dir"]
+    plan = {"schema": SUITE_SCHEMA, "kind": "suite", "tag": a.tag, "created_utc": utc_now(), "tool": "aa_bench.py",
+            "tool_sha256": sha256_file(Path(__file__).resolve()), "files": files, "inputs": inputs,
+            "inputs_dir": "../in/w7018", "gro": "w7018.gro",
+            "start": start,
+            "stock": stock, "version_require": m0["version_require"],
+            "suite": {"script": SUITE_SCRIPT, "timeout_s": float(a.timeout_s), "env": {"AA_NVCC_ARCH": a.arch}},
+            "reserve_s": 120.0, "compress_min_bytes": 1 << 20, "outbox_max_bytes": 3 << 30}
+    out = LOCAL_RUN / f"plan_{a.tag}.json"
+    write_json(out, plan)
+    print(json.dumps({"plan": out.name, "sha256": sha256_file(out), "files": len(files),
+                      "inputs": len(inputs), "start": a.start_rel or start["cpt"],
+                      "timeout_s": plan["suite"]["timeout_s"]}, indent=1))
+    return 0
+
+
+M0_ROOT = "/root/aa"  # the M0 worker root on the VM (paths inside m0_results.json)
+
+
+def trr_frame0_info(path):
+    """First-frame header of a GROMACS TRR (XDR, big-endian; single precision only) and the frame count when the file
+    is a whole number of frames of that size."""
+    size = Path(path).stat().st_size
+    with open(path, "rb") as f:
+        head = f.read(84)
+    need(len(head) == 84, "trr: short header")
+    magic, slen, n = struct.unpack(">iii", head[:12])
+    need(magic == 1993 and slen == 13 and n == 12 and head[12:24] == b"GMX_trn_file", "trr: bad magic or version")
+    ir, e, box, vir, pres, top, sym, xs, vs, fs, natoms, step, nre = struct.unpack(">13i", head[24:76])
+    need(ir == 0 and e == 0 and top == 0 and sym == 0 and natoms > 0, "trr: legacy ir/e/top/sym blocks or no atoms")
+    prec = box // 9 if box else max(xs, vs, fs) // (3 * natoms)
+    need(prec == 4, "trr: not single precision")
+    t, lam = struct.unpack(">ff", head[76:84])
+    frame = 84 + box + vir + pres + xs + vs + fs
+    with open(path, "rb") as f:
+        f.seek(84)
+        b = list(struct.unpack(">9f", f.read(36))) if box == 36 else None
+    return {"natoms": natoms, "step": step, "time": t, "lambda": lam, "box": b, "has_x": xs == 12 * natoms,
+            "has_v": vs == 12 * natoms, "has_f": fs == 12 * natoms, "precision": prec, "frame_bytes": frame,
+            "frames": size // frame if size % frame == 0 else None}
+
+
+def trr_set_frame0_clock(path, step, time_ps):
+    """Rewrite the first frame's header step and time in place (x, v, box bytes untouched)."""
+    with open(path, "r+b") as f:
+        f.seek(68)
+        f.write(struct.pack(">i", int(step)))
+        f.seek(76)
+        f.write(struct.pack(">f", float(time_ps)))
+
+
+class SuiteWorker(Worker):
+    """One engine suite script as a single timed leg (no stock MD): pinned files and start state are verified, the
+    script runs under a timeout, and everything it wrote lands in the MANIFEST outbox under <tag>/."""
+
+    def __init__(self, root, deadline_utc, vcpu, *, plan_name, **kw):
+        super().__init__(root, deadline_utc, vcpu, plan_name=plan_name, **kw)
+        self.tag = self.plan["tag"]
+        need(self.plan.get("kind") == "suite" and re.fullmatch(r"m[1-4]", self.tag or ""), "not a suite plan")
+        self.build = (self.root / self.plan["stock"]["dir"]).resolve()
+        self.gmx = str(self.build / "bin" / "gmx")
+        self.results = {"schema": SUITE_SCHEMA, "tag": self.tag, "plan_sha256": sha256_file(self.root / "in" / plan_name),
+                        "state": None}
+
+    def verify_files(self):
+        bad = [f["rel"] for f in self.plan["files"]
+               if not (self.root / f["rel"]).is_file() or sha256_file(self.root / f["rel"]) != f["sha256"]]
+        bad += [rel for rel, sha in sorted(self.plan["inputs"].items())
+                if not (self.root / rel).is_file() or sha256_file(self.root / rel) != sha]
+        need(not bad, f"staged files differ from the plan: {bad[:4]}")
+        st = self.plan["start"]
+        if st.get("kind") == "cpt":
+            return {"files": len(self.plan["files"]), "inputs": len(self.plan["inputs"]), **self.start_from_cpt(st)}
+        src = self.root / st["rel"]
+        need(src.is_file() and sha256_file(src) == st["sha256"], "the start trr.gz is not the pinned M0 file")
+        out, tmp = self.work / "start.trr", self.work / "start.trr.part"
+        with gzip.open(src, "rb") as g, open(tmp, "wb") as f:
+            shutil.copyfileobj(g, f)
+        os.replace(tmp, out)
+        return {"files": len(self.plan["files"]), "inputs": len(self.plan["inputs"]), "start_m0_rel": st["m0_rel"],
+                "start_trr_sha256": sha256_file(out), "start_trr_bytes": out.stat().st_size}
+
+    def start_from_cpt(self, st):
+        """continuation = yes, so stock's step-0 frame is the TPR state, which grompp -t read from this checkpoint
+        with the trxframe reader trjconv uses: trjconv -f leg.cpt gives those x, v, box bits with no stock MD. The
+        header clock is reset to the stock run's (init-step 0, tinit) since grompp -t does not carry it over."""
+        tpr, cpt = self.root / st["tpr"], self.root / st["cpt"]
+        need(tpr.is_file() and sha256_file(tpr) == st["tpr_sha256"], "the start TPR is not the pinned M0 file")
+        need(cpt.is_file(), "the M0 equilibration checkpoint is gone")
+        out, log = self.work / "start.trr", self.work / "start_trjconv.txt"
+        out.unlink(missing_ok=True)
+        env = clean_env(os.environ) | {"CUDA_VISIBLE_DEVICES": ""}
+        with open(log, "wb") as f:
+            p = subprocess.run([self.gmx, "trjconv", "-f", str(cpt), "-s", str(tpr), "-o", str(out)], cwd=self.work,
+                               input=b"0\n", stdout=f, stderr=subprocess.STDOUT, env=env, timeout=300)
+        need(p.returncode == 0 and out.is_file(), f"trjconv from the M0 checkpoint failed (rc={p.returncode})")
+        raw = sha256_file(out)
+        info = trr_frame0_info(out)
+        need(info["frames"] == 1 and info["natoms"] == int(st["natoms"]) and info["has_x"] and info["has_v"]
+             and not info["has_f"], f"the start trr is not one x+v frame of {st['natoms']} atoms")
+        b = info["box"] or [0.0] * 9
+        need(all(b[i] == 0.0 for i in (1, 2, 3, 5, 6, 7)) and min(b[0], b[4], b[8]) > 0.0,
+             "the start box is not rectangular")
+        trr_set_frame0_clock(out, st["frame_step"], st["frame_time"])
+        after = trr_frame0_info(out)
+        need(after["step"] == int(st["frame_step"]) and after["box"] == info["box"], "trr clock rewrite failed")
+        self.outbox(out, f"{self.tag}/start/start.trr", compress=True)
+        self.outbox(log, f"{self.tag}/start/trjconv.txt")
+        return {"start_kind": "cpt", "start_system": st["system"], "start_cpt_sha256": sha256_file(cpt),
+                "start_cpt_bytes": cpt.stat().st_size, "start_tpr_sha256": st["tpr_sha256"],
+                "start_trjconv_trr_sha256": raw, "start_trr_sha256": sha256_file(out),
+                "start_trr_bytes": out.stat().st_size,
+                "start_frame": {"natoms": info["natoms"], "box": info["box"], "cpt_step": info["step"],
+                                "cpt_time": info["time"], "step": after["step"], "time": after["time"]}}
+
+    def suite_env(self):
+        env = clean_env(os.environ)
+        for k, v in self.plan["suite"].get("env", {}).items():
+            need(SUITE_ENV_RE.fullmatch(k), f"suite env {k} refused")
+            env[k] = str(v)
+        env["GMX_BIN"] = self.gmx
+        env["PATH"] = "/usr/local/cuda/bin" + os.pathsep + env.get("PATH", "/usr/bin:/bin")
+        return env
+
+    def run_suite(self):
+        su = self.plan["suite"]
+        budget = self.remaining_s() - float(self.plan["reserve_s"])
+        timeout = min(float(su["timeout_s"]), budget)
+        need(not self.stop_requested, "stop requested (SIGTERM)")
+        need(timeout >= SUITE_MIN_TIMEOUT_S, f"suite: only {budget:.0f} s left before the deadline")
+        outd = self.work / "suite_out"
+        argv = ["bash", su["script"], str((self.root / self.plan["inputs_dir"]).resolve()), str(self.work / "start.trr"),
+                str(outd), self.plan["gro"]]
+        self.event(event="suite_start", timeout_s=round(timeout))
+        rc, wall = self.run(argv, self.root, self.work / "suite.log", env=self.suite_env(), timeout=timeout)
+        self.event(event="suite_end", rc=rc, wall_s=wall)
+        return {"script": su["script"], "rc": rc, "wall_s": wall, "timeout_s": round(timeout, 1),
+                "timed_out": rc != 0 and wall >= 0.99 * timeout}
+
+    def collect(self):
+        outd, tag = self.work / "suite_out", self.tag
+        cap, minc = int(self.plan["outbox_max_bytes"]), int(self.plan["compress_min_bytes"])
+        rec = {"files": 0, "bytes": 0, "skipped": [], "binaries": {}, "suite_summary": None}
+        for p in sorted(x for x in outd.rglob("*") if x.is_file()) if outd.is_dir() else []:
+            rel, size = p.relative_to(outd).as_posix(), p.stat().st_size
+            if os.access(p, os.X_OK) and not p.name.endswith(".sh"):
+                rec["binaries"][rel] = sha256_file(p)  # spec 9.5: the timed binary is the one that passed G0/G1
+            if p.name == "suite_summary.json":
+                try:
+                    rec["suite_summary"] = read_json(p)
+                except (OSError, ValueError):
+                    rec["suite_summary"] = "unreadable"
+            if rec["bytes"] + size > cap:
+                rec["skipped"].append(rel)
+                continue
+            try:
+                self.outbox(p, f"{tag}/{rel}", compress=size >= minc and not p.name.endswith(ALREADY_COMPRESSED))
+            except BenchError:
+                rec["skipped"].append(rel)
+                continue
+            rec["files"] += 1
+            rec["bytes"] += size
+        if (self.work / "suite.log").exists():
+            self.outbox(self.work / "suite.log", f"{tag}/suite.log")
+        return rec
+
+    def finish_suite(self, state):
+        self.results["finished_utc"] = utc_now()
+        self.results["state"] = state
+        self.results["problems"] = self.status["problems"]
+        self.outbox_json(self.results, f"results/{self.tag}_results.json")
+        if (self.state / "events.jsonl").exists():
+            self.outbox(self.state / "events.jsonl", f"results/{self.tag}_events.jsonl")
+        self.save(state=state, phase="finished")
+
+    def main(self):
+        try:
+            self.save(phase="verify_stock")
+            self.results["stock"] = self.verify_stock()
+            self.results["host"] = self.host_record()
+            self.save(phase="inputs")
+            self.results["inputs"] = self.verify_files()
+            self.save(phase="suite")
+            self.results["suite"] = self.run_suite()
+            self.save(phase="collect")
+            self.results["collected"] = self.collect()
+            self.finish_suite("done")
+        except Exception as e:  # noqa: BLE001 - always leave a result + status behind
+            self.status["problems"].append(redact(f"{type(e).__name__}: {e}")[:400])
+            if "suite" in self.results and "collected" not in self.results:
+                try:
+                    self.results["collected"] = self.collect()
+                except Exception as e2:  # noqa: BLE001
+                    self.status["problems"].append(redact(f"collect: {type(e2).__name__}: {e2}")[:200])
+            self.finish_suite("error")
+        return 0 if self.status["state"] == "done" else 1
+
+
+def make_worker(root, deadline_utc, vcpu, plan_name="plan_m0.json", **kw):
+    plan = read_json(Path(root) / "in" / plan_name)
+    if plan.get("kind") == "suite":
+        return SuiteWorker(root, deadline_utc, vcpu, plan_name=plan_name, **kw)
+    return Worker(root, deadline_utc, vcpu, plan_name=plan_name, **kw)
+
+
 def find_nsys(root=Path("/")):
     """nsys on PATH, else the CUDA/Nsight install locations (the ASTRA find_nsys search list)."""
     found = shutil.which("nsys")
@@ -1424,10 +1715,17 @@ def build_parser():
     sub = p.add_subparsers(dest="cmd", required=True)
     sub.add_parser("inputs")
     sub.add_parser("plan")
+    ps = sub.add_parser("plan-suite")
+    ps.add_argument("--tag", default="m1")
+    ps.add_argument("--start-rel", help="M0 outbox path of the W7018 step-0 trr.gz (start state)")
+    ps.add_argument("--start-cpt", help="system whose M0 equilibration checkpoint is the start (trjconv on the VM)")
+    ps.add_argument("--timeout-s", type=float, default=2700.0)
+    ps.add_argument("--arch", default="sm_89")
     w = sub.add_parser("worker")
     w.add_argument("--root", required=True)
     w.add_argument("--deadline-utc", required=True)
     w.add_argument("--vcpu", type=float, required=True)
+    w.add_argument("--plan-name", default="plan_m0.json")
     pr = sub.add_parser("probe")
     pr.add_argument("--root", required=True)
     d = sub.add_parser("deadman")
@@ -1443,12 +1741,14 @@ def main(argv=None):
         return cmd_inputs(a)
     if a.cmd == "plan":
         return cmd_plan(a)
+    if a.cmd == "plan-suite":
+        return cmd_plan_suite(a)
     if a.cmd == "worker":
         root = Path(a.root)
         (root / "state").mkdir(parents=True, exist_ok=True)
         (root / "state" / "worker.pid").write_text(f"{os.getpid()}\n")
-        return Worker(root, a.deadline_utc, a.vcpu, gmx_override=os.environ.get("AA_BENCH_GMX"),
-                      nsys_override=os.environ.get("AA_BENCH_NSYS")).main()
+        return make_worker(root, a.deadline_utc, a.vcpu, a.plan_name, gmx_override=os.environ.get("AA_BENCH_GMX"),
+                           nsys_override=os.environ.get("AA_BENCH_NSYS")).main()
     if a.cmd == "probe":
         print(json.dumps(worker_probe(a.root)))
         return 0

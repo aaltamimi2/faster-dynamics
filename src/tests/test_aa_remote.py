@@ -74,7 +74,13 @@ else:
 
 FAKE_SSH = r'''#!/usr/bin/env python3
 import os, sys
+from pathlib import Path
 cmd = sys.argv[-1].replace("/root/aa", os.environ["FAKE_REMOTE_ROOT"])
+flaky, budget = os.environ.get("FAKE_SSH_FLAKY"), os.environ.get("FAKE_SSH_FLAKY_FILE")
+if flaky and budget and flaky in cmd and int(Path(budget).read_text() or 0) > 0:  # live M0: refused mid-pull
+    Path(budget).write_text(str(int(Path(budget).read_text()) - 1))
+    sys.stderr.write("kex_exchange_identification: Connection closed by remote host\n")
+    sys.exit(255)
 os.execvp("bash", ["bash", "-c", cmd])
 '''
 
@@ -256,12 +262,20 @@ STUB_BENCH = r"""import json, os, sys, time
 from pathlib import Path
 cmd = sys.argv[1]
 root = Path(sys.argv[sys.argv.index("--root") + 1])
+if cmd == "deadman" and not (root / "state" / "lease_id").is_file():
+    sys.exit(0)  # the real deadman disarms (writes deadman.json, exits) without a lease_id naming this container
 if cmd in ("worker", "deadman"):  # stay alive the way the real worker and deadman do
     (root / "state" / (cmd + ".stubpid")).write_text(str(os.getpid()))
     time.sleep(30)
     sys.exit(0)
 if cmd == "probe":
-    print(json.dumps({"state": "running", "phase": "stub", "alive": True, "deadman_alive": True}))
+    dm = root / "state" / "deadman.stubpid"
+    try:
+        os.kill(int(dm.read_text()), 0)
+        dm_alive = True
+    except (OSError, ValueError):
+        dm_alive = False
+    print(json.dumps({"state": "running", "phase": "stub", "alive": True, "deadman_alive": dm_alive}))
     sys.exit(0)
 sys.exit(3)
 """
@@ -273,6 +287,8 @@ def test_launch_returns_while_worker_runs_after_stock_reopen(env):
     assert create(env) == 0
     remote = env["remote"]
     (remote / "state").mkdir()
+    ident = json.loads(ar.LEASE_PATH.read_text())["active_instance"]["id"]
+    (remote / "state" / "lease_id").write_text(f"{ident}\n")  # what the M0 stage writes (the deadman arms on it)
     (remote / "aa_bench.py").write_text(STUB_BENCH)
     assert ar.main(["stop", "--reason", "zero idle"]) == 0
     assert ar.main(["start", "--reason", "plain resume"]) == 0
@@ -426,3 +442,157 @@ def test_stream_to_r_rejects_bad_digest(env):
     assert ar.stream_to_r(["cat", str(src)], "m0/blob", sha, 3) == "copied"
     assert ar.stream_to_r(["cat", str(src)], "m0/blob", sha, 3) == "present"
     assert ar.readback_all()["bad"] == []
+
+
+
+# ------------------------------------------------------------------------------------------------ M1+ suite legs
+def suite_vm(env):
+    """M0 leftovers on the fake VM (inputs, stock build, start trr.gz) plus a plan_m1.json that pins them."""
+    remote = env["remote"]
+    vmfiles = {"in/w7018/w7018.gro": b"w7018 gro\n", "outbox/step0/w7018/gpu_a/s0.trr.gz": b"\x1f\x8bstart",
+               "stock/bin/gmx": b"#!/bin/sh\n", "stock/lib/libgromacs.so.11.0.0": b"lib"}
+    for rel, data in vmfiles.items():
+        (remote / rel).parent.mkdir(parents=True, exist_ok=True)
+        (remote / rel).write_bytes(data)
+    sha = {rel: ar.sha256_file(remote / rel) for rel in vmfiles}
+    files = [{"rel": r, "sha256": ar.sha256_file(SRC / r[4:]), "size": (SRC / r[4:]).stat().st_size}
+             for r in ("src/aa_trr_io.hpp", "src/aa_run_m1_suite.sh")]
+    plan = {"schema": "vera.aa.suite/1", "kind": "suite", "tag": "m1", "files": files,
+            "tool_sha256": ar.sha256_file(SRC / "aa_bench.py"),
+            "inputs": {"../in/w7018/w7018.gro": sha["in/w7018/w7018.gro"]}, "inputs_dir": "../in/w7018",
+            "gro": "w7018.gro", "start": {"rel": "../outbox/step0/w7018/gpu_a/s0.trr.gz",
+                                         "m0_rel": "step0/w7018/gpu_a/s0.trr.gz",
+                                         "sha256": sha["outbox/step0/w7018/gpu_a/s0.trr.gz"], "size": 7},
+            "stock": {"dir": "../stock", "so": "11", "gmx_sha256": sha["stock/bin/gmx"],
+                      "lib_sha256": sha["stock/lib/libgromacs.so.11.0.0"]},
+            "suite": {"script": "src/aa_run_m1_suite.sh", "timeout_s": 1800.0, "env": {"AA_NVCC_ARCH": "sm_89"}}}
+    ar.RUN.mkdir(parents=True, exist_ok=True)
+    ar.write_json(ar.RUN / "plan_m1.json", plan)
+    return remote
+
+
+def test_suite_stage_verifies_vm_state_and_launch_is_engine_only(env):
+    assert create(env) == 0  # M0 style: stock window open
+    remote = suite_vm(env)
+    assert ar.main(["stage", "--tag", "m1"]) == 0
+    m1 = remote / "m1"
+    ident = json.loads(ar.LEASE_PATH.read_text())["active_instance"]["id"]
+    assert (m1 / "state" / "lease_id").read_text().strip() == str(ident)  # live M1: else the deadman disarms
+    assert (m1 / "aa_bench.py").read_bytes() == (SRC / "aa_bench.py").read_bytes()
+    assert (m1 / "in" / "plan_m1.json").exists() and (m1 / "src" / "aa_trr_io.hpp").exists()
+    assert ar.main(["launch", "--tag", "m1"]) == 2  # the M0 stock window is still open
+    assert ar.main(["stop", "--reason", "M0 done"]) == 0
+    assert ar.main(["start", "--reason", "M1 engine suite"]) == 0  # no --stock-session
+    (m1 / "aa_bench.py").write_text(STUB_BENCH)
+    pids = [m1 / "state" / "worker.stubpid", m1 / "state" / "deadman.stubpid"]
+    try:
+        t0 = time.monotonic()
+        assert ar.main(["launch", "--tag", "m1"]) == 0
+        assert time.monotonic() - t0 < 20.0
+        end = time.monotonic() + 10.0
+        while not all(p.exists() for p in pids) and time.monotonic() < end:
+            threading.Event().wait(0.1)
+        assert all(p.exists() for p in pids)
+        rec = json.loads((ar.RUN / "launch_m1.json").read_text())
+        assert rec["tag"] == "m1" and ar.parse_utc(rec["deadline_utc"]) > time.time()
+        assert not (ar.RUN / "launch.json").exists()  # the M0 record is never touched
+        lease = json.loads(ar.LEASE_PATH.read_text())
+        assert len(lease["active_instance"]["stock_windows"]) == 1  # engine legs open no stock window
+    finally:
+        for p in pids:
+            if p.exists():
+                try:
+                    os.kill(int(p.read_text()), signal.SIGTERM)
+                except (ProcessLookupError, ValueError):
+                    pass
+    (m1 / "state" / "status.json").write_text(json.dumps({"state": "running", "pid": 0}))
+    assert ar.main(["launch", "--tag", "m1"]) == 2  # never over a worker that ran here
+
+
+def test_suite_stage_refuses_changed_vm_state_or_sources(env):
+    assert create(env) == 0
+    remote = suite_vm(env)
+    (remote / "outbox" / "step0" / "w7018" / "gpu_a" / "s0.trr.gz").write_bytes(b"\x1f\x8bother")
+    assert ar.main(["stage", "--tag", "m1"]) == 2
+    remote = suite_vm(env)
+    plan = json.loads((ar.RUN / "plan_m1.json").read_text())
+    plan["files"][0]["sha256"] = "0" * 64
+    ar.write_json(ar.RUN / "plan_m1.json", plan)
+    assert ar.main(["stage", "--tag", "m1"]) == 2
+    assert ar.main(["stage", "--tag", "m9"]) == 2
+
+
+def test_suite_watch_pulls_its_own_root_and_stops(env):
+    assert create(env) == 0
+    remote = env["remote"]
+    m1 = remote / "m1"
+    (m1 / "state").mkdir(parents=True)
+    shutil.copyfile(SRC / "aa_bench.py", m1 / "aa_bench.py")
+    (m1 / "state" / "status.json").write_text(json.dumps({"state": "done", "pid": 0, "phase": "finished"}))
+    put_outbox(m1, {"results/m1_results.json": b'{"state": "done", "tag": "m1"}\n', "m1/g1_nve/energy.csv": b"s,t\n"})
+    put_outbox(remote, {"results/m0_results.json": b'{"state": "done"}\n'})  # M0's outbox must not be re-pulled
+    ar.write_json(ar.RUN / "launch_m1.json", {"horizon_utc": ar.fmt_utc(time.time() + 3600)})
+    out = ar.watch(0.0, tag="m1", clock=lambda c=itertools.count(time.time(), 1000.0): next(c))
+    assert out["reason"].startswith("worker done") and out["pulled"]["files"] == 2 and out["readback_bad"] == []
+    assert (ar.R_DEST / "m1" / "results" / "m1_results.json").exists()
+    assert (ar.R_DEST / "m1" / "m1" / "g1_nve" / "energy.csv").read_bytes() == b"s,t\n"
+    assert not (ar.R_DEST / "m0").exists() and not (ar.R_DEST / "m1" / "results" / "m0_results.json").exists()
+    assert (ar.RUN / "probe_m1.json").exists() and (m1 / "state" / ".local_heartbeat").exists()
+    assert json.loads(ar.LEASE_PATH.read_text())["active_instance"]["segments"][-1]["state"] == "stopped"
+
+
+def test_pull_retries_a_refused_stream_but_not_a_bad_digest(env, monkeypatch):
+    assert create(env) == 0
+    remote = env["remote"]
+    files = {"legs/031/leg.log.gz": b"\x1f\x8b" + b"y" * 40, "results/m0_results.json": b'{"state": "done"}\n'}
+    put_outbox(remote, files)
+    budget = env["tmp"] / "flaky"
+    budget.write_text("2")
+    monkeypatch.setenv("FAKE_SSH_FLAKY", "leg.log.gz")
+    monkeypatch.setenv("FAKE_SSH_FLAKY_FILE", str(budget))
+    naps = []
+    out = ar.pull_outbox(ar.Remote(), "m0", sleep=naps.append)
+    assert out["copied"] == 2 and budget.read_text() == "0" and naps == [15.0, 30.0]
+    assert (ar.R_DEST / "m0" / "legs" / "031" / "leg.log.gz").read_bytes() == files["legs/031/leg.log.gz"]
+    assert ar.readback_all()["bad"] == []
+    budget.write_text("9")  # a VM that keeps refusing: bounded, then the error surfaces (the watch stops the VM)
+    (ar.R_DEST / "m0" / "legs" / "031" / "leg.log.gz").unlink()
+    naps.clear()
+    with pytest.raises(ar.AaError, match="rc=255"):
+        ar.pull_outbox(ar.Remote(), "m0", sleep=naps.append)
+    assert len(naps) == ar.PULL_ATTEMPTS - 1
+    monkeypatch.delenv("FAKE_SSH_FLAKY")
+    man = remote / "outbox" / "MANIFEST.tsv"  # a clean stream with the wrong digest is not retried
+    good = ar.sha256_file(remote / "outbox" / "legs" / "031" / "leg.log.gz")
+    man.write_text(man.read_text().replace(good, "0" * 64))
+    naps.clear()
+    with pytest.raises(ar.AaError, match=r"rc=0,"):
+        ar.pull_outbox(ar.Remote(), "m0", sleep=naps.append)
+    assert naps == []
+
+
+def test_suite_stage_cpt_start_checks_the_m0_tpr_and_checkpoint(env):
+    assert create(env) == 0
+    remote = suite_vm(env)
+    tpr = remote / "outbox" / "tpr" / "w7018" / "nvt.tpr"
+    tpr.parent.mkdir(parents=True)
+    tpr.write_bytes(b"tpr bytes")
+    cpt = remote / "legs" / "004_equil_w7018" / "leg.cpt"
+    cpt.parent.mkdir(parents=True)
+    cpt.write_bytes(b"CPT state")
+    plan = json.loads((ar.RUN / "plan_m1.json").read_text())
+    plan["start"] = {"kind": "cpt", "system": "w7018", "cpt": "../legs/004_equil_w7018/leg.cpt",
+                     "tpr": "../outbox/tpr/w7018/nvt.tpr", "tpr_m0_rel": "tpr/w7018/nvt.tpr",
+                     "tpr_sha256": ar.sha256_file(tpr), "natoms": 21054, "frame_step": 0, "frame_time": 0.0}
+    ar.write_json(ar.RUN / "plan_m1.json", plan)
+    (remote / "outbox" / "step0" / "w7018" / "gpu_a" / "s0.trr.gz").unlink()  # no step-0 trr needed
+    assert ar.main(["stage", "--tag", "m1"]) == 0
+    cpt.unlink()
+    assert ar.main(["stage", "--tag", "m1"]) == 2  # checkpoint gone
+    cpt.write_bytes(b"CPT state")
+    tpr.write_bytes(b"other tpr")
+    assert ar.main(["stage", "--tag", "m1"]) == 2  # TPR digest differs
+    tpr.write_bytes(b"tpr bytes")
+    plan["start"]["cpt"] = "../legs/../../etc/leg.cpt"
+    ar.write_json(ar.RUN / "plan_m1.json", plan)
+    assert ar.main(["stage", "--tag", "m1"]) == 2  # path escape refused
