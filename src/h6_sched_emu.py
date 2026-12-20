@@ -18,7 +18,11 @@ import re
 import sys
 from pathlib import Path
 
-SRC = Path(__file__).resolve().parents[2] / "src" / "aa_dyn_score.py"
+# v1.1 (path fix only, no logic change): committed in src/, the scorer sits beside this file; the v1 path
+# (parents[2]/src) only worked from .work/lyra/ and pointed outside the worktree from src/.
+_HERE = Path(__file__).resolve().parent
+SRC = next((c for c in (_HERE / "aa_dyn_score.py", _HERE.parents[1] / "src" / "aa_dyn_score.py") if c.is_file()),
+           _HERE / "aa_dyn_score.py")
 
 
 def load_B():
