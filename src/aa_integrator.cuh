@@ -427,6 +427,25 @@ AA_D void aaAddKinetic(double (&red)[16], float3 v, double m, bool momentum)
     }
 }
 
+// LYRA 1617 sec 5.6 / NEON 2026-12-20: kFlagNonFinite is raised where x and v are written (the K5 water kernels
+// here, the solute update in aa_lincs.cuh). Call it only from a lane that holds a non-finite x or v. The lowest active
+// lane of each converged group of such lanes issues one atomicOr, so a finite step issues no atomic and no warp vote.
+// Lane = threadIdx.x & 31 (1-D blocks). AaAccumulators::overflowFlags is sticky (callers zero the accumulators only
+// up to overflowFlags), so the bit reaches RUN COMPLETE / G0 STEP0 COMPLETE ovf and the bench "Overflow flags" as 2.
+AA_D void aaRaiseNonFinite(AaAccumulators* __restrict__ acc)
+{
+    const unsigned act = __activemask();
+    if ((threadIdx.x & 31u) == unsigned(__ffs(int(act)) - 1))
+    {
+        atomicOr(&acc->overflowFlags, int(kFlagNonFinite));
+    }
+}
+
+AA_D bool aaWaterFinite(const float3 (&x)[3], const float3 (&v)[3])
+{
+    return aaFinite3(x[0]) && aaFinite3(x[1]) && aaFinite3(x[2]) && aaFinite3(v[0]) && aaFinite3(v[1]) && aaFinite3(v[2]);
+}
+
 // K5 water: one thread per rigid TIP3P water. Reads x, v, fNb + fPme and zeroes fNb (K5 owns it, NOVA 0054: the
 // engine runs computeForces(..., zeroWaterNbBuffers = false) after one zeroing before step 0); lambda, leap-frog,
 // SETTLE and the stock velocity correction; x and v written once. On flagged steps: half-step KE + momentum into
@@ -493,6 +512,10 @@ __global__ void __launch_bounds__(BlockSize)
         if (warn)  // sticky: waters stock would warn about (G1 constraint_warnings, measured)
         {
             atomicAdd(&acc->constraintWarnings, 1);
+        }
+        if (!aaWaterFinite(x, v))  // fail-closed bit (LYRA 1617 sec 5.6); x and v are stored unchanged
+        {
+            aaRaiseNonFinite(acc);
         }
         W.wO[w]  = make_float4(x[0].x, x[0].y, x[0].z, xO.w);  // keep the .w payload
         W.wH1[w] = make_float4(x[1].x, x[1].y, x[1].z, xH1.w);
@@ -573,6 +596,10 @@ __global__ void __launch_bounds__(BlockSize)
     if (aaWaterStep<false>(sp, dt, invdt, invMO, invMH, 1.0f, false, box, invBox, x, v, f, vir))
     {
         atomicAdd(&acc->constraintWarnings, 1);
+    }
+    if (!aaWaterFinite(x, v))  // the same bit as aaWaterUpdateSettleKernel
+    {
+        aaRaiseNonFinite(acc);
     }
     W.wO[w]  = make_float4(x[0].x, x[0].y, x[0].z, xO.w);
     W.wH1[w] = make_float4(x[1].x, x[1].y, x[1].z, xH1.w);

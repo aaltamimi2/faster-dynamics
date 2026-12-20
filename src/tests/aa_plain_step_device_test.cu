@@ -639,6 +639,14 @@ int main()
             startMaxRel      = std::max(startMaxRel, c.maxRel);
         }
     }
+    // overflowFlags out of a snapshot (its AaAccumulators bytes come last): every run's flags after every step, read
+    // before the next cloneFrom overwrites them (kFlagNonFinite must stay clear on all of these clean steps)
+    auto snapFlags = [](const std::vector<unsigned char>& s) {
+        int v = 0;
+        std::memcpy(&v, s.data() + (s.size() - sizeof(AaAccumulators)) + offsetof(AaAccumulators, overflowFlags), sizeof v);
+        return v;
+    };
+    int nfLoopOr = 0;
     for (int64_t rel = 0; rel <= cfg.nsteps; ++rel)
     {
         std::vector<float4> fw[6];
@@ -721,6 +729,7 @@ int main()
         plain += bPlain ? 1 : 0;
         naivePlain += naive ? 1 : 0;
         const auto sa = A.snapshot(), sb = B.snapshot(), sc = C.snapshot();
+        nfLoopOr |= snapFlags(sa) | snapFlags(sb) | snapFlags(sc);
         // a general step (the same kernels in A and the path): typed; gated through genStep / vGen
         auto general = [&](const std::vector<unsigned char>& sx, long long& firstStep, std::string& firstWhat) {
             ++genCompares;
@@ -756,6 +765,7 @@ int main()
         for (size_t i = 0; i < vs.size(); ++i)
         {
             const auto sv = R[i]->snapshot();
+            nfLoopOr |= snapFlags(sv);
             if (!R[i]->integ.plainStepOk(rel))
             {
                 general(sv, vGen[i], vGenWhat[i]);
@@ -852,8 +862,86 @@ int main()
             maskOr |= (((m >> k) & 1U) != (B.integ.plainStepOk(base + k) ? 1U : 0U)) ? 1U : 0U;
         }
     }
+    // LYRA 1617 sec 5.6 / NEON 2026-12-20: kFlagNonFinite from the K5 water kernels and the solute update. No run of
+    // the loop above may raise it (nfLoopOr: every run after every step). Each case then runs twice from the same
+    // fresh start (zero forces, the accumulators zeroed before calcVir steps as above): clean, the flag must stay
+    // clear; with a NaN put into one velocity just before the tested step, it must be raised. Cases: water or solute,
+    // on the general step at rel 0 or on the first step with plainStepOk (enqueueStepPlain).
+    auto flagsOf = [&](const Run& r) {
+        AaAccumulators h{};
+        CK(cudaMemcpyAsync(&h, r.acc, sizeof(AaAccumulators), cudaMemcpyDeviceToHost, st));
+        CK(cudaStreamSynchronize(st));
+        return h.overflowFlags;
+    };
+    struct NfCase
+    {
+        const char* name;
+        bool        solute;
+        bool        plainStep;
+        int         clean, nan;
+        long long   step;
+        bool        pathOk;
+    };
+    std::vector<NfCase> nf = { { "water_general", false, false, -1, -1, -1, false },
+                               { "water_plain", false, true, -1, -1, -1, false },
+                               { "solute_general", true, false, -1, -1, -1, false },
+                               { "solute_plain", true, true, -1, -1, -1, false } };
+    for (NfCase& c : nf)
+    {
+        for (int inject = 0; inject < 2; ++inject)
+        {
+            Run X;
+            X.init(s0, cfg, st);
+            auto zeroEv = [&](int64_t r) {
+                if (X.integ.flags()[size_t(r)].calcVir)
+                {
+                    CK(cudaMemsetAsync(X.acc, 0, offsetof(AaAccumulators, overflowFlags), st));
+                }
+            };
+            int64_t rel = 0;
+            while (c.plainStep && rel < cfg.nsteps && !X.integ.plainStepOk(rel))
+            {
+                zeroEv(rel);
+                X.integ.enqueueStep(st, X.box, X.acc);
+                ++rel;
+            }
+            c.pathOk = !c.plainStep || X.integ.plainStepOk(rel);
+            if (!c.pathOk)
+            {
+                break;  // no plain step to test: the case stays failed
+            }
+            zeroEv(rel);
+            if (inject)
+            {
+                float4* p = c.solute ? X.S.vm + 3 : X.W.vO + 5;  // only .x: .w (the solute invMass) is kept
+                float4  h;
+                CK(cudaMemcpyAsync(&h, p, sizeof(float4), cudaMemcpyDeviceToHost, st));
+                CK(cudaStreamSynchronize(st));
+                h.x = std::numeric_limits<float>::quiet_NaN();
+                CK(cudaMemcpyAsync(p, &h, sizeof(float4), cudaMemcpyHostToDevice, st));  // on st, before the step
+                CK(cudaStreamSynchronize(st));
+            }
+            if (c.plainStep)
+            {
+                X.integ.enqueueStepPlain(st, X.box, X.acc);
+            }
+            else
+            {
+                X.integ.enqueueStep(st, X.box, X.acc);
+            }
+            CK(cudaGetLastError());
+            (inject ? c.nan : c.clean) = flagsOf(X);
+            c.step = cfg.initStep + rel;
+        }
+    }
+    bool nfOk = (nfLoopOr & kFlagNonFinite) == 0;
+    for (const NfCase& c : nf)
+    {
+        nfOk = nfOk && c.pathOk && c.clean >= 0 && (c.clean & kFlagNonFinite) == 0 && c.nan >= 0
+               && (c.nan & kFlagNonFinite) != 0 && (!c.plainStep || c.step > cfg.initStep);
+    }
     const bool pass = startClose && mismatchStep < 0 && genStep < 0 && recClose && finite && refuses65 && maskOr == 0
-                      && plain >= 100 && negDiff > 0 && naivePlain > plain && vOk && refusalsOk;
+                      && plain >= 100 && negDiff > 0 && naivePlain > plain && vOk && refusalsOk && nfOk;
     auto tf = [](bool b) { return std::string(b ? "true" : "false"); };
     auto g3 = [](double x) {
         char buf[32];
@@ -871,6 +959,14 @@ int main()
               + ", \"records_close\": " + tf(vRecClose[i] != 0) + ", \"kept_nb_steps\": " + std::to_string(vKeptNb[i]) + "}";
     }
     vj += "]";
+    std::string nj = "{\"loop_flags_or\": " + std::to_string(nfLoopOr) + ", \"cases\": [";
+    for (size_t i = 0; i < nf.size(); ++i)
+    {
+        nj += std::string(i ? ", " : "") + "{\"name\": \"" + nf[i].name + "\", \"step\": " + std::to_string(nf[i].step)
+              + ", \"path_ok\": " + tf(nf[i].pathOk) + ", \"clean_flags\": " + std::to_string(nf[i].clean)
+              + ", \"nan_flags\": " + std::to_string(nf[i].nan) + "}";
+    }
+    nj += "], \"ok\": " + tf(nfOk) + "}";
     std::string j = "{\"waters\": " + std::to_string(c_nw) + ", \"solute\": " + std::to_string(c_ns)
                     + ", \"steps\": " + std::to_string(cfg.nsteps + 1) + ", \"plain_steps\": " + std::to_string(plain)
                     + ", \"naive_plain_steps\": " + std::to_string(naivePlain)
@@ -889,7 +985,7 @@ int main()
                     + ", \"start_equal\": " + tf(b0) + ", \"start_first_mismatch\": \"" + startWhere
                     + "\", \"start_close\": " + tf(startClose) + ", \"start_max_rel\": " + g3(startMaxRel)
                     + ", \"start_max_by_field\": " + jsonMap(startBy) + ", \"m5_variants\": " + vj
-                    + ", \"refusals_ok\": " + tf(refusalsOk) + ", \"pass\": " + tf(pass) + "}";
+                    + ", \"refusals_ok\": " + tf(refusalsOk) + ", \"nonfinite_flag\": " + nj + ", \"pass\": " + tf(pass) + "}";
     std::printf("%s\n", j.c_str());
     return pass ? 0 : 1;
 }

@@ -568,6 +568,16 @@ printf '#!/bin/sh\necho engine\n' > "$OUT/aa_md_cli"; chmod +x "$OUT/aa_md_cli"
 echo '{"steps": [{"step": "g0", "rc": 0}]}' > "$OUT/suite_summary.json"
 echo "host 10.1.2.3 done" > "$OUT/g0.log"
 echo "suite stdout line"
+if [ -n "${SUITE_V10:-}" ]; then  # aa_run_v10_probe.sh layout: logs/<step>.log + suite_summary.tsv
+  mkdir -p "$OUT/logs"
+  printf 'step\trc\twall_s\tnotes\n' > "$OUT/suite_summary.tsv"
+  echo "RUN COMPLETE (bench): meas_steps=20000 wall=2.000 s | 100.00 us/step | 1728.00 ns/day | missed=0 dup=0 coreV=0 cwarn=0 ovf=0 audits=4 dMaxOut=0.0100 dMaxIn=0.0100 nm" > "$OUT/logs/ok.log"
+  printf 'ok\t0\t3\tx\n' >> "$OUT/suite_summary.tsv"
+  echo "RUN COMPLETE (bench): meas_steps=20000 wall=2.000 s | 90.00 us/step | 1920.00 ns/day | missed=0 dup=0 coreV=0 cwarn=7 ovf=2 audits=4 dMaxOut=0.0100 dMaxIn=0.0100 nm" > "$OUT/logs/nan.log"
+  printf 'nan\t0\t3\tx\n' >> "$OUT/suite_summary.tsv"
+  echo "RUN FAILED (bench, fail-closed VOID): wall=1.000 s | missed=0 dup=0 coreV=0 cwarn=0 ovf=2 audits=4 dMaxOut=0.0100 dMaxIn=0.0100 nm" > "$OUT/logs/failed.log"
+  printf 'failed\t3\t2\tx\n' >> "$OUT/suite_summary.tsv"
+fi
 if [ -n "${SUITE_SLEEP:-}" ]; then sleep "$SUITE_SLEEP"; fi
 exit "${SUITE_RC:-0}"
 """
@@ -706,6 +716,109 @@ def test_suite_worker_runs_pinned_suite_and_collects_everything(tmp_path, monkey
     assert "suite stdout line" in (ob / "suite.log").read_text()
     assert res["collected"]["binaries"] == {"aa_md_cli": ab.sha256_file(root / "work" / "suite_out" / "aa_md_cli")}
     assert res["collected"]["suite_summary"] == {"steps": [{"step": "g0", "rc": 0}]}
+    vs = res["void_scan"]  # LYRA 1617 sec 5.6: scanned even when there is nothing to void
+    assert vs["files_scanned"] == 3 and vs["rows"] == 0 and vs["void"] == 0 and vs["steps"] is None
+    assert vs["failed_steps"] == {} and vs["rule"] == ab.VOID_RULE and status["problems"] == []
+
+
+def test_suite_worker_voids_flagged_rows_and_failed_steps_and_withholds_their_throughput(tmp_path, monkeypatch):
+    """LYRA 1617 sec 5.6 / NEON 2026-12-20: a nonzero counter or a RUN FAILED row is VOID with its throughput withheld
+    from the results (the raw log travels unchanged), each is a problem, and a nonzero step rc is a problem too."""
+    root, _ = suite_root(tmp_path)
+    monkeypatch.setenv("SUITE_V10", "1")
+    rc, status, man, res = run_suite_worker(root, monkeypatch)
+    assert rc == 0 and status["state"] == "done" and res["state"] == "done"  # the harness finished; the rows are VOID
+    vs = res["void_scan"]
+    assert vs["rows"] == 3 and vs["void"] == 2 and vs["steps"] == 3 and vs["failed_steps"] == {"failed": 3}
+    by = {r["file"]: r for r in vs["runs"]}
+    assert by["logs/ok.log"]["verdict"] == "OK" and by["logs/ok.log"]["ns_day"] == 1728.0
+    assert by["logs/ok.log"]["us_step"] == 100.0 and by["logs/ok.log"]["meas_steps"] == 20000
+    nan, failed = by["logs/nan.log"], by["logs/failed.log"]
+    assert nan["verdict"] == "VOID" and nan["throughput_withheld"] and "ns_day" not in nan and "us_step" not in nan
+    assert nan["why"] == "cwarn=7, ovf=2" and nan["counters"]["ovf"] == 2 and nan["counters"]["cwarn"] == 7
+    assert failed["verdict"] == "VOID" and failed["kind"] == "run_failed" and failed["mode"] == "bench"
+    assert "RUN FAILED (fail-closed VOID)" in failed["why"] and "suite step failed exited rc=3" in failed["why"]
+    assert "1920" not in json.dumps(vs) and "90.0" not in json.dumps(vs)  # withheld from the results file
+    assert not any("1920" in p for p in status["problems"])
+    assert "1920.00 ns/day" in (root / "outbox" / "m1" / "logs" / "nan.log").read_text()  # raw log unchanged
+    probs = status["problems"]
+    assert probs == res["problems"] and len(probs) == 3
+    assert probs[0] == "VOID logs/failed.log:1 run_failed bench: RUN FAILED (fail-closed VOID); ovf=2; suite step failed exited rc=3"
+    assert probs[1] == "VOID logs/nan.log:1 run_complete bench: cwarn=7, ovf=2"
+    assert probs[2] == "STEP-RC: 1 suite steps exited nonzero: failed=3"
+    ev = [json.loads(x) for x in (root / "state" / "events.jsonl").read_text().splitlines()]
+    assert [(e["rows"], e["void"], e["failed_steps"]) for e in ev if e["event"] == "void_scan"] == [(3, 2, 1)]
+
+
+def test_void_rows_read_every_completion_format_and_fail_closed():
+    ok_tail = "missed=0 dup=0 coreV=0 cwarn=0 ovf=0 audits=0 dMaxOut=0.0000 dMaxIn=0.0000 nm"
+    text = "\n".join([
+        "banner",
+        f"RUN COMPLETE (g1-nve): meas_steps=500 wall=0.100 s | 200.00 us/step | 864.00 ns/day | {ok_tail}",
+        "RUN COMPLETE (bench): meas_steps=2000 wall=0.2 s | 105.00 us/step | 1645.71 ns/day | missed=0 dup=0 "
+        "coreV=0 cwarn=839170334 ovf=9 audits=0 dMaxOut=0.0000 dMaxIn=0.0000 nm",
+        f"RUN COMPLETE (bench): meas_steps=2000 wall=0.2 s | 105.00 us/step | nan ns/day | {ok_tail}",
+        "RUN COMPLETE (bench): meas_steps=2000 wall=0.2 s | 105.00 us/step | 1645.71 ns/day | missed=0 coreV=0 "
+        "cwarn=0 ovf=0",
+        "G0 STEP0 COMPLETE: Potential=-278630.035840  T=300.1 K  P=1.0 bar  Density=997.0  rmsd=1.0e-06  missed=0  "
+        "dup=0  coreV=0  cwarn=0  ovf=0",
+        "G0 STEP0 COMPLETE: Potential=-1.0  T=300.1 K  P=1.0 bar  Density=997.0  rmsd=1.0e-06  missed=0  dup=0  "
+        "coreV=0  cwarn=0  ovf=2",
+        "RUN FAILED (g1-nve, fail-closed VOID): wall=0.1 s | missed=3 dup=0 coreV=0 cwarn=0 ovf=0 audits=1 nm",
+    ])
+    rows = ab.void_rows_in_text(text, "a.log")
+    assert [(r["line"], r["kind"], r["mode"], r["verdict"]) for r in rows] == [
+        (2, "run_complete", "g1-nve", "OK"), (3, "run_complete", "bench", "VOID"), (4, "run_complete", "bench", "VOID"),
+        (5, "run_complete", "bench", "VOID"), (6, "g0", "g0", "OK"), (7, "g0", "g0", "VOID"),
+        (8, "run_failed", "g1-nve", "VOID")]
+    assert rows[0]["ns_day"] == 864.0 and rows[0]["counters"] == dict.fromkeys(ab.VOID_KEYS, 0)
+    assert rows[1]["why"] == "cwarn=839170334, ovf=9" and "ns_day" not in rows[1]
+    assert rows[2]["why"] == "ns_day unreadable" and "us_step" not in rows[2]
+    assert rows[3]["why"] == "dup unreadable" and rows[3]["counters"]["dup"] is None
+    assert "ns_day" not in rows[4] and rows[5]["why"] == "ovf=2"
+    assert rows[6]["why"] == "RUN FAILED (fail-closed VOID); missed=3"
+    bench = "\n".join([
+        "STEP0 AUDIT: missed_pairs=0 overflowFlags=0",
+        "=== Full Captured CUDA-Graph Epoch (80 epochs x 25 steps = 2000 steps) ===",
+        "  Wall time/step : 100.75 us/step", "  Throughput     : 1715.2 ns/day (dt=0.002 ps)",
+        "  Overflow flags : 0 | Amortized K1=18.14 us, Isolated sum=232.23 us",
+        "  Wall time/step : 104.97 us/step", "  Throughput     : 1646.2 ns/day (dt=0.002 ps)",
+        "  Overflow flags : 9 | Amortized K1=18.14 us, Isolated sum=232.23 us",
+        "  Wall time/step : 99.00 us/step", "  Throughput     : 1745.5 ns/day (dt=0.002 ps)"])  # no flags line follows
+    rows = ab.void_rows_in_text(bench, "p.log")
+    assert [(r["line"], r["kind"], r["verdict"]) for r in rows] == [
+        (1, "bench_step0_audit", "OK"), (5, "bench_epoch", "OK"), (8, "bench_epoch", "VOID"), (9, "bench_epoch", "VOID")]
+    assert rows[1]["ns_day"] == 1715.2 and rows[1]["us_step"] == 100.75 and rows[2]["why"] == "ovf=9"
+    assert rows[3]["why"] == "ovf unreadable" and "ns_day" not in rows[3]
+    bad_audit = bench.replace("missed_pairs=0 overflowFlags=0", "missed_pairs=5 overflowFlags=0")
+    rows = ab.void_rows_in_text(bad_audit, "p.log")
+    assert [r["verdict"] for r in rows] == ["VOID"] * 4 and rows[0]["why"] == "missed=5"
+    assert rows[1]["why"] == "STEP0 AUDIT VOID at line 1" and "ns_day" not in rows[1]
+    assert ab.void_rows_in_text("[M5U] x rc=0 | RUN COMPLETE (bench): meas_steps=1", "s.log") == []  # anchored rows
+
+
+def test_void_scan_dir_links_step_rcs_and_refuses_to_skip_unread_tails(tmp_path, monkeypatch):
+    outd = tmp_path / "suite_out"
+    (outd / "logs").mkdir(parents=True)
+    ok = "RUN COMPLETE (bench): meas_steps=10 wall=1 s | 1.00 us/step | 2.00 ns/day | missed=0 dup=0 coreV=0 cwarn=0 ovf=0"
+    for name in ("a", "b", "c"):
+        (outd / "logs" / f"{name}.log").write_text(ok + "\n")
+    (outd / "x.json").write_text(json.dumps({"line": ok}))  # only *.log / *.txt / *.out are scanned
+    (outd / ab.SUITE_STEPS_TSV).write_text("step\trc\twall_s\tnotes\na\t0\t1\tn\nb\t134\t1\tn\nc\tx\t1\tn\n")
+    vs = ab.void_scan_dir(outd)
+    assert vs["files_scanned"] == 3 and vs["steps"] == 3 and vs["failed_steps"] == {"b": 134, "c": None}
+    by = {r["file"]: r for r in vs["runs"]}
+    assert by["logs/a.log"]["verdict"] == "OK" and by["logs/a.log"]["ns_day"] == 2.0
+    assert by["logs/b.log"]["verdict"] == "VOID" and by["logs/b.log"]["why"] == "suite step b exited rc=134"
+    assert by["logs/c.log"]["why"] == "suite step c exited rc=None" and "ns_day" not in by["logs/c.log"]
+    assert vs["void"] == 2
+    monkeypatch.setattr(ab, "VOID_SCAN_MAX_BYTES", 40)  # a log too large to read whole is VOID, never skipped
+    (outd / "logs" / "a.log").write_text("x" * 100 + "\n" + ok + "\n")
+    vs = ab.void_scan_dir(outd)
+    big = [r for r in vs["runs"] if r["file"] == "logs/a.log"]
+    assert [(r["kind"], r["verdict"]) for r in big] == [("unscanned", "VOID")]
+    assert ab.void_scan_dir(tmp_path / "missing") == {"rule": ab.VOID_RULE, "files_scanned": 0, "rows": 0, "void": 0,
+                                                      "steps": None, "failed_steps": {}, "runs": []}
 
 
 def test_suite_worker_timeout_keeps_receipts(tmp_path, monkeypatch):
@@ -945,11 +1058,19 @@ def test_plan_suite_m2_ddao_takes_its_inputs_start_script_and_extra_sources(tmp_
             ab.main(["plan-suite", "--tag", bad, "--start-cpt", "ddao"])
     # AA-M5-2 gate suites may be named aa_run_m5_<sys>.sh (the regex alone; no stub files in the worktree)
     for good in ("src/aa_run_m5_ddao.sh", "src/aa_run_m5_w7018.sh", "src/aa_run_m1_suite.sh", "src/aa_run_v5_probe.sh",
-                 "src/aa_run_g2_ddao.sh"):
+                 "src/aa_run_g2_ddao.sh", "src/aa_run_v10_probe.sh", "src/aa_run_v99_w7018.sh"):
         assert ab.SUITE_SCRIPT_RE.fullmatch(good), good
     for bad in ("src/aa_run_m6_ddao.sh", "src/aa_run_m5_gate.sh", "src/aa_run_m0_ddao.sh", "src/aa_run_v0_probe.sh",
-                "src/x/aa_run_m5_ddao.sh", "src/aa_run_m5_ddao.sh.bak"):
+                "src/x/aa_run_m5_ddao.sh", "src/aa_run_m5_ddao.sh.bak", "src/aa_run_v01_probe.sh",
+                "src/aa_run_v100_probe.sh", "src/aa_run_v10_suite.sh"):
         assert not ab.SUITE_SCRIPT_RE.fullmatch(bad), bad
+    # AA-m5u (NOVA 1638): the two-digit v10 probe plans with both device tests and their closures
+    assert ab.main(["plan-suite", "--tag", "m5u", "--start-cpt", "ddao", "--script", "src/aa_run_v10_probe.sh",
+                    "--extra", "src/tests/aa_ewald_device_test.cu",
+                    "--extra", "src/tests/aa_plain_step_device_test.cu"]) == 0
+    pu = json.loads((run / "plan_m5u.json").read_text())
+    assert pu["suite"]["script"] == "src/aa_run_v10_probe.sh" and {"src/aa_run_v10_probe.sh", "src/aa_list_audit.cuh",
+                                                                    "src/aa_integrator.cuh"} <= {f["rel"] for f in pu["files"]}
     assert ab.main(["plan-suite", "--tag", "m3x", "--start-cpt", "ddao", "--telemetry-ms", "500", "--telemetry-optional",
                     "--expect-power-w", "220", "--power-refuse"]) == 0
     px = json.loads((run / "plan_m3x.json").read_text())

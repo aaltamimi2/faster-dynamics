@@ -1620,12 +1620,169 @@ SUITE_ENTRIES = ("src/aa_md_cli.cu", "src/aa_standalone_bench.cu")
 SUITE_SCRIPT = "src/aa_run_m1_suite.sh"
 INCLUDE_RE = re.compile(r'(?m)^\s*#\s*include\s+"([^"]+)"')
 SUITE_ENV_RE = re.compile(r"^AA_[A-Z0-9_]{1,40}$")
-SUITE_SCRIPT_RE = re.compile(r"src/aa_run_(m[1-5]_(suite|w7018|ddao)|v[1-9]_(probe|w7018|ddao)|g[1-9]_(w7018|ddao))\.sh")
+SUITE_SCRIPT_RE = re.compile(r"src/aa_run_(m[1-5]_(suite|w7018|ddao)|v[1-9][0-9]?_(probe|w7018|ddao)|g[1-9]_(w7018|ddao))\.sh")
 SUITE_TAG_RE = re.compile(r"m[1-5][b-z]?|g2[a-z]")  # g2<x>: a G2-only run of a shipped gated ELF (LYRA 0808); m5<x>: AA-M5
 SUITE_RESERVED_ENV = ("AA_NVCC_ARCH", "AA_MD_BIN")
 EXTRA_NAME_RE = re.compile(r"[A-Za-z0-9_.-]{1,80}")
 ALREADY_COMPRESSED = (".gz", ".xtc", ".zst", ".png", ".nsys-rep")
 SUITE_MIN_TIMEOUT_S = 60.0
+
+# LYRA 1617 sec 5.6 / NEON 2026-12-20: fail-closed rows. Every completion row a suite wrote is scanned after the
+# suite; a row with a nonzero counter or overflow bit (or one that cannot be read) is VOID and its throughput is
+# withheld from the results. The raw logs travel unchanged.
+VOID_RULE = ("LYRA 1617 sec 5.6 / NEON 2026-12-20: a run whose completion row reports nonzero missed, dup, coreV, cwarn "
+             "or ovf (aa_md_cli RUN COMPLETE and G0 STEP0 COMPLETE), any aa_md_cli RUN FAILED (fail-closed VOID) row, "
+             "nonzero missed pairs or flags in an aa_standalone_bench STEP0 AUDIT (it voids that log's later epochs) or "
+             "nonzero overflow flags in a captured-graph epoch, a row whose counters or throughput cannot be read, or "
+             "any row of a suite step that exited nonzero (suite_summary.tsv) is VOID; its throughput is withheld")
+VOID_KEYS = ("missed", "dup", "coreV", "cwarn", "ovf")
+VOID_SCAN_SUFFIXES = (".log", ".txt", ".out")
+VOID_SCAN_MAX_BYTES = 16 << 20
+VOID_PROBLEMS_MAX = 12
+RUN_COMPLETE_RE = re.compile(r"^RUN COMPLETE \((?P<mode>[^)]*)\): meas_steps=(?P<steps>\S+) wall=\S+ s \| "
+                             r"(?P<us>\S+) us/step \| (?P<nsd>\S+) ns/day \| (?P<rest>.*)$")
+RUN_FAILED_RE = re.compile(r"^RUN FAILED \((?P<mode>[^,)]*)[^)]*\):(?P<rest>.*)$")  # NOVA m5u aa_md_cli (rc 3)
+G0_COMPLETE_RE = re.compile(r"^G0 STEP0 COMPLETE: (?P<rest>.*)$")
+STEP0_AUDIT_RE = re.compile(r"^STEP0 AUDIT: missed_pairs=(?P<missed>\S+) overflowFlags=(?P<ovf>\S+)")
+EPOCH_WALL_RE = re.compile(r"^\s*Wall time/step\s*:\s*(?P<us>\S+) us/step")
+EPOCH_TPUT_RE = re.compile(r"^\s*Throughput\s*:\s*(?P<nsd>\S+) ns/day")
+EPOCH_FLAGS_RE = re.compile(r"^\s*Overflow flags\s*:\s*(?P<ovf>[^\s|]+)")
+VOID_COUNTER_RE = re.compile(r"(?<![A-Za-z0-9_])(missed|dup|coreV|cwarn|ovf)=([^\s|]+)")
+SUITE_STEPS_TSV = "suite_summary.tsv"  # aa_run_v10_probe.sh: step<TAB>rc<TAB>wall_s<TAB>notes, log at logs/<step>.log
+
+
+def _void_int(s):
+    try:
+        return int(s)
+    except (TypeError, ValueError):
+        return None
+
+
+def _void_float(s):
+    try:
+        v = float(s)
+    except (TypeError, ValueError):
+        return None
+    return v if math.isfinite(v) else None
+
+
+def _void_row(rel, line, kind, mode, counters, tput):
+    """One completion row: VOID when a counter is nonzero, missing or not an integer, or when a row that reports
+    throughput reports none that is finite; a VOID row keeps its counters but not its throughput."""
+    missing = [k for k, v in counters.items() if v is None]
+    nonzero = {k: v for k, v in counters.items() if v not in (None, 0)}
+    bad_tput = [k for k in ("ns_day", "us_step") if k in tput and tput[k] is None]
+    row = {"file": rel, "line": line, "kind": kind, "mode": mode, "counters": counters}
+    if missing or nonzero or bad_tput:
+        row.update(verdict="VOID", throughput_withheld=True,
+                   why=", ".join([f"{k}={v}" for k, v in nonzero.items()] + [f"{k} unreadable" for k in missing + bad_tput]))
+    else:
+        row.update(verdict="OK", **tput)
+    return row
+
+
+def void_rows_in_text(text, rel):
+    """The completion rows of one log, in order: aa_md_cli `RUN COMPLETE (<mode>)`, `RUN FAILED (<mode>, ...)` and
+    `G0 STEP0 COMPLETE` lines, aa_standalone_bench `STEP0 AUDIT` lines and each captured-graph epoch (its Wall
+    time/step and Throughput lines, closed by Overflow flags). An epoch throughput that no flags line follows is VOID,
+    and so is every epoch after a VOID STEP0 AUDIT in the same log (fail-closed)."""
+    rows, epoch, audit_line = [], {}, None
+    for n, line in enumerate(text.splitlines(), 1):
+        m = RUN_COMPLETE_RE.match(line)
+        g = None if m else G0_COMPLETE_RE.match(line)
+        if m or g:
+            found = dict(VOID_COUNTER_RE.findall((m or g)["rest"]))
+            counters = {k: _void_int(found.get(k)) for k in VOID_KEYS}
+            tput = ({"ns_day": _void_float(m["nsd"]), "us_step": _void_float(m["us"]), "meas_steps": _void_int(m["steps"])}
+                    if m else {})
+            rows.append(_void_row(rel, n, "run_complete" if m else "g0", m["mode"] if m else "g0", counters, tput))
+            continue
+        f = RUN_FAILED_RE.match(line)
+        if f:  # the engine's own fail-closed verdict: VOID whatever its counters say; it prints no throughput
+            found = dict(VOID_COUNTER_RE.findall(f["rest"]))
+            row = _void_row(rel, n, "run_failed", f["mode"].strip(), {k: _void_int(found.get(k)) for k in VOID_KEYS}, {})
+            row.update(verdict="VOID", throughput_withheld=True,
+                       why="; ".join(x for x in ("RUN FAILED (fail-closed VOID)", row.get("why")) if x))
+            rows.append(row)
+            continue
+        a = STEP0_AUDIT_RE.match(line)
+        if a:
+            row = _void_row(rel, n, "bench_step0_audit", "step0", {"missed": _void_int(a["missed"]),
+                                                                   "ovf": _void_int(a["ovf"])}, {})
+            rows.append(row)
+            if row["verdict"] == "VOID" and audit_line is None:
+                audit_line = n
+            continue
+        e = EPOCH_WALL_RE.match(line)
+        if e:
+            epoch["us_step"] = _void_float(e["us"])
+            epoch.setdefault("line", n)
+            continue
+        e = EPOCH_TPUT_RE.match(line)
+        if e:
+            epoch["ns_day"] = _void_float(e["nsd"])
+            epoch.setdefault("line", n)
+            continue
+        e = EPOCH_FLAGS_RE.match(line)
+        if e:
+            tput = {"ns_day": epoch.get("ns_day"), "us_step": epoch.get("us_step")}
+            rows.append(_void_row(rel, n, "bench_epoch", "graph", {"ovf": _void_int(e["ovf"])}, tput))
+            epoch = {}
+    if epoch:
+        rows.append(_void_row(rel, epoch["line"], "bench_epoch", "graph", {"ovf": None},
+                              {"ns_day": epoch.get("ns_day"), "us_step": epoch.get("us_step")}))
+    if audit_line is not None:
+        for r in rows:
+            if r["kind"] == "bench_epoch" and r["line"] > audit_line:
+                _void_force(r, f"STEP0 AUDIT VOID at line {audit_line}")
+    return rows
+
+
+def _void_force(row, why):
+    """Make a row VOID for a reason outside its own counters; its throughput goes."""
+    for k in ("ns_day", "us_step", "meas_steps"):
+        row.pop(k, None)
+    row.update(verdict="VOID", throughput_withheld=True, why="; ".join(x for x in (row.get("why"), why) if x))
+
+
+def suite_step_rcs(outd):
+    """aa_run_v10_probe.sh's step table: {step: rc} (rc None when unreadable), or None when there is no table."""
+    p = Path(outd) / SUITE_STEPS_TSV
+    if not p.is_file():
+        return None
+    steps = {}
+    for line in p.read_text(errors="replace").splitlines()[1:]:
+        cols = line.split("\t")
+        if cols and cols[0]:
+            steps[cols[0]] = _void_int(cols[1]) if len(cols) > 1 else None
+    return steps
+
+
+def void_scan_dir(outd):
+    """Scan every *.log / *.txt / *.out a suite wrote under outd for completion rows (VOID_RULE). With a step table,
+    every row of logs/<step>.log of a step that exited nonzero (or whose rc cannot be read) is VOID too."""
+    outd, rows, files = Path(outd), [], 0
+    for p in sorted(x for x in outd.rglob("*") if x.is_file()) if outd.is_dir() else []:
+        if p.suffix not in VOID_SCAN_SUFFIXES:
+            continue
+        files += 1
+        rel = p.relative_to(outd).as_posix()
+        with open(p, "rb") as f:
+            data = f.read(VOID_SCAN_MAX_BYTES + 1)
+        if len(data) > VOID_SCAN_MAX_BYTES:  # fail-closed: the unread tail could hold a VOID row
+            rows.append({"file": rel, "line": None, "kind": "unscanned", "mode": None, "counters": {}, "verdict": "VOID",
+                         "throughput_withheld": True, "why": f"log larger than {VOID_SCAN_MAX_BYTES} bytes"})
+            data = data[:VOID_SCAN_MAX_BYTES]
+        rows += void_rows_in_text(data.decode("utf-8", "replace"), rel)
+    steps = suite_step_rcs(outd)
+    failed = {s: rc for s, rc in (steps or {}).items() if rc != 0}
+    for r in rows:
+        step = r["file"][len("logs/"):-len(".log")] if r["file"].startswith("logs/") and r["file"].endswith(".log") else None
+        if step in failed:
+            _void_force(r, f"suite step {step} exited rc={failed[step]}")
+    return {"rule": VOID_RULE, "files_scanned": files, "rows": len(rows),
+            "void": sum(1 for r in rows if r["verdict"] == "VOID"), "steps": len(steps) if steps is not None else None,
+            "failed_steps": failed, "runs": rows}
 
 
 def include_closure(entries, root=ROOT):
@@ -1883,6 +2040,21 @@ class SuiteWorker(Worker):
         return {"script": su["script"], "rc": rc, "wall_s": wall, "timeout_s": round(timeout, 1),
                 "timed_out": rc != 0 and wall >= 0.99 * timeout}
 
+    def void_scan(self):
+        """LYRA 1617 sec 5.6 / NEON 2026-12-20 (VOID_RULE): scan what the suite wrote, before collect(). Every VOID row
+        and every suite step that exited nonzero is a problem; a VOID row keeps no throughput in the results."""
+        scan = void_scan_dir(self.work / "suite_out")
+        void = [r for r in scan["runs"] if r["verdict"] == "VOID"]
+        for r in void[:VOID_PROBLEMS_MAX]:
+            self.status["problems"].append(redact(f"VOID {r['file']}:{r['line']} {r['kind']} {r['mode']}: {r['why']}")[:240])
+        if len(void) > VOID_PROBLEMS_MAX:
+            self.status["problems"].append(f"VOID: {len(void) - VOID_PROBLEMS_MAX} more rows (results void_scan)")
+        if scan["failed_steps"]:
+            s = ", ".join(f"{k}={v}" for k, v in sorted(scan["failed_steps"].items())[:VOID_PROBLEMS_MAX])
+            self.status["problems"].append(redact(f"STEP-RC: {len(scan['failed_steps'])} suite steps exited nonzero: {s}")[:400])
+        self.event(event="void_scan", rows=scan["rows"], void=scan["void"], failed_steps=len(scan["failed_steps"]))
+        return scan
+
     def collect(self):
         outd, tag = self.work / "suite_out", self.tag
         cap, minc = int(self.plan["outbox_max_bytes"]), int(self.plan["compress_min_bytes"])
@@ -1937,10 +2109,16 @@ class SuiteWorker(Worker):
             self.save(phase="suite")
             self.results["suite"] = self.run_suite()
             self.save(phase="collect")
+            self.results["void_scan"] = self.void_scan()
             self.results["collected"] = self.collect()
             self.finish_suite("done")
         except Exception as e:  # noqa: BLE001 - always leave a result + status behind
             self.status["problems"].append(redact(f"{type(e).__name__}: {e}")[:400])
+            if "suite" in self.results and "void_scan" not in self.results:
+                try:
+                    self.results["void_scan"] = self.void_scan()
+                except Exception as e2:  # noqa: BLE001
+                    self.status["problems"].append(redact(f"void_scan: {type(e2).__name__}: {e2}")[:200])
             if "suite" in self.results and "collected" not in self.results:
                 try:
                     self.results["collected"] = self.collect()

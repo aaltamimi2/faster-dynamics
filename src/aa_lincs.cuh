@@ -640,6 +640,7 @@ __device__ __forceinline__ void aaSoluteUpdateLincsBody(AaSoluteArrays S,
     if (bad)
     {
         atomicAdd(&acc->constraintWarnings, bad);
+        aaRaiseNonFinite(acc);  // LYRA 1617 sec 5.6: a non-finite solute x or v also raises kFlagNonFinite
     }
     if (lane == 0 && warnMask)
     {
