@@ -148,14 +148,24 @@ struct AaLincsView
     const float* massFactor;
     const int*   atomConsStart;
     const int*   atomCons;
-    const float* mass;  // topology masses (float), for KE and momentum
+    const float* mass;     // topology masses (float), for KE and momentum
+    float        warnFac;  // cos^2(lincs-warnangle), see aaLincsWarnFac
 };
 
-inline AaLincsView aaLincsHostView(const AaLincsTopology& t, const std::vector<float>& mass, int order = 4, int iter = 1)
+// stock do_lincs: real wfac = std::cos(gmx::c_deg2Rad * wangle); wfac = wfac * wfac; (real = float, c_deg2Rad double)
+inline float aaLincsWarnFac(float warnAngleDeg)
+{
+    const float wfac = float(std::cos((3.14159265358979323846 / 180.0) * double(warnAngleDeg)));
+    return wfac * wfac;
+}
+
+inline AaLincsView aaLincsHostView(const AaLincsTopology& t, const std::vector<float>& mass, int order = 4, int iter = 1,
+                                   float warnAngleDeg = 30.0F)
 {
     return { t.nCons,           t.nAtoms,          order,          iter,
              t.consI.data(),    t.consJ.data(),    t.len.data(),   t.coupledStart.data(),
-             t.coupledIdx.data(), t.massFactor.data(), t.atomConsStart.data(), t.atomCons.data(), mass.data() };
+             t.coupledIdx.data(), t.massFactor.data(), t.atomConsStart.data(), t.atomCons.data(), mass.data(),
+             aaLincsWarnFac(warnAngleDeg) };
 }
 
 // x + (y * z) with the product rounded first: stock adds precomputed products with atomicAdd (never an FMA).
@@ -226,11 +236,17 @@ AA_HD float aaLincsMvb(const AaLincsLane& c, const float* rhs)
     return mvb;
 }
 
-AA_HD float aaLincsProj(const AaLincsLane& c, const float3* xp, float3 box, float3 invBox)
+// warn: stock calc_dist_iter's LINCS warning, dlen2 < wfac * len2 (a bond rotated past lincs-warnangle); the GPU
+// kernel has no such check. The flag changes no arithmetic.
+AA_HD float aaLincsProj(const AaLincsLane& c, const float3* xp, float3 box, float3 invBox, float warnFac, bool& warn)
 {
     const float3 dx    = aaPbcDxRect(xp[c.i], xp[c.j], box, invBox);
     const float  len2  = c.len * c.len;
     const float  dlen2 = 2.0F * len2 - aaNorm2(dx);
+    if (dlen2 < warnFac * len2)
+    {
+        warn = true;
+    }
     return dlen2 > 0.0F ? c.sqrtmu * (c.len - dlen2 * aaStockRsqrt(dlen2)) : c.sqrtmu * c.len;
 }
 
@@ -262,7 +278,8 @@ AA_HD void aaLincsVirTerms(const AaLincsLane& c, float out[6])
 }
 
 // Host reference of one solute step (tests and the CPU fallback): leap-frog, LINCS, velocity correction, virial.
-// Returns the per-constraint mass-scaled multipliers; vir6abi gets the scaled constraint virial in ABI order.
+// Returns the per-constraint mass-scaled multipliers; vir6abi gets the scaled constraint virial in ABI order;
+// *warnings (if given) gains the constraints that raised the LINCS warning plus the atoms left non-finite.
 inline std::vector<float> aaSoluteStepHost(const AaLincsView&        L,
                                            float                     dt,
                                            float                     invdt,
@@ -274,7 +291,8 @@ inline std::vector<float> aaSoluteStepHost(const AaLincsView&        L,
                                            std::vector<float3>&      v,
                                            const std::vector<float3>& f,
                                            const std::vector<float>& im,
-                                           double                    vir6abi[6])
+                                           double                    vir6abi[6],
+                                           int*                      warnings = nullptr)
 {
     const int           na = L.nAtoms, nc = L.nCons;
     std::vector<float3> x0 = x;
@@ -327,6 +345,7 @@ inline std::vector<float> aaSoluteStepHost(const AaLincsView&        L,
     }
     expand();
     std::vector<float> step(static_cast<size_t>(nc));
+    std::vector<char>  warned(static_cast<size_t>(nc), 0);
     for (int k = 0; k < nc; ++k)
     {
         lane[size_t(k)].lagrangeScaled = step[size_t(k)] = lane[size_t(k)].sqrtmu * sol[size_t(k)];
@@ -336,7 +355,9 @@ inline std::vector<float> aaSoluteStepHost(const AaLincsView&        L,
     {
         for (int k = 0; k < nc; ++k)
         {
-            sol[size_t(k)] = rhs[0][size_t(k)] = aaLincsProj(lane[size_t(k)], x.data(), box, invBox);
+            bool w = false;
+            sol[size_t(k)] = rhs[0][size_t(k)] = aaLincsProj(lane[size_t(k)], x.data(), box, invBox, L.warnFac, w);
+            warned[size_t(k)] = char(warned[size_t(k)] | (w ? 1 : 0));
         }
         expand();
         for (int k = 0; k < nc; ++k)
@@ -375,6 +396,17 @@ inline std::vector<float> aaSoluteStepHost(const AaLincsView&        L,
     vir6abi[3]         = scale * sum[1];
     vir6abi[4]         = scale * sum[2];
     vir6abi[5]         = scale * sum[4];
+    if (warnings)
+    {
+        for (int k = 0; k < nc; ++k)
+        {
+            *warnings += warned[size_t(k)] ? 1 : 0;
+        }
+        for (int a = 0; a < na; ++a)
+        {
+            *warnings += (aaFinite3(x[size_t(a)]) && aaFinite3(v[size_t(a)])) ? 0 : 1;
+        }
+    }
     return out;
 }
 
@@ -395,6 +427,273 @@ inline void aaLincsDeviationHost(const AaLincsView& L, const std::vector<float3>
     *rms    = L.nCons > 0 ? std::sqrt(ssd2 / L.nCons) : 0.0;
     *maxDev = mx;
 }
+
+#ifdef __CUDACC__
+// ------------------------------------------------------------------------------------------- device (K6, M2)
+#    define AA_LINCS_CHECK(call)                                                                          \
+        do                                                                                               \
+        {                                                                                                \
+            const cudaError_t aaLincsErr_ = (call);                                                      \
+            if (aaLincsErr_ != cudaSuccess)                                                              \
+            {                                                                                            \
+                throw std::runtime_error(std::string("lincs: ") + cudaGetErrorString(aaLincsErr_));     \
+            }                                                                                            \
+        } while (0)
+
+// Device copy of the topology; upload is stream-ordered and synchronized (lab stream upload race).
+struct AaLincsDevice
+{
+    AaLincsView        view{};
+    std::vector<void*> owned;
+
+    template<typename T>
+    const T* put(const std::vector<T>& h, cudaStream_t s)
+    {
+        void*        d     = nullptr;
+        const size_t bytes = (h.empty() ? 1 : h.size()) * sizeof(T);
+        AA_LINCS_CHECK(cudaMalloc(&d, bytes));
+        owned.push_back(d);
+        if (!h.empty())
+        {
+            AA_LINCS_CHECK(cudaMemcpyAsync(d, h.data(), h.size() * sizeof(T), cudaMemcpyHostToDevice, s));
+        }
+        return static_cast<const T*>(d);
+    }
+
+    void upload(const AaLincsTopology& t, const std::vector<float>& mass, int order, int iter, float warnAngleDeg,
+                cudaStream_t s)
+    {
+        if (int(mass.size()) != t.nAtoms || order < 1 || iter < 0)
+        {
+            throw std::runtime_error("lincs: device upload needs one mass per solute atom, order >= 1, iter >= 0");
+        }
+        destroy();
+        view = { t.nCons,          t.nAtoms,          order,
+                 iter,             put(t.consI, s),   put(t.consJ, s),
+                 put(t.len, s),    put(t.coupledStart, s), put(t.coupledIdx, s),
+                 put(t.massFactor, s), put(t.atomConsStart, s), put(t.atomCons, s),
+                 put(mass, s),       aaLincsWarnFac(warnAngleDeg) };
+        AA_LINCS_CHECK(cudaStreamSynchronize(s));
+    }
+
+    void destroy()
+    {
+        for (void* p : owned)
+        {
+            cudaFree(p);
+        }
+        owned.clear();
+        view = AaLincsView{};
+    }
+};
+
+constexpr int c_lincsThreads = 32;
+
+// One solute step on one warp (launch <<<1, 32>>>): leap-frog of every solute atom (f = fNb + fPme, lambda on doTC
+// steps), LINCS (lane k = constraint k; every per-constraint and per-atom expression is the host reference's
+// function, so aaSoluteStepHost is the oracle), velocity correction from the multipliers; on calcVir steps the
+// scaled constraint virial (lane-0 double sums in constraint order, ABI order) and on needKE steps the half-step
+// KE + momentum go to the same accumulators as the water kernel. Runs beside aaWaterUpdateSettleKernel (disjoint
+// atoms); both must finish before aaCommitKineticKernel.
+__global__ void __launch_bounds__(c_lincsThreads)
+        aaSoluteUpdateLincsKernel(AaSoluteArrays S,
+                                  const AaLincsView L,
+                                  const float dt,
+                                  const float invdt,
+                                  const AaBoxState* __restrict__ d_box,
+                                  const AaStepFlags* __restrict__ d_flags,
+                                  const int64_t initStep,
+                                  gmx5x::CouplingState* __restrict__ cs,
+                                  AaAccumulators* __restrict__ acc,
+                                  const int zeroNb)
+{
+    __shared__ float3 sx0[c_lincsMaxAtoms];
+    __shared__ float3 sxp[c_lincsMaxAtoms];
+    __shared__ float3 sv[c_lincsMaxAtoms];
+    __shared__ float  sim[c_lincsMaxAtoms];
+    __shared__ float3 src[c_lincsMaxCons];
+    __shared__ float3 st[c_lincsMaxCons];
+    __shared__ float  srhs[2][c_lincsMaxCons];
+    __shared__ float  svir[c_lincsMaxCons][6];
+
+    const AaStepFlags fl     = aaFlagsNow(d_flags, cs, initStep);
+    const float       lambda = fl.doTC ? cs->lambda[0] : 1.0f;
+    const int         lane   = threadIdx.x;
+    const float3      box    = d_box->box;
+    const float3      invBox = d_box->invBox;
+
+    for (int a = lane; a < L.nAtoms; a += c_lincsThreads)
+    {
+        const float4 xq = S.xq[a], vm = S.vm[a];
+        float3       x = aaXyz(xq), v = aaXyz(vm);
+        const float3 f = aaAdd(aaXyz(S.fNb[a]), aaXyz(S.fPme[a]));
+        if (zeroNb)
+        {
+            S.fNb[a] = make_float4(0.f, 0.f, 0.f, 0.f);
+        }
+        sx0[a] = x;
+        sim[a] = vm.w;
+        aaLeapFrogAtom(x, v, f, vm.w, dt, lambda, fl.doTC != 0);
+        sxp[a] = x;
+        sv[a]  = v;
+    }
+    __syncwarp();
+
+    const bool  on = lane < L.nCons;
+    AaLincsLane c;
+    float       sol  = 0.0F;
+    bool        warn = false;
+    if (on)
+    {
+        aaLincsSetup(c, L, lane, sim, sx0, box, invBox);
+        src[lane] = c.rc;
+    }
+    __syncwarp();
+    if (on)
+    {
+        aaLincsMatrix(c, L, lane, src);
+        sol             = aaLincsRhs(c, sxp, box, invBox);
+        srhs[0][lane]   = sol;
+    }
+    __syncwarp();
+
+    auto expand = [&]() {
+        for (int rec = 0; rec < L.order; ++rec)
+        {
+            const float mvb = on ? aaLincsMvb(c, srhs[rec % 2]) : 0.0F;
+            __syncwarp();
+            if (on)
+            {
+                srhs[(rec + 1) % 2][lane] = mvb;
+                sol                       = sol + mvb;
+            }
+            __syncwarp();
+        }
+    };
+    auto apply = [&](float step) {
+        if (on)
+        {
+            st[lane] = make_float3(c.rc.x * step, c.rc.y * step, c.rc.z * step);
+        }
+        __syncwarp();
+        for (int a = lane; a < L.nAtoms; a += c_lincsThreads)
+        {
+            sxp[a] = aaLincsGather(L, a, sim[a], st, sxp[a]);
+        }
+        __syncwarp();
+    };
+
+    expand();
+    float step = on ? c.sqrtmu * sol : 0.0F;
+    if (on)
+    {
+        c.lagrangeScaled = step;
+    }
+    apply(step);
+    for (int it = 0; it < L.iter; ++it)
+    {
+        if (on)
+        {
+            sol           = aaLincsProj(c, sxp, box, invBox, L.warnFac, warn);
+            srhs[0][lane] = sol;
+        }
+        __syncwarp();
+        expand();
+        step = on ? c.sqrtmu * sol : 0.0F;
+        if (on)
+        {
+            c.lagrangeScaled += step;
+        }
+        apply(step);
+    }
+
+    if (on)
+    {
+        st[lane] = make_float3((c.rc.x * invdt) * c.lagrangeScaled, (c.rc.y * invdt) * c.lagrangeScaled,
+                               (c.rc.z * invdt) * c.lagrangeScaled);
+    }
+    __syncwarp();
+    double red[16];
+#pragma unroll
+    for (int k = 0; k < 16; ++k)
+    {
+        red[k] = 0.0;
+    }
+    int bad = 0;
+    for (int a = lane; a < L.nAtoms; a += c_lincsThreads)
+    {
+        const float3 v = aaLincsGather(L, a, sim[a], st, sv[a]);
+        const float3 x = sxp[a];
+        bad += (aaFinite3(x) && aaFinite3(v)) ? 0 : 1;
+        S.xq[a]        = make_float4(x.x, x.y, x.z, S.xq[a].w);  // keep the charge
+        S.vm[a]        = make_float4(v.x, v.y, v.z, sim[a]);     // keep invMass
+        if (fl.needKE)
+        {
+            aaAddKinetic(red, v, double(L.mass[a]), fl.stopCM != 0);
+        }
+    }
+    // sticky G1 constraint_warnings: constraints past lincs-warnangle + non-finite atoms (as aaSoluteStepHost)
+    const unsigned warnMask = __ballot_sync(0xffffffffu, on && warn);
+    if (bad)
+    {
+        atomicAdd(&acc->constraintWarnings, bad);
+    }
+    if (lane == 0 && warnMask)
+    {
+        atomicAdd(&acc->constraintWarnings, __popc(warnMask));
+    }
+    if (fl.calcVir)
+    {
+        if (on)
+        {
+            float t[6];
+            aaLincsVirTerms(c, t);
+#pragma unroll
+            for (int m = 0; m < 6; ++m)
+            {
+                svir[lane][m] = t[m];
+            }
+        }
+        __syncwarp();
+        if (lane == 0)
+        {
+            double sum[6] = { 0, 0, 0, 0, 0, 0 };
+            for (int k = 0; k < L.nCons; ++k)
+            {
+#pragma unroll
+                for (int m = 0; m < 6; ++m)
+                {
+                    sum[m] += double(svir[k][m]);
+                }
+            }
+            const double scale = double(0.5F / (dt * dt));  // stock's float scaleFactor
+            red[10]            = scale * sum[0];
+            red[11]            = scale * sum[3];
+            red[12]            = scale * sum[5];
+            red[13]            = scale * sum[1];
+            red[14]            = scale * sum[2];
+            red[15]            = scale * sum[4];
+        }
+    }
+    if (fl.needKE || fl.calcVir)
+    {
+        aaBlockReduce<16, c_lincsThreads>(red, [&](int k, double t) {
+            if (k < 6)
+            {
+                aaAtomicAddDouble(&cs->ekinAccum[0][k], t);
+            }
+            else if (k < 10)
+            {
+                aaAtomicAddDouble(&cs->vcmAccum[k - 6], t);
+            }
+            else
+            {
+                aaAtomicAddDouble(&acc->virialConstraint[k - 10], t);
+            }
+        });
+    }
+}
+#endif // __CUDACC__
 
 } // namespace aa
 } // namespace gmx5x

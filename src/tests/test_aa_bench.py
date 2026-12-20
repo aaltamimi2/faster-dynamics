@@ -214,9 +214,11 @@ FAKE_GMX = r'''#!/usr/bin/env python3
 import json, os, sys
 from pathlib import Path
 a = sys.argv[1:]
+quiet = bool(a) and a[0] == "-quiet"  # gmx global option: no startup header, no closing quote
+a = a[1:] if quiet else a
 log = Path(os.environ["FAKE_LOG"])
 with open(log, "a") as f:
-    f.write(json.dumps({"argv": a, "graph": os.environ.get("GMX_CUDA_GRAPH"), "cwd": os.getcwd()}) + "\n")
+    f.write(json.dumps({"argv": a, "quiet": quiet, "graph": os.environ.get("GMX_CUDA_GRAPH"), "cwd": os.getcwd()}) + "\n")
 def opt(k, d=None):
     return a[a.index(k) + 1] if k in a else d
 def mdp(path):
@@ -242,18 +244,29 @@ if a[0] == "grompp":
     print("NOTE 1 [file x.mdp]:\n  nstcomm < nstcalcenergy defeats the purpose of nstcalcenergy, consider\n  setting it\n")
     sys.exit(0)
 if a[0] == "dump":
+    q = ['"Big Data is like teenage sex" (Dan Ariely)', '"It\'s almost like LINPACK" (Jeff Hammond)',
+         '"Everything Must Go" (Manic Street Preachers)'][os.urandom(1)[0] % 3]
+    def emit(text):
+        # live 2026.4 (LYRA 0310): the closing quote goes to unbuffered stderr at exit, before the last block of the
+        # block-buffered stdout is flushed, so a merged capture tears a line near the end; -quiet prints no quote
+        k = len(text) if quiet else max(1, len(text) - 9)
+        sys.stdout.write(text[:k]); sys.stdout.flush()
+        if not quiet:
+            sys.stderr.write("\nGROMACS reminds you: %s\n\n" % q); sys.stderr.flush()
+        sys.stdout.write(text[k:]); sys.stdout.flush()
+    if not quiet:  # stderr startup header with the cwd and the command line
+        sys.stderr.write("                      :-) GROMACS - gmx dump, 2026.4-dev-20261002-6c69f72-unknown (-:\n\n"
+                         "Executable:   /opt/gmx/bin/gmx\nData prefix:  /opt/gmx\nWorking dir:  %s\nCommand line:\n"
+                         "  gmx dump %s %s\n\n" % (os.getcwd(), a[1], a[2]))
+        sys.stderr.flush()
     if a[1] != "-s":
-        print("frame 0 dump of " + Path(a[2]).name)
+        emit("frame 0 dump of " + Path(a[2]).name + "\n")
         sys.exit(0)
-    # live 2026.4 capture shape (stdout+stderr merged): stderr header with the cwd and the command line, two
-    # "Reading file" lines, the path title on stdout, the body, a random closing quote on stderr
-    sys.stderr.write("                      :-) GROMACS - gmx dump, 2026.4-dev-20261002-6c69f72-unknown (-:\n\n"
-                     "Executable:   /opt/gmx/bin/gmx\nData prefix:  /opt/gmx\nWorking dir:  %s\nCommand line:\n"
-                     "  gmx dump -s %s\n\n" % (os.getcwd(), a[2]))
     for _ in range(2):
         sys.stderr.write("Reading file %s, VERSION 2026.4-dev-20261002-6c69f72-unknown (single precision)\n" % a[2])
     sys.stderr.flush()
-    print("%s:" % a[2])
+    L = []
+    L.append("%s:" % a[2])
     t = json.loads(Path(a[2]).read_text()); m = t["mdp"]
     npt = m.get("pcoupl", "no").lower() == "c-rescale"
     em = m.get("integrator") == "steep"
@@ -267,17 +280,17 @@ if a[0] == "dump":
             "pcoupl": "C-rescale" if npt else "No",
             "pcoupltype": "Isotropic", "nstpcouple": "100" if npt else "-1", "tau-p": "5" if npt else "1",
             "constraint-algorithm": "Lincs", "continuation": "true" if m.get("continuation") == "yes" else "false"}
-    print("header:\n   natoms = %d\ninputrec:" % t["natoms"])
+    L.append("header:\n   natoms = %d\ninputrec:" % t["natoms"])
     for k, v in rows.items():
-        print("   %-30s = %s" % (k, v))
+        L.append("   %-30s = %s" % (k, v))
     c = "4.50000e-05" if npt else "0.00000e+00"
-    print("   compressibility (3x3):\n      compressibility[    0]={ %s,  0.00000e+00,  0.00000e+00}" % c)
-    print("   ref-p (3x3):\n      ref-p[    0]={ %s,  0.00000e+00,  0.00000e+00}" % ("1.00000e+00" if npt else "0.00000e+00"))
-    print("grpopts:\n   nrdf:       42188\n   ref-t:         300\n   tau-t:           1")
-    sys.stdout.flush()
-    q = ['"Big Data is like teenage sex" (Dan Ariely)', '"It\'s almost like LINPACK" (Jeff Hammond)',
-         '"Everything Must Go" (Manic Street Preachers)'][os.urandom(1)[0] % 3]
-    sys.stderr.write("\nGROMACS reminds you: %s\n\n" % q)
+    L.append("   compressibility (3x3):\n      compressibility[    0]={ %s,  0.00000e+00,  0.00000e+00}" % c)
+    L.append("   ref-p (3x3):\n      ref-p[    0]={ %s,  0.00000e+00,  0.00000e+00}" % ("1.00000e+00" if npt else "0.00000e+00"))
+    L.append("grpopts:\n   nrdf:       42188\n   ref-t:         300\n   tau-t:           1")
+    # a real dump ends with the topology and the x, v arrays: the live tear lands in a v[...] line (LYRA 0310)
+    L.append("x (2x3):\n   x[    0]={ 1.00000e+00,  2.00000e+00,  3.00000e+00}\n   x[    1]={ 1.10000e+00,  2.10000e+00,  3.10000e+00}")
+    L.append("v (2x3):\n   v[    0]={ 6.57553e-02, -1.25000e-01,  3.00000e-01}\n   v[    1]={-2.00000e-02,  4.50000e-01, -6.25000e-02}")
+    emit("\n".join(L) + "\n")
     sys.exit(0)
 if a[0] == "trjconv":  # live 2026.4: prompts for the output group on stdin; a .cpt is read as one frame
     import struct
@@ -340,7 +353,7 @@ if a[0] == "mdrun":
           "Finished mdrun on rank 0 Sat Dec 20 01:00:00 2026"]
     Path(d + ".log").write_text("\n".join(L) + "\n")
     Path(d + ".edr").write_bytes(b"edr")
-    Path(d + ".cpt").write_bytes(b"cpt")
+    Path(d + ".cpt").write_bytes(b"CPT" + b"\0" * 61)
     if "-noconfout" not in a:
         Path(d + ".gro").write_text(Path(t["gro"]).read_text())
     if m.get("nstfout") == "1":
@@ -785,6 +798,57 @@ def test_suite_worker_cpt_start_refuses_wrong_tpr_missing_cpt_and_atom_count(tmp
         assert "suite" not in res and not (root / "work" / "suite.log").exists()
 
 
+def test_plan_suite_m2_ddao_takes_its_inputs_start_script_and_extra_sources(tmp_path, monkeypatch):
+    """M2: the DDAO suite starts from the DDAO M0 checkpoint, stages only in/ddao inputs (gro from the M0 plan),
+    and an extra source (the VM-only device LINCS test) is staged with its include closure."""
+    run = tmp_path / "run"
+    (run / "m0" / "results").mkdir(parents=True)
+    m0 = {"inputs": {"in/w7018/w7018.gro": "a" * 64, "in/ddao/pre_em.gro": "b" * 64, "in/ddao/md.mdp": "c" * 64,
+                     "in/ddao/npt.mdp": "9" * 64},
+          "systems": {"ddao": {"gro": "pre_em.gro"}, "w7018": {"gro": "w7018.gro"}},
+          "stock": {"dir": "gmx-2026.4", "so": "11", "gmx_sha256": "d" * 64, "lib_sha256": "e" * 64},
+          "version_require": ["CUDA"]}
+    (run / "plan_m0.json").write_text(json.dumps(m0))
+    (run / "m0" / "MANIFEST.tsv").write_text(f"tpr/ddao/nvt.tpr\t510000\t{'6' * 64}\n")
+    res = {"systems": {"ddao": {"equil": {"dir": "/root/aa/work/ddao/legs/001_equil_ddao_npt_g0"},
+                                "tprs": {"nvt": {"sha256": "6" * 64, "natoms": "21089"}}}}}
+    (run / "m0" / "results" / "m0_results.json").write_text(json.dumps(res))
+    monkeypatch.setattr(ab, "LOCAL_RUN", run)
+    monkeypatch.setattr(ab, "PLAN_PATH", run / "plan_m0.json")
+    assert ab.main(["plan-suite", "--tag", "m2", "--start-cpt", "ddao", "--script", "src/aa_run_m1_suite.sh",
+                    "--extra", "src/tests/aa_lincs_device_test.cu"]) == 0
+    plan = json.loads((run / "plan_m2.json").read_text())
+    assert plan["tag"] == "m2" and plan["system"] == "ddao" and plan["inputs_dir"] == "../in/ddao"
+    assert plan["gro"] == "pre_em.gro" and sorted(plan["inputs"]) == ["../in/ddao/md.mdp", "../in/ddao/npt.mdp",
+                                                                      "../in/ddao/pre_em.gro"]
+    assert plan["start"]["system"] == "ddao" and plan["start"]["natoms"] == 21089
+    assert plan["start"]["cpt"] == "../work/ddao/legs/001_equil_ddao_npt_g0/leg.cpt"
+    rels = {f["rel"] for f in plan["files"]}
+    assert {"src/tests/aa_lincs_device_test.cu", "src/aa_lincs.cuh", "src/aa_integrator.cuh",
+            "src/aa_run_m1_suite.sh"} <= rels
+    assert plan["suite"]["env"] == {"AA_NVCC_ARCH": "sm_89"}
+    assert ab.main(["plan-suite", "--tag", "m1b", "--start-cpt", "ddao", "--env", "AA_SUITE_MODE=probe",
+                    "--env", "AA_BENCH_NSTEPS=20000"]) == 0  # a re-check tag plans beside m1, with pinned knobs
+    pb = json.loads((run / "plan_m1b.json").read_text())
+    assert pb["tag"] == "m1b" and pb["suite"]["env"] == {"AA_NVCC_ARCH": "sm_89", "AA_SUITE_MODE": "probe",
+                                                         "AA_BENCH_NSTEPS": "20000"}
+    for bad in ("PATH=/x", "AA_X", "AA_X=a b", "AA_X=$(id)", "AA_NVCC_ARCH=sm_80", "aa_x=1"):
+        with pytest.raises(ab.BenchError, match="refused"):
+            ab.main(["plan-suite", "--tag", "m1b", "--start-cpt", "ddao", "--env", bad])
+    with pytest.raises(ab.BenchError, match="twice"):
+        ab.main(["plan-suite", "--tag", "m1b", "--start-cpt", "ddao", "--env", "AA_X=1", "--env", "AA_X=2"])
+    with pytest.raises(ab.BenchError, match="tag must be"):
+        ab.main(["plan-suite", "--tag", "m1bb", "--start-cpt", "ddao"])
+    assert ab.main(["plan-suite", "--tag", "m1c", "--start-cpt", "ddao", "--script", "src/aa_run_v2_probe.sh"]) == 0
+    assert json.loads((run / "plan_m1c.json").read_text())["suite"]["script"] == "src/aa_run_v2_probe.sh"
+    assert "src/aa_run_v2_probe.sh" in {f["rel"] for f in json.loads((run / "plan_m1c.json").read_text())["files"]}
+    for bad, why in ((["--script", "src/../x.sh"], "not an existing"), (["--script", "src/aa_run_v2_probe.py"], "not an"),
+                     (["--script", "src/aa_run_vx_probe.sh"], "not an existing"), (["--script", "src/aa_bench.py"], "not an existing"),
+                     (["--extra", "src/../../etc/passwd.cu"], "not a source file"), (["--extra", "src/nope.cu"], "not a source")):
+        with pytest.raises(ab.BenchError, match=why):
+            ab.main(["plan-suite", "--tag", "m2", "--start-cpt", "ddao", *bad])
+
+
 def test_plan_suite_cpt_start_pins_the_m0_tpr(tmp_path, monkeypatch):
     run = tmp_path / "run"
     (run / "m0" / "results").mkdir(parents=True)
@@ -806,8 +870,8 @@ def test_plan_suite_cpt_start_pins_the_m0_tpr(tmp_path, monkeypatch):
                              "tpr_sha256": "7" * 64, "natoms": 21054, "frame_step": 0, "frame_time": 0.0}
     with pytest.raises(ab.BenchError, match="exactly one"):
         ab.main(["plan-suite", "--start-cpt", "w7018", "--start-rel", "step0/w7018/gpu_a/s0.trr.gz"])
-    with pytest.raises(ab.BenchError, match="water-only"):
-        ab.main(["plan-suite", "--start-cpt", "ddao"])
+    with pytest.raises(ab.BenchError, match="w7018 \\(water-only\\) or ddao"):
+        ab.main(["plan-suite", "--start-cpt", "solvent"])
     res["systems"]["w7018"]["tprs"]["nvt"]["sha256"] = "8" * 64
     rp.write_text(json.dumps(res))
     with pytest.raises(ab.BenchError, match="disagree"):
@@ -817,3 +881,168 @@ def test_plan_suite_cpt_start_pins_the_m0_tpr(tmp_path, monkeypatch):
     rp.write_text(json.dumps(res))
     with pytest.raises(ab.BenchError, match="not under"):
         ab.main(["plan-suite", "--start-cpt", "w7018"])
+
+
+def _live_m0_dump_diff(a_path, b_path, max_lines=60):
+    """The parser M0 ran live (first line skipped only): header noise -> both step-0 phases NOT_RUN."""
+    a = Path(a_path).read_text(errors="replace").splitlines()[1:]
+    b = Path(b_path).read_text(errors="replace").splitlines()[1:]
+    out = {"aligned": len(a) == len(b), "keys": [], "lines": []}
+    for x, y in zip(a, b):
+        if x != y:
+            m = ab.DUMP_FIELD_RE.match(x) or ab.DUMP_GRPOPT_RE.match(x)
+            out["keys"].append(m.group(1) if m else "<non-field line>")
+    return out
+
+
+def _legacy_gmx_dump(self, flag, src, out, cwd, timeout=300):
+    """The dump M0 ran live: not -quiet, stdout+stderr merged into one capture."""
+    return self.run([self.gmx, "dump", flag, str(src)], cwd, out,
+                    env=ab.clean_env(os.environ) | {"CUDA_VISIBLE_DEVICES": ""}, timeout=timeout)
+
+
+def test_verify_stock_accepts_a_build_reached_through_dotdot_and_refuses_another_lib(tmp_path, monkeypatch):
+    """Live M0-S0 2026-12-20 09:55Z: the s0 root reaches the stock build as ../gmx-2026.4 and ldd prints the loader's
+    $ORIGIN/../lib path; the (unstubbed) identity check compared a real path with a '..' path and refused."""
+    aa = tmp_path / "aa"
+    build = aa / "gmx-2026.4"
+    top = build / "share" / "gromacs" / "top"
+    for d in (build / "bin", build / "lib", top, aa / "s0", tmp_path / "state", tmp_path / "fakebin"):
+        d.mkdir(parents=True, exist_ok=True)
+    exe = build / "bin" / "gmx"
+    exe.write_text("#!/bin/sh\nprintf 'GROMACS version:    2026.4\\nGPU support:        CUDA\\n'\n")
+    exe.chmod(0o755)
+    lib = build / "lib" / "libgromacs.so.11.0.0"
+    lib.write_bytes(b"lib")
+    (build / "lib" / "libgromacs.so.11").symlink_to("libgromacs.so.11.0.0")
+    (top / "residuetypes.dat").write_text("x")
+    (top / "a.itp").write_text("y")
+    ldd = tmp_path / "fakebin" / "ldd"
+    ldd.write_text(f"#!/bin/sh\nprintf '\\tlinux-vdso.so.1 (0x0)\\n\\tlibgromacs.so.11 => {build}/bin/../lib/"
+                   f"libgromacs.so.11 (0x0)\\n'\n")
+    ldd.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{ldd.parent}{os.pathsep}{os.environ['PATH']}")
+    w = ab.Worker.__new__(ab.Worker)
+    w.root, w.state, w.outbox = aa / "s0", tmp_path / "state", lambda *a, **k: None
+    w.plan = {"stock": {"dir": "../gmx-2026.4", "so": "11", "gmx_sha256": ab.sha256_file(exe),
+                        "lib_sha256": ab.sha256_file(lib), "version_line": "2026.4", "min_data_files": 2},
+              "version_require": ["CUDA"]}
+    for b in (w.root / "../gmx-2026.4", (w.root / "../gmx-2026.4").resolve()):
+        w.build = b
+        assert w.verify_stock()["ok"] is True
+    ldd.write_text("#!/bin/sh\nprintf '\\tlibgromacs.so.11 => /elsewhere/lib/libgromacs.so.11 (0x0)\\n'\n")
+    with pytest.raises(ab.BenchError, match="libgromacs resolution"):
+        w.verify_stock()
+
+
+def _s0_after_live_m0(tmp_path, monkeypatch):
+    real, real_dump = ab.dump_diff, ab.Worker.gmx_dump
+    monkeypatch.setattr(ab, "dump_diff", _live_m0_dump_diff)
+    monkeypatch.setattr(ab.Worker, "gmx_dump", _legacy_gmx_dump)
+    rc, w, res, calls, root = run_worker(tmp_path, monkeypatch)
+    monkeypatch.setattr(ab, "dump_diff", real)
+    monkeypatch.setattr(ab.Worker, "gmx_dump", real_dump)
+    monkeypatch.setattr(ab, "M0_ROOT", str(root))  # the M0 worker's root stands in for /root/aa
+    assert rc == 0 and [s["verdict"] for s in res["step0"]] == ["NOT_RUN", "NOT_RUN"]  # the live M0 outcome
+    rows = {}
+    for line in (root / "outbox" / "MANIFEST.tsv").read_text().splitlines():
+        rel, size, sha = line.split("\t")
+        rows[rel] = (int(size), sha)
+    plan = ab.build_step0_plan(json.loads((root / "in" / "plan_m0.json").read_text()), rows, res, "f" * 64)
+    s0 = root / "s0"
+    (s0 / "in").mkdir(parents=True)
+    (s0 / "in" / "plan_s0.json").write_text(json.dumps(plan))
+    return root, s0, res, plan
+
+
+def _run_s0(tmp_path, s0):
+    deadline = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + 3600))
+    w0 = ab.make_worker(s0, deadline, 16, plan_name="plan_s0.json", gmx_override=str(tmp_path / "bin" / "gmx"))
+    assert isinstance(w0, ab.Step0Worker) and w0.build == w0.build.resolve() and ".." not in w0.build.parts
+    rc = w0.main()
+    return rc, json.loads((s0 / "outbox" / "results" / "s0_results.json").read_text())
+
+
+@need_inputs
+def test_step0_worker_completes_the_m0_refs_without_touching_m0(tmp_path, monkeypatch):
+    root, s0, res, plan = _s0_after_live_m0(tmp_path, monkeypatch)
+    m0_manifest = ab.sha256_file(root / "outbox" / "MANIFEST.tsv")
+    m0_status = (root / "state" / "status.json").read_text()
+    n0 = len((tmp_path / "gmx_calls.jsonl").read_text().splitlines())
+    rc, out = _run_s0(tmp_path, s0)
+    assert rc == 0 and out["state"] == "done", out["problems"]
+    assert len(out["step0"]) == 8 and all(r["verdict"] == "OK" for r in out["step0"]), out["step0"]
+    assert all(set(r["dump_diff_keys"]) <= ab.OUTPUT_KEYS and r["nsteps"] == 1 for r in out["step0"])
+    by = {(r["system"], r["run"]): r["ntomp"] for r in out["step0"]}
+    assert by[("w7018", "gpu_a")] == by[("ddao", "gpu_b")] == res["layout"]["chosen_ntomp"]  # M0's GPU layout
+    assert by[("ddao", "cpu_a")] != by[("ddao", "cpu_b")]
+    assert out["tpr_identity"]["w7018"]["identical"] and out["tpr_identity"]["ddao"]["identical"]
+    calls = [json.loads(x)["argv"] for x in (tmp_path / "gmx_calls.jsonl").read_text().splitlines()[n0:]]
+    md = [c for c in calls if c[0] == "mdrun"]
+    assert len(md) == 8 and all(c[c.index("-nsteps") + 1] == "1" for c in md)  # stock: the 1-step legs only
+    assert {c[0] for c in calls} <= {"grompp", "dump", "mdrun", "trjconv"}
+    logged = [json.loads(x) for x in (tmp_path / "gmx_calls.jsonl").read_text().splitlines()[n0:]]
+    assert all(c["quiet"] for c in logged if c["argv"][0] == "dump")  # LYRA 0310: no quote in any S0 dump
+    man = (s0 / "outbox" / "MANIFEST.tsv").read_text()
+    for sysk in ("ddao", "w7018"):
+        d = s0 / "work" / sysk / "nvt_step0"
+        for run in ("gpu_a", "gpu_b", "cpu_a", "cpu_b"):
+            assert f"step0/{sysk}/{run}/s0.trr.gz" in man and f"step0/{sysk}/{run}/edr_dump.txt.gz" in man
+            assert (d / run / "trr_dump.txt").read_text() == "frame 0 dump of s0.trr\n"  # no torn line
+            assert (d / run / "edr_dump.txt").read_text() == "frame 0 dump of s0.edr\n"
+        assert f"step0/{sysk}/tpr_dump_diff.txt" in man and f"step0/{sysk}/nvt_step0_dump.txt.gz" in man
+        for dump in (d / "nvt_step0_dump.txt", s0 / "work" / sysk / "nvt_dump.txt"):
+            text = dump.read_text()
+            assert "GROMACS reminds" not in text and "Working dir" not in text and "Reading file" not in text
+            assert "Reading file" in Path(f"{dump}.stderr").read_text()  # stderr kept apart, not merged
+            assert text.endswith("   v[    1]={-2.00000e-02,  4.50000e-01, -6.25000e-02}\n")
+        st = out["starts"][sysk]  # LYRA 0304: a start frame per system, as M1 made for W7018
+        assert st["verdict"] == "OK" and st["start_frame"]["step"] == 0 and st["start_frame"]["time"] == 0.0
+        assert st["start_frame"]["cpt_step"] == 50000 and st["start_frame"]["natoms"] == plan["starts"][sysk]["natoms"]
+        assert st["start_tpr_sha256"] == plan["starts"][sysk]["tpr_sha256"]
+        assert f"start/{sysk}/start.trr.gz" in man and f"start/{sysk}/trjconv.txt" in man
+        assert ab.trr_frame0_info(s0 / "work" / "start" / sysk / "start.trr")["step"] == 0
+    tj = [c for c in calls if c[0] == "trjconv"]
+    assert len(tj) == 2 and sorted(Path(c[c.index("-s") + 1]).parent.name for c in tj) == ["ddao", "w7018"]
+    assert "results/s0_results.json" in man
+    assert ab.sha256_file(root / "outbox" / "MANIFEST.tsv") == m0_manifest  # nothing of M0 is written
+    assert (root / "state" / "status.json").read_text() == m0_status
+    assert (s0 / "in" / "w7018").is_symlink() and (s0 / "in" / "w7018").resolve() == (root / "in" / "w7018")
+
+
+@need_inputs
+def test_step0_worker_refuses_changed_m0_state(tmp_path, monkeypatch):
+    root, s0, res, plan = _s0_after_live_m0(tmp_path, monkeypatch)
+    (root / "outbox" / "tpr" / "w7018" / "nvt.tpr").write_text("tampered")
+    n0 = len((tmp_path / "gmx_calls.jsonl").read_text().splitlines())
+    rc, out = _run_s0(tmp_path, s0)
+    assert rc == 1 and out["state"] == "error" and "M0 state differs" in " ".join(out["problems"])
+    assert out["step0"] == [] and len((tmp_path / "gmx_calls.jsonl").read_text().splitlines()) == n0
+
+
+@need_inputs
+def test_plan_step0_pins_the_m0_manifest_and_plan(tmp_path, monkeypatch):
+    root, s0, res, plan = _s0_after_live_m0(tmp_path, monkeypatch)
+    run = tmp_path / "run"
+    (run / "m0" / "results").mkdir(parents=True)
+    shutil.copyfile(root / "outbox" / "MANIFEST.tsv", run / "m0" / "MANIFEST.tsv")
+    shutil.copyfile(root / "outbox" / "results" / "m0_results.json", run / "m0" / "results" / "m0_results.json")
+    shutil.copyfile(root / "in" / "plan_m0.json", run / "plan_m0.json")
+    monkeypatch.setattr(ab, "LOCAL_RUN", run)
+    monkeypatch.setattr(ab, "PLAN_PATH", run / "plan_m0.json")
+    assert ab.main(["plan-step0", "--timeout-s", "600"]) == 0
+    p = json.loads((run / "plan_s0.json").read_text())
+    assert p["kind"] == "step0" and p["tag"] == "s0" and p["tool_sha256"] == ab.sha256_file(SRC / "aa_bench.py")
+    rows = dict(ln.split("\t", 1) for ln in (run / "m0" / "MANIFEST.tsv").read_text().splitlines())
+    for sysk in ("ddao", "w7018"):
+        assert p["vm_pins"][f"../outbox/tpr/{sysk}/nvt.tpr"] == rows[f"tpr/{sysk}/nvt.tpr"].split("\t")[1]
+    assert p["vm_pins"]["../outbox/results/m0_results.json"] == ab.sha256_file(run / "m0" / "results" / "m0_results.json")
+    assert all(k.startswith("../in/") for k in p["vm_pins"] if "outbox" not in k)
+    assert p["stock"]["dir"].startswith("../") and p["step0"] == json.loads((run / "plan_m0.json").read_text())["step0"]
+    for sysk in ("ddao", "w7018"):
+        st = p["starts"][sysk]
+        assert st["kind"] == "cpt" and st["cpt"].startswith("../work/") and st["cpt"].endswith("/leg.cpt")
+        assert st["tpr"] == f"../outbox/tpr/{sysk}/nvt.tpr" and p["vm_pins"][st["tpr"]] == st["tpr_sha256"]
+    (run / "plan_m0.json").write_text((run / "plan_m0.json").read_text().replace('"', '"', 1) + " ")
+    with pytest.raises(ab.BenchError, match="not the plan M0 ran"):
+        ab.main(["plan-step0"])

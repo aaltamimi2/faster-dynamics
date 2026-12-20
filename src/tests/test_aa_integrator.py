@@ -52,7 +52,47 @@ def run_host(host_bin, x, v, f, lam=1.0, scale=False):
     data = np.array([[float(t) for t in ln.split()] for ln in rows[1:1 + 3 * n]]).reshape(n, 3, 6)
     vir = np.array([float(t) for t in rows[1 + 3 * n].split()[1:]])
     run_host.abi = np.array([float(t) for t in rows[2 + 3 * n].split()[1:]])  # ABI order (xx, yy, zz, xy, xz, yz)
+    run_host.warn = [int(t) for t in rows[3 + 3 * n].split()[2:]]  # waters that raised a constraint warning
     return params, data[..., :3], data[..., 3:], vir
+
+
+def test_settle_warns_where_stock_cannot_settle_or_output_is_not_finite(host_bin):
+    """NOVA 0308 / LYRA 0304 constraint_warnings: CPU settle.cpp flags tmp2 <= almost_zero (the GPU kernel only
+    clamps); a non-finite output warns too; an ordinary water and a sub-threshold out-of-plane kick do not."""
+    rng = np.random.default_rng(5)
+    x = ideal_waters(4, rng)
+    v, f = np.zeros_like(x), np.zeros_like(x)
+    for w, speed in ((1, 100.0), (2, 10.0)):  # O pushed off the plane by 0.2 nm (sinphi ~3.4) and 0.02 nm (~0.34)
+        nrm = np.cross(x[w, 1] - x[w, 0], x[w, 2] - x[w, 0])
+        v[w, 0] = speed * nrm / np.linalg.norm(nrm)
+    f[3, 1, 0] = np.nan
+    _, xo, vo, _ = run_host(host_bin, x, v, f)
+    assert run_host.warn == [1, 3]
+    assert np.isfinite(xo[:3]).all() and np.isfinite(vo[:3]).all() and not np.isfinite(xo[3]).all()
+    _, _, _, _ = run_host(host_bin, ideal_waters(64, np.random.default_rng(6)), np.zeros((64, 3, 3)),
+                          np.random.default_rng(7).normal(0, 500.0, size=(64, 3, 3)))
+    assert run_host.warn == []
+
+
+@pytest.mark.parametrize("target", [5000.0, -5000.0])
+def test_crescale_step_scales_the_float_box_like_stock_and_matches_the_lab_barostat(host_bin, target):
+    """M2 NPT: every step saves lastbox; a doPC step gives the lab's stock-exact mu and integral, the float box
+    mu*L (stock crescale_pscale in real) with invBox 1/L' and the double bookkeeping synced to it."""
+    L = 6.0
+    r = subprocess.run([str(host_bin), "pcouple", str(L), str(target)], capture_output=True, text=True, check=True)
+    rows = {ln.split()[0]: ln.split()[1:] for ln in r.stdout.splitlines()}
+    assert rows["NOPC"] == ["0", "6", "6"]  # no barostat step: lastbox = box, nothing scaled
+    ch, mu, last, box, inv, vol, baros, csbox = (float(t) for t in rows["PC"])
+    lab_mu, lab_box, lab_baros, lab_pres = (float(t) for t in rows["LAB"])
+    assert ch == 1 and mu == lab_mu and baros == lab_baros and last == L
+    assert abs(lab_pres - target) < 1e-6 * abs(target)  # the virial was built for this pressure
+    f32 = np.float32  # %.9g round-trips float32: compare as float32
+    mu, box, inv, vol = f32(mu), f32(box), f32(inv), f32(vol)
+    assert box == f32(mu * f32(L)) and csbox == float(box) and abs(lab_box - float(box)) < 1e-6
+    assert inv == f32(1.0) / box and vol == f32(box * box) * box
+    assert (mu > 1.0) == (target > 1.0)  # compressed (P >> ref) expands, stretched contracts
+    ch2, last2, box2 = (float(t) for t in rows["NOPC2"])
+    assert ch2 == 0 and last2 == float(box) and f32(box2) == box  # the next step's lastbox is the scaled box
 
 
 def test_settle_params_mirror_stock(host_bin):

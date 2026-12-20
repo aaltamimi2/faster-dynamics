@@ -590,6 +590,43 @@ def cmd_start(a):
     return 0
 
 
+def stock_window(open_, reason):
+    """Open or close the stock window on the running VM, so one boot can run engine work (e.g. a resumed pull) and
+    the step-0 stock legs while only the stock legs' time counts against the stock sub-cap. stop still closes an open
+    window; suite (engine) launches still refuse while one is open."""
+    lease = load_lease()
+    act = lease.get("active_instance")
+    need(act, "no active AA instance")
+    rec = show_instance(int(act["id"]))
+    check_record(rec, lease, strict=False)
+    need(str(rec.get("actual_status") or "") == "running", "the instance is not running: start --stock-session instead")
+    wins = act.get("stock_windows") or []
+    is_open = bool(wins) and not wins[-1].get("end_utc")
+    if open_:
+        need(not is_open, "a stock window is already open")
+        left = float(lease["stock_subcap_usd"]) - stock_spend(lease) - STOCK_TEARDOWN_USD
+        need(left > 0.01, f"stock sub-cap has no room left (${left:.3f})")
+    else:
+        need(is_open, "no stock window is open")
+    now = utc_now()
+
+    def mark(d):
+        w = d["active_instance"].setdefault("stock_windows", [])
+        if open_:
+            w.append({"start_utc": now, "reason": reason[:160]})
+        else:
+            w[-1]["end_utc"] = now
+    update_lease(mark)
+    event(event="stock_window", open=bool(open_), reason=reason[:160])
+    return True
+
+
+def cmd_stock_window(a):
+    stock_window(a.open, a.reason)
+    print("stock window " + ("opened" if a.open else "closed"))
+    return 0
+
+
 # =============================================================================================== stage / launch
 def stage_files(plan, plan_path, bench_path, inputs_root):
     """(local, remote, sha) for the worker, its plan and every pinned input."""
@@ -647,7 +684,7 @@ def cmd_stage(a):
     return 0
 
 
-TAG_RE = re.compile(r"m[0-4]")
+TAG_RE = re.compile(r"m[0-4]|m[1-4][b-z]|s0")  # s0: M0-S0 stock refs (NEON option A); m1b..: milestone re-checks
 
 
 def root_for(tag):
@@ -665,13 +702,15 @@ def stage_suite(tag):
     M0 start state must already sit on this VM with the plan's digests (nothing stock is re-staged)."""
     plan_path = RUN / f"plan_{tag}.json"
     plan = read_json(plan_path)
-    need(plan.get("kind") == "suite" and plan.get("tag") == tag, f"{plan_path.name} is not a {tag} suite plan")
+    kind = plan.get("kind")
+    need(kind in ("suite", "step0") and plan.get("tag") == tag and (kind == "step0") == (tag == "s0"),
+         f"{plan_path.name} is not a {tag} suite/step-0 plan")
     bench = ROOT / "src" / "aa_bench.py"
     need(plan["tool_sha256"] == sha256_file(bench), "aa_bench.py changed after the plan was written: re-plan")
     root = root_for(tag)
     files = [(bench, f"{root}/aa_bench.py", plan["tool_sha256"]),
              (plan_path, f"{root}/in/plan_{tag}.json", sha256_file(plan_path))]
-    for f in plan["files"]:
+    for f in plan.get("files", []):  # a step-0 plan runs the pinned tool alone
         rel = f["rel"]
         need(rel.startswith("src/") and ".." not in rel.split("/") and SAFE_REL_RE.fullmatch(rel), f"bad file {rel}")
         local = ROOT / rel
@@ -685,9 +724,11 @@ def stage_suite(tag):
     got = {}
     for local, remote, sha in files:
         got[remote] = rem.put(local, remote, sha)
-    want = dict(plan["inputs"])
-    start = plan["start"]
-    if start.get("kind") == "cpt":  # trjconv on the VM from the M0 equilibration checkpoint (no stock MD)
+    want = dict(plan["vm_pins"]) if kind == "step0" else dict(plan["inputs"])  # step0: M0 inputs, TPRs, results
+    start = plan.get("start")
+    if start is None:
+        need(kind == "step0", "suite plan without a start state")
+    elif start.get("kind") == "cpt":  # trjconv on the VM from the M0 equilibration checkpoint (no stock MD)
         want[start["tpr"]] = start["tpr_sha256"]
         need(re.fullmatch(r"\.\./[A-Za-z0-9_./-]+/leg\.cpt", start["cpt"]) and ".." not in start["cpt"].split("/")[1:],
              f"bad checkpoint path {start['cpt']}")
@@ -723,18 +764,39 @@ DEADMAN_PROBES = 4
 DEADMAN_PROBE_S = 10.0
 
 
-def launch_suite(tag):
+def launch_suite(tag, fresh=False):
     rem = Remote()
     lease = rem.lease
     act = lease["active_instance"]
     wins = act.get("stock_windows") or []
-    need(not wins or wins[-1].get("end_utc"),
-         "suite legs are engine-only: the stock window is open (stop, then start without --stock-session)")
     root = root_for(tag)
     plan = read_json(RUN / f"plan_{tag}.json")
+    stock_legs = plan.get("kind") == "step0"
+    if stock_legs:  # the step-0 refs are stock runs: their time must count against the stock sub-cap
+        need(wins and not wins[-1].get("end_utc"), "the step-0 refs are stock legs: start --stock-session first")
+    else:
+        need(not wins or wins[-1].get("end_utc"),
+             "suite legs are engine-only: the stock window is open (stop, then start without --stock-session)")
     st = rem.text(f"cat {root}/state/status.json 2>/dev/null || true", timeout=60)
-    need(not st.strip(), f"a {tag} worker already ran (or runs) here: inspect before relaunching")
-    deadline = suite_deadline(lease, plan["suite"]["timeout_s"])
+    if st.strip():
+        # live M0-S0 2026-12-20: the s0 worker ended in error before its first leg; a relaunch keeps the old run aside
+        try:
+            prev = json.loads(st).get("state")
+        except (json.JSONDecodeError, AttributeError):
+            prev = None
+        need(fresh and prev in ("done", "error"),
+             f"a {tag} worker already ran (or runs) here: inspect, then relaunch with --fresh once it ended")
+        old = json.loads(rem.text(f"cd {root} && python3 -B aa_bench.py probe --root {root}", timeout=60))
+        need(not old.get("alive") and not old.get("deadman_alive"),
+             f"the previous {tag} worker or deadman is still alive: stop it first")
+        stamp = int(time.time())
+        rem.run(f"cd {root} && for d in work outbox state/status.json state/events.jsonl state/legs.tsv; do "
+                f"[ -e $d ] && mv $d $d.old-{stamp}; done; true", timeout=120)
+        event(event="fresh", tag=tag, previous=prev, stamp=stamp)
+    if stock_legs:
+        deadline = min(worker_deadline(lease), time.time() + float(plan["timeout_s"]))
+    else:
+        deadline = suite_deadline(lease, plan["suite"]["timeout_s"])
     horizon = deadline + 15 * 60
     vcpu = max(1, int(math.floor(float(act.get("vcpu") or 8))))
     w = (f"setsid nohup python3 -B aa_bench.py worker --root {root} --plan-name plan_{tag}.json --deadline-utc "
@@ -773,7 +835,7 @@ def worker_deadline(lease, now=None):
 def cmd_launch(a):
     root_for(a.tag)
     if a.tag != "m0":
-        return launch_suite(a.tag)
+        return launch_suite(a.tag, fresh=a.fresh)
     rem = Remote()
     lease = rem.lease
     act = lease["active_instance"]
@@ -879,9 +941,51 @@ LOCAL_KEEP = re.compile(r"^(results/[^/]+|stock/version\.txt|tpr/[^/]+/[^/]+_(gr
                         r"tpr/[^/]+/[^/]+\.mdp)$")
 
 
-PULL_ATTEMPTS = 4
-PULL_BACKOFF_S = 15.0
+PULL_ATTEMPTS = 5
+PULL_BACKOFF_S = 30.0
 TRANSPORT_FAIL_RE = re.compile(r"\(rc=(?!0,)-?\d+,")  # stream_to_r's message for a non-zero ssh exit
+CM_PERSIST_S = 900
+
+
+class SshMaster:
+    """One authenticated SSH connection that every stream of a pull reuses (OpenSSH ControlMaster). Live 2026-12-20:
+    one connection per file met refused handshakes (kex_exchange_identification, rc=255) after ~158 (M0) and ~54 (M1)
+    files, and the refusals outlasted 90 s of backoff; a multiplexed stream needs no new handshake."""
+
+    def __init__(self, rem):
+        self.rem = rem
+        self.path = RUN / f"cm_{int(rem.ident)}"  # a unix socket: keep the path short
+        self.up = False
+
+    def _ctl(self, op):
+        res = subprocess.run([SSH, "-F", "/dev/null", "-o", f"ControlPath={self.path}", "-O", op, "-p",
+                              str(self.rem.port), f"root@{self.rem.ip}"], stdin=subprocess.DEVNULL,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30)
+        return res.returncode == 0
+
+    def ensure(self):
+        """Keep or (re)start the master; False if it cannot come up (streams then connect one by one)."""
+        if self.up and self._ctl("check"):
+            return True
+        self.close()
+        res = subprocess.run([SSH, *ssh_opts(self.rem.ident), "-o", "ControlMaster=yes", "-o",
+                              f"ControlPath={self.path}", "-o", f"ControlPersist={int(CM_PERSIST_S)}", "-f", "-N", "-T",
+                              "-p", str(self.rem.port), f"root@{self.rem.ip}"], stdin=subprocess.DEVNULL,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60)
+        self.up = res.returncode == 0 and self._ctl("check")
+        event(event="ssh_master", up=self.up)
+        return self.up
+
+    def opts(self):
+        return ["-o", f"ControlPath={self.path}", "-o", "ControlMaster=no"] if self.up else []
+
+    def close(self):
+        if self.up or self.path.exists():
+            try:
+                self._ctl("exit")
+            except subprocess.TimeoutExpired:
+                pass
+        self.up = False
 
 
 def pull_outbox(rem, tag="m0", *, sleep=time.sleep):
@@ -902,26 +1006,32 @@ def pull_outbox(rem, tag="m0", *, sleep=time.sleep):
     incoming = sum(s for s, _ in rows.values())
     need(r_bytes() + incoming <= quota, "the R: archive quota would be exceeded")
     done = {"copied": 0, "present": 0}
-    for rel, (size, sha) in sorted(rows.items()):
-        need(SAFE_REL_RE.fullmatch(rel) and ".." not in rel.split("/"), f"unsafe outbox path {rel!r}")
-        argv = [SSH, *ssh_opts(rem.ident), "-T", "-p", str(rem.port), f"root@{rem.ip}",
-                f"cat {shlex.quote(f'{root}/outbox/{rel}')}"]
-        for attempt in range(PULL_ATTEMPTS):
-            try:
-                done[stream_to_r(argv, f"{tag}/{rel}", sha, size)] += 1
-                break
-            except AaError as e:
-                if attempt + 1 >= PULL_ATTEMPTS or not TRANSPORT_FAIL_RE.search(str(e)):
-                    raise
-                event(event="stream_retry", rel=rel, attempt=attempt + 1, why=redact(str(e))[:160])
-                sleep(PULL_BACKOFF_S * (attempt + 1))
-        if LOCAL_KEEP.match(rel) and size <= 4 << 20:
-            local = RUN / tag / rel
-            local.parent.mkdir(parents=True, exist_ok=True)
-            tmp = local.with_name(local.name + ".part")
-            with open(R_DEST / tag / rel, "rb") as f, open(tmp, "wb") as g:
-                g.write(f.read())
-            os.replace(tmp, local)
+    master = SshMaster(rem)
+    try:
+        master.ensure()
+        for rel, (size, sha) in sorted(rows.items()):
+            need(SAFE_REL_RE.fullmatch(rel) and ".." not in rel.split("/"), f"unsafe outbox path {rel!r}")
+            for attempt in range(PULL_ATTEMPTS):
+                argv = [SSH, *ssh_opts(rem.ident), *master.opts(), "-T", "-p", str(rem.port), f"root@{rem.ip}",
+                        f"cat {shlex.quote(f'{root}/outbox/{rel}')}"]
+                try:
+                    done[stream_to_r(argv, f"{tag}/{rel}", sha, size)] += 1
+                    break
+                except AaError as e:
+                    if attempt + 1 >= PULL_ATTEMPTS or not TRANSPORT_FAIL_RE.search(str(e)):
+                        raise
+                    event(event="stream_retry", rel=rel, attempt=attempt + 1, why=redact(str(e))[:160])
+                    sleep(PULL_BACKOFF_S * (attempt + 1))
+                    master.ensure()  # a dropped master comes back with one handshake before the retry
+            if LOCAL_KEEP.match(rel) and size <= 4 << 20:
+                local = RUN / tag / rel
+                local.parent.mkdir(parents=True, exist_ok=True)
+                tmp = local.with_name(local.name + ".part")
+                with open(R_DEST / tag / rel, "rb") as f, open(tmp, "wb") as g:
+                    g.write(f.read())
+                os.replace(tmp, local)
+    finally:
+        master.close()
     mtsv = RUN / tag / "MANIFEST.tsv"
     mtsv.parent.mkdir(parents=True, exist_ok=True)
     mtsv.write_text(man)
@@ -1114,6 +1224,11 @@ def build_parser():
         if name == "start":
             s.add_argument("--stock-session", action="store_true",
                            help="reopen the M0 stock window (stop closes it); spend still counts against the sub-cap")
+    sw = sub.add_parser("stock-window")
+    g = sw.add_mutually_exclusive_group(required=True)
+    g.add_argument("--open", action="store_true")
+    g.add_argument("--close", action="store_true")
+    sw.add_argument("--reason", required=True)
     d = sub.add_parser("destroy")
     d.add_argument("--reason", required=True)
     d.add_argument("--confirm-label", required=True)
@@ -1125,7 +1240,7 @@ def build_parser():
 
 COMMANDS = {"status": cmd_status, "offers": cmd_offers, "create": cmd_create, "wait": cmd_wait, "stage": cmd_stage,
             "launch": cmd_launch, "watch": cmd_watch, "pull": cmd_pull, "readback": cmd_readback, "stop": cmd_stop,
-            "start": cmd_start, "destroy": cmd_destroy}
+            "start": cmd_start, "destroy": cmd_destroy, "stock-window": cmd_stock_window}
 
 
 def main(argv=None):

@@ -83,8 +83,19 @@ AA_HD float3 aaPbcDxRect(float3 r1, float3 r2, float3 box, float3 invBox)
 // geometry), xp_* = unconstrained positions in, constrained out; dx_* = applied corrections (for v and the virial).
 // The 6 virial terms are stock's per-thread sm_threadVirial values (xx, xy, xz, yy, yz, zz), before the
 // 0.5/(dt*dt) scale that stock applies after the reduction.
+// IEEE finiteness on host and device without isfinite (the build keeps no-fast-math): |x| <= FLT_MAX is false for
+// inf and NaN.
+AA_HD bool aaFinite3(float3 a)
+{
+    constexpr float big = 3.40282347e+38F;
+    return fabsf(a.x) <= big && fabsf(a.y) <= big && fabsf(a.z) <= big;
+}
+
+// Returns true for a water stock would warn about (constraint_warnings, NOVA 0308 / LYRA 0304): CPU settle.cpp's
+// "can not be settled" test tmp2 <= almost_zero (the GPU kernel only clamps), or a non-finite output coordinate.
+// The flag reads tmp2 before the clamp and changes no arithmetic.
 template<bool CalcVir>
-AA_HD void aaSettleWater(const AaSettleParams& pars,
+AA_HD bool aaSettleWater(const AaSettleParams& pars,
                          float3 box, float3 invBox,
                          float3 x_ow1, float3 x_hw2, float3 x_hw3,
                          float3& xprime_ow1, float3& xprime_hw2, float3& xprime_hw3,
@@ -142,6 +153,7 @@ AA_HD void aaSettleWater(const AaSettleParams& pars,
 
     const float sinphi = a1d_z * aaStockRsqrt(pars.ra * pars.ra);
     float       tmp2   = 1.0f - sinphi * sinphi;
+    const bool  cannotSettle = tmp2 <= almost_zero;
     if (almost_zero > tmp2)
     {
         tmp2 = almost_zero;
@@ -210,6 +222,7 @@ AA_HD void aaSettleWater(const AaSettleParams& pars,
         vir[4] = -(x_ow1.y * mdo.z + dist21.y * mdb.z + dist31.y * mdc.z);
         vir[5] = -(x_ow1.z * mdo.z + dist21.z * mdb.z + dist31.z * mdc.z);
     }
+    return cannotSettle || !(aaFinite3(xprime_ow1) && aaFinite3(xprime_hw2) && aaFinite3(xprime_hw3));
 }
 
 // ------------------------------------------------------------------------------------------------ leap-frog (one atom)
@@ -232,8 +245,9 @@ AA_HD void aaLeapFrogAtom(float3& x, float3& v, float3 f, float im, float dt, fl
 
 // One complete water step on the host/device: update the three atoms, SETTLE, correct v (stock: v = dx*invdt + v).
 // Stock removes COM motion after compute_globals, never inside the update (see aaStopCmKernel).
+// Returns the SETTLE warning (aaSettleWater) or a non-finite corrected velocity.
 template<bool CalcVir>
-AA_HD void aaWaterStep(const AaSettleParams& sp,
+AA_HD bool aaWaterStep(const AaSettleParams& sp,
                        float dt, float invdt, float invMO, float invMH,
                        float lambda, bool scaleV,
                        float3 box, float3 invBox,
@@ -245,13 +259,15 @@ AA_HD void aaWaterStep(const AaSettleParams& sp,
         aaLeapFrogAtom(xo[a], v[a], f[a], a == 0 ? invMO : invMH, dt, lambda, scaleV);
     }
     float3 d[3];
-    aaSettleWater<CalcVir>(sp, box, invBox, x0[0], x0[1], x0[2], xo[0], xo[1], xo[2], d[0], d[1], d[2], vir);
+    const bool warn =
+            aaSettleWater<CalcVir>(sp, box, invBox, x0[0], x0[1], x0[2], xo[0], xo[1], xo[2], d[0], d[1], d[2], vir);
     for (int a = 0; a < 3; ++a)
     {
         v[a].x = fmaf(d[a].x, invdt, v[a].x);
         v[a].y = fmaf(d[a].y, invdt, v[a].y);
         v[a].z = fmaf(d[a].z, invdt, v[a].z);
     }
+    return warn || !(aaFinite3(v[0]) && aaFinite3(v[1]) && aaFinite3(v[2]));
 }
 
 // ------------------------------------------------------------------------------------------------ step schedule
@@ -265,13 +281,14 @@ struct AaStepFlags
     int8_t stopCM;   // bStopCM: COM momentum of v(n+1/2), removed by aaStopCmKernel after the commit
     int8_t calcVir;  // bCalcVir: constraint virial
     int8_t doEne;    // energy record after this step (doPerStep(s, nstenergy) || last step), md.cpp:1060
-    int8_t pad[3];
+    int8_t doPC;     // C-rescale after compute_globals (doPerStep(s, nstpcouple)), md.cpp update_pcouple_after_coordinates
+    int8_t pad[2];
 };
 
 inline AaStepFlags aaStepFlagsFrom(const gmx5x::StepFlags& f)
 {
     return { int8_t(f.doTC ? 1 : 0), int8_t(f.needKE ? 1 : 0), int8_t(f.bStopCM ? 1 : 0), int8_t(f.bCalcVir ? 1 : 0),
-             int8_t(f.doEne ? 1 : 0), { 0, 0, 0 } };
+             int8_t(f.doEne ? 1 : 0), int8_t(f.doPC ? 1 : 0), { 0, 0 } };
 }
 
 // Flags for step_rel = 0..cfg.nsteps inclusive (mdrun -nsteps N runs N + 1 iterations).
@@ -298,6 +315,50 @@ AA_HD void aaSettleVirToAbi(const float vir[6], double scale, double out[6])
 }
 
 // ------------------------------------------------------------------------------------------------ device kernels
+// ------------------------------------------------------------------------------------------------ C-rescale (M2 NPT)
+// stock crescale_pscale for a diagonal mu, in real: box[d][d] = mu[d][d] * box[d][d]; invBox/volume as makeAaBoxState.
+AA_HD AaBoxState aaScaledBox(const AaBoxState& b, const float mu[3])
+{
+    AaBoxState o = b;
+    o.box        = make_float3(mu[0] * b.box.x, mu[1] * b.box.y, mu[2] * b.box.z);
+    o.invBox     = make_float3(1.0f / o.box.x, 1.0f / o.box.y, 1.0f / o.box.z);
+    o.volume     = o.box.x * o.box.y * o.box.z;
+    return o;
+}
+
+// One barostat bookkeeping step (stock update_pcouple_after_coordinates, after compute_globals and Stop-CM). Every
+// step: lastBox = box, the box this step ran with (stock's lastbox: EDR Box/Volume/Density, pressure volume). doPC
+// steps: full-step KE + pressure from this step's virials (compute_globals), then the lab's stock-exact C-rescale
+// (mu, invMu, box, barosIntegral). The scaled float box replaces cs.box, so the double bookkeeping always equals the
+// float box the forces use. Returns true when the box changed (the caller then scales x by mu and v by 1/mu).
+AA_HD bool aaPcoupleStep(const gmx5x::CouplingParams& p, gmx5x::CouplingState& cs, bool doPC, const double fv[6],
+                         const double sv[6], AaBoxState& box)
+{
+    for (int d = 0; d < 3; ++d)
+    {
+        cs.lastBox[d] = cs.box[d];
+    }
+    if (!doPC)
+    {
+        return false;
+    }
+    gmx5x::computeFullEkinAndPressure(p, cs, fv, sv);
+    if (!gmx5x::updateCRescale<float>(p, cs, cs.currentStep, fv, sv))
+    {
+        return false;
+    }
+    box       = aaScaledBox(box, cs.mu);
+    cs.box[0] = box.box.x;
+    cs.box[1] = box.box.y;
+    cs.box[2] = box.box.z;
+    return true;
+}
+
+AA_HD float4 aaScaleXyz(float4 a, float3 s)
+{
+    return make_float4(a.x * s.x, a.y * s.y, a.z * s.z, a.w);  // keeps the .w payload (charge / invMass)
+}
+
 #ifdef __CUDACC__
 AA_D double aaWarpSum(double v)
 {
@@ -413,9 +474,10 @@ __global__ void __launch_bounds__(BlockSize)
             W.fNbH2[w]     = z;
         }
         float vir[6];
+        bool  warn;
         if (fl.calcVir)
         {
-            aaWaterStep<true>(sp, dt, invdt, invMO, invMH, lambda, fl.doTC != 0, box, invBox, x, v, f, vir);
+            warn = aaWaterStep<true>(sp, dt, invdt, invMO, invMH, lambda, fl.doTC != 0, box, invBox, x, v, f, vir);
             double abi[6];
             aaSettleVirToAbi(vir, double(0.5F / (dt * dt)), abi);  // stock's float scaleFactor (LYRA 0151 A7)
 #pragma unroll
@@ -426,7 +488,11 @@ __global__ void __launch_bounds__(BlockSize)
         }
         else
         {
-            aaWaterStep<false>(sp, dt, invdt, invMO, invMH, lambda, fl.doTC != 0, box, invBox, x, v, f, vir);
+            warn = aaWaterStep<false>(sp, dt, invdt, invMO, invMH, lambda, fl.doTC != 0, box, invBox, x, v, f, vir);
+        }
+        if (warn)  // sticky: waters stock would warn about (G1 constraint_warnings, measured)
+        {
+            atomicAdd(&acc->constraintWarnings, 1);
         }
         W.wO[w]  = make_float4(x[0].x, x[0].y, x[0].z, xO.w);  // keep the .w payload
         W.wH1[w] = make_float4(x[1].x, x[1].y, x[1].z, xH1.w);
@@ -457,6 +523,62 @@ __global__ void __launch_bounds__(BlockSize)
                 aaAtomicAddDouble(&acc->virialConstraint[k - 10], t);
             }
         });
+    }
+}
+
+// One thread. The virials are this step's (doPC steps are calcVir steps); the force virial is NB + PME as the host
+// energy terms sum it.
+__global__ void aaPcoupleKernel(const gmx5x::CouplingParams* __restrict__ params, gmx5x::CouplingState* __restrict__ cs,
+                                const AaStepFlags* __restrict__ d_flags, const int64_t initStep,
+                                const AaAccumulators* __restrict__ acc, AaBoxState* __restrict__ d_box)
+{
+    if (threadIdx.x != 0 || blockIdx.x != 0)
+    {
+        return;
+    }
+    const AaStepFlags fl = aaFlagsNow(d_flags, cs, initStep);
+    double            fv[6], sv[6];
+    for (int k = 0; k < 6; ++k)
+    {
+        fv[k] = acc->virialForce[k] + acc->virialPme[k];
+        sv[k] = acc->virialConstraint[k];
+    }
+    AaBoxState b = *d_box;
+    if (aaPcoupleStep(*params, *cs, fl.doPC != 0, fv, sv, b))
+    {
+        *d_box = b;
+    }
+}
+
+// stock GPU scaleCoordinates(mu) + scaleVelocities(invMu) on doPC steps, every atom; invMu = 1/mu in real as
+// gmx::invertBoxMatrix (the lab state's double-derived invMu is not used).
+template<int BlockSize>
+__global__ void __launch_bounds__(BlockSize)
+        aaPcoupleScaleKernel(AaWaterArrays W, AaSoluteArrays S, const gmx5x::CouplingState* __restrict__ cs,
+                             const AaStepFlags* __restrict__ d_flags, const int64_t initStep)
+{
+    const AaStepFlags fl = aaFlagsNow(d_flags, cs, initStep);
+    if (!fl.doPC)
+    {
+        return;
+    }
+    const float3 mu = make_float3(cs->mu[0], cs->mu[1], cs->mu[2]);
+    const float3 im = make_float3(1.0f / mu.x, 1.0f / mu.y, 1.0f / mu.z);
+    const int    i  = blockIdx.x * BlockSize + threadIdx.x;
+    if (i < W.nWaters)
+    {
+        W.wO[i]  = aaScaleXyz(W.wO[i], mu);
+        W.wH1[i] = aaScaleXyz(W.wH1[i], mu);
+        W.wH2[i] = aaScaleXyz(W.wH2[i], mu);
+        W.vO[i]  = aaScaleXyz(W.vO[i], im);
+        W.vH1[i] = aaScaleXyz(W.vH1[i], im);
+        W.vH2[i] = aaScaleXyz(W.vH2[i], im);
+    }
+    else if (i < W.nWaters + S.nSolute)
+    {
+        const int j = i - W.nWaters;
+        S.xq[j]     = aaScaleXyz(S.xq[j], mu);
+        S.vm[j]     = aaScaleXyz(S.vm[j], im);
     }
 }
 
@@ -530,7 +652,7 @@ __global__ void __launch_bounds__(BlockSize)
 template<int BlockSize>
 __global__ void __launch_bounds__(BlockSize)
         aaReduceKineticKernel(AaWaterArrays W, AaSoluteArrays S, const float mO, const float mH,
-                              gmx5x::CouplingState* __restrict__ cs)
+                              gmx5x::CouplingState* __restrict__ cs, const float* __restrict__ soluteMass = nullptr)
 {
     double    red[16];
 #pragma unroll
@@ -548,7 +670,9 @@ __global__ void __launch_bounds__(BlockSize)
     else if (i < W.nWaters + S.nSolute)
     {
         const float4 t = S.vm[i - W.nWaters];
-        aaAddKinetic(red, make_float3(t.x, t.y, t.z), 1.0 / double(t.w), false);
+        // the float topology mass as stock's massT (1/invMass can differ in the last bit); fallback for M1 callers
+        const double m = soluteMass ? double(soluteMass[i - W.nWaters]) : 1.0 / double(t.w);
+        aaAddKinetic(red, make_float3(t.x, t.y, t.z), m, false);
     }
     aaBlockReduce<16, BlockSize>(red, [&](int k, double t) {
         if (k < 6)

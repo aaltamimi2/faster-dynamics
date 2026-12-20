@@ -7,6 +7,7 @@ import threading
 import signal
 import os
 import shutil
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -75,7 +76,44 @@ else:
 FAKE_SSH = r'''#!/usr/bin/env python3
 import os, sys
 from pathlib import Path
-cmd = sys.argv[-1].replace("/root/aa", os.environ["FAKE_REMOTE_ROOT"])
+argv = sys.argv[1:]
+def opt(name):
+    for i, a in enumerate(argv[:-1]):
+        if a == "-o" and argv[i + 1].startswith(name + "="):
+            return argv[i + 1].split("=", 1)[1]
+    return None
+cpath, cmaster = opt("ControlPath"), opt("ControlMaster")
+if "-O" in argv:  # control command to the master socket
+    op = argv[argv.index("-O") + 1]
+    if op == "exit" and cpath:
+        Path(cpath).unlink(missing_ok=True)
+    sys.exit(0 if cpath and (op == "exit" or Path(cpath).exists()) else 255)
+if cpath and cmaster == "no":  # multiplexed over the master: no new handshake
+    if not Path(cpath).exists():
+        sys.stderr.write("Control socket connect: No such file or directory\n")
+        sys.exit(255)
+    dies = os.environ.get("FAKE_SSH_MASTER_DIES_FILE")  # streams left before the master connection drops
+    if dies and Path(dies).exists():
+        left = int(Path(dies).read_text())
+        if left <= 0:
+            Path(cpath).unlink(missing_ok=True)
+            Path(dies).unlink()
+            sys.stderr.write("mux_client_request_session: read from master failed: Broken pipe\n")
+            sys.exit(255)
+        Path(dies).write_text(str(left - 1))
+else:  # a new connection: the live host refused handshakes past some count
+    hs = os.environ.get("FAKE_SSH_HANDSHAKES")
+    if hs:
+        n = (int(Path(hs).read_text() or 0) if Path(hs).exists() else 0) + 1
+        Path(hs).write_text(str(n))
+        if n > int(os.environ.get("FAKE_SSH_HANDSHAKES_MAX", "1000000")):
+            sys.stderr.write("kex_exchange_identification: Connection closed by remote host\n")
+            sys.exit(255)
+if "-N" in argv:  # the master: authenticated, then backgrounded (-f)
+    if cmaster == "yes" and cpath:
+        Path(cpath).write_text("master")
+    sys.exit(0)
+cmd = argv[-1].replace("/root/aa", os.environ["FAKE_REMOTE_ROOT"])
 flaky, budget = os.environ.get("FAKE_SSH_FLAKY"), os.environ.get("FAKE_SSH_FLAKY_FILE")
 if flaky and budget and flaky in cmd and int(Path(budget).read_text() or 0) > 0:  # live M0: refused mid-pull
     Path(budget).write_text(str(int(Path(budget).read_text()) - 1))
@@ -471,6 +509,76 @@ def suite_vm(env):
     return remote
 
 
+STUB_BENCH_LIVE = r"""import json, os, sys, time
+from pathlib import Path
+cmd = sys.argv[1]
+root = Path(sys.argv[sys.argv.index("--root") + 1])
+st = root / "state"
+def alive(name):
+    try:
+        os.kill(int((st / (name + ".stubpid")).read_text()), 0)
+        return True
+    except (OSError, ValueError):
+        return False
+if cmd in ("worker", "deadman"):
+    (st / (cmd + ".stubpid")).write_text(str(os.getpid()))
+    if cmd == "worker":
+        (st / "status.json").write_text(json.dumps({"state": "running"}))
+    time.sleep(30)
+    sys.exit(0)
+if cmd == "probe":
+    s = json.loads((st / "status.json").read_text()).get("state") if (st / "status.json").exists() else "absent"
+    print(json.dumps({"state": s, "phase": "stub", "alive": alive("worker"), "deadman_alive": alive("deadman")}))
+    sys.exit(0)
+sys.exit(3)
+"""
+
+
+def test_suite_relaunch_needs_fresh_after_an_ended_worker_and_keeps_the_old_run(env):
+    """Live M0-S0 2026-12-20 09:55Z: the s0 worker ended in error before its first leg. Relaunching that run root
+    moves the old run aside (M0's --fresh), only after it ended and never while its worker or deadman lives."""
+    assert create(env) == 0
+    remote = suite_vm(env)
+    assert ar.main(["stage", "--tag", "m1"]) == 0
+    assert ar.main(["stop", "--reason", "M0 done"]) == 0
+    assert ar.main(["start", "--reason", "M1 engine suite"]) == 0
+    m1 = remote / "m1"
+    (m1 / "aa_bench.py").write_text(STUB_BENCH_LIVE)
+    for d in ("work", "outbox"):
+        (m1 / d).mkdir(exist_ok=True)
+        (m1 / d / "old.txt").write_text("old run")
+    (m1 / "state" / "status.json").write_text(json.dumps({"state": "error"}))
+    assert ar.main(["launch", "--tag", "m1"]) == 2  # an ended run without --fresh: refused
+    (m1 / "state" / "status.json").write_text(json.dumps({"state": "running"}))
+    assert ar.main(["launch", "--tag", "m1", "--fresh"]) == 2  # 'running' with no live process (VM stopped mid-run)
+    (m1 / "state" / "status.json").write_text(json.dumps({"state": "error"}))
+    pids = [m1 / "state" / "worker.stubpid", m1 / "state" / "deadman.stubpid"]
+    holder = subprocess.Popen(["sleep", "30"])
+    try:
+        pids[1].write_text(str(holder.pid))  # the old run's deadman still lives
+        assert ar.main(["launch", "--tag", "m1", "--fresh"]) == 2
+        assert (m1 / "work" / "old.txt").exists()  # nothing moved on a refusal
+        holder.kill()
+        holder.wait()
+        assert ar.main(["launch", "--tag", "m1", "--fresh"]) == 0
+        moved = [p.name for p in m1.iterdir()] + [p.name for p in (m1 / "state").iterdir()]
+        for stem in ("work", "outbox", "status.json"):
+            olds = [n for n in moved if n.startswith(stem + ".old-")]
+            assert len(olds) == 1, (stem, moved)
+        assert (m1 / [n for n in moved if n.startswith("work.old-")][0] / "old.txt").read_text() == "old run"
+        assert not (m1 / "work" / "old.txt").exists()
+        assert json.loads((m1 / "state" / "status.json").read_text())["state"] == "running"
+        assert ar.main(["launch", "--tag", "m1", "--fresh"]) == 2  # never over a running worker
+    finally:
+        holder.kill()
+        for p in pids:
+            if p.exists():
+                try:
+                    os.kill(int(p.read_text()), signal.SIGTERM)
+                except (ProcessLookupError, ValueError):
+                    pass
+
+
 def test_suite_stage_verifies_vm_state_and_launch_is_engine_only(env):
     assert create(env) == 0  # M0 style: stock window open
     remote = suite_vm(env)
@@ -552,7 +660,7 @@ def test_pull_retries_a_refused_stream_but_not_a_bad_digest(env, monkeypatch):
     monkeypatch.setenv("FAKE_SSH_FLAKY_FILE", str(budget))
     naps = []
     out = ar.pull_outbox(ar.Remote(), "m0", sleep=naps.append)
-    assert out["copied"] == 2 and budget.read_text() == "0" and naps == [15.0, 30.0]
+    assert out["copied"] == 2 and budget.read_text() == "0" and naps == [30.0, 60.0]
     assert (ar.R_DEST / "m0" / "legs" / "031" / "leg.log.gz").read_bytes() == files["legs/031/leg.log.gz"]
     assert ar.readback_all()["bad"] == []
     budget.write_text("9")  # a VM that keeps refusing: bounded, then the error surfaces (the watch stops the VM)
@@ -569,6 +677,31 @@ def test_pull_retries_a_refused_stream_but_not_a_bad_digest(env, monkeypatch):
     with pytest.raises(ar.AaError, match=r"rc=0,"):
         ar.pull_outbox(ar.Remote(), "m0", sleep=naps.append)
     assert naps == []
+
+
+def test_pull_streams_every_file_over_one_ssh_connection(env, monkeypatch):
+    """Live M0/M1 2026-12-20: the host refused new handshakes after ~158/~54 per-file connections. The pull now takes
+    two handshakes (manifest, master) for any number of files, and re-establishes a dropped master."""
+    assert create(env) == 0
+    files = {f"g1_nvt/spot_{k}_list_inner.i32.gz": bytes([k]) * (100 + k) for k in range(30)}
+    files["results/m1_results.json"] = b'{"state": "done"}\n'
+    put_outbox(env["remote"], files)
+    hs = env["tmp"] / "handshakes"
+    monkeypatch.setenv("FAKE_SSH_HANDSHAKES", str(hs))
+    monkeypatch.setenv("FAKE_SSH_HANDSHAKES_MAX", "3")
+    naps = []
+    out = ar.pull_outbox(ar.Remote(), "m0", sleep=naps.append)
+    assert out["copied"] == 31 and naps == [] and hs.read_text() == "2"
+    assert not (ar.RUN / f"cm_{ar.Remote().ident}").exists()  # the master is closed after the pull
+    for rel in list(files)[:12]:
+        (ar.R_DEST / "m0" / rel).unlink()
+    hs.write_text("0")
+    dies = env["tmp"] / "dies"
+    dies.write_text("5")  # the master connection drops after 5 streams: one backoff, one new handshake
+    monkeypatch.setenv("FAKE_SSH_MASTER_DIES_FILE", str(dies))
+    out = ar.pull_outbox(ar.Remote(), "m0", sleep=naps.append)
+    assert out["copied"] == 12 and out["present"] == 19 and naps == [30.0] and hs.read_text() == "3"
+    assert ar.readback_all()["bad"] == []
 
 
 def test_suite_stage_cpt_start_checks_the_m0_tpr_and_checkpoint(env):
@@ -596,3 +729,94 @@ def test_suite_stage_cpt_start_checks_the_m0_tpr_and_checkpoint(env):
     plan["start"]["cpt"] = "../legs/../../etc/leg.cpt"
     ar.write_json(ar.RUN / "plan_m1.json", plan)
     assert ar.main(["stage", "--tag", "m1"]) == 2  # path escape refused
+
+
+def test_stock_window_opens_and_closes_on_a_running_vm_and_bills_only_its_span(env, monkeypatch):
+    """One boot: engine work (no window), then the step-0 stock legs inside a window opened on the running VM."""
+    assert create(env) == 0
+    assert ar.main(["stop", "--reason", "M0 done"]) == 0
+    assert ar.main(["stock-window", "--open", "--reason", "x"]) == 2  # stopped: start --stock-session instead
+    assert ar.main(["start", "--reason", "M1 resume pull"]) == 0
+    lease = json.loads(ar.LEASE_PATH.read_text())
+    base = ar.stock_spend(lease)
+    assert ar.main(["stock-window", "--close", "--reason", "x"]) == 2  # none open
+    assert ar.main(["stock-window", "--open", "--reason", "M0-S0 refs"]) == 0
+    assert ar.main(["stock-window", "--open", "--reason", "again"]) == 2  # already open
+    lease = json.loads(ar.LEASE_PATH.read_text())
+    wins = lease["active_instance"]["stock_windows"]
+    assert len(wins) == 2 and not wins[-1].get("end_utc") and wins[-1]["reason"] == "M0-S0 refs"
+    t_open = ar.parse_utc(wins[-1]["start_utc"])
+    later = t_open + 600.0
+    dph = float(lease["active_instance"]["dph_total"])
+    assert abs(ar.stock_spend(lease, later) - base - 600.0 / 3600.0 * dph) < 1e-9  # only the window's span
+    assert ar.main(["stock-window", "--close", "--reason", "S0 done"]) == 0
+    lease = json.loads(ar.LEASE_PATH.read_text())
+    closed = ar.stock_spend(lease, later + 3600.0)
+    t_close = ar.parse_utc(lease["active_instance"]["stock_windows"][-1]["end_utc"])
+    assert abs(closed - base - (t_close - t_open) / 3600.0 * dph) < 1e-9  # engine time after the close is not stock
+    lease["stock_spent_usd"] = 0.0
+    a = lease["active_instance"]
+    a["stock_windows"].append({"start_utc": ar.fmt_utc(time.time() - 7200), "end_utc": ar.fmt_utc(time.time() - 3600),
+                               "reason": "synthetic"})
+    a["segments"][-1]["start_utc"] = ar.fmt_utc(time.time() - 7200)
+    ar.LEASE_PATH.write_text(json.dumps(lease))
+    assert ar.main(["stock-window", "--open", "--reason", "no room"]) == 2  # the sub-cap is spent
+    assert ar.main(["stop", "--reason", "done"]) == 0
+
+
+def test_recheck_tags_get_their_own_root():
+    assert ar.root_for("m1b") == f"{ar.REMOTE_ROOT}/m1b" and ar.root_for("s0") == f"{ar.REMOTE_ROOT}/s0"
+    for bad in ("m1bb", "m0b", "m1a", "m5", "m1/b", "m1B"):
+        with pytest.raises(ar.AaError, match="bad tag"):
+            ar.root_for(bad)
+
+
+def test_step0_stage_checks_m0_pins_and_launch_needs_the_stock_window(env):
+    assert create(env) == 0  # M0 style: the stock window is open
+    remote = suite_vm(env)
+    tpr = remote / "outbox" / "tpr" / "w7018" / "nvt.tpr"
+    tpr.parent.mkdir(parents=True)
+    tpr.write_bytes(b"tpr bytes")
+    res = remote / "outbox" / "results" / "m0_results.json"
+    res.parent.mkdir(parents=True)
+    res.write_bytes(b"{}")
+    stock = json.loads((ar.RUN / "plan_m1.json").read_text())["stock"]
+    plan = {"schema": "vera.aa.step0/1", "kind": "step0", "tag": "s0",
+            "tool_sha256": ar.sha256_file(SRC / "aa_bench.py"), "stock": stock, "timeout_s": 600.0,
+            "vm_pins": {"../in/w7018/w7018.gro": ar.sha256_file(remote / "in" / "w7018" / "w7018.gro"),
+                        "../outbox/tpr/w7018/nvt.tpr": ar.sha256_file(tpr),
+                        "../outbox/results/m0_results.json": ar.sha256_file(res)}}
+    ar.write_json(ar.RUN / "plan_s0.json", plan)
+    assert ar.main(["stage", "--tag", "s0"]) == 0
+    s0 = remote / "s0"
+    ident = json.loads(ar.LEASE_PATH.read_text())["active_instance"]["id"]
+    assert (s0 / "in" / "plan_s0.json").exists() and (s0 / "state" / "lease_id").read_text().strip() == str(ident)
+    assert not (s0 / "src").exists() or not any((s0 / "src").iterdir())  # the pinned tool alone
+    (s0 / "aa_bench.py").write_text(STUB_BENCH)
+    pids = [s0 / "state" / "worker.stubpid", s0 / "state" / "deadman.stubpid"]
+    try:
+        t0 = time.time()
+        assert ar.main(["launch", "--tag", "s0"]) == 0  # stock legs: the stock window must be open
+        rec = json.loads((ar.RUN / "launch_s0.json").read_text())
+        assert ar.parse_utc(rec["deadline_utc"]) <= t0 + 600.0 + 30.0  # capped by the plan timeout
+        end = time.monotonic() + 10.0
+        while not all(p.exists() for p in pids) and time.monotonic() < end:
+            threading.Event().wait(0.1)
+        assert all(p.exists() for p in pids)
+    finally:
+        for p in pids:
+            if p.exists():
+                try:
+                    os.kill(int(p.read_text()), signal.SIGTERM)
+                except (ProcessLookupError, ValueError):
+                    pass
+    assert ar.main(["stop", "--reason", "s0 done"]) == 0
+    assert ar.main(["start", "--reason", "plain"]) == 0
+    for p in pids:
+        p.unlink(missing_ok=True)
+    assert ar.main(["launch", "--tag", "s0"]) == 2  # stock window closed: refused
+    tpr.write_bytes(b"other tpr")
+    assert ar.main(["stage", "--tag", "s0"]) == 2  # an M0 pin changed: refused
+    bad = dict(plan, kind="suite")
+    ar.write_json(ar.RUN / "plan_s0.json", bad)
+    assert ar.main(["stage", "--tag", "s0"]) == 2  # kind and tag must agree

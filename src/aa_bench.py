@@ -681,7 +681,7 @@ class Worker:
         for d in (self.state, self.work, self.outdir):
             d.mkdir(parents=True, exist_ok=True)
         b = self.plan["stock"]
-        self.build = self.root / b["dir"]
+        self.build = (self.root / b["dir"]).resolve()  # s0 reaches it as ../gmx-2026.4 (live 2026-12-20 09:55Z)
         self.gmx = gmx_override or str(self.build / "bin" / "gmx")
         self.nsys = nsys_override
         self.status = {"state": "running", "phase": "init", "started_utc": utc_now(), "pid": os.getpid(),
@@ -750,11 +750,12 @@ class Worker:
             return False, f"{what}: est {est_s:.0f} s > {left:.0f} s left before the stock deadline"
         return True, ""
 
-    def run(self, argv, cwd, log, *, env=None, timeout=3600):
+    def run(self, argv, cwd, log, *, env=None, timeout=3600, err=None):
         t0 = time.monotonic()
-        with open(log, "wb") as f:
-            p = subprocess.Popen(argv, cwd=cwd, stdout=f, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
-                                 env=env if env is not None else clean_env(os.environ), start_new_session=True)
+        with open(log, "wb") as f, open(err if err is not None else os.devnull, "wb") as fe:
+            p = subprocess.Popen(argv, cwd=cwd, stdout=f, stderr=fe if err is not None else subprocess.STDOUT,
+                                 stdin=subprocess.DEVNULL, env=env if env is not None else clean_env(os.environ),
+                                 start_new_session=True)
             try:
                 rc = p.wait(timeout=timeout)
             except subprocess.TimeoutExpired:
@@ -767,6 +768,48 @@ class Worker:
                 rc = rc if rc else -9
         return rc, round(time.monotonic() - t0, 3)
 
+    def gmx_dump(self, flag, src, out, cwd, timeout=300):
+        """gmx -quiet dump (no startup header, no closing quote), stderr kept in <out>.stderr. In a merged capture the
+        quote, written to unbuffered stderr at exit, lands inside the block-buffered stdout body and splits a value
+        line (LYRA 0310: a v[...] line near the end of every live M0 dump)."""
+        return self.run([self.gmx, "-quiet", "dump", flag, str(src)], cwd, out,
+                        env=clean_env(os.environ) | {"CUDA_VISIBLE_DEVICES": ""}, timeout=timeout,
+                        err=Path(f"{out}.stderr"))
+
+    def cpt_start_frame(self, st, wd, box_rel):
+        """continuation = yes, so stock's step-0 frame is the TPR state, which grompp -t read from this checkpoint
+        with the trxframe reader trjconv uses: trjconv -f leg.cpt gives those x, v, box bits with no stock MD. The
+        header clock is reset to the stock run's (init-step 0, tinit) since grompp -t does not carry it over."""
+        tpr, cpt = self.root / st["tpr"], self.root / st["cpt"]
+        need(tpr.is_file() and sha256_file(tpr) == st["tpr_sha256"], "the start TPR is not the pinned M0 file")
+        need(cpt.is_file(), "the M0 equilibration checkpoint is gone")
+        wd.mkdir(parents=True, exist_ok=True)
+        out, log = wd / "start.trr", wd / "start_trjconv.txt"
+        out.unlink(missing_ok=True)
+        env = clean_env(os.environ) | {"CUDA_VISIBLE_DEVICES": ""}
+        with open(log, "wb") as f:
+            p = subprocess.run([self.gmx, "trjconv", "-f", str(cpt), "-s", str(tpr), "-o", str(out)], cwd=wd,
+                               input=b"0\n", stdout=f, stderr=subprocess.STDOUT, env=env, timeout=300)
+        need(p.returncode == 0 and out.is_file(), f"trjconv from the M0 checkpoint failed (rc={p.returncode})")
+        raw = sha256_file(out)
+        info = trr_frame0_info(out)
+        need(info["frames"] == 1 and info["natoms"] == int(st["natoms"]) and info["has_x"] and info["has_v"]
+             and not info["has_f"], f"the start trr is not one x+v frame of {st['natoms']} atoms")
+        b = info["box"] or [0.0] * 9
+        need(all(b[i] == 0.0 for i in (1, 2, 3, 5, 6, 7)) and min(b[0], b[4], b[8]) > 0.0,
+             "the start box is not rectangular")
+        trr_set_frame0_clock(out, st["frame_step"], st["frame_time"])
+        after = trr_frame0_info(out)
+        need(after["step"] == int(st["frame_step"]) and after["box"] == info["box"], "trr clock rewrite failed")
+        self.outbox(out, f"{box_rel}/start.trr", compress=True)
+        self.outbox(log, f"{box_rel}/trjconv.txt")
+        return {"start_kind": "cpt", "start_system": st["system"], "start_cpt_sha256": sha256_file(cpt),
+                "start_cpt_bytes": cpt.stat().st_size, "start_tpr_sha256": st["tpr_sha256"],
+                "start_trjconv_trr_sha256": raw, "start_trr_sha256": sha256_file(out),
+                "start_trr_bytes": out.stat().st_size,
+                "start_frame": {"natoms": info["natoms"], "box": info["box"], "cpt_step": info["step"],
+                                "cpt_time": info["time"], "step": after["step"], "time": after["time"]}}
+
     # ------------------------------------------------------------------ phase 0: identity of the stock build
     def verify_stock(self):
         b = self.plan["stock"]
@@ -776,7 +819,8 @@ class Worker:
         need(rec["gmx_sha256"] == b["gmx_sha256"] and rec["lib_sha256"] == b["lib_sha256"], "stock build identity")
         ldd = subprocess.run(["ldd", str(exe)], capture_output=True, text=True, timeout=60).stdout
         res = re.findall(r"libgromacs\.so\S*\s+=>\s+(\S+)", ldd)
-        need(ldd.count("not found") == 0 and res and os.path.realpath(res[0]) == str(lib), "libgromacs resolution")
+        need(ldd.count("not found") == 0 and res and os.path.realpath(res[0]) == os.path.realpath(lib),
+             "libgromacs resolution")
         ver = subprocess.run([str(exe), "--version"], capture_output=True, text=True, timeout=120,
                              env=clean_env(os.environ, None) | {"CUDA_VISIBLE_DEVICES": ""})
         text = ver.stdout + ver.stderr
@@ -843,8 +887,7 @@ class Worker:
              f"{(rec['warnings'] or [text[-300:]])[0][:300]}")
         need(not rec["warnings"], f"grompp {sysk}/{name} produced WARNINGs (fail closed)")
         dump = out_dir / f"{name}_dump.txt"
-        rc2, _ = self.run([self.gmx, "dump", "-s", str(out_dir / f"{name}.tpr")], out_dir, dump,
-                          env=clean_env(os.environ) | {"CUDA_VISIBLE_DEVICES": ""}, timeout=600)
+        rc2, _ = self.gmx_dump("-s", out_dir / f"{name}.tpr", dump, out_dir, timeout=600)
         need(rc2 == 0, f"gmx dump of {sysk}/{name} failed")
         fields = parse_tpr_dump(dump.read_text(errors="replace"))
         expect = dict(self.plan["tpr_expect"]["common"]) if ens != "em" else {}
@@ -989,8 +1032,7 @@ class Worker:
             self.rate[(sysk, ens)] = p["ns_day"] / 86400.0 * 1000.0 / 0.002  # steps/s at dt = 2 fs
         base = f"legs/{leg_id}"
         if kind in ("formal", "nve") and (d / "leg.edr").exists():
-            self.run([self.gmx, "dump", "-e", str(d / "leg.edr")], d, d / "edr_dump.txt",
-                     env=clean_env(os.environ) | {"CUDA_VISIBLE_DEVICES": ""}, timeout=300)
+            self.gmx_dump("-e", d / "leg.edr", d / "edr_dump.txt", d)
         for nm, comp in (("leg.log", True), ("console.txt", True), ("leg.edr", False), ("leg.xtc", False),
                          ("edr_dump.txt", True)):
             if (d / nm).exists():
@@ -1136,7 +1178,6 @@ class Worker:
         nt_b = nt_a // 2 if nt_a >= 2 else 2
         runs = [("gpu_a", "gpu", self.ntomp or nt_a), ("gpu_b", "gpu", self.ntomp or nt_a), ("cpu_a", "cpu", nt_a),
                 ("cpu_b", "cpu", nt_b)]
-        tool = clean_env(os.environ) | {"CUDA_VISIBLE_DEVICES": ""}
         for name, kind, nt in runs:
             vd = d / name
             vd.mkdir(parents=True, exist_ok=True)
@@ -1156,7 +1197,7 @@ class Worker:
             okrun = rc == 0 and (vd / "s0.trr").exists() and (vd / "s0.edr").exists()
             for src, flag, nm in (("s0.trr", "-f", "trr_dump.txt"), ("s0.edr", "-e", "edr_dump.txt")):
                 if (vd / src).exists():
-                    self.run([self.gmx, "dump", flag, str(vd / src)], vd, vd / nm, env=tool, timeout=300)
+                    self.gmx_dump(flag, vd / src, vd / nm, vd)
             log = (vd / "s0.log").read_text(errors="replace") if (vd / "s0.log").exists() else ""
             r.update(rc=rc, wall_s=wall, verdict="OK" if okrun else "HARD_FAIL",
                      lists=parse_mdlog(log)["lists"], graph_env_seen=bool(GRAPH_ON_RE.search(log)))
@@ -1321,7 +1362,7 @@ def include_closure(entries, root=ROOT):
 
 def cmd_plan_suite(a):
     """plan_<tag>.json for one engine suite leg on the M0 VM (inputs, stock tools and start state already there)."""
-    need(re.fullmatch(r"m[1-4]", a.tag), "tag must be m1..m4")
+    need(re.fullmatch(r"m[1-4][b-z]?", a.tag), "tag must be m1..m4 (a re-check: m1b..m4z)")
     m0 = read_json(PLAN_PATH)
     man_path = LOCAL_RUN / "m0" / "MANIFEST.tsv"
     need(man_path.is_file(), "no local M0 manifest (pull M0 first)")
@@ -1338,33 +1379,38 @@ def cmd_plan_suite(a):
         size, sha = rows[a.start_rel]
         start = {"rel": "../outbox/" + a.start_rel, "m0_rel": a.start_rel, "sha256": sha, "size": size}
     else:
-        need(a.start_cpt == "w7018", "the engine suite is water-only: --start-cpt w7018")
+        need(a.start_cpt in ("w7018", "ddao"), "--start-cpt is w7018 (water-only) or ddao (M2)")
         res_path = LOCAL_RUN / "m0" / "results" / "m0_results.json"
         need(res_path.is_file(), "no local M0 results (pull M0 first)")
-        srec = (read_json(res_path).get("systems") or {}).get(a.start_cpt) or {}
-        eq = str((srec.get("equil") or {}).get("dir") or "")
-        need(re.fullmatch(re.escape(M0_ROOT) + r"(/[A-Za-z0-9_.-]+)+", eq) and ".." not in eq.split("/"),
-             f"M0 equilibration dir {eq!r} is not under {M0_ROOT}")
-        nvt = (srec.get("tprs") or {}).get("nvt") or {}
-        trel = f"tpr/{a.start_cpt}/nvt.tpr"
-        need(trel in rows and rows[trel][1] == nvt.get("sha256"), "M0 manifest and results disagree on the NVT TPR")
-        natoms = int(nvt.get("natoms") or 0)
-        need(natoms > 0, "M0 results carry no NVT natoms")
-        start = {"kind": "cpt", "system": a.start_cpt, "cpt": "../" + eq[len(M0_ROOT) + 1:] + "/leg.cpt",
-                 "tpr": "../outbox/" + trel, "tpr_m0_rel": trel, "tpr_sha256": rows[trel][1], "natoms": natoms,
-                 "frame_step": 0, "frame_time": 0.0}
-    rels = include_closure(SUITE_ENTRIES) + [SUITE_SCRIPT]
+        start = m0_cpt_start(read_json(res_path), rows, a.start_cpt)
+    sysk = a.start_cpt or "w7018"
+    script = a.script or SUITE_SCRIPT
+    need(re.fullmatch(r"src/aa_run_(m[1-4]_suite|v[1-9]_probe)\.sh", script) and (ROOT / script).is_file(),
+         f"suite script {script!r} is not an existing src/aa_run_m<k>_suite.sh or src/aa_run_v<k>_probe.sh")
+    extra = tuple(a.extra or ())
+    for e in extra:
+        need(re.fullmatch(r"src/[A-Za-z0-9_./-]+\.(cu|cuh|hpp|h|cpp)", e) and ".." not in e.split("/")
+             and (ROOT / e).is_file(), f"extra suite entry {e!r} is not a source file under src/")
+    env = {"AA_NVCC_ARCH": a.arch}
+    for kv in a.env or ():  # e.g. a probe mode of the suite script; pinned in the plan, AA_* only
+        k, sep, v = kv.partition("=")
+        need(sep and SUITE_ENV_RE.fullmatch(k) and k != "AA_NVCC_ARCH" and re.fullmatch(r"[A-Za-z0-9_.,:+-]{1,64}", v),
+             f"--env {kv!r} refused (AA_KEY=VALUE with a plain value; the arch is --arch)")
+        need(k not in env, f"--env {k} given twice")
+        env[k] = v
+    rels = include_closure(SUITE_ENTRIES + extra) + [script]
     files = [{"rel": r, "sha256": sha256_file(ROOT / r), "size": (ROOT / r).stat().st_size} for r in sorted(set(rels))]
-    inputs = {f"../{k}": v for k, v in m0["inputs"].items() if k.startswith("in/w7018/")}
-    need(any(k.endswith("/w7018.gro") for k in inputs), "M0 plan pins no W7018 inputs")
+    inputs = {f"../{k}": v for k, v in m0["inputs"].items() if k.startswith(f"in/{sysk}/")}
+    gro = (m0.get("systems", {}).get(sysk) or {}).get("gro") or f"{sysk}.gro"
+    need(f"../in/{sysk}/{gro}" in inputs, f"M0 plan pins no {sysk} inputs ({gro})")
     stock = dict(m0["stock"])
     stock["dir"] = "../" + stock["dir"]
     plan = {"schema": SUITE_SCHEMA, "kind": "suite", "tag": a.tag, "created_utc": utc_now(), "tool": "aa_bench.py",
             "tool_sha256": sha256_file(Path(__file__).resolve()), "files": files, "inputs": inputs,
-            "inputs_dir": "../in/w7018", "gro": "w7018.gro",
+            "inputs_dir": f"../in/{sysk}", "gro": gro, "system": sysk,
             "start": start,
             "stock": stock, "version_require": m0["version_require"],
-            "suite": {"script": SUITE_SCRIPT, "timeout_s": float(a.timeout_s), "env": {"AA_NVCC_ARCH": a.arch}},
+            "suite": {"script": script, "timeout_s": float(a.timeout_s), "env": env},
             "reserve_s": 120.0, "compress_min_bytes": 1 << 20, "outbox_max_bytes": 3 << 30}
     out = LOCAL_RUN / f"plan_{a.tag}.json"
     write_json(out, plan)
@@ -1416,7 +1462,7 @@ class SuiteWorker(Worker):
     def __init__(self, root, deadline_utc, vcpu, *, plan_name, **kw):
         super().__init__(root, deadline_utc, vcpu, plan_name=plan_name, **kw)
         self.tag = self.plan["tag"]
-        need(self.plan.get("kind") == "suite" and re.fullmatch(r"m[1-4]", self.tag or ""), "not a suite plan")
+        need(self.plan.get("kind") == "suite" and re.fullmatch(r"m[1-4][b-z]?", self.tag or ""), "not a suite plan")
         self.build = (self.root / self.plan["stock"]["dir"]).resolve()
         self.gmx = str(self.build / "bin" / "gmx")
         self.results = {"schema": SUITE_SCHEMA, "tag": self.tag, "plan_sha256": sha256_file(self.root / "in" / plan_name),
@@ -1441,37 +1487,7 @@ class SuiteWorker(Worker):
                 "start_trr_sha256": sha256_file(out), "start_trr_bytes": out.stat().st_size}
 
     def start_from_cpt(self, st):
-        """continuation = yes, so stock's step-0 frame is the TPR state, which grompp -t read from this checkpoint
-        with the trxframe reader trjconv uses: trjconv -f leg.cpt gives those x, v, box bits with no stock MD. The
-        header clock is reset to the stock run's (init-step 0, tinit) since grompp -t does not carry it over."""
-        tpr, cpt = self.root / st["tpr"], self.root / st["cpt"]
-        need(tpr.is_file() and sha256_file(tpr) == st["tpr_sha256"], "the start TPR is not the pinned M0 file")
-        need(cpt.is_file(), "the M0 equilibration checkpoint is gone")
-        out, log = self.work / "start.trr", self.work / "start_trjconv.txt"
-        out.unlink(missing_ok=True)
-        env = clean_env(os.environ) | {"CUDA_VISIBLE_DEVICES": ""}
-        with open(log, "wb") as f:
-            p = subprocess.run([self.gmx, "trjconv", "-f", str(cpt), "-s", str(tpr), "-o", str(out)], cwd=self.work,
-                               input=b"0\n", stdout=f, stderr=subprocess.STDOUT, env=env, timeout=300)
-        need(p.returncode == 0 and out.is_file(), f"trjconv from the M0 checkpoint failed (rc={p.returncode})")
-        raw = sha256_file(out)
-        info = trr_frame0_info(out)
-        need(info["frames"] == 1 and info["natoms"] == int(st["natoms"]) and info["has_x"] and info["has_v"]
-             and not info["has_f"], f"the start trr is not one x+v frame of {st['natoms']} atoms")
-        b = info["box"] or [0.0] * 9
-        need(all(b[i] == 0.0 for i in (1, 2, 3, 5, 6, 7)) and min(b[0], b[4], b[8]) > 0.0,
-             "the start box is not rectangular")
-        trr_set_frame0_clock(out, st["frame_step"], st["frame_time"])
-        after = trr_frame0_info(out)
-        need(after["step"] == int(st["frame_step"]) and after["box"] == info["box"], "trr clock rewrite failed")
-        self.outbox(out, f"{self.tag}/start/start.trr", compress=True)
-        self.outbox(log, f"{self.tag}/start/trjconv.txt")
-        return {"start_kind": "cpt", "start_system": st["system"], "start_cpt_sha256": sha256_file(cpt),
-                "start_cpt_bytes": cpt.stat().st_size, "start_tpr_sha256": st["tpr_sha256"],
-                "start_trjconv_trr_sha256": raw, "start_trr_sha256": sha256_file(out),
-                "start_trr_bytes": out.stat().st_size,
-                "start_frame": {"natoms": info["natoms"], "box": info["box"], "cpt_step": info["step"],
-                                "cpt_time": info["time"], "step": after["step"], "time": after["time"]}}
+        return self.cpt_start_frame(st, self.work, f"{self.tag}/start")
 
     def suite_env(self):
         env = clean_env(os.environ)
@@ -1556,10 +1572,171 @@ class SuiteWorker(Worker):
         return 0 if self.status["state"] == "done" else 1
 
 
+# =============================================================================================== M0-S0 step-0 refs
+STEP0_SCHEMA = "vera.aa.step0/1"
+
+
+def m0_cpt_start(m0_results, rows, sysk):
+    """Start spec: one system's M0 equilibration checkpoint, read through its manifest-pinned NVT TPR."""
+    srec = (m0_results.get("systems") or {}).get(sysk) or {}
+    eq = str((srec.get("equil") or {}).get("dir") or "")
+    need(re.fullmatch(re.escape(M0_ROOT) + r"(/[A-Za-z0-9_.-]+)+", eq) and ".." not in eq.split("/"),
+         f"M0 equilibration dir {eq!r} is not under {M0_ROOT}")
+    nvt = (srec.get("tprs") or {}).get("nvt") or {}
+    trel = f"tpr/{sysk}/nvt.tpr"
+    need(trel in rows and rows[trel][1] == nvt.get("sha256"), "M0 manifest and results disagree on the NVT TPR")
+    natoms = int(nvt.get("natoms") or 0)
+    need(natoms > 0, "M0 results carry no NVT natoms")
+    return {"kind": "cpt", "system": sysk, "cpt": "../" + eq[len(M0_ROOT) + 1:] + "/leg.cpt",
+            "tpr": "../outbox/" + trel, "tpr_m0_rel": trel, "tpr_sha256": rows[trel][1], "natoms": natoms,
+            "frame_step": 0, "frame_time": 0.0}
+
+
+def build_step0_plan(m0_plan, rows, m0_results, tool_sha256, timeout_s=600.0):
+    """plan_s0.json: re-run only M0's pre-registered step-0 reference legs (NEON 2026-12-20 option A) from the M0
+    state left on the VM; every M0 file it reads is pinned by the M0 manifest digest."""
+    need(m0_results.get("plan_sha256") and m0_results.get("layout"), "M0 results lack the plan digest or layout")
+    st0 = dict(m0_plan["step0"])
+    need(st0.get("systems"), "the M0 plan has no step-0 systems")
+    pins, tprs = {}, {}
+    for k, sha in m0_plan["inputs"].items():
+        need(k.startswith("in/") and ".." not in k.split("/"), f"bad M0 input path {k}")
+        pins["../" + k] = sha
+    for rel in ("results/m0_results.json",) + tuple(f"tpr/{s}/nvt.tpr" for s in st0["systems"]):
+        need(rel in rows, f"{rel} is not in the M0 manifest")
+        pins["../outbox/" + rel] = rows[rel][1]
+    for s in st0["systems"]:
+        rel = f"tpr/{s}/nvt_step0.tpr"
+        tprs[s] = rows[rel][1] if rel in rows else None  # the M0 attempt's TPR: identity check only
+        nvt = ((m0_results.get("systems") or {}).get(s) or {}).get("tprs", {}).get("nvt") or {}
+        need(nvt.get("sha256") == rows[f"tpr/{s}/nvt.tpr"][1], f"M0 manifest and results disagree on {s} nvt.tpr")
+    stock = dict(m0_plan["stock"])
+    stock["dir"] = "../" + stock["dir"]
+    return {"schema": STEP0_SCHEMA, "kind": "step0", "tag": "s0", "created_utc": utc_now(), "tool": "aa_bench.py",
+            "tool_sha256": tool_sha256, "m0_plan_sha256": m0_results["plan_sha256"],
+            "m0_results_rel": "../outbox/results/m0_results.json", "vm_pins": pins, "m0_step0_tpr_sha256": tprs,
+            "step0": st0, "starts": {s: m0_cpt_start(m0_results, rows, s) for s in st0["systems"]},
+            "systems": m0_plan["systems"], "flags": m0_plan["flags"],
+            "tpr_expect": m0_plan["tpr_expect"], "inputs": m0_plan["inputs"], "stock": stock,
+            "version_require": m0_plan["version_require"], "timeout_s": float(timeout_s), "reserve_s": 60.0}
+
+
+def cmd_plan_step0(a):
+    m0 = read_json(PLAN_PATH)
+    man_path = LOCAL_RUN / "m0" / "MANIFEST.tsv"
+    res_path = LOCAL_RUN / "m0" / "results" / "m0_results.json"
+    need(man_path.is_file() and res_path.is_file(), "no local M0 manifest/results (pull M0 first)")
+    rows = {}
+    for line in man_path.read_text().splitlines():
+        parts = line.split("\t")
+        if len(parts) == 3:
+            rows[parts[0]] = (int(parts[1]), parts[2])
+    res = read_json(res_path)
+    need(rows.get("results/m0_results.json", (0, ""))[1] == sha256_file(res_path),
+         "the local M0 results are not the manifest's")
+    need(res["plan_sha256"] == sha256_file(PLAN_PATH), "the local plan_m0.json is not the plan M0 ran")
+    plan = build_step0_plan(m0, rows, res, sha256_file(Path(__file__).resolve()), a.timeout_s)
+    out = LOCAL_RUN / "plan_s0.json"
+    write_json(out, plan)
+    print(json.dumps({"plan": out.name, "sha256": sha256_file(out), "vm_pins": len(plan["vm_pins"]),
+                      "systems": plan["step0"]["systems"], "timeout_s": plan["timeout_s"]}, indent=1))
+    return 0
+
+
+class Step0Worker(Worker):
+    """M0-S0 (stock, 1-step legs only): the pre-registered _step0_for on the M0 state, from its own run root beside
+    the M0 root; the M0 inputs are reached through links in <root>/in, nothing of M0 is written."""
+
+    def __init__(self, root, deadline_utc, vcpu, *, plan_name, **kw):
+        super().__init__(root, deadline_utc, vcpu, plan_name=plan_name, **kw)
+        need(self.plan.get("kind") == "step0" and self.plan.get("tag") == "s0", "not a step-0 plan")
+        self.tag = "s0"
+        self.m0 = (self.root / "..").resolve()
+        self.m0res = None
+        self.results.update(schema=STEP0_SCHEMA, kind="step0", tag="s0", state=None, starts={})
+
+    def verify_m0_state(self):
+        for s in sorted({v["dir"] for v in self.plan["systems"].values()}):
+            link, target = self.root / "in" / s, self.m0 / "in" / s
+            need(target.is_dir(), f"M0 inputs {s} are gone")
+            if not link.is_symlink():
+                need(not link.exists(), f"{link.name} exists and is not the M0 link")
+                os.symlink(os.path.relpath(target, link.parent), link)
+            need(link.resolve() == target.resolve(), f"in/{s} does not point at the M0 inputs")
+        bad = [rel for rel, sha in sorted(self.plan["vm_pins"].items())
+               if not (self.root / rel).is_file() or sha256_file(self.root / rel) != sha]
+        bad += [rel for rel, sha in sorted(self.plan["inputs"].items())
+                if not (self.root / rel).is_file() or sha256_file(self.root / rel) != sha]
+        need(not bad, f"M0 state differs from the plan: {bad[:4]}")
+        self.m0res = read_json(self.root / self.plan["m0_results_rel"])
+        need(self.m0res.get("plan_sha256") == self.plan["m0_plan_sha256"], "the M0 results are from another plan")
+        self.ntomp = int(self.m0res["layout"]["chosen_ntomp"])  # the GPU arms ran at M0's chosen layout
+        for s in self.plan["step0"]["systems"]:
+            eq = Path(self.m0res["systems"][s]["equil"]["dir"])
+            need((eq / "leg.gro").is_file() and (eq / "leg.cpt").is_file(), f"M0 equilibration state of {s} is gone")
+        return {"vm_pins": len(self.plan["vm_pins"]), "inputs": len(self.plan["inputs"]), "ntomp": self.ntomp,
+                "m0_plan_sha256": self.plan["m0_plan_sha256"]}
+
+    def redump_base(self, sysk):
+        """The base NVT TPR's dump beside the step-0 work (dump_diff compares bodies, so a re-dump is equivalent)."""
+        d = self.work / sysk
+        d.mkdir(parents=True, exist_ok=True)
+        tpr = self.root / f"../outbox/tpr/{sysk}/nvt.tpr"
+        rc, _ = self.gmx_dump("-s", tpr, d / "nvt_dump.txt", d)
+        need(rc == 0, f"gmx dump of the {sysk} base TPR failed rc={rc}")
+
+    def tpr_identity(self):
+        out = {}
+        for s, m0sha in self.plan["m0_step0_tpr_sha256"].items():
+            p = self.work / s / "nvt_step0" / "nvt_step0.tpr"
+            new = sha256_file(p) if p.is_file() else None
+            out[s] = {"identical": bool(new and new == m0sha), "sha256": new, "m0_sha256": m0sha}
+        return out
+
+    def finish_s0(self, state):
+        self.results["finished_utc"] = utc_now()
+        self.results["state"] = state
+        self.results["problems"] = self.status["problems"]
+        self.outbox_json(self.results, "results/s0_results.json")
+        if (self.state / "events.jsonl").exists():
+            self.outbox(self.state / "events.jsonl", "results/s0_events.jsonl")
+        self.save(state=state, phase="finished")
+
+    def main(self):
+        try:
+            self.save(phase="verify_stock")
+            self.results["stock"] = self.verify_stock()
+            self.results["host"] = self.host_record()
+            self.save(phase="inputs")
+            self.results["inputs"] = self.verify_m0_state()
+            self.save(phase="step0")
+            for s in self.plan["step0"]["systems"]:
+                try:
+                    self.redump_base(s)
+                    self._step0_for(s, self.m0res["systems"][s])
+                except BenchError as e:
+                    self.results["step0"].append({"system": s, "verdict": "NOT_RUN", "why": redact(str(e))[:300]})
+            self.results["tpr_identity"] = self.tpr_identity()
+            self.save(phase="starts")
+            for s, st in self.plan["starts"].items():
+                try:
+                    self.results["starts"][s] = dict(self.cpt_start_frame(st, self.work / "start" / s, f"start/{s}"),
+                                                     verdict="OK")
+                except BenchError as e:
+                    self.results["starts"][s] = {"verdict": "NOT_RUN", "why": redact(str(e))[:300]}
+            self.finish_s0("done")
+        except Exception as e:  # noqa: BLE001 - always leave a result + status behind
+            self.status["problems"].append(redact(f"{type(e).__name__}: {e}")[:400])
+            self.finish_s0("error")
+        return 0 if self.status["state"] == "done" else 1
+
+
 def make_worker(root, deadline_utc, vcpu, plan_name="plan_m0.json", **kw):
     plan = read_json(Path(root) / "in" / plan_name)
     if plan.get("kind") == "suite":
         return SuiteWorker(root, deadline_utc, vcpu, plan_name=plan_name, **kw)
+    if plan.get("kind") == "step0":
+        return Step0Worker(root, deadline_utc, vcpu, plan_name=plan_name, **kw)
     return Worker(root, deadline_utc, vcpu, plan_name=plan_name, **kw)
 
 
@@ -1719,6 +1896,11 @@ def build_parser():
     ps.add_argument("--tag", default="m1")
     ps.add_argument("--start-rel", help="M0 outbox path of the W7018 step-0 trr.gz (start state)")
     ps.add_argument("--start-cpt", help="system whose M0 equilibration checkpoint is the start (trjconv on the VM)")
+    ps.add_argument("--script", help="suite script (default src/aa_run_m1_suite.sh)")
+    ps.add_argument("--extra", action="append", help="more suite sources to stage with their includes (repeatable)")
+    ps.add_argument("--env", action="append", help="AA_KEY=VALUE for the suite script, pinned in the plan (repeatable)")
+    p0 = sub.add_parser("plan-step0")
+    p0.add_argument("--timeout-s", type=float, default=600.0)
     ps.add_argument("--timeout-s", type=float, default=2700.0)
     ps.add_argument("--arch", default="sm_89")
     w = sub.add_parser("worker")
@@ -1741,6 +1923,8 @@ def main(argv=None):
         return cmd_inputs(a)
     if a.cmd == "plan":
         return cmd_plan(a)
+    if a.cmd == "plan-step0":
+        return cmd_plan_step0(a)
     if a.cmd == "plan-suite":
         return cmd_plan_suite(a)
     if a.cmd == "worker":

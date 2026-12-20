@@ -2,7 +2,8 @@
 //   natoms ncons dt lambda doTC Lx Ly Lz
 //   natoms lines: x y z vx vy vz fx fy fz invMass mass   (float32 decimal, repr round-trip)
 //   ncons lines:  i j len
-// stdout: TOPO c n idx... factors...; X a x y z; V a vx vy vz; LAMBDA c value; VIRABI 6; DEV rms max (before/after)
+// stdout: TOPO c n idx... factors...; X a x y z; V a vx vy vz; LAMBDA c value; VIRABI 6; DEV rms max (before/after);
+//         WARN count (constraints past lincs-warnangle + non-finite atoms)
 #include <cstdio>
 #include <iostream>
 #include <vector>
@@ -50,9 +51,10 @@ int main()
         const float3 box    = make_float3(L[0], L[1], L[2]);
         const float3 invBox = make_float3(1.0F / L[0], 1.0F / L[1], 1.0F / L[2]);
         double       rms0, max0, rms1, max1, vir[6];
+        int          warnings = 0;
         aaLincsDeviationHost(view, x, box, invBox, &rms0, &max0);
         const std::vector<float> lam =
-                aaSoluteStepHost(view, dt, 1.0F / dt, lambda, doTC != 0, box, invBox, x, v, f, im, vir);
+                aaSoluteStepHost(view, dt, 1.0F / dt, lambda, doTC != 0, box, invBox, x, v, f, im, vir, &warnings);
         aaLincsDeviationHost(view, x, box, invBox, &rms1, &max1);
         for (int a = 0; a < na; ++a)
         {
@@ -66,6 +68,7 @@ int main()
         }
         std::printf("VIRABI %.17g %.17g %.17g %.17g %.17g %.17g\n", vir[0], vir[1], vir[2], vir[3], vir[4], vir[5]);
         std::printf("DEV %.9g %.9g %.9g %.9g\n", rms0, max0, rms1, max1);
+        std::printf("WARN %d\n", warnings);
     }
     catch (const std::exception& e)
     {

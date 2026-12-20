@@ -6,9 +6,10 @@
 // Per step (stream order), after computeForces(..., zeroWaterNbBuffers = false):
 //   1. updateVRescaleFromStateKernel  lambda for doTC steps (from ekinh of the previous global step), else 1
 //   2. aaWaterUpdateSettleKernel      leap-frog + SETTLE + v correction, fNb zeroing, KE/momentum/virial on flags
-//   3. (M2: solute leap-frog + LINCS)
+//   3. aaSoluteUpdateLincsKernel      solute leap-frog + LINCS + v correction (one warp; initSolute() first)
 //   4. aaCommitKineticKernel          ekinhOld <- ekinh <- accumulated KE; COM velocity on stopCM steps
 //   5. aaStopCmKernel                 v -= vcm on stopCM steps (stock: after compute_globals)
+//   5b. aaPcoupleKernel + aaPcoupleScaleKernel  (cfg.crescale) lastBox; doPC: pressure, C-rescale, box, x*mu, v/mu
 //   6. aaRecordEnergyKernel           doEne steps: one AaEnergyRecord into a device ring
 //   7. advanceStepKernel              currentStep += 1
 // Before step 0: aaReduceKineticKernel + aaCommitInitialKineticKernel (stock's pre-loop compute_globals).
@@ -22,6 +23,7 @@
 #include <vector>
 
 #include "aa_integrator.cuh"
+#include "aa_lincs.cuh"
 
 namespace gmx5x
 {
@@ -40,6 +42,12 @@ struct AaMdConfig
     double  tauT     = 1.0;
     double  nrdf     = 0.0;  // N_dof: 42,188 (DDAO) / 42,105 (W7018)
     int64_t ldSeed   = 0;    // the TPR's resolved ld-seed
+    // C-rescale (pcoupl = C-rescale, pcoupltype = isotropic; sched.nstpcouple): the DDAO NPT TPR has tau-p 5,
+    // compressibility 4.5e-5 1/bar, ref-p 1 bar, nstpcouple 100, refcoord-scaling no
+    bool   crescale = false;
+    double tauP     = 5.0;
+    double compress = 4.5e-5;
+    double refP     = 1.0;
 };
 
 // One energy-step record (host writes the CSV/JSONL energy series of spec section 10 from these).
@@ -53,7 +61,8 @@ struct AaEnergyRecord
     double  ekinh[6];             // half-step KE tensor after this step's update, v(step + 1/2)
     double  ekinhOld[6];          // v(step - 1/2)
     double  thermIntegral;
-    double  box[3];
+    double  barosIntegral;        // C-rescale work after this step's barostat update (stock NPT_energy), 0 for NVT
+    double  box[3];               // the box this step ran with (stock lastbox)
     int     overflowFlags;
     int     pad;
 };
@@ -66,7 +75,8 @@ __global__ void aaRecordEnergyKernel(const gmx5x::CouplingState* __restrict__ cs
                                      const AaBoxState* __restrict__           d_box,
                                      AaEnergyRecord* __restrict__             ring,
                                      const int                                ringSize,
-                                     int* __restrict__                        ringCount)
+                                     int* __restrict__                        ringCount,
+                                     const int                                usePc = 0)
 {
     if (threadIdx.x != 0 || blockIdx.x != 0)
     {
@@ -93,9 +103,10 @@ __global__ void aaRecordEnergyKernel(const gmx5x::CouplingState* __restrict__ cs
         r.ekinhOld[k]         = cs->ekinhOld[0][k];
     }
     r.thermIntegral = cs->thermIntegral[0];
-    r.box[0]        = d_box->box.x;
-    r.box[1]        = d_box->box.y;
-    r.box[2]        = d_box->box.z;
+    r.barosIntegral = cs->barosIntegral;
+    r.box[0]        = usePc ? cs->lastBox[0] : double(d_box->box.x);  // aaPcoupleKernel already scaled d_box
+    r.box[1]        = usePc ? cs->lastBox[1] : double(d_box->box.y);
+    r.box[2]        = usePc ? cs->lastBox[2] : double(d_box->box.z);
     r.overflowFlags = acc->overflowFlags;
     *ringCount      = n + 1;
 }
@@ -135,7 +146,7 @@ public:
         sc.initStep              = cfg.initStep;
         sc.nsteps                = cfg.nsteps;
         sc.useTCouple            = cfg.vrescale;
-        sc.usePCouple            = false;  // C-rescale: M2
+        sc.usePCouple            = cfg.crescale;
         flags_                               = aaBuildFlagsTable(sc);
         const std::vector<AaStepFlags>& table = flags_;
 
@@ -147,7 +158,19 @@ public:
         p.refT[0]     = cfg.refT;
         p.tauT[0]     = cfg.vrescale ? cfg.tauT : -1.0;
         p.ldSeed      = cfg.ldSeed;
-        p.pcoupleType = gmx5x::PCoupleType::None;
+        p.pcoupleType = cfg.crescale ? gmx5x::PCoupleType::Isotropic : gmx5x::PCoupleType::None;
+        p.nstpcouple  = sc.nstpcouple;
+        p.tauP        = cfg.tauP;
+        p.ensembleRefT = cfg.refT;
+        for (int d = 0; d < 3; ++d)
+        {
+            p.refP[d]     = cfg.refP;
+            p.compress[d] = cfg.compress;
+        }
+        if (cfg.crescale && (sc.nstpcouple <= 0 || cfg.tauP <= 0.0))
+        {
+            throw std::runtime_error("AaMdIntegrator: C-rescale needs nstpcouple > 0 and tau-p > 0");
+        }
         p.nstcomm     = sc.nstcomm;
         p.nstcalcenergy = sc.nstcalcenergy;
         p.nstenergy   = sc.nstenergy;
@@ -172,18 +195,51 @@ public:
         AA_MD_CHECK(cudaStreamSynchronize(stream));
     }
 
+    // M2 (K6): the solute's h-bond constraints in TPR order, solute-local indices (NOVA's
+    // AaLoadedSystem::constraints, fields i, j, r0) and float topology masses (solMass). Call after init() whenever
+    // nSolute > 0; LINCS order/iter/warnangle from the TPR (lincs-order 4, lincs-iter 1, lincs-warnangle 30).
+    template<typename Constraint>
+    void initSolute(const std::vector<Constraint>& cons, const std::vector<float>& mass, int order, int iter,
+                    float warnAngleDeg, cudaStream_t stream)
+    {
+        if (int(mass.size()) != S_.nSolute || S_.nSolute <= 0)
+        {
+            throw std::runtime_error("AaMdIntegrator::initSolute: one mass per solute atom");
+        }
+        std::vector<int>   ci, cj;
+        std::vector<float> len, im(mass.size());
+        for (const Constraint& c : cons)
+        {
+            ci.push_back(c.i);
+            cj.push_back(c.j);
+            len.push_back(c.r0);
+        }
+        for (size_t a = 0; a < mass.size(); ++a)
+        {
+            im[a] = float(1.0 / double(mass[a]));  // stock invmass, as the loader's vm.w
+        }
+        lincsTopo_ = aaBuildLincsTopology(S_.nSolute, ci, cj, len, im);  // refuses out-of-range or > 1 warp
+        lincs_.upload(lincsTopo_, mass, order, iter, warnAngleDeg, stream);
+        soluteReady_ = true;
+    }
+
     // Stock's pre-loop compute_globals: KE of the start velocities v(-1/2) becomes ekinh (and ekinhOld).
     void initialKinetic(cudaStream_t stream) const
     {
         const int n = W_.nWaters + S_.nSolute;
-        aaReduceKineticKernel<c_block><<<(n + c_block - 1) / c_block, c_block, 0, stream>>>(W_, S_, sp_.mO, sp_.mH,
-                                                                                            d_state_);
+        if (S_.nSolute > 0 && !soluteReady_)
+        {
+            throw std::runtime_error("AaMdIntegrator: call initSolute() before initialKinetic() (solute masses)");
+        }
+        aaReduceKineticKernel<c_block><<<(n + c_block - 1) / c_block, c_block, 0, stream>>>(
+                W_, S_, sp_.mO, sp_.mH, d_state_, soluteReady_ ? lincs_.view.mass : nullptr);
         aaCommitInitialKineticKernel<<<1, 32, 0, stream>>>(d_state_);
         AA_MD_CHECK(cudaGetLastError());
     }
 
     // Everything after the forces of the current device step (graph-capturable).
-    void enqueueStep(cudaStream_t stream, const AaBoxState* d_box, AaAccumulators* d_acc) const
+    // d_box: C-rescale writes the scaled box on doPC steps (the force kernels read it every step).
+    void enqueueStep(cudaStream_t stream, AaBoxState* d_box, AaAccumulators* d_acc) const
     {
         const int nw = W_.nWaters, n = W_.nWaters + S_.nSolute;
         gmx5x::updateVRescaleFromStateKernel<<<1, 32, 0, stream>>>(d_params_, d_state_);
@@ -191,13 +247,25 @@ public:
                 W_, sp_, dt_, invdt_, invMO_, invMH_, d_box, d_flags_, cfg_.initStep, d_state_, d_acc, 1);
         if (S_.nSolute > 0)
         {
-            throw std::runtime_error("AaMdIntegrator: solute update + LINCS lands with M2 (water-only for M1)");
+            if (!soluteReady_)
+            {
+                throw std::runtime_error("AaMdIntegrator: call initSolute() before stepping a system with a solute");
+            }
+            // disjoint atoms from the water kernel; zeroes the solute fNb after reading it (as the water kernel)
+            aaSoluteUpdateLincsKernel<<<1, c_lincsThreads, 0, stream>>>(S_, lincs_.view, dt_, invdt_, d_box, d_flags_,
+                                                                        cfg_.initStep, d_state_, d_acc, 1);
         }
         aaCommitKineticKernel<<<1, 32, 0, stream>>>(d_state_, d_flags_, cfg_.initStep);
         aaStopCmKernel<c_block><<<(n + c_block - 1) / c_block, c_block, 0, stream>>>(W_, S_, d_state_, d_flags_,
                                                                                     cfg_.initStep);
+        if (cfg_.crescale)
+        {
+            aaPcoupleKernel<<<1, 32, 0, stream>>>(d_params_, d_state_, d_flags_, cfg_.initStep, d_acc, d_box);
+            aaPcoupleScaleKernel<c_block><<<(n + c_block - 1) / c_block, c_block, 0, stream>>>(W_, S_, d_state_,
+                                                                                            d_flags_, cfg_.initStep);
+        }
         aaRecordEnergyKernel<<<1, 32, 0, stream>>>(d_state_, d_flags_, cfg_.initStep, d_acc, d_box, d_ring_,
-                                                  ringSize_, d_ringCount_);
+                                                  ringSize_, d_ringCount_, cfg_.crescale ? 1 : 0);
         gmx5x::advanceStepKernel<<<1, 32, 0, stream>>>(d_state_);
     }
 
@@ -236,6 +304,8 @@ public:
         d_flags_  = nullptr;
         d_ring_   = nullptr;
         d_ringCount_ = nullptr;
+        lincs_.destroy();
+        soluteReady_ = false;
     }
 
     gmx5x::CouplingState* state() const { return d_state_; }
@@ -250,6 +320,9 @@ private:
     std::vector<AaStepFlags> flags_;
     AaWaterArrays          W_{};
     AaSoluteArrays         S_{};
+    AaLincsTopology        lincsTopo_{};
+    AaLincsDevice          lincs_{};
+    bool                   soluteReady_ = false;
     AaSettleParams         sp_{};
     float                  dt_ = 0, invdt_ = 0, invMO_ = 0, invMH_ = 0;
     gmx5x::CouplingParams* d_params_ = nullptr;

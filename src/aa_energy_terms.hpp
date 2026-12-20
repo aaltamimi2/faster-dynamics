@@ -95,7 +95,7 @@ inline AaThermoRow aaThermoRow(const AaEnergyRecord& r, const AaThermoParams& tp
     row.pressure      = s.scalarPres;
     row.total         = row.potential + row.kinetic;
     row.thermIntegral = r.thermIntegral;
-    row.barosIntegral = tp.barosIntegral;
+    row.barosIntegral = tp.barosIntegral + r.barosIntegral;  // stock NPT_energy: + baros_integral (C-rescale)
     row.conserved     = row.total + row.thermIntegral + row.barosIntegral;
     row.volume        = r.box[0] * r.box[1] * r.box[2];
     row.density       = tp.totalMassAmu * gmx5x::c_amu / (row.volume * gmx5x::c_nano * gmx5x::c_nano * gmx5x::c_nano);

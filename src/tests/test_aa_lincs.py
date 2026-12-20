@@ -78,6 +78,8 @@ def run(exe, x, v, f, m, cons, *, lam=1.0, tc=0):
             out["vir"] = np.array([float(s) for s in t[1:7]])
         elif t[0] == "DEV":
             out["dev"] = [float(s) for s in t[1:5]]
+        elif t[0] == "WARN":
+            out["warn"] = int(t[1])
     n = len(x)
     if p.returncode == 0:
         out["x"] = np.array([out["x"][a] for a in range(n)])
@@ -146,6 +148,32 @@ def test_coupling_order_and_mass_factors_match_stock_rule(exe):
         got = res["topo"][b]
         assert [g[0] for g in got] == [w[0] for w in want], b
         assert np.allclose([g[1] for g in got], [w[1] for w in want], rtol=2e-6, atol=0), b
+
+
+def test_lincs_warning_matches_stock_warnangle_and_non_finite(exe):
+    """NOVA 0308: stock calc_dist_iter warns when 2 len^2 - |dx|^2 < cos^2(30 deg) len^2 after the first projection
+    (a tangential step s > len/2 for one X-H bond); a non-finite atom counts too; ordinary steps never warn."""
+    rng = np.random.default_rng(21)
+    x, m, cons = molecule(rng, n_heavy=5)
+    v, f = state(rng, x, m)
+    assert run(exe, x, v, f, m, cons)["warn"] == 0
+    i, j, d = cons[0]
+    bond = (x[j] - x[i]) / np.linalg.norm(x[j] - x[i])
+    tang = np.cross(bond, [0.0, 0.0, 1.0])
+    tang /= np.linalg.norm(tang)
+    still = np.zeros_like(v)
+    # s/len per step: 0.73 (warns), 0.44 (cos^2 30 = 0.75 says no; an unsquared cos 0.866 would warn), 0.09 (no);
+    # a radians cos^2(30) = 0.024 would not warn at 0.73
+    for speed, want in ((40.0, 1), (24.0, 0), (5.0, 0)):
+        vv = still.copy()
+        vv[j] = speed * tang
+        r = run(exe, x, vv, np.zeros_like(f), m, cons)
+        assert r["rc"] == 0 and r["warn"] == want, (speed, r["warn"])
+    vb, fb = v.copy(), f.copy()  # iostream cannot read nan/inf: v += f*im*dt overflows to inf instead
+    vb[j, 0] = fb[j, 0] = 3.4e38
+    r = run(exe, x, vb, fb, m, cons)
+    assert r["rc"] == 0 and not np.isfinite(r["x"][j]).all()
+    assert r["warn"] >= 2  # the non-finite value spreads over the coupled group: heavy atom + its hydrogens
 
 
 def test_lambda_scales_before_the_kick(exe):
