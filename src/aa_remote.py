@@ -234,7 +234,11 @@ def offer_dph(o, disk_gb=DISK_GB):
     return float(o.get("dph_base") or 0.0) + float(o.get("storage_cost") or 0.0) * disk_gb / HOURS_PER_MONTH
 
 
-def offer_checks(o):
+MIN_DURATION_DAYS = 2.0
+WAIVED_MIN_DURATION_DAYS = 1.0  # NEON 2026-12-20 (g2 GPU rented out): targeted waiver floor, never below one day
+
+
+def offer_checks(o, min_days=MIN_DURATION_DAYS):
     gpu = str(o.get("gpu_name") or "")
     cap = GPU_PRICE_CAPS.get(gpu)
     dph = offer_dph(o)
@@ -251,7 +255,7 @@ def offer_checks(o):
         "non_hybrid": not HYBRID_CPU_RE.search(o.get("cpu_name") or ""),
         "vcpu": float(o.get("cpu_cores_effective") or 0) >= MIN_VCPU,
         "disk": float(o.get("disk_space") or 0) >= DISK_GB,
-        "duration": float(o.get("duration") or 0) / 86400.0 >= 2.0,
+        "duration": float(o.get("duration") or 0) / 86400.0 >= min_days,
         "cuda": float(o.get("cuda_max_good") or 0) >= 12.8,
         "reliability": float(o.get("reliability") or o.get("reliability2") or 0) >= MIN_RELIABILITY,
         "direct_ports": int(o.get("direct_port_count") or 0) >= 1,
@@ -261,11 +265,11 @@ def offer_checks(o):
     return checks, dph
 
 
-def rank_offers(offers):
+def rank_offers(offers, min_days=MIN_DURATION_DAYS):
     """Passing offers, cheapest first, RTX 4090 preferred over the 4080S / 4070 Ti SUPER tier at equal price."""
     passing, rejected = [], {}
     for o in offers:
-        checks, dph = offer_checks(o)
+        checks, dph = offer_checks(o, min_days)
         bad = [k for k, ok in checks.items() if not ok]
         if bad:
             rejected[bad[0]] = rejected.get(bad[0], 0) + 1
@@ -462,7 +466,14 @@ def cmd_create(a):
     need(spent < cap - 1.0, f"track spend ${spent:.2f} leaves under $1 of the ${cap:.2f} cap")
     if a.stock_session:
         need(stock_spend(lease) < float(lease["stock_subcap_usd"]) - 0.10, "stock sub-cap has no room left")
-    passing, rejected = rank_offers(search_offers())
+    min_days, waiver = MIN_DURATION_DAYS, None
+    if a.min_duration_days is not None and a.min_duration_days < MIN_DURATION_DAYS:
+        # NEON's targeted min-duration waiver: one named offer, a written reason, never under one day
+        need(a.min_duration_days >= WAIVED_MIN_DURATION_DAYS, f"--min-duration-days is below {WAIVED_MIN_DURATION_DAYS:g}")
+        need(a.offer and (a.duration_waiver or "").strip(), "a min-duration waiver needs --offer and --duration-waiver")
+        min_days = float(a.min_duration_days)
+        waiver = {"min_days": min_days, "reason": a.duration_waiver.strip()[:300]}
+    passing, rejected = rank_offers(search_offers(), min_days)
     if a.offer:
         passing = [p for p in passing if p[2] == int(a.offer)]
     print(json.dumps({"credit_usd": round(credit, 2), "spent_usd": round(spent, 4), "rejected": rejected,
@@ -499,8 +510,11 @@ def cmd_create(a):
                 "segments": [{"state": "running", "start_utc": now, "reason": "create"}],
                 "stock_windows": [{"start_utc": now, "reason": "AA-M0 stock session"}] if a.stock_session else [],
                 "network_usd": 0.0, "destroyed": False}
+            if waiver:
+                d["active_instance"]["duration_waiver"] = dict(waiver, offer_days=round(
+                    float(o.get("duration") or 0) / 86400.0, 2))
         update_lease(record)
-        event(event="created", label=a.label, offer=offer, dph=round(dph, 4))
+        event(event="created", label=a.label, offer=offer, dph=round(dph, 4), duration_waiver=waiver)
         print(json.dumps({"created": a.label, "offer": offer, "dph_total": round(dph, 4),
                           "vcpu": float(o.get("cpu_cores_effective") or 0), "gpu": o.get("gpu_name")}))
         return 0
@@ -703,6 +717,84 @@ def cmd_stage(a):
                       "host": redact(txt.strip().splitlines()[-2:])}, indent=1))
     return 0
 
+
+
+# Fresh host (NEON ruling 2026-12-20 on the rented-out g2 GPU): every M1+ stage verifies M0 state on the VM (inputs, stock
+# build, the M0 equilibration checkpoint and TPR its start uses). restore-m0 puts that state on a new VM from the R:
+# archive, with no stock MD: apt deps and the stock build as the M0 stage installed them, both systems' pinned inputs,
+# both M0 equilibration checkpoints and every M0 TPR (digests from the readback-verified R: index).
+INPUTS_ROOT = ROOT / ".work" / "aa_inputs"
+M0_EQUIL_RE = re.compile(r"m0/legs/001_equil_(ddao|w7018)_npt_g0/leg\.cpt")
+M0_TPR_RE = re.compile(r"m0/tpr/(ddao|w7018)/([a-z0-9_]{1,40})\.tpr")
+
+
+def m0_state_uploads():
+    """(R: file, VM path, sha) for both M0 equilibration checkpoints and every M0 TPR, as the R: index lists them."""
+    out = []
+    for rel, sha in sorted(r_index().items()):
+        e, t = M0_EQUIL_RE.fullmatch(rel), M0_TPR_RE.fullmatch(rel)
+        if not (e or t):
+            continue
+        need(re.fullmatch(r"[0-9a-f]{64}", sha), f"bad R: index digest for {rel}")
+        if e:
+            s = e.group(1)
+            out.append((R_DEST / rel, f"{REMOTE_ROOT}/work/{s}/legs/001_equil_{s}_npt_g0/leg.cpt", sha))
+        else:
+            out.append((R_DEST / rel, f"{REMOTE_ROOT}/outbox/tpr/{t.group(1)}/{t.group(2)}.tpr", sha))
+    vm = {v for _, v, _ in out}
+    for s in ("ddao", "w7018"):
+        need(f"{REMOTE_ROOT}/work/{s}/legs/001_equil_{s}_npt_g0/leg.cpt" in vm, f"the R: index lists no {s} M0 checkpoint")
+        need(f"{REMOTE_ROOT}/outbox/tpr/{s}/nvt.tpr" in vm, f"the R: index lists no {s} M0 nvt.tpr")
+    return out
+
+
+def cmd_restore_m0(a):
+    plan = read_json(RUN / "plan_m0.json")
+    need(r_ready(), "R: is not mounted")
+    inputs = []
+    for rel, sha in sorted(plan["inputs"].items()):
+        need(rel.startswith("in/") and ".." not in rel.split("/"), f"bad input path {rel}")
+        local = INPUTS_ROOT / rel[3:]
+        need(local.is_file() and sha256_file(local) == sha, f"input {rel} is not the pinned file")
+        inputs.append((local, f"{REMOTE_ROOT}/{rel}", sha))
+    state = m0_state_uploads()
+    for src, _, sha in state:  # read back on R: before anything travels
+        need(src.is_file() and sha256_file(src) == sha, f"{src.name} on R: differs from the archive index")
+    st = plan["stock"]
+    stock = []
+    for rel, sha, size in (st["archive"], st["data"][:3]):
+        src = R_LAB / rel
+        need(src.is_file() and src.stat().st_size == size, f"{rel} missing on R:")
+        stock.append((src, f"{REMOTE_ROOT}/incoming/{src.name}", sha))
+    rem = Remote().mux()
+    rem.run(f"mkdir -p {REMOTE_ROOT}/in {REMOTE_ROOT}/state {REMOTE_ROOT}/incoming", timeout=60)
+    rem.run("export DEBIAN_FRONTEND=noninteractive; (apt-get -qq update && apt-get -yq --no-install-recommends install "
+            f"{' '.join(plan['apt'])}) > {REMOTE_ROOT}/state/apt.log 2>&1", timeout=1500)
+    got = {}
+    for local, remote, sha in stock:
+        got[remote] = rem.put(local, remote, sha)
+    d = st["dir"]
+    rem.run(f"set -euo pipefail; cd {REMOTE_ROOT}; if [ ! -f {d}/bin/gmx ] || [ ! -f {d}/lib/libgromacs.so.{st['so']}.0.0 ];"
+            f" then zstd -dcq --long=31 incoming/{Path(st['archive'][0]).name} | tar -xf - --no-same-owner "
+            f"{' '.join(f'{d}/{p}' for p in st['parts'])}; fi", timeout=900)
+    member = st["data"][3]
+    top = f"{d}/share/gromacs/top"
+    rem.run(f"set -euo pipefail; cd {REMOTE_ROOT}; if [ ! -f {top}/residuetypes.dat ]; then zstd -dcq --long=31 "
+            f"incoming/{Path(st['data'][0]).name} | tar -xf - --no-same-owner --transform "
+            f"'s,^{re.escape(member)},{top},' {member}; fi", timeout=900)
+    for local, remote, sha in inputs + state:
+        got[remote] = rem.put(local, remote, sha)
+    rem.run(f"printf '%s\\n' {int(rem.ident)} > {REMOTE_ROOT}/state/lease_id", timeout=60)
+    txt = rem.text(f"cd {REMOTE_ROOT} && sha256sum {d}/bin/gmx {d}/lib/libgromacs.so.{st['so']}.0.0; "
+                   f"nvidia-smi --query-gpu=name,driver_version,memory.total --format=csv,noheader; nproc", timeout=120)
+    digests = dict((p, h) for h, p in re.findall(r"(?m)^([0-9a-f]{64})\s+(\S+)$", txt))
+    need(digests.get(f"{d}/bin/gmx") == st["gmx_sha256"] and
+         digests.get(f"{d}/lib/libgromacs.so.{st['so']}.0.0") == st["lib_sha256"], "stock build identity")
+    event(event="restore_m0", files=len(got), m0_state=len(state), inputs=len(inputs))
+    print(json.dumps({"restored": len(got), "uploaded": sum(v == "uploaded" for v in got.values()),
+                      "m0_state": len(state), "inputs": len(inputs), "host": redact(txt.strip().splitlines()[-2:])},
+                     indent=1))
+    return 0
 
 TAG_RE = re.compile(r"m[0-5]|m[1-5][b-z]|s0|g2[a-z]")  # g2<x>: G2-only runs of a shipped ELF  # s0: M0-S0 stock refs (NEON option A); m1b..: milestone re-checks
 
@@ -1480,10 +1572,15 @@ def build_parser():
     c.add_argument("--offer", type=int)
     c.add_argument("--stock-session", action="store_true")
     c.add_argument("--execute", action="store_true")
+    c.add_argument("--min-duration-days", type=float, default=None,
+                   help="NEON's targeted waiver of the 2-day offer minimum (>= 1 day; needs --offer and --duration-waiver)")
+    c.add_argument("--duration-waiver", default=None, help="the waiver's source and reason, recorded in the lease")
     w = sub.add_parser("wait")
     w.add_argument("--timeout", type=float, default=900)
     sg = sub.add_parser("stage")
     sg.add_argument("--tag", default="m0")
+    sub.add_parser("restore-m0", help="put the M0 state (stock build, inputs, M0 checkpoints and TPRs) on a fresh VM "
+                                      "from the R: archive; no stock MD")
     la = sub.add_parser("launch")
     la.add_argument("--fresh", action="store_true")
     la.add_argument("--tag", default="m0")
@@ -1518,7 +1615,7 @@ def build_parser():
 COMMANDS = {"status": cmd_status, "offers": cmd_offers, "create": cmd_create, "wait": cmd_wait, "stage": cmd_stage,
             "launch": cmd_launch, "watch": cmd_watch, "pull": cmd_pull, "readback": cmd_readback, "stop": cmd_stop,
             "start": cmd_start, "destroy": cmd_destroy, "stock-window": cmd_stock_window,
-            "r-dedupe": cmd_r_dedupe}
+            "r-dedupe": cmd_r_dedupe, "restore-m0": cmd_restore_m0}
 
 
 def main(argv=None):

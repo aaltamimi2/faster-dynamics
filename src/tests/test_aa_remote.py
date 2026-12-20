@@ -1188,3 +1188,92 @@ def test_extra_uploads_only_for_suite_plans_and_only_pinned_paths():
                 {"AA_X": {"local": "extra/g2d/missing", "vm_rel": "extra/g2d/missing", "sha256": "a" * 64}}):
         with pytest.raises(ar.AaError):
             ar.extra_uploads({"kind": "suite", "extra_inputs": bad})
+
+
+def test_restore_m0_puts_the_m0_state_from_r_on_a_fresh_vm(env, monkeypatch):
+    """NEON's fresh-host fallback (g2's GPU rented out): no stock MD, only the R: copies of the M0 state that every later
+    stage verifies (both equilibration checkpoints, every M0 TPR), the pinned inputs and the stock build."""
+    tmp, remote = env["tmp"], env["remote"]
+    bins = tmp / "bin"
+    (bins / "apt-get").write_text("#!/bin/sh\nexit 0\n")
+    (bins / "apt-get").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bins}:{os.environ['PATH']}")
+    inputs_root = tmp / "aa_inputs"
+    for rel, data in (("ddao/pre_em.gro", b"ddao gro\n"), ("w7018/w7018.gro", b"w gro\n")):
+        (inputs_root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (inputs_root / rel).write_bytes(data)
+    monkeypatch.setattr(ar, "INPUTS_ROOT", inputs_root)
+    rdest = ar.R_DEST
+    m0 = {"m0/legs/001_equil_ddao_npt_g0/leg.cpt": b"DDAO CPT", "m0/legs/001_equil_w7018_npt_g0/leg.cpt": b"W CPT",
+          "m0/tpr/ddao/nvt.tpr": b"ddao nvt", "m0/tpr/ddao/npt.tpr": b"ddao npt", "m0/tpr/w7018/nvt.tpr": b"w nvt",
+          "m0/tpr/ddao/em.log.gz": b"not a tpr", "m0/legs/002_formal_ddao/leg.cpt": b"not the equilibration"}
+    for rel, data in m0.items():
+        (rdest / rel).parent.mkdir(parents=True, exist_ok=True)
+        (rdest / rel).write_bytes(data)
+
+    def write_index():
+        (rdest / "SHA256SUMS.txt").write_text("".join(f"{ar.sha256_file(rdest / r)}  {r}\n" for r in sorted(m0)))
+    write_index()
+    rlab = tmp / "rlab"
+    (rlab / "final").mkdir(parents=True)
+    (rlab / "final" / "bin.tar.zst").write_bytes(b"zstd bin")
+    (rlab / "final" / "up.tar.zst").write_bytes(b"zstd up")
+    monkeypatch.setattr(ar, "R_LAB", rlab)
+    for rel, data in (("build/v/bin/gmx", b"#!/bin/sh\n"), ("build/v/lib/libgromacs.so.11.0.0", b"lib"),
+                      ("build/v/share/gromacs/top/residuetypes.dat", b"top")):  # extracted already: no zstd needed
+        (remote / rel).parent.mkdir(parents=True, exist_ok=True)
+        (remote / rel).write_bytes(data)
+    plan = {"inputs": {"in/ddao/pre_em.gro": ar.sha256_file(inputs_root / "ddao/pre_em.gro"),
+                       "in/w7018/w7018.gro": ar.sha256_file(inputs_root / "w7018/w7018.gro")},
+            "apt": ["zstd"],
+            "stock": {"archive": ["final/bin.tar.zst", ar.sha256_file(rlab / "final/bin.tar.zst"), 8],
+                      "data": ["final/up.tar.zst", ar.sha256_file(rlab / "final/up.tar.zst"), 7, "upstream/share/top"],
+                      "dir": "build/v", "parts": ["bin", "lib"], "so": "11",
+                      "gmx_sha256": ar.sha256_file(remote / "build/v/bin/gmx"),
+                      "lib_sha256": ar.sha256_file(remote / "build/v/lib/libgromacs.so.11.0.0")}}
+    ar.RUN.mkdir(parents=True, exist_ok=True)
+    ar.write_json(ar.RUN / "plan_m0.json", plan)
+    assert ar.main(["restore-m0"]) == 2  # no running instance
+    assert create(env) == 0
+    assert ar.main(["restore-m0"]) == 0
+    assert (remote / "work/ddao/legs/001_equil_ddao_npt_g0/leg.cpt").read_bytes() == b"DDAO CPT"
+    assert (remote / "work/w7018/legs/001_equil_w7018_npt_g0/leg.cpt").read_bytes() == b"W CPT"
+    assert (remote / "outbox/tpr/ddao/nvt.tpr").read_bytes() == b"ddao nvt"
+    assert (remote / "outbox/tpr/ddao/npt.tpr").read_bytes() == b"ddao npt"
+    assert (remote / "outbox/tpr/w7018/nvt.tpr").read_bytes() == b"w nvt"
+    assert not (remote / "outbox/tpr/ddao/em.log.gz").exists() and not list(remote.glob("work/*/legs/002_*"))
+    assert (remote / "in/ddao/pre_em.gro").read_bytes() == b"ddao gro\n"
+    assert (remote / "in/w7018/w7018.gro").read_bytes() == b"w gro\n"
+    assert (remote / "incoming/bin.tar.zst").read_bytes() == b"zstd bin"
+    assert (remote / "state/lease_id").read_text().strip().isdigit()
+    assert ar.main(["restore-m0"]) == 0  # idempotent: every file already present with its digest
+    (rdest / "m0/tpr/ddao/nvt.tpr").write_bytes(b"corrupt")
+    assert ar.main(["restore-m0"]) == 2  # the R: copy differs from its index
+    (rdest / "m0/tpr/ddao/nvt.tpr").write_bytes(b"ddao nvt")
+    del m0["m0/legs/001_equil_w7018_npt_g0/leg.cpt"]
+    write_index()
+    assert ar.main(["restore-m0"]) == 2  # the index lists no W7018 checkpoint
+    m0["m0/legs/001_equil_w7018_npt_g0/leg.cpt"] = b"W CPT"
+    write_index()
+    (inputs_root / "ddao/pre_em.gro").write_bytes(b"edited")
+    assert ar.main(["restore-m0"]) == 2  # a local input is no longer the pinned file
+    (inputs_root / "ddao/pre_em.gro").write_bytes(b"ddao gro\n")
+    (remote / "build/v/bin/gmx").write_bytes(b"another build")
+    assert ar.main(["restore-m0"]) == 2  # stock build identity
+    (remote / "build/v/bin/gmx").write_bytes(b"#!/bin/sh\n")
+    assert ar.main(["restore-m0"]) == 0
+
+
+def test_create_min_duration_waiver_is_targeted_and_recorded(env):
+    """NEON 2026-12-20: a 1.3-day offer may be booked only by id, with a written waiver, never under one day."""
+    set_state(env, offers=[offer(201, duration=1.3 * 86400), offer(202, duration=0.5 * 86400)])
+    assert create(env) == 2  # the 2-day minimum rejects both
+    assert create(env, "--offer", "201", "--min-duration-days", "1.0") == 2  # no written waiver
+    assert create(env, "--min-duration-days", "1.0", "--duration-waiver", "x") == 2  # not targeted (no --offer)
+    assert create(env, "--offer", "202", "--min-duration-days", "0.4", "--duration-waiver", "x") == 2  # under a day
+    assert create(env, "--offer", "202", "--min-duration-days", "1.0", "--duration-waiver", "x") == 2  # 0.5 d < 1 d
+    assert not json.loads(ar.LEASE_PATH.read_text())["active_instance"]
+    assert create(env, "--offer", "201", "--min-duration-days", "1.0", "--duration-waiver", "NEON relay: (c) approved") == 0
+    act = json.loads(ar.LEASE_PATH.read_text())["active_instance"]
+    assert act["offer_id"] == 201 and act["duration_waiver"]["min_days"] == 1.0
+    assert act["duration_waiver"]["offer_days"] == 1.3 and "NEON" in act["duration_waiver"]["reason"]
