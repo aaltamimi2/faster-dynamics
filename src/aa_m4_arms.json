@@ -1,0 +1,63 @@
+{
+  "schema": "nova.aa.m4_arms/1",
+  "arms": {
+    "w7018/nvt": {
+      "env": {
+        "GMX5X_AA_WATER_MODE": "full",
+        "GMX5X_AA_PME_MODE": "fft52",
+        "GMX5X_AA_OVERLAP": "1",
+        "GMX5X_AA_EWALD_MODE": "lut1536",
+        "GMX5X_AA_PLAIN_STEP": "1"
+      },
+      "argv": [
+        "{MD}",
+        "--mode", "bench",
+        "--water-only",
+        "--dir", "{INDIR}",
+        "--gro", "{GRO}",
+        "--trr", "{START}",
+        "--nsteps", "440000",
+        "--nstlist", "25",
+        "--prune", "5",
+        "--nstcalcenergy", "1000",
+        "--nstenergy", "5000",
+        "--nstlog", "50000",
+        "--nsttcouple", "100",
+        "--nstcomm", "100",
+        "--warmup-epochs", "1600",
+        "--out-dir", "{OUT}"
+      ],
+      "timeout_s": 300
+    },
+    "ddao/nvt": {
+      "env": {
+        "GMX5X_AA_WATER_MODE": "full",
+        "GMX5X_AA_PME_MODE": "fft52",
+        "GMX5X_AA_OVERLAP": "1",
+        "GMX5X_AA_EWALD_MODE": "lut1536",
+        "GMX5X_AA_PLAIN_STEP": "1"
+      },
+      "argv": [
+        "{MD}",
+        "--mode", "bench",
+        "--full-ddao",
+        "--dir", "{INDIR}",
+        "--gro", "{GRO}",
+        "--trr", "{START}",
+        "--nsteps", "400000",
+        "--nstlist", "25",
+        "--prune", "5",
+        "--nstcalcenergy", "1000",
+        "--nstenergy", "5000",
+        "--nstlog", "50000",
+        "--nsttcouple", "100",
+        "--nstcomm", "100",
+        "--ld-seed", "-103688710",
+        "--solute-xtc-every", "1000",
+        "--warmup-epochs", "1600",
+        "--out-dir", "{OUT}"
+      ],
+      "timeout_s": 300
+    }
+  }
+}

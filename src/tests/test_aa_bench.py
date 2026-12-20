@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import shutil
+import subprocess
 import sys
 import textwrap
 import time
@@ -310,6 +311,8 @@ if a[0] == "trjconv":  # live 2026.4: prompts for the output group on stdin; a .
     sys.exit(0)
 if a[0] == "mdrun":
     t = json.loads(Path(opt("-s")).read_text()); m = t["mdp"]
+    if os.environ.get("FAKE_GMX_TOUCH_TPR"):
+        Path(opt("-s")).write_text(json.dumps({**t, "touched": t.get("touched", 0) + 1}))
     d = opt("-deffnm"); n = int(opt("-nsteps", m.get("nsteps", "0")))
     fail = os.environ.get("FAKE_FAIL", "")
     graph = os.environ.get("GMX_CUDA_GRAPH") == "1"
@@ -324,7 +327,9 @@ if a[0] == "mdrun":
         Path(d + ".gro").write_text(Path(t["gro"]).read_text())
         Path(d + ".edr").write_bytes(b"edr")
         sys.exit(0)
-    L = ["GROMACS version:     2026.4-dev-20261002-6c69f72-unknown"]
+    L = ["GROMACS version:     2026.4-dev-20261002-6c69f72-unknown", "Input Parameters:"]
+    L += ["   %-30s = %s" % (k, m[k]) for k in ("dt", "nstcomm", "nstlog", "nstcalcenergy", "nstenergy",
+                                               "nstxout-compressed", "nsttcouple") if k in m]
     if graph:
         L.append("GMX_CUDA_GRAPH environment variable is detected. The experimental CUDA Graphs feature will be used if run conditions allow.")
     L += ["Changing nstlist from 20 to 100, rlist from 1.224 to 1.316",
@@ -359,7 +364,9 @@ if a[0] == "mdrun":
     if m.get("nstfout") == "1":
         Path(d + ".trr").write_bytes(b"trr")
     if int(m.get("nstxout-compressed", "0") or 0) > 0:
-        Path(d + ".xtc").write_text("xtc every %s of %s\n" % (m["nstxout-compressed"], m.get("compressed-x-grps", "System")))
+        txt = ("xtc every %s of %s\n" % (m["nstxout-compressed"], m.get("compressed-x-grps", "System"))).encode()
+        head = b"".join(int(v).to_bytes(4, "big") for v in (1995, m["fake-xtc-natoms"], 0)) if "fake-xtc-natoms" in m else b""
+        Path(d + ".xtc").write_bytes(head + txt)
     sys.exit(0)
 sys.exit(3)
 '''
@@ -1300,3 +1307,1079 @@ def test_telemetry_summary_windows_busy_rows_and_bad_lines(tmp_path):
     assert ab.telemetry_problems({"samples": 5, "expected_samples": 10}, req) == \
         ["GPU telemetry incomplete: 5 of ~10 samples (sampler gap)"]
     assert ab.telemetry_problems({"samples": 0, "expected_samples": 0, "died_early": True}, {"required": False}) == []
+
+
+# ================================================================================ M4 paired timing (NEON ruling b)
+FAKE_MD = r"""#!/usr/bin/env python3
+import json, os, sys
+from pathlib import Path
+a = sys.argv[1:]
+out = Path(a[a.index("--out-dir") + 1])
+start = Path(a[a.index("--trr") + 1])
+assert start.is_file(), start
+with open(os.environ["FAKE_MD_LOG"], "a") as f:
+    f.write(json.dumps({"argv": a, "env": {k: v for k, v in os.environ.items() if k.startswith("GMX5X_AA_")}}) + "\n")
+if os.environ.get("FAKE_MD_FAIL"):
+    print("engine: injected failure"); sys.exit(1)
+nsd = 3000.0 if "--water-only" in a else 2400.0
+wall = float(os.environ.get("FAKE_MD_WALL", "31.0"))
+out.mkdir(parents=True, exist_ok=True)
+(out / "run_summary.json").write_text(json.dumps({"mode": "bench", "pme_mode": "fft52", "ewald_mode": "lut1536",
+                                                   "plain_step": 1, "nstlist": 25, "prune_stride": 5,
+                                                   "rlist_outer": 1.46, "rlist_inner": 1.255, "rlist_outer_sw": 1.56,
+                                                   "natoms": 3, "ndof": 3,
+                                                   "ns_per_day": nsd, "wall_s": wall, "us_per_step": 57.6, "dt": 0.002,
+                                                   "meas_steps": int(round(nsd * wall / (0.002 * 86.4))),
+                                                   "water_mode": os.environ.get("FAKE_MD_WATER_MODE", "half"),
+                                                   "overflow_flags": int(os.environ.get("FAKE_MD_OVF", "0")),
+                                                   "missed_pairs": int(os.environ.get("FAKE_MD_MISSED", "0"))}))
+if "--solute-xtc-every" in a and int(a[a.index("--solute-xtc-every") + 1]) > 0:
+    n = int(os.environ.get("FAKE_MD_XTC_NATOMS", "35"))
+    (out / "solute.xtc").write_bytes(b"".join(v.to_bytes(4, "big") for v in (1995, n, 0)) + b"\0" * 40)
+print("RUN COMPLETE (bench)")
+"""
+
+FAKE_STOCK_DT = "%.10f" % (1600.0 * 1.03 * 0.97 * 30.0 / (20000 * 86.4))
+CADENCE_MDP = {"nstcalcenergy": "1000", "nstenergy": "5000", "nstlog": "50000", "nsttcouple": "100", "nstcomm": "100"}
+CADENCE = {"w7018/nvt": {"nstcalcenergy": 1000, "nstenergy": 5000, "nstlog": 50000, "nsttcouple": 100, "nstcomm": 100,
+                         "xtc_group": "none", "xtc_every": 0},
+           "ddao/nvt": {"nstcalcenergy": 1000, "nstenergy": 5000, "nstlog": 50000, "nsttcouple": 100, "nstcomm": 100,
+                        "xtc_group": "DT2_SOLUTE", "xtc_every": 1000}}
+NT_FLAGS = ["-ntomp", "16", "-ntmpi", "1", "-pin", "on", "-nb", "gpu", "-pme", "gpu", "-pmefft", "gpu", "-update", "gpu"]
+
+
+def paired_root(tmp_path, *, budget_s=600.0, est_s=30.0, reps=3, slow_gmx=None):
+    vm = tmp_path / "vm"
+    root = vm / "m4"
+    (root / "in").mkdir(parents=True)
+    (root / "src").mkdir()
+    md_src = root / "src" / "fake_md.py"
+    md_src.write_text(FAKE_MD)
+    md_src.chmod(0o755)
+    gmx = vm / "stock" / "bin" / "gmx"
+    gmx.parent.mkdir(parents=True)
+    gmx.write_text(FAKE_GMX)
+    gmx.chmod(0o755)
+    if slow_gmx:  # a stock leg that outlives what is left of the budget
+        real = vm / "stock" / "bin" / "gmx_real"
+        gmx.rename(real)
+        gmx.write_text(f"#!/bin/sh\nif [ \"$1\" = mdrun ]; then sleep {slow_gmx}; fi\nexec {real} \"$@\"\n")
+        gmx.chmod(0o755)
+    inputs, starts, stock_arms, engine_arms, gros = {}, {}, {}, {}, {}
+    for sysk, gro in (("w7018", "w7018.gro"), ("ddao", "pre_em.gro")):
+        g = vm / "in" / sysk / gro
+        g.parent.mkdir(parents=True)
+        g.write_text(f"{sysk}\n    3\n    1SOL     OW    1   1.000   1.000   1.000\n   3.0   3.0   3.0\n")
+        inputs[f"../in/{sysk}/{gro}"] = ab.sha256_file(g)
+        gros[sysk] = gro
+        tpr = vm / "work" / sysk / "nvt.tpr"
+        tpr.parent.mkdir(parents=True)
+        tpr.write_text(json.dumps({"mdp": {"nsteps": "5000000", "dt": FAKE_STOCK_DT, **CADENCE_MDP, "fake-xtc-natoms": "35",
+                                           "nstxout-compressed": "1000" if sysk == "ddao" else "0"},
+                                   "natoms": 3, "cpt": None, "gro": str(g)}))
+        cpt = vm / "work" / sysk / "legs" / "001_equil" / "leg.cpt"
+        cpt.parent.mkdir(parents=True)
+        cpt.write_bytes(b"CPT" + b"\0" * 61)
+        starts[sysk] = {"kind": "cpt", "system": sysk, "cpt": f"../work/{sysk}/legs/001_equil/leg.cpt",
+                        "tpr": f"../work/{sysk}/nvt.tpr", "tpr_m0_rel": f"tpr/{sysk}/nvt.tpr",
+                        "tpr_sha256": ab.sha256_file(tpr), "natoms": 3, "frame_step": 0, "frame_time": 0.0}
+        c = f"{sysk}/nvt"
+        stock_arms[c] = {"tpr": f"../work/{sysk}/nvt.tpr", "tpr_sha256": ab.sha256_file(tpr),
+                         "flags": NT_FLAGS + ["-bonded", "cpu" if sysk == "w7018" else "gpu", "-notunepme",
+                                              "-noconfout"], "env": {"GMX_CUDA_GRAPH": "1"},
+                         "m0_leg": f"03x_formal_{sysk}_nvt_nt_r1", "m0_ns_day": 1082.7,
+                         "xtc_group": "DT2_SOLUTE" if sysk == "ddao" else "none"}
+        engine_arms[c] = {"argv": ["{MD}", "--mode", "bench", "--water-only" if sysk == "w7018" else "--full-ddao",
+                                   "--dir", "{INDIR}", "--gro", "{GRO}", "--trr", "{START}", "--nsteps", "750000",
+                                   "--out-dir", "{OUT}", "--nstcalcenergy", "1000", "--nstenergy", "5000", "--nstlog", "50000", "--nsttcouple", "100", "--nstcomm", "100"] + (["--solute-xtc-every", "1000"]
+                                   if sysk == "ddao" else []),
+                           "env": {"GMX5X_AA_WATER_MODE": "half"}, "timeout_s": 60.0, "xtc_group": "DT2_SOLUTE"}
+    legs = []
+    for c in ("w7018/nvt", "ddao/nvt"):  # config-blocked ABBA (NEON + LYRA 0702)
+        for r in range(1, reps + 1):
+            for arm in (("stock", "engine") if r % 2 else ("engine", "stock")):
+                k = len(legs) + 1
+                legs.append({"order_index": k, "id": f"{k:03d}_{c.replace('/', '_')}_{arm}_r{r}", "config": c,
+                             "arm": arm, "rep": r})
+    files = [{"rel": "src/fake_md.py", "sha256": ab.sha256_file(md_src), "size": md_src.stat().st_size}]
+    plan = {"schema": ab.PAIRED_SCHEMA, "kind": "paired", "tag": "m4", "files": files, "inputs": inputs,
+            "starts": starts, "gros": gros, "stock": {"dir": "../stock"}, "version_require": [], "arch": "sm_89",
+            "engine": {"spec": "src/aa_m4_arms.json", "arms": engine_arms},
+            "stock_arms": stock_arms, "stock_nsteps": 30000, "stock_resetstep": 10000, "stock_budget_s": budget_s,
+            "stock_est_s": est_s, "legs": legs, "timeout_s": 600.0, "reserve_s": 1.0,
+            "telemetry": {"period_ms": 100, "required": True}, "compress_min_bytes": 1 << 20,
+            "outbox_max_bytes": 3 << 30}
+    gz = root / "gated" / "m3x_aa_md_cli.gz"
+    gz.parent.mkdir()
+    with open(gz, "wb") as raw, gzip.GzipFile(filename="", mode="wb", fileobj=raw, mtime=0) as g:
+        g.write(FAKE_MD.encode())
+    plan.update(order="blocked", v4_per_30s=0, gated={
+        c: {"tag": "m3x", "elf_sha256": hashlib.sha256(FAKE_MD.encode()).hexdigest(), "gz_sha256": ab.sha256_file(gz),
+            "local": "gated/m3x_aa_md_cli.gz", "vm_rel": "gated/m3x_aa_md_cli.gz", "physics": {"water_mode": "half"}}
+        for c in ("w7018/nvt", "ddao/nvt")})
+    (root / "in" / "plan_m4.json").write_text(json.dumps(plan))
+    return root
+
+
+def run_paired_worker(root, monkeypatch, tmp_path):
+    monkeypatch.setenv("FAKE_LOG", str(tmp_path / "gmx_calls.jsonl"))
+    monkeypatch.setenv("FAKE_MD_LOG", str(tmp_path / "md_calls.jsonl"))
+    monkeypatch.setattr(ab, "effective_cpus", lambda: 16.0)
+    monkeypatch.setattr(ab.Worker, "verify_stock", lambda self: {"ok": True, "stubbed": True})
+    deadline = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + 3600))
+    rc = ab.main(["worker", "--root", str(root), "--plan-name", "plan_m4.json", "--deadline-utc", deadline, "--vcpu", "16"])
+    status = json.loads((root / "state" / "status.json").read_text())
+    man = {}
+    for line in (root / "outbox" / "MANIFEST.tsv").read_text().splitlines():
+        rel, size, sha = line.split("\t")
+        man[rel] = (int(size), sha)
+    res = json.loads((root / "outbox" / "results" / "m4_results.json").read_text())
+    return rc, status, man, res
+
+
+def test_paired_worker_interleaves_stock_replays_and_engine_legs_under_one_telemetry(tmp_path, monkeypatch):
+    root = paired_root(tmp_path)
+    rc, status, man, res = run_paired_worker(root, monkeypatch, tmp_path)
+    assert rc == 0 and res["state"] == "done" and res["problems"] == [], res["problems"]
+    legs = res["legs"]
+    assert [x["arm"] for x in legs] == ["stock", "engine", "engine", "stock", "stock", "engine"] * 2  # ABBA by rep, config-blocked
+    assert [x["order_index"] for x in legs] == list(range(1, 13)) and [x["config"] for x in legs[:6]] == ["w7018/nvt"] * 6
+    assert all(x["verdict"] == "OK" for x in legs)
+    gmx = [json.loads(x)["argv"] for x in (tmp_path / "gmx_calls.jsonl").read_text().splitlines()]
+    runs = [g for g in gmx if g[0] == "mdrun"]
+    assert [g[0] for g in gmx].count("trjconv") == 2 and len(runs) == 6  # two start frames, six stock legs, no other MD
+    for g in runs:
+        assert g[g.index("-nsteps") + 1] == "30000" and g[g.index("-resetstep") + 1] == "10000"
+        assert "-notunepme" in g and "-noconfout" in g and g[g.index("-ntomp") + 1] == "16"
+    graph = [json.loads(x)["graph"] for x in (tmp_path / "gmx_calls.jsonl").read_text().splitlines()
+             if json.loads(x)["argv"][0] == "mdrun"]
+    assert graph == ["1"] * 6
+    md = [json.loads(x) for x in (tmp_path / "md_calls.jsonl").read_text().splitlines()]
+    assert len(md) == 6 and all(m["env"] == {"GMX5X_AA_WATER_MODE": "half"} for m in md)
+    for m in md:
+        a = m["argv"]
+        sysk = "w7018" if "--water-only" in a else "ddao"
+        assert a[a.index("--trr") + 1] == str(root / "work" / f"start_{sysk}" / "start.trr")
+        assert a[a.index("--dir") + 1] == str((root / f"../in/{sysk}").resolve())
+        assert Path(a[a.index("--out-dir") + 1]).parent == root / "work" / "legs"
+    stock = [x for x in legs if x["arm"] == "stock"]
+    assert abs(res["stock_seconds"] - sum(x["wall_s"] for x in stock)) < 1e-2
+    assert all(x["ns_day"] == round(1600.0 * 1.03 * 0.97, 3) for x in stock)
+    for x in stock:  # LYRA 0657 s6 stock fields
+        assert x["tpr_sha256"] and x["resetstep"] == 10000 and x["measured_steps"] == 20000 and x["mdlog_sha256"]
+        assert x["measured_wall_s"] == 30.0 and x["pme_tuning_lines"] == [] and x["dt"] == float(FAKE_STOCK_DT)
+    for x in [y for y in legs if y["arm"] == "engine"]:  # engine fields + recomputed ns/day
+        g = res["gated"][x["config"]]
+        assert x["elf_sha256"] == g["elf_sha256"] == hashlib.sha256(FAKE_MD.encode()).hexdigest()
+        assert x["gz_sha256"] == g["gz_sha256"] == ab.sha256_file(root / "gated" / "m3x_aa_md_cli.gz")
+        assert x["run_summary_sha256"] and x["run_summary"]["water_mode"] == "half" and x["v6_physics_ok"] is True
+        assert x["ns_day_recomputed"] == pytest.approx(x["ns_day"], rel=1e-4) and x["ns_day_rel_diff"] < 1e-4
+    for x in legs:
+        assert x["nvml_before"]["enforced.power.limit"] == 220.0 and x["nvml_after"]["power.draw"] == 177.5
+    assert {c: (g["tag"], g["match"]) for c, g in res["gated"].items()} == {c: ("m3x", True)
+                                                                           for c in ("w7018/nvt", "ddao/nvt")}
+    assert man["m4/bin/m3x_aa_md_cli.gz"][1] == res["gated"]["ddao/nvt"]["gz_sha256"]  # the timed ELF travels too
+    assert "build" not in res and not (root / "work" / "build_md_cli.log").exists()
+    hw = res["paired"]["w7018/nvt"]["headline"]
+    s_ns = round(1600.0 * 1.03 * 0.97, 3)
+    assert hw["ratio_of_medians"] == round(3000.0 / s_ns, 4) == hw["conservative_min_engine_over_max_stock"]
+    assert hw["of_record_worker"] is True and hw["cap_w"] == [220.0] and hw["n_ok"] == {"stock": 3, "engine": 3}
+    assert res["paired"]["ddao/nvt"]["conditions_worker"] == {f"V{i}": True for i in range(1, 7)}
+    assert res["paired"]["ddao/nvt"]["input_set_sha256"] == res["inputs"]["input_sets"]["ddao"]["sha256"]
+    pw = res["paired"]["w7018/nvt"]
+    assert pw["n_pairs"] == 3 and pw["median_ratio"] == round(3000.0 / round(1600.0 * 1.03 * 0.97, 3), 4)
+    assert res["paired"]["ddao/nvt"]["arms"]["engine"] == {"n": 3, "median_ns_day": 2400.0}
+    assert res["paired_caps_w"] == [220.0]
+    for x in legs:  # sub-second fake legs may fall between two 100 ms samples; real legs are >= 30 s
+        assert x["telemetry"]["caps_w"] in ([220.0], []) and x["t1"] > x["t0"]
+    assert sum(x["telemetry"]["caps_w"] == [220.0] for x in legs) >= 3
+    for rel in ("telemetry/gpu.csv", "m4/bin/m3x_aa_md_cli.gz", "m4/start_w7018/start.trr.gz",
+                "m4/start_ddao/start.trr.gz", "results/m4_legs.tsv", "results/m4_results.json",
+                f"m4/legs/{stock[0]['id']}/leg.log.gz", f"m4/legs/{legs[1]['id']}/run_summary.json"):
+        assert rel in man, rel
+    assert res["gated"]["w7018/nvt"]["elf_sha256"] == ab.sha256_file(root / "src" / "fake_md.py")
+    tsv = (root / "outbox" / "results" / "m4_legs.tsv").read_text().splitlines()
+    assert len(tsv) == 13 and tsv[0].startswith("order_index\tid\tconfig\tarm\trep\tverdict\tns_day")
+
+
+def test_the_stock_budget_skips_stock_legs_and_kills_one_that_would_overrun(tmp_path, monkeypatch):
+    root = paired_root(tmp_path / "a", budget_s=6.0, est_s=3.0, slow_gmx=2)  # ~2.1 s stock legs: room for two
+    rc, status, man, res = run_paired_worker(root, monkeypatch, tmp_path / "a")
+    stock = [x for x in res["legs"] if x["arm"] == "stock"]
+    ran = [x for x in stock if x["verdict"] == "OK"]
+    assert 1 <= len(ran) <= 2 and stock[:len(ran)] == ran
+    assert all(x["verdict"] == "NOT_RUN_BUDGET" and x["why"].startswith("stock budget") and
+               x["skip_reason"] == "stock_budget" for x in stock[len(ran):])
+    assert all(x["verdict"] == "OK" for x in res["legs"] if x["arm"] == "engine")
+    assert res["stock_seconds"] == round(sum(x["wall_s"] for x in ran), 3) and res["stock_seconds"] <= 6.0
+    assert any("NOT_RUN_BUDGET (stock budget" in x for x in res["problems"])
+    assert res["paired"]["ddao/nvt"]["headline"]["status"].startswith("descriptive, conditions not met: V1")
+    root = paired_root(tmp_path / "b", budget_s=31.0, est_s=30.0, reps=1, slow_gmx=40)  # the first leg overruns
+    t0 = time.monotonic()
+    rc, status, man, res = run_paired_worker(root, monkeypatch, tmp_path / "b")
+    assert time.monotonic() - t0 < 38.0
+    s = [x for x in res["legs"] if x["arm"] == "stock"]
+    assert s[0]["verdict"] == "TIMEOUT" and "killed at the stock budget" in s[0]["why"]
+    assert 30.0 <= res["stock_seconds"] <= 31.0 + 3.0  # the timeout is what was left of the budget
+    assert s[1]["verdict"] == "NOT_RUN_BUDGET" and s[1]["why"].startswith("stock budget")
+
+
+def test_paired_engine_failures_and_nonzero_misses_void_the_pairs(tmp_path, monkeypatch):
+    monkeypatch.setenv("FAKE_MD_FAIL", "1")
+    root = paired_root(tmp_path / "a", reps=1)
+    rc, status, man, res = run_paired_worker(root, monkeypatch, tmp_path / "a")
+    aa = [x for x in res["legs"] if x["arm"] == "engine"]
+    assert all(x["verdict"] == "FAILED" and "rc=1" in x["why"] and "no ns_per_day" in x["why"] for x in aa)
+    assert all(p["ratio"] is None for c in res["paired"].values() for p in c["pairs"])
+    monkeypatch.delenv("FAKE_MD_FAIL")
+    monkeypatch.setenv("FAKE_MD_MISSED", "3")
+    root = paired_root(tmp_path / "b", reps=1)
+    rc, status, man, res = run_paired_worker(root, monkeypatch, tmp_path / "b")
+    assert all(x["verdict"] == "FAILED" and x["why"] == "missed_pairs=3" for x in res["legs"] if x["arm"] == "engine")
+    monkeypatch.delenv("FAKE_MD_MISSED")
+    monkeypatch.setenv("FAKE_MD_WALL", "12.5")
+    root = paired_root(tmp_path / "c", reps=1)
+    rc, status, man, res = run_paired_worker(root, monkeypatch, tmp_path / "c")
+    assert all(x["verdict"] == "OK" for x in res["legs"])  # a short window is a problem, not a leg failure
+    assert any(x.startswith("measured window under 30 s in legs: ") for x in res["problems"])
+    assert all(p["window_ok"] is False and p["ratio"] is not None for c in res["paired"].values() for p in c["pairs"])
+    assert all(c["conditions_worker"]["V2"] is False for c in res["paired"].values())
+    monkeypatch.delenv("FAKE_MD_WALL")
+    monkeypatch.setenv("FAKE_MD_WATER_MODE", "full")  # the timed run is not the gated G1 run's physics
+    root = paired_root(tmp_path / "d", reps=1)
+    rc, status, man, res = run_paired_worker(root, monkeypatch, tmp_path / "d")
+    aa = [x for x in res["legs"] if x["arm"] == "engine"]
+    assert all(x["verdict"] == "FAILED" and "V6: run_summary physics differ" in x["why"] for x in aa)
+    monkeypatch.delenv("FAKE_MD_WATER_MODE")
+    monkeypatch.setenv("FAKE_MD_OVF", "2")  # a list overflow voids a timed leg
+    root = paired_root(tmp_path / "e", reps=1)
+    rc, status, man, res = run_paired_worker(root, monkeypatch, tmp_path / "e")
+    assert all(x["verdict"] == "FAILED" and x["why"] == "overflow_flags=2" for x in res["legs"] if x["arm"] == "engine")
+
+
+def test_paired_summary_flags_a_cap_change_between_arms_and_thin_windows(tmp_path, monkeypatch):
+    root = paired_root(tmp_path, reps=1)
+    monkeypatch.setattr(ab, "effective_cpus", lambda: 16.0)
+    w = ab.make_worker(root, "2099-01-01T00:00:00Z", 16, "plan_m4.json")
+    w.plan["v4_per_30s"] = 22
+    nv = {"enforced.power.limit": 220.0}
+
+    def leg(i, c, arm, cap, samples, ns):
+        return {"id": f"{i:03d}", "config": c, "arm": arm, "rep": 1, "verdict": "OK", "ns_day": ns, "t0": 0.0,
+                "t1": 40.0, "telemetry": {"caps_w": [cap], "enforced_limits_w": [cap], "samples": samples},
+                "nvml_before": nv, "nvml_after": nv}
+    w.results["legs"] = [leg(1, "w7018/nvt", "stock", 285.0, 29, 1000.0), leg(2, "w7018/nvt", "engine", 220.0, 29, 1500.0),
+                         leg(3, "ddao/nvt", "stock", 220.0, 29, 1000.0), leg(4, "ddao/nvt", "engine", 220.0, 28, 2000.0)]
+    w.results["legs"][0]["mdrun_wall_s"] = 30.0
+    for x in w.results["legs"][1:]:
+        x["mdrun_wall_s" if x["arm"] == "stock" else "measured_wall_s"] = 31.0
+    w.results["legs"][3]["measured_wall_s"] = 29.9
+    out, caps, probs = w.paired_summary()
+    assert "measured window under 30 s in legs: ['004']" in probs
+    assert out["w7018/nvt"]["pairs"][0]["window_ok"] is True and out["ddao/nvt"]["pairs"][0]["window_ok"] is False
+    assert caps == [220.0, 285.0] and "GPU power cap differs across the paired legs: [220.0, 285.0] W" in probs
+    assert any(x.startswith("telemetry is thin in leg windows: ['004']") for x in probs)
+    assert out["w7018/nvt"]["median_ratio"] == 1.5 and out["ddao/nvt"]["pairs"][0]["ratio"] == 2.0
+
+
+M4_GRO_DDAO = ("ddao\n    5\n    1SUR     C1    1   1.000   1.000   1.000\n    1SUR     H1    2   1.100   1.000   1.000\n"
+                "    2SOL     OW    3   2.000   2.000   2.000\n    2SOL    HW1    4   2.100   2.000   2.000\n"
+                "    2SOL    HW2    5   2.000   2.100   2.000\n   3.0   3.0   3.0\n")
+
+
+def m4_local_inputs(tmp_path, monkeypatch, *, ndx_group="1 2"):
+    """The M0-pinned inputs the cadence proof reads (md.mdp xtc group; ndx group == the engine's solute)."""
+    li = tmp_path / "aa_inputs"
+    files = {"w7018/w7018.gro": "w7018\n    3\n    1SOL     OW    1   1.000   1.000   1.000\n   3.0   3.0   3.0\n",
+             "w7018/md.mdp": "integrator = md\nnstxout-compressed = 0\n",
+             "ddao/pre_em.gro": M4_GRO_DDAO,
+             "ddao/md.mdp": "integrator = md\nnstxout-compressed = 1000\ncompressed-x-grps = DT2_SOLUTE\n",
+             "ddao/grompp.ndx": f"[ System ]\n1 2 3 4 5\n[ DT2_SOLUTE ]\n{ndx_group}\n"}
+    for rel, text in files.items():
+        (li / rel).parent.mkdir(parents=True, exist_ok=True)
+        (li / rel).write_text(text)
+    monkeypatch.setattr(ab, "LOCAL_INPUTS", li)
+    return {f"in/{rel}": ab.sha256_file(li / rel) for rel in files}
+
+
+def m4_planner_env(tmp_path, monkeypatch, *, spec=None, npt_tpr_matches=False):
+    run, root = tmp_path / "run", tmp_path / "root"
+    (run / "m0" / "results").mkdir(parents=True)
+    (root / "src").mkdir(parents=True)
+    (root / "src" / "aa_md_cli.cu").write_text('#include "aa_x.cuh"\nint main() { return 0; }\n')
+    (root / "src" / "aa_x.cuh").write_text("// engine header\n")
+    spec = spec or {"schema": "nova.aa.m4_arms/1",
+                    "arms": {c: {"env": {"GMX5X_AA_WATER_MODE": "half", "GMX5X_AA_PLAIN_STEP": "1"},
+                                 "argv": ["{MD}", "--mode", "bench", "--dir", "{INDIR}", "--gro", "{GRO}", "--trr",
+                                          "{START}", "--nsteps", "750000", "--ld-seed", "-103688710", "--out-dir",
+                                          "{OUT}", "--nstcalcenergy", "1000", "--nstenergy", "5000", "--nstlog", "50000", "--nsttcouple", "100", "--nstcomm", "100"] + (["--solute-xtc-every", "1000"]
+                                          if c.startswith("ddao") else []), "timeout_s": 300}
+                             for c in ("w7018/nvt", "ddao/nvt", "ddao/npt")}}
+    (root / "src" / "aa_m4_arms.json").write_text(json.dumps(spec))
+    m0 = {"inputs": m4_local_inputs(tmp_path, monkeypatch),
+          "systems": {"ddao": {"gro": "pre_em.gro", "ndx": "grompp.ndx"}, "w7018": {"gro": "w7018.gro"}},
+          "stock": {"dir": "gmx-2026.4", "so": "11", "gmx_sha256": "d" * 64, "lib_sha256": "e" * 64},
+          "version_require": ["CUDA"]}
+    (run / "plan_m0.json").write_text(json.dumps(m0))
+    sha = {"w7018/nvt": "1" * 64, "ddao/nvt": "2" * 64, "ddao/npt": "3" * 64}
+    rows = [f"tpr/{c}.tpr\t509420\t{s if (c != 'ddao/npt' or npt_tpr_matches) else '9' * 64}" for c, s in sha.items()]
+    (run / "m0" / "MANIFEST.tsv").write_text("\n".join(rows) + "\n")
+    legs = []
+    for i, (c, s) in enumerate(sha.items()):
+        sysk, ens = c.split("/")
+        legs.append({"id": f"03{i}_formal_{sysk}_{ens}_nt_r1", "kind": "formal", "verdict": "OK", "arm": "nt",
+                     "system": sysk, "ens": ens, "tpr_sha256": s, "env": {"GMX_CUDA_GRAPH": "1"}, "ns_day": 1082.37,
+                     "argv": ["gmx", "mdrun", "-s", f"/root/aa/work/{sysk}/{ens}.tpr", "-deffnm", "leg", "-nsteps",
+                              "348000", *NT_FLAGS, "-bonded", "cpu" if sysk == "w7018" else "gpu", "-notunepme",
+                              "-noconfout", "-resetstep", "116000"]})
+    res = {"legs": legs, "systems": {
+        sysk: {"equil": {"dir": f"/root/aa/work/{sysk}/legs/001_equil_{sysk}_npt_g0"},
+               "tprs": {"nvt": {"sha256": sha[f"{sysk}/nvt"], "natoms": "21054" if sysk == "w7018" else "21089"}}}
+        for sysk in ("w7018", "ddao")}}
+    (run / "m0" / "results" / "m0_results.json").write_text(json.dumps(res))
+    monkeypatch.setattr(ab, "LOCAL_RUN", run)
+    monkeypatch.setattr(ab, "PLAN_PATH", run / "plan_m0.json")
+    monkeypatch.setattr(ab, "ROOT", root)
+    return run, root
+
+
+def test_plan_paired_replays_the_m0_nt_legs_and_pins_the_engine_spec(tmp_path, monkeypatch):
+    run, root = m4_planner_env(tmp_path, monkeypatch)
+    m4_rarchive(tmp_path, monkeypatch)
+    assert ab.main(["plan-paired", "--engine-spec", "src/aa_m4_arms.json", "--gated", "w7018=m3w,ddao=m3d"]) == 0
+    plan = json.loads((run / "plan_m4.json").read_text())
+    assert plan["kind"] == "paired" and plan["tag"] == "m4" and len(plan["legs"]) == 12
+    assert [x["arm"] for x in plan["legs"][:6]] == ["stock", "engine", "engine", "stock", "stock", "engine"]
+    sa = plan["stock_arms"]["w7018/nvt"]
+    assert sa["flags"] == NT_FLAGS + ["-bonded", "cpu", "-notunepme", "-noconfout"] and sa["env"] == {"GMX_CUDA_GRAPH": "1"}
+    assert sa["tpr"] == "../work/w7018/nvt.tpr" and sa["tpr_sha256"] == "1" * 64
+    assert plan["stock_arms"]["ddao/nvt"]["flags"][-4:] == ["-bonded", "gpu", "-notunepme", "-noconfout"]
+    assert (plan["stock_nsteps"], plan["stock_resetstep"], plan["stock_budget_s"]) == (250000, 40000, 370.0)
+    assert plan["stock_target_window_s"] == 0.0
+    assert plan["telemetry"] == {"period_ms": 1000, "required": True} and plan["min_window_s"] == 30.0
+    assert {f["rel"] for f in plan["files"]} == {"src/aa_md_cli.cu", "src/aa_x.cuh", "src/aa_m4_arms.json"}
+    assert set(plan["starts"]) == {"w7018", "ddao"} and plan["gros"] == {"w7018": "w7018.gro", "ddao": "pre_em.gro"}
+    assert plan["engine"]["arms"]["ddao/nvt"]["env"] == {"GMX5X_AA_WATER_MODE": "half", "GMX5X_AA_PLAIN_STEP": "1"}
+    with pytest.raises(ab.BenchError, match="manifest's tpr/ddao/npt.tpr is not the TPR"):  # live M0: npt TPRs differ
+        ab.main(["plan-paired", "--engine-spec", "src/aa_m4_arms.json", "--configs", "ddao/npt", "--gated", "ddao=m3d"])
+    for bad, why in ((["--tag", "m5"], "tag must be m4"), (["--configs", "w7018/nvt,w7018/nvt"], "each once"),
+                     (["--configs", "w7018/em"], "comma list"), (["--reps", "0"], "reps"),
+                     (["--stock-resetstep", "300000"], "stock-resetstep"), (["--stock-budget-s", "5"], "budget"),
+                     (["--stock-target-window-s", "20"], "stock-target-window-s"),
+                     (["--engine-spec", "src/other.json"], "not an existing")):
+        with pytest.raises(ab.BenchError, match=why):
+            ab.main(["plan-paired", "--engine-spec", "src/aa_m4_arms.json", "--gated", "w7018=m3w,ddao=m3d", *bad])
+
+
+def test_plan_paired_refuses_unsafe_engine_specs_and_unreplayable_stock_legs(tmp_path, monkeypatch):
+    base = {"schema": "nova.aa.m4_arms/1",
+            "arms": {"w7018/nvt": {"env": {}, "argv": ["{MD}", "--out-dir", "{OUT}"], "timeout_s": 300}}}
+    cases = (({"build": ["nvcc", "-o", "{MD}"]}, "takes no build"),
+             ({"arms": {"w7018/nvt": {"env": {}, "argv": ["{MD}", "{HOME}"], "timeout_s": 300}}}, "placeholders"),
+             ({"arms": {"w7018/nvt": {"env": {}, "argv": ["/bin/sh", "-c", "x"], "timeout_s": 300}}}, "must run"),
+             ({"arms": {"w7018/nvt": {"env": {"LD_PRELOAD": "x"}, "argv": ["{MD}"], "timeout_s": 300}}}, "env must be"),
+             ({"arms": {"w7018/nvt": {"env": {}, "argv": ["{MD}", "a b"], "timeout_s": 300}}}, "plain string tokens"),
+             ({"arms": {"w7018/nvt": {"env": {}, "argv": ["{MD}"], "timeout_s": 5000}}}, "timeout_s"),
+             ({"arms": {}}, "no arm for w7018/nvt"), ({"schema": "x"}, "schema"))
+    for i, (edit, why) in enumerate(cases):
+        run, root = m4_planner_env(tmp_path / str(i), monkeypatch, spec={**base, **edit})
+        m4_rarchive(tmp_path / str(i), monkeypatch)
+        with pytest.raises(ab.BenchError, match=why):
+            ab.main(["plan-paired", "--engine-spec", "src/aa_m4_arms.json", "--configs", "w7018/nvt", "--gated", "w7018=m3w"])
+    assert ab.stock_replay_flags(["gmx", "mdrun", "-s", "x", "-ntomp", "8", "-notunepme", "-noconfout"]) == \
+        ["-ntomp", "8", "-notunepme", "-noconfout"]
+    for argv, why in ((["gmx", "mdrun", "-ntomp", "8", "-gpu_id", "0", "-notunepme", "-noconfout"], "not replayable"),
+                      (["gmx", "mdrun", "-ntomp", "8", "-noconfout"], "not an nt"), (["gmx", "grompp"], "not a gmx mdrun")):
+        with pytest.raises(ab.BenchError, match=why):
+            ab.stock_replay_flags(argv)
+
+
+def add_device_tests(root, specs):
+    plan_p = root / "in" / "plan_m4.json"
+    plan = json.loads(plan_p.read_text())
+    plan["device_tests"], plan["device_build"], plan["device_timeout_s"] = [], ["cp", "{SRC}", "{BIN}"], 30.0
+    for name, code, lines in specs:
+        rel = f"src/tests/aa_{name}_device_test.cu"
+        f = root / rel
+        f.parent.mkdir(parents=True, exist_ok=True)
+        body = "".join(f"print({json.dumps(json.dumps(x))})\n" for x in lines)
+        f.write_text(f"#!/usr/bin/env python3\n{body}import sys\nsys.exit({code})\n")
+        f.chmod(0o755)
+        plan["files"].append({"rel": rel, "sha256": ab.sha256_file(f), "size": f.stat().st_size})
+        plan["device_tests"].append({"src": rel, "name": f"aa_{name}_device_test"})
+    plan_p.write_text(json.dumps(plan))
+
+
+def test_paired_device_tests_run_before_the_legs_and_a_failure_is_a_problem_not_a_stop(tmp_path, monkeypatch):
+    root = paired_root(tmp_path, reps=1)
+    add_device_tests(root, [("lincs", 1, [{"seed": 11, "pass": True}, {"seed": 12, "pass": False}]),
+                            ("pcouple", 0, [{"case": "npt", "pass": True}])])
+    rc, status, man, res = run_paired_worker(root, monkeypatch, tmp_path)
+    dt = {x["name"]: x for x in res["device_tests"]}
+    assert dt["aa_lincs_device_test"]["pass"] is False and dt["aa_lincs_device_test"]["rc"] == 1
+    assert dt["aa_lincs_device_test"]["lines"] == [{"seed": 11, "pass": True}, {"seed": 12, "pass": False}]
+    assert dt["aa_pcouple_device_test"]["pass"] is True and dt["aa_pcouple_device_test"]["build_rc"] == 0
+    assert "device test aa_lincs_device_test: build rc=0, rc=1" in res["problems"]
+    assert not any("pcouple" in x for x in res["problems"]) and res["state"] == "done"
+    assert all(x["verdict"] == "OK" for x in res["legs"])  # the timing legs still ran
+    for rel in ("m4/logs/run_aa_lincs_device_test.log", "m4/logs/build_aa_pcouple_device_test.log",
+                "m4/logs/run_aa_pcouple_device_test.log"):
+        assert rel in man, rel
+    ev = [json.loads(x) for x in (root / "state" / "events.jsonl").read_text().splitlines()]
+    first_leg = next(i for i, e in enumerate(ev) if e.get("event") == "leg")
+    assert max(i for i, e in enumerate(ev) if e.get("event") == "device_test") < first_leg
+
+
+def test_plan_paired_pins_device_tests_and_their_includes(tmp_path, monkeypatch):
+    run, root = m4_planner_env(tmp_path, monkeypatch)
+    m4_rarchive(tmp_path, monkeypatch)
+    (root / "src" / "tests").mkdir()
+    (root / "src" / "tests" / "aa_lincs_device_test.cu").write_text('#include "../aa_y.cuh"\nint main() { return 0; }\n')
+    (root / "src" / "aa_y.cuh").write_text("// lincs header\n")
+    assert ab.main(["plan-paired", "--engine-spec", "src/aa_m4_arms.json", "--gated", "w7018=m3w,ddao=m3d",
+                    "--device-tests", "src/tests/aa_lincs_device_test.cu"]) == 0
+    plan = json.loads((run / "plan_m4.json").read_text())
+    assert plan["device_tests"] == [{"src": "src/tests/aa_lincs_device_test.cu", "name": "aa_lincs_device_test"}]
+    assert {"src/tests/aa_lincs_device_test.cu", "src/aa_y.cuh"} <= {f["rel"] for f in plan["files"]}
+    assert plan["device_build"] == ["nvcc", "-std=c++17", "-O3", "-arch={ARCH}", "-Isrc", "{SRC}", "-o", "{BIN}"]
+    for bad in ("src/aa_x.cuh", "src/tests/aa_lincs_device_test.cu,src/tests/aa_lincs_device_test.cu",
+                "src/tests/aa_missing_device_test.cu"):
+        with pytest.raises(ab.BenchError, match="--device-tests"):
+            ab.main(["plan-paired", "--engine-spec", "src/aa_m4_arms.json", "--gated", "w7018=m3w,ddao=m3d",
+                     "--device-tests", bad])
+    assert ab.main(["plan-paired", "--engine-spec", "src/aa_m4_arms.json", "--gated", "w7018=m3w,ddao=m3d"]) == 0
+    assert json.loads((run / "plan_m4.json").read_text())["device_tests"] == []
+
+
+
+def test_stock_legs_after_the_first_are_sized_to_the_target_window_at_the_slowest_rate(tmp_path, monkeypatch):
+    root = paired_root(tmp_path, reps=1)
+    pp = root / "in" / "plan_m4.json"
+    plan = json.loads(pp.read_text())
+    plan.update(stock_nsteps=250000, stock_resetstep=40000, stock_target_window_s=33.0, stock_est_s=60.0)
+    pp.write_text(json.dumps(plan))
+    monkeypatch.setattr(ab, "effective_cpus", lambda: 16.0)
+    w = ab.make_worker(root, "2099-01-01T00:00:00Z", 16, "plan_m4.json")
+    assert w.next_stock_nsteps() == 250000 and w.stock_estimate(250000) == 60.0
+    def leg(n, mw, wall, verdict="OK"):
+        return {"arm": "stock", "verdict": verdict, "nsteps": n, "measured_steps": n - 40000, "mdrun_wall_s": mw,
+                "wall_s": wall}
+    w.results["legs"] = [leg(250000, 67.0, 69.5)]  # 3134.3 steps/s: 33 s -> 104,000 measured
+    assert w.next_stock_nsteps() == 144000
+    assert w.stock_estimate(144000) == pytest.approx(1.1 * 69.5 * 144000 / 250000)
+    w.results["legs"].append(leg(144000, 36.0, 38.0))  # slower, 2888.9 steps/s: 96,000 measured
+    assert w.next_stock_nsteps() == 136000
+    w.results["legs"].append(leg(136000, 100.0, 120.0, verdict="HARD_FAIL"))  # failed legs set no rate or estimate
+    assert w.next_stock_nsteps() == 136000
+    assert w.stock_estimate(136000) == pytest.approx(max(1.1 * 69.5 * 136000 / 250000, 1.1 * 38.0 * 136000 / 144000))
+    w.results["legs"] = [leg(250000, 20.0, 22.0)]  # faster than planned: never longer than planned
+    assert w.next_stock_nsteps() == 250000
+    w.results["legs"] = [leg(250000, 67.0, 3.0, verdict="HARD_FAIL")]  # no OK leg: planned or failed wall
+    assert w.next_stock_nsteps() == 250000 and w.stock_estimate(250000) == 60.0
+    w.results["legs"] = [leg(250000, 67.0, 75.0, verdict="HARD_FAIL")]
+    assert w.stock_estimate(250000) == 75.0
+    w.plan["stock_target_window_s"] = 0.0  # fixed -nsteps
+    w.results["legs"] = [leg(250000, 67.0, 69.5)]
+    assert w.next_stock_nsteps() == 250000
+    w.plan.update(stock_target_window_s=33.0, stock_min_measured=210000)  # the 210k floor: sizing cannot shorten
+    assert w.next_stock_nsteps() == 250000
+    w.plan["stock_min_measured"] = 100000
+    assert w.next_stock_nsteps() == 144000
+    w.plan["stock_min_measured"] = 200000
+    assert w.next_stock_nsteps() == 240000
+
+
+def test_a_gated_binary_that_does_not_match_its_pins_is_refused_before_any_leg(tmp_path, monkeypatch):
+    root = paired_root(tmp_path, reps=1)
+    pp = root / "in" / "plan_m4.json"
+    plan = json.loads(pp.read_text())
+    plan["gated"]["ddao/nvt"]["elf_sha256"] = "0" * 64
+    pp.write_text(json.dumps(plan))
+    rc, status, man, res = run_paired_worker(root, monkeypatch, tmp_path)
+    assert rc == 1 and res["state"] == "error" and res["legs"] == [] and res["stock_seconds"] == 0.0
+    assert any("V6: the gated ELF of ddao/nvt unpacks to" in x for x in res["problems"])
+    assert not (tmp_path / "md_calls.jsonl").exists()
+    root = paired_root(tmp_path / "b", reps=1)
+    with open(root / "gated" / "m3x_aa_md_cli.gz", "ab") as f:
+        f.write(b"\0")  # the staged gz is not the pinned file
+    rc, status, man, res = run_paired_worker(root, monkeypatch, tmp_path / "b")
+    assert rc == 1 and res["legs"] == [] and any("is not the pinned one" in x for x in res["problems"])
+    root = paired_root(tmp_path / "c", reps=1)
+    pp = root / "in" / "plan_m4.json"
+    plan = json.loads(pp.read_text())
+    plan["gated"]["w7018/nvt"]["vm_rel"] = "../src/fake_md.py"
+    pp.write_text(json.dumps(plan))
+    rc, status, man, res = run_paired_worker(root, monkeypatch, tmp_path / "c")
+    assert rc == 1 and res["legs"] == [] and any("bad gated binary path for w7018/nvt" in x for x in res["problems"])
+
+
+def test_engine_and_device_test_runs_go_through_stdbuf(tmp_path, monkeypatch):
+    log = tmp_path / "stdbuf.log"
+    wrap = tmp_path / "stdbuf_wrap"
+    wrap.write_text(f'#!/bin/sh\necho "$1 $(basename "$2")" >> {log}\nshift\nexec "$@"\n')
+    wrap.chmod(0o755)
+    monkeypatch.setattr(ab, "STDBUF", [str(wrap), "-oL"])
+    root = paired_root(tmp_path, reps=1)
+    add_device_tests(root, [("pcouple", 0, [{"case": "npt", "pass": True}])])
+    rc, status, man, res = run_paired_worker(root, monkeypatch, tmp_path)
+    calls = log.read_text().splitlines()
+    assert calls.count("-oL aa_pcouple_device_test") == 1 and calls.count("-oL m3x_aa_md_cli") == 2 and len(calls) == 3
+
+
+def test_the_headline_is_the_ratio_of_medians_and_v_conditions_gate_it(tmp_path, monkeypatch):
+    root = paired_root(tmp_path, reps=3)
+    monkeypatch.setattr(ab, "effective_cpus", lambda: 16.0)
+    w = ab.make_worker(root, "2099-01-01T00:00:00Z", 16, "plan_m4.json")
+    w.plan["v4_per_30s"], w.plan["telemetry"]["period_ms"] = 22, 1000  # 40 s legs at 1 Hz need >= 29 samples
+    sha = w.plan["gated"]["w7018/nvt"]["elf_sha256"]
+    nv = {"enforced.power.limit": 220.0}
+
+    def leg(i, arm, r, ns, mw=31.0, samples=40, cap=220.0, verdict="OK", **kw):
+        x = {"order_index": i, "id": f"{i:03d}", "config": "w7018/nvt", "arm": arm, "rep": r, "verdict": verdict,
+             "ns_day": ns, "t0": 0.0, "t1": 40.0, "nvml_before": nv, "nvml_after": nv,
+             "telemetry": {"caps_w": [cap], "enforced_limits_w": [cap], "samples": samples},
+             "cadence": dict(CADENCE["w7018/nvt"]), "xtc_natoms": None, "xtc_first_step": None}
+        if arm == "stock":
+            x.update(mdrun_wall_s=mw, tpr_sha256=w.plan["stock_arms"]["w7018/nvt"]["tpr_sha256"])
+        else:
+            x.update(measured_wall_s=mw, elf_sha256=sha, v6_physics_ok=True)
+        x.update(kw)
+        return x
+    base = [leg(1, "stock", 1, 1000.0), leg(2, "engine", 1, 1500.0), leg(3, "engine", 2, 1700.0), leg(4, "stock", 2, 1100.0),
+            leg(5, "stock", 3, 900.0), leg(6, "engine", 3, 1600.0)]
+    w.results["legs"] = [dict(x) for x in base]
+    out, caps, probs = w.paired_summary()
+    h = out["w7018/nvt"]["headline"]
+    assert h["ratio_of_medians"] == round(1600.0 / 1000.0, 4) and h["conservative_min_engine_over_max_stock"] == round(
+        1500.0 / 1100.0, 4)
+    assert h["of_record_worker"] is True and out["w7018/nvt"]["conditions_worker"]["V4"] is True
+    assert out["w7018/nvt"]["median_ratio"] == round(1700.0 / 1100.0, 4)  # per-rep pairs stay descriptive
+    cases = (({5: dict(verdict="NOT_RUN_BUDGET")}, "V1"), ({2: dict(measured_wall_s=29.9)}, "V2"),
+             ({4: dict(telemetry={"caps_w": [285.0], "enforced_limits_w": [285.0], "samples": 40})}, "V3"),
+             ({1: dict(nvml_after={"error": "unavailable"})}, "V4"), ({3: dict(telemetry={"samples": 28})}, "V4"),
+             ({4: dict(tpr_sha256="0" * 64)}, "V5"), ({6: dict(elf_sha256="1" * 64)}, "V6"),
+             ({2: dict(v6_physics_ok=False)}, "V6"),
+             ({5: dict(cadence={**CADENCE["w7018/nvt"], "nstenergy": 1000})}, "V6"),  # a stock leg off the cadence
+             ({3: dict(xtc_natoms=35, xtc_first_step=0)}, "V6"))  # LYRA 0752 C2: an XTC where the record says none
+    for edits, cond in cases:
+        w.results["legs"] = [dict(x, **edits.get(x["order_index"], {})) for x in base]
+        out, caps, probs = w.paired_summary()
+        h = out["w7018/nvt"]["headline"]
+        assert h["of_record_worker"] is False and h["status"].endswith(cond) or f"{cond}," in h["status"], (cond, h)
+        assert out["w7018/nvt"]["conditions_worker"][cond] is False
+        assert any(x.startswith("w7018/nvt: headline descriptive") for x in probs)
+    w.results["legs"] = [dict(x) for x in base]
+    w.results["legs"][1].update(measured_steps=1000000, dt=0.002, measured_wall_s=100.0)  # 1728 ns/day, printed 1500
+    w.results["legs"][1]["ns_day_recomputed"], w.results["legs"][1]["ns_day_rel_diff"] = ab.recompute_ns_day(
+        w.results["legs"][1])
+    out, caps, probs = w.paired_summary()
+    assert w.results["legs"][1]["ns_day_recomputed"] == 1728.0
+    assert any(x.startswith("printed ns/day off the recomputed value") and "'002'" in x for x in probs)
+    assert ab.recompute_ns_day({"measured_steps": 210000, "dt": 0.002, "measured_wall_s": 33.5, "ns_day": 1083.4}) == (
+        1083.224, 0.00016)  # 210000 x 0.002 / 33.5 x 86.4
+    assert ab.recompute_ns_day({"measured_steps": None, "dt": 0.002, "measured_wall_s": 33.5}) == (None, None)
+
+
+def test_sized_stock_legs_run_the_sized_nsteps_and_never_go_under_the_measured_floor(tmp_path, monkeypatch):
+    root = paired_root(tmp_path, reps=3)
+    pp = root / "in" / "plan_m4.json"
+    plan = json.loads(pp.read_text())
+    plan["stock_target_window_s"] = 16.0  # the fake mdrun prints 30.000 s: 20000 measured -> 11000 in 16 s, then less
+    pp.write_text(json.dumps(plan))
+    rc, status, man, res = run_paired_worker(root, monkeypatch, tmp_path)
+    stock = [x for x in res["legs"] if x["arm"] == "stock"]
+    assert [x["nsteps"] for x in stock] == [30000, 21000, 20000, 20000, 20000, 20000]
+    assert all(x["argv"][x["argv"].index("-nsteps") + 1] == str(x["nsteps"]) for x in stock)
+    assert [x["measured_steps"] for x in stock] == [20000, 11000, 10000, 10000, 10000, 10000]
+    root = paired_root(tmp_path / "f", reps=3)
+    pp = root / "in" / "plan_m4.json"
+    plan = json.loads(pp.read_text())
+    plan.update(stock_target_window_s=16.0, stock_min_measured=15000)
+    pp.write_text(json.dumps(plan))
+    rc, status, man, res = run_paired_worker(root, monkeypatch, tmp_path / "f")
+    stock = [x for x in res["legs"] if x["arm"] == "stock"]
+    assert [x["nsteps"] for x in stock] == [30000, 25000, 25000, 25000, 25000, 25000]
+
+
+def m4_rarchive(tmp_path, monkeypatch, physics=None):
+    rarch = tmp_path / "rarch"
+    for tag, ens in (("m3w", "nvt"), ("m3d", "nvt")):
+        b = rarch / tag / tag
+        (b / "bin").mkdir(parents=True)
+        with gzip.open(b / "bin" / "aa_md_cli.gz", "wb") as f:
+            f.write(b"ELF " + tag.encode())
+        idx = rarch / "SHA256SUMS.txt"
+        with open(idx, "a") as f:
+            f.write(f"{ab.sha256_file(b / 'bin' / 'aa_md_cli.gz')}  {tag}/{tag}/bin/aa_md_cli.gz\n")
+        (b / f"g1_{ens}").mkdir()
+        (b / f"g1_{ens}" / "run_summary.json").write_text(json.dumps(physics or {
+            "water_mode": "half", "ewald_mode": "lut1536", "nstlist": 25, "prune_stride": 5, "rlist_outer": 1.46,
+            "rlist_inner": 1.27, "natoms": 21054 if tag == "m3w" else 21089, "ndof": 42105, "ns_per_day": 1.0}))
+    for i, c in enumerate(("w7018/nvt", "ddao/nvt", "ddao/npt")):  # m4_planner_env's M0 nt legs
+        sysk, ens = c.split("/")
+        rel = f"m0/legs/03{i}_formal_{sysk}_{ens}_nt_r1/leg.log.gz"
+        (rarch / rel).parent.mkdir(parents=True, exist_ok=True)
+        log = "\n".join(["GROMACS version:     2026.4", "   dt                             = 0.002",
+                         "   nstcomm                        = 100", "   nstlog                         = 50000",
+                         "   nstcalcenergy                  = 1000", "   nstenergy                      = 5000",
+                         "   nstxout-compressed             = %d" % (1000 if sysk == "ddao" else 0),
+                         "   nsttcouple                     = 100", ""])
+        with gzip.open(rarch / rel, "wb") as f:
+            f.write(log.encode())
+        with open(rarch / "SHA256SUMS.txt", "a") as f:
+            f.write(f"{ab.sha256_file(rarch / rel)}  {rel}\n")
+    monkeypatch.setattr(ab, "R_ARCHIVE", rarch)
+    return rarch
+
+
+def test_plan_paired_pins_the_gated_binaries_blocked_order_and_the_210k_floor(tmp_path, monkeypatch):
+    run, root = m4_planner_env(tmp_path, monkeypatch)
+    rarch = m4_rarchive(tmp_path, monkeypatch)
+    G = ["--gated", "w7018=m3w,ddao=m3d"]
+    assert ab.main(["plan-paired", "--engine-spec", "src/aa_m4_arms.json", *G]) == 0
+    plan = json.loads((run / "plan_m4.json").read_text())
+    assert plan["order"] == "blocked" and [x["order_index"] for x in plan["legs"]] == list(range(1, 13))
+    assert [(x["config"], x["arm"], x["rep"]) for x in plan["legs"][:6]] == [
+        ("w7018/nvt", "stock", 1), ("w7018/nvt", "engine", 1), ("w7018/nvt", "engine", 2), ("w7018/nvt", "stock", 2),
+        ("w7018/nvt", "stock", 3), ("w7018/nvt", "engine", 3)]
+    assert {x["config"] for x in plan["legs"][6:]} == {"ddao/nvt"}
+    g = plan["gated"]["w7018/nvt"]
+    assert g["tag"] == "m3w" and g["elf_sha256"] == hashlib.sha256(b"ELF m3w").hexdigest()
+    assert g["gz_sha256"] == ab.sha256_file(rarch / "m3w" / "m3w" / "bin" / "aa_md_cli.gz")
+    assert g["physics"]["natoms"] == 21054 and "ns_per_day" not in g["physics"] and g["g1_rel"] == "m3w/m3w/g1_nvt/run_summary.json"
+    assert plan["gated"]["ddao/nvt"]["physics"]["natoms"] == 21089
+    assert g["local"] == g["vm_rel"] == "gated/m3w_aa_md_cli.gz" and ab.sha256_file(run / g["local"]) == g["gz_sha256"]
+    assert "build" not in plan["engine"] and not list(run.glob("gated/*.part"))
+    assert (plan["stock_nsteps"], plan["stock_resetstep"], plan["stock_min_measured"], plan["stock_target_window_s"]) == (
+        250000, 40000, 210000, 0.0)
+    assert ab.main(["plan-paired", "--engine-spec", "src/aa_m4_arms.json", *G, "--order", "interleaved"]) == 0
+    plan = json.loads((run / "plan_m4.json").read_text())
+    assert [x["config"] for x in plan["legs"][:4]] == ["w7018/nvt", "w7018/nvt", "ddao/nvt", "ddao/nvt"]
+    for bad, why in (([], "--gated is"), (["--gated", "w7018=m3w"], "no gated run for ddao"),
+                     (["--gated", "w7018=m3w,w7018=m3d"], "each system once"), (["--gated", "w7018=/etc"], "--gated is"),
+                     ([*G, "--stock-nsteps", "200000"], "--stock-min-measured"), ([*G, "--order", "random"], "--order"),
+                     (["--gated", "w7018=m3w,ddao=m3q"], "no gated binary m3q/m3q")):
+        with pytest.raises(ab.BenchError, match=why):
+            ab.main(["plan-paired", "--engine-spec", "src/aa_m4_arms.json", *bad])
+
+
+def test_plan_paired_refuses_a_gated_binary_the_r_index_does_not_vouch_for(tmp_path, monkeypatch):
+    run, root = m4_planner_env(tmp_path, monkeypatch)
+    rarch = m4_rarchive(tmp_path, monkeypatch)
+    G = ["--gated", "w7018=m3w,ddao=m3d"]
+    gz = rarch / "m3d" / "m3d" / "bin" / "aa_md_cli.gz"
+    good = gz.read_bytes()
+    with gzip.open(gz, "wb") as f:  # bytes the pull never recorded
+        f.write(b"ELF other")
+    with pytest.raises(ab.BenchError, match="m3d/m3d/bin/aa_md_cli.gz is not the archived bytes"):
+        ab.main(["plan-paired", "--engine-spec", "src/aa_m4_arms.json", *G])
+    gz.write_bytes(good)
+    lines = (rarch / "SHA256SUMS.txt").read_text().splitlines()
+    (rarch / "SHA256SUMS.txt").write_text("\n".join(ln for ln in lines if "m3w/" not in ln) + "\n")
+    with pytest.raises(ab.BenchError, match="m3w/m3w/bin/aa_md_cli.gz is not the archived bytes"):
+        ab.main(["plan-paired", "--engine-spec", "src/aa_m4_arms.json", *G])
+    (rarch / "SHA256SUMS.txt").write_text("\n".join(lines) + "\n")
+    assert ab.main(["plan-paired", "--engine-spec", "src/aa_m4_arms.json", *G]) == 0
+
+
+def test_cadence_from_md_log_and_from_the_engine_argv():
+    log = "\n".join(["Input Parameters:", "   nstcomm                        = 100",
+                     "   nstlog                         = 50000", "   nstcalcenergy                  = 1000",
+                     "   nstenergy                      = 5000", "   nstxout-compressed             = 1000",
+                     "   nsttcouple                     = 100"])
+    want = dict(CADENCE["ddao/nvt"])
+    assert ab.mdlog_cadence(log, "DT2_SOLUTE") == want
+    off = log.replace("nstxout-compressed             = 1000", "nstxout-compressed             = 0")
+    assert ab.mdlog_cadence(off, "DT2_SOLUTE") == {**want, "xtc_every": 0, "xtc_group": "none"}
+    assert ab.mdlog_cadence("", "X") == {k: None for k in ab.CADENCE_KEYS}  # missing -> null, never a default
+    assert ab.mdlog_cadence(log, None)["xtc_group"] is None  # a plan without the group fails V6, never guesses
+    argv = ["md", "--nstcalcenergy", "100", "--nstenergy", "5000", "--nstlog", "50000", "--nsttcouple", "100",
+            "--nstcomm", "100", "--solute-xtc-every", "1000", "--nstcalcenergy", "1000"]  # the last flag wins
+    assert ab.argv_cadence(argv, "DT2_SOLUTE") == want
+    assert ab.argv_cadence(argv[:11] + argv[13:], "DT2_SOLUTE") == {**want, "xtc_every": 0, "xtc_group": "none"}
+    assert ab.argv_cadence(["md", "--nstlog", "x"], "G")["nstlog"] is None
+    assert ab.argv_cadence(["md"], "G") == {**{k: None for k in ab.CADENCE_INT}, "xtc_every": 0, "xtc_group": "none"}
+    o = {"xtc_natoms": 35, "xtc_first_step": 0}  # the C2 observation that xtc_every 1000 implies
+    assert ab.cadence_same([{"t0": 1, "cadence": want, **o}, {"t0": 2, "cadence": dict(want), **o}, {"cadence": None}])
+    assert not ab.cadence_same([{"t0": 1, "cadence": want, **o}, {"t0": 2, "cadence": {**want, "nstlog": 1000}, **o}])
+    assert not ab.cadence_same([{"t0": 1, "cadence": {**want, "nsttcouple": None}, **o}])
+    assert not ab.cadence_same([{"cadence": want, **o}])  # no run leg: nothing proves the cadence
+    assert ab.iso_utc(0.5) == "1970-01-01T00:00:00.500000+00:00"
+
+
+def test_paired_legs_carry_the_lyra_m4_contract_fields(tmp_path, monkeypatch):
+    root = paired_root(tmp_path / "a")
+    rc, status, man, res = run_paired_worker(root, monkeypatch, tmp_path / "a")
+    assert rc == 0 and res["problems"] == [], res["problems"]
+    for x in res["legs"]:
+        assert x["arm"] in ("stock", "engine") and x["verdict"] in ("OK", "FAILED", "TIMEOUT", "NOT_RUN_BUDGET")
+        assert x["t0_utc"].endswith("+00:00") and x["t1_utc"].endswith("+00:00")  # explicit UTC, never naive local
+        assert abs(ab.datetime.fromisoformat(x["t0_utc"]).timestamp() - x["t0"]) < 1e-5
+        assert abs(ab.datetime.fromisoformat(x["t1_utc"]).timestamp() - x["t1"]) < 1e-5 and x["t1"] > x["t0"]
+        assert x["dir"] == f"m4/legs/{x['id']}" and x["cadence"] == CADENCE[x["config"]], x
+        assert f"{x['dir']}/{'leg.log.gz' if x['arm'] == 'stock' else 'run_summary.json'}" in man
+        want = (35, 0) if x["config"] == "ddao/nvt" else (None, None)  # LYRA 0752 C2
+        assert (x["xtc_natoms"], x["xtc_first_step"], x["xtc_error"]) == (*want, None), x
+        if x["arm"] == "engine":
+            assert x["engine_bin"] == "m4/bin/m3x_aa_md_cli.gz" and x["engine_bin"] in man
+            assert x["engine_elf_sha256"] == res["gated"][x["config"]]["elf_sha256"]
+        else:
+            assert "engine_bin" not in x and x["tpr_sha256"]
+    assert all(res["paired"][c]["conditions_worker"]["V6"] is True for c in CADENCE)
+    # one engine arm off the stock cadence: the worker's V6 mirror fails that config only
+    root = paired_root(tmp_path / "b")
+    plan = json.loads((root / "in" / "plan_m4.json").read_text())
+    argv = plan["engine"]["arms"]["ddao/nvt"]["argv"]
+    argv[argv.index("--nstlog") + 1] = "1000"
+    (root / "in" / "plan_m4.json").write_text(json.dumps(plan))
+    rc, status, man, res = run_paired_worker(root, monkeypatch, tmp_path / "b")
+    cw = {c: res["paired"][c]["conditions_worker"]["V6"] for c in CADENCE}
+    assert cw == {"w7018/nvt": True, "ddao/nvt": False}
+    assert res["paired"]["ddao/nvt"]["headline"]["status"].endswith("V6")
+    # C2: the engine writes 34 atoms while the stock writes 35: the observation contradicts the cadence record
+    root = paired_root(tmp_path / "c")
+    monkeypatch.setenv("FAKE_MD_XTC_NATOMS", "34")
+    rc, status, man, res = run_paired_worker(root, monkeypatch, tmp_path / "c")
+    assert {x["xtc_natoms"] for x in res["legs"] if x["config"] == "ddao/nvt"} == {34, 35}
+    cw = {c: res["paired"][c]["conditions_worker"]["V6"] for c in CADENCE}
+    assert cw == {"w7018/nvt": True, "ddao/nvt": False}
+    monkeypatch.delenv("FAKE_MD_XTC_NATOMS")
+
+
+def test_xtc_head_reads_the_first_frame_header(tmp_path):
+    f = tmp_path / "a.xtc"
+    assert ab.xtc_head(f) == (None, None, None)
+    f.write_bytes(b"".join(v.to_bytes(4, "big") for v in (1995, 35, 0)) + b"rest")
+    assert ab.xtc_head(f) == (35, 0, None)
+    f.write_bytes(b"".join(v.to_bytes(4, "big") for v in (1996, 35, 0)))
+    assert ab.xtc_head(f) == (None, None, "XTC magic 1996 != 1995")
+    f.write_bytes(b"\0\0")
+    assert ab.xtc_head(f)[2].startswith("unreadable XTC header")
+    base = {"t0": 1, "cadence": dict(CADENCE["ddao/nvt"]), "xtc_natoms": 35, "xtc_first_step": 0}
+    assert ab.cadence_same([base, dict(base)])
+    assert not ab.cadence_same([base, {**base, "xtc_first_step": 1000}])  # a different first frame
+    assert not ab.cadence_same([{**base, "xtc_natoms": None, "xtc_first_step": None}] * 2)  # xtc_every 1000, no file
+    assert not ab.cadence_same([{**base, "xtc_error": "XTC magic 1 != 1995"}] * 2)
+    none = {"t0": 1, "cadence": dict(CADENCE["w7018/nvt"]), "xtc_natoms": None, "xtc_first_step": None}
+    assert ab.cadence_same([none, dict(none)]) and not ab.cadence_same([none, {**none, "xtc_natoms": 3, "xtc_first_step": 0}])
+
+
+def test_the_paired_worker_refuses_a_non_utc_telemetry_clock(tmp_path, monkeypatch):
+    assert ab.tz_offset(ab.nvsmi_env()) == "+0000"  # nvidia-smi runs with TZ=UTC
+    root = paired_root(tmp_path)
+    monkeypatch.setattr(ab, "nvsmi_env", lambda: {**os.environ, "TZ": "EST5", "LC_ALL": "C"})
+    rc, status, man, res = run_paired_worker(root, monkeypatch, tmp_path)
+    assert rc != 0 and res["legs"] == [] and res["host"]["tz_offset"]["nvidia_smi_env"] == "-0500"
+    assert any("C4: the telemetry clock is not UTC" in x for x in res["problems"]), res["problems"]
+
+
+def test_the_stop_and_deadline_skips_are_not_run_budget_with_a_reason(tmp_path, monkeypatch):
+    root = paired_root(tmp_path)
+    monkeypatch.setattr(ab.PairedWorker, "can_start", lambda self, est, leg_id: (False, "past the worker deadline"))
+    rc, status, man, res = run_paired_worker(root, monkeypatch, tmp_path)
+    assert [(x["verdict"], x["skip_reason"]) for x in res["legs"]] == [("NOT_RUN_BUDGET", "deadline")] * 12
+    assert all("t0_utc" not in x and "dir" not in x for x in res["legs"])
+
+
+def test_paired_outbox_is_scored_not_blocked_by_lyra_m4_scorer(tmp_path, monkeypatch):
+    scorer = Path(ab.__file__).resolve().parent / "aa_m4_score.py"
+    if not scorer.is_file():
+        pytest.skip("LYRA's aa_m4_score.py is not in this tree")
+    # the harness is validated against this exact scorer (aa_m4_score v1.1, NEON 310685a); a new scorer means a re-check
+    assert ab.sha256_file(scorer) == "8fff8f7fd719558d31ee5be95878d165b37ae9e615faab543af7cea06b21894b"
+    root = paired_root(tmp_path)
+    rc, status, man, res = run_paired_worker(root, monkeypatch, tmp_path)
+    assert rc == 0 and res["problems"] == [], res["problems"]
+    ob = root / "outbox"
+    plan = json.loads((root / "in" / "plan_m4.json").read_text())
+    m0 = {"legs": [{"id": sa["m0_leg"], "kind": "formal", "verdict": "OK", "arm": "nt", "system": c.split("/")[0],
+                    "ens": c.split("/")[1], "tpr_sha256": sa["tpr_sha256"], "env": sa["env"],
+                    "argv": ["gmx", "mdrun", "-s", f"/root/aa/work/{c.split('/')[0]}/nvt.tpr", "-deffnm", "leg",
+                             "-nsteps", "348000", *sa["flags"], "-resetstep", "116000"]}
+                   for c, sa in plan["stock_arms"].items()]}
+    (tmp_path / "m0_results.json").write_text(json.dumps(m0))
+    args = []
+    for c in CADENCE:
+        eng = next(x for x in res["legs"] if x["config"] == c and x["arm"] == "engine")
+        args += ["--gated", f"{c}={res['gated'][c]['elf_sha256']}",
+                 "--gated-summary", f"{c}={ob / eng['dir'] / 'run_summary.json'}"]
+    out = tmp_path / "receipt.json"
+    p = subprocess.run([sys.executable, "-B", str(scorer), "score", "--root", str(ob),
+                        "--results", str(ob / "results" / "m4_results.json"),
+                        "--m0-results", str(tmp_path / "m0_results.json"), *args, "--out", str(out)],
+                       capture_output=True, text=True, timeout=300, stdin=subprocess.DEVNULL)
+    assert p.returncode == 0, (p.stdout[-3000:], p.stderr[-3000:])
+    rec = json.loads(out.read_text())
+    assert rec["blocked"] == [] and rec.get("verdict") != "BLOCKED"
+    for c in CADENCE:
+        cond = rec["configs"][c]["conditions"]
+        status = {k: v["status"] for k, v in cond.items()}
+        # sub-second fake legs cannot hold 22 telemetry samples: V4 fails on content, every schema field scores
+        assert status == {"V1": "PASS", "V2": "PASS", "V3": "PASS", "V4": "FAIL", "V5": "PASS", "V6": "PASS"}, cond
+
+
+def test_plan_paired_pins_the_cadence_reference_and_refuses_a_mismatch(tmp_path, monkeypatch):
+    run, root = m4_planner_env(tmp_path / "a", monkeypatch)
+    m4_rarchive(tmp_path / "a", monkeypatch)
+    assert ab.main(["plan-paired", "--engine-spec", "src/aa_m4_arms.json", "--gated", "w7018=m3w,ddao=m3d"]) == 0
+    plan = json.loads((run / "plan_m4.json").read_text())
+    assert {c: plan["cadence"][c]["ref"] for c in CADENCE} == CADENCE
+    assert plan["cadence"]["ddao/nvt"]["xtc_proof"]["group"] == "DT2_SOLUTE"
+    assert plan["cadence"]["ddao/nvt"]["xtc_proof"]["last_atom"] == 2 and plan["cadence"]["w7018/nvt"]["xtc_proof"] is None
+    assert plan["cadence"]["w7018/nvt"]["m0_mdlog"] == "m0/legs/030_formal_w7018_nvt_nt_r1/leg.log.gz"
+    assert plan["stock_arms"]["ddao/nvt"]["xtc_group"] == "DT2_SOLUTE" and plan["stock_arms"]["w7018/nvt"]["xtc_group"] == "none"
+    assert plan["engine"]["arms"]["ddao/nvt"]["xtc_group"] == "DT2_SOLUTE"
+    assert plan["engine"]["arms"]["w7018/nvt"]["xtc_group"] == "none"  # no XTC at the reference: no phantom group
+    assert plan["cadence"]["ddao/nvt"]["xtc_proof"]["engine_gro"] == "{GRO}" and "C3" in plan["cadence"]["w7018/nvt"]["note"]
+    assert [x["arm"] for x in plan["legs"][:2]] == ["stock", "engine"]
+    G = ["--gated", "w7018=m3w,ddao=m3d"]
+    spec = json.loads((root / "src" / "aa_m4_arms.json").read_text())
+    for i, (edit, why) in enumerate((
+            (lambda a: a.__setitem__(a.index("--nstlog") + 1, "1000"), r"differs from the M0 stock md.log on \['nstlog'\]"),
+            (lambda a: a.__delitem__(slice(a.index("--nsttcouple"), a.index("--nsttcouple") + 2)), r"\['nsttcouple'\]"),
+            (lambda a: a.__delitem__(slice(a.index("--solute-xtc-every"), a.index("--solute-xtc-every") + 2)),
+             r"\['xtc_every', 'xtc_group'\]"))):
+        bad = json.loads(json.dumps(spec))
+        edit(bad["arms"]["ddao/nvt"]["argv"])
+        run, root = m4_planner_env(tmp_path / f"b{i}", monkeypatch, spec=bad)
+        m4_rarchive(tmp_path / f"b{i}", monkeypatch)
+        with pytest.raises(ab.BenchError, match=why):
+            ab.main(["plan-paired", "--engine-spec", "src/aa_m4_arms.json", *G])
+    run, root = m4_planner_env(tmp_path / "c", monkeypatch)  # the ndx group is not the engine's solute
+    m4_local_inputs(tmp_path / "c", monkeypatch, ndx_group="1 2 3")
+    m0 = json.loads((run / "plan_m0.json").read_text())
+    m0["inputs"]["in/ddao/grompp.ndx"] = ab.sha256_file(tmp_path / "c" / "aa_inputs" / "ddao" / "grompp.ndx")
+    (run / "plan_m0.json").write_text(json.dumps(m0))
+    m4_rarchive(tmp_path / "c", monkeypatch)
+    with pytest.raises(ab.BenchError, match="is not the engine's solute"):
+        ab.main(["plan-paired", "--engine-spec", "src/aa_m4_arms.json", *G])
+    run, root = m4_planner_env(tmp_path / "d", monkeypatch)  # an M0 md.log the R: index does not vouch for
+    rarch = m4_rarchive(tmp_path / "d", monkeypatch)
+    rel = "m0/legs/031_formal_ddao_nvt_nt_r1/leg.log.gz"
+    with gzip.open(rarch / rel, "wb") as f:
+        f.write(b"   nstlog = 1\n")
+    with pytest.raises(ab.BenchError, match="not vouched for by the R: index"):
+        ab.main(["plan-paired", "--engine-spec", "src/aa_m4_arms.json", *G])
+    bad = json.loads(json.dumps(spec))  # C1: the proof is about the gro the engine loads
+    a = bad["arms"]["ddao/nvt"]["argv"]
+    a[a.index("--gro") + 1] = "/elsewhere/pre_em.gro"
+    run, root = m4_planner_env(tmp_path / "f", monkeypatch, spec=bad)
+    m4_rarchive(tmp_path / "f", monkeypatch)
+    with pytest.raises(ab.BenchError, match=r"needs the engine to load --gro \{GRO\}"):
+        ab.main(["plan-paired", "--engine-spec", "src/aa_m4_arms.json", *G])
+    run, root = m4_planner_env(tmp_path / "g", monkeypatch)  # C3: a 100 in the reference would be rewritten
+    rarch = m4_rarchive(tmp_path / "g", monkeypatch)
+    rel = "m0/legs/030_formal_w7018_nvt_nt_r1/leg.log.gz"
+    log = gzip.decompress((rarch / rel).read_bytes()).replace(b"= 5000", b"= 100")
+    with gzip.open(rarch / rel, "wb") as f:
+        f.write(log)
+    with open(rarch / "SHA256SUMS.txt", "a") as f:
+        f.write(f"{ab.sha256_file(rarch / rel)}  {rel}\n")
+    with pytest.raises(ab.BenchError, match="bench mode rewrites to 1000"):
+        ab.main(["plan-paired", "--engine-spec", "src/aa_m4_arms.json", *G])
+    run, root = m4_planner_env(tmp_path / "e", monkeypatch)  # a local md.mdp that is not the M0 pin
+    m4_rarchive(tmp_path / "e", monkeypatch)
+    (tmp_path / "e" / "aa_inputs" / "ddao" / "md.mdp").write_text("compressed-x-grps = System\n")
+    with pytest.raises(ab.BenchError, match="in/ddao/md.mdp is not the M0-pinned input"):
+        ab.main(["plan-paired", "--engine-spec", "src/aa_m4_arms.json", *G])
+
+
+def test_each_config_times_its_own_gated_binary(tmp_path, monkeypatch):
+    """M4 ships m3f's ELF for W7018 and m3d's for DDAO (LYRA 0726 (ii)): every engine leg runs, records and ships the
+    binary gated on its own system."""
+    root = paired_root(tmp_path)
+    plan = json.loads((root / "in" / "plan_m4.json").read_text())
+    md2 = FAKE_MD + "# a second gated build\n"
+    gz = root / "gated" / "m3d_aa_md_cli.gz"
+    with open(gz, "wb") as raw, gzip.GzipFile(filename="", mode="wb", fileobj=raw, mtime=0) as g:
+        g.write(md2.encode())
+    plan["gated"]["ddao/nvt"].update(tag="m3d", elf_sha256=hashlib.sha256(md2.encode()).hexdigest(),
+                                     gz_sha256=ab.sha256_file(gz), local="gated/m3d_aa_md_cli.gz",
+                                     vm_rel="gated/m3d_aa_md_cli.gz")
+    (root / "in" / "plan_m4.json").write_text(json.dumps(plan))
+    rc, status, man, res = run_paired_worker(root, monkeypatch, tmp_path)
+    assert rc == 0 and res["problems"] == [], res["problems"]
+    assert res["gated"]["ddao/nvt"]["elf_sha256"] != res["gated"]["w7018/nvt"]["elf_sha256"]
+    want = {"w7018/nvt": "m3x_aa_md_cli", "ddao/nvt": "m3d_aa_md_cli"}
+    eng = [x for x in res["legs"] if x["arm"] == "engine"]
+    assert len(eng) == 6
+    for x in eng:
+        assert x["argv"][0] == want[x["config"]], (x["config"], x["argv"][0])  # the binary that ran
+        assert x["engine_bin"] == f"m4/bin/{want[x['config']]}.gz" and x["engine_bin"] in man
+        assert x["engine_elf_sha256"] == x["elf_sha256"] == res["gated"][x["config"]]["elf_sha256"]
+        assert man[x["engine_bin"]][1] == res["gated"][x["config"]]["gz_sha256"]
+
+
+def test_a_stock_leg_records_the_tpr_it_ran_not_the_plan_pin(tmp_path, monkeypatch):
+    root = paired_root(tmp_path)
+    plan = json.loads((root / "in" / "plan_m4.json").read_text())
+    monkeypatch.setenv("FAKE_GMX_TOUCH_TPR", "1")  # every stock run rewrites its TPR after reading it
+    rc, status, man, res = run_paired_worker(root, monkeypatch, tmp_path)
+    for c in ("w7018/nvt", "ddao/nvt"):
+        stock = sorted((x for x in res["legs"] if x["config"] == c and x["arm"] == "stock"), key=lambda x: x["order_index"])
+        pin = plan["stock_arms"][c]["tpr_sha256"]
+        assert [x["tpr_sha256"] == pin for x in stock] == [True, False, False], c  # rep 1 ran the pinned file
+        assert res["paired"][c]["conditions_worker"]["V5"] is False
+
+
+def test_a_stop_mid_run_skips_the_rest_with_the_stop_reason(tmp_path, monkeypatch):
+    root = paired_root(tmp_path, reps=1)
+    orig = ab.PairedWorker.stock_leg
+
+    def stock_then_stop(self, leg, d, nsteps):  # a SIGTERM lands while the first stock leg runs
+        out = orig(self, leg, d, nsteps)
+        self.stop_requested = True
+        return out
+    monkeypatch.setattr(ab.PairedWorker, "stock_leg", stock_then_stop)
+    rc, status, man, res = run_paired_worker(root, monkeypatch, tmp_path)
+    legs = sorted(res["legs"], key=lambda x: x["order_index"])
+    assert len(legs) == 4 and legs[0]["verdict"] == "OK" and "skip_reason" not in legs[0]
+    assert [(x["verdict"], x["skip_reason"], x["why"]) for x in legs[1:]] == [
+        ("NOT_RUN_BUDGET", "stop", "stop requested (SIGTERM)")] * 3  # LYRA 0752: the reason travels verbatim
+
+
+G2_STUB_SCRIPT = r"""#!/usr/bin/env bash
+set -u
+IN="$1"; START="$2"; OUT="$3"; GRO="$4"
+mkdir -p "$OUT/logs"
+test -f "$IN/$GRO" || { echo "no gro"; exit 7; }
+sha256sum "$AA_MD_BIN" | cut -d' ' -f1 > "$OUT/logs/md_sha.txt"
+sha256sum "$AA_G2_START_TRR" | cut -d' ' -f1 > "$OUT/logs/g2_start_sha.txt"
+"$AA_MD_BIN" > "$OUT/logs/g2_npt.log"
+env | grep -E '^AA_' | sort > "$OUT/logs/env.txt"
+echo '{"steps": [{"step": "g2_npt", "rc": 0}]}' > "$OUT/suite_summary.json"
+"""
+G2_FAKE_ELF = "#!/bin/sh\necho gated engine ran\n"
+
+
+def g2_suite_root(tmp_path, *, tamper_gz=False, elf_pin=None, tamper_extra=False, env_extra=None):
+    root, raw = suite_root(tmp_path, env_extra=env_extra)
+    plan = json.loads((root / "in" / "plan_m1.json").read_text())
+    (root / "src" / "aa_run_g2_ddao.sh").write_text(G2_STUB_SCRIPT)
+    gz = root / "gated" / "m3d_aa_md_cli.gz"
+    gz.parent.mkdir()
+    with open(gz, "wb") as rawf, gzip.GzipFile(filename="", mode="wb", fileobj=rawf, mtime=0) as g:
+        g.write(G2_FAKE_ELF.encode())
+    gz_sha = ab.sha256_file(gz)
+    if tamper_gz:
+        with open(gz, "ab") as f:
+            f.write(b"x")
+    extra = root / "extra" / "g2d" / "ddao_chtc.trr"
+    extra.parent.mkdir(parents=True)
+    extra.write_bytes(b"chtc start frame")
+    ex_sha = ab.sha256_file(extra)
+    if tamper_extra:
+        extra.write_bytes(b"other frame")
+    plan.update(tag="g2d", files=[{"rel": "src/aa_run_g2_ddao.sh", "sha256": ab.sha256_file(root / "src" / "aa_run_g2_ddao.sh"),
+                                   "size": (root / "src" / "aa_run_g2_ddao.sh").stat().st_size}],
+                gated={"tag": "m3d", "elf_sha256": elf_pin or hashlib.sha256(G2_FAKE_ELF.encode()).hexdigest(),
+                       "gz_sha256": gz_sha, "local": "gated/m3d_aa_md_cli.gz", "vm_rel": "gated/m3d_aa_md_cli.gz"},
+                extra_inputs={"AA_G2_START_TRR": {"local": "extra/g2d/ddao_chtc.trr", "vm_rel": "extra/g2d/ddao_chtc.trr",
+                                                  "sha256": ex_sha, "size": 16, "source": ".work/x/ddao_chtc.trr"}})
+    plan["suite"]["script"] = "src/aa_run_g2_ddao.sh"
+    (root / "in" / "plan_g2d.json").write_text(json.dumps(plan))
+    return root
+
+
+def run_g2_worker(root, monkeypatch):
+    monkeypatch.setattr(ab, "effective_cpus", lambda: 8.0)
+    monkeypatch.setattr(ab.Worker, "verify_stock", lambda self: {"ok": True, "stubbed": True})
+    deadline = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + 3600))
+    rc = ab.main(["worker", "--root", str(root), "--plan-name", "plan_g2d.json", "--deadline-utc", deadline, "--vcpu", "4"])
+    man = {}
+    for line in (root / "outbox" / "MANIFEST.tsv").read_text().splitlines():
+        rel, size, sha = line.split("\t")
+        man[rel] = (int(size), sha)
+    return rc, man, json.loads((root / "outbox" / "results" / "g2d_results.json").read_text())
+
+
+def test_g2_suite_worker_runs_the_shipped_gated_elf_with_its_pinned_extra_input(tmp_path, monkeypatch):
+    root = g2_suite_root(tmp_path)
+    rc, man, res = run_g2_worker(root, monkeypatch)
+    assert rc == 0 and res["state"] == "done" and res["suite"]["rc"] == 0, res.get("problems")
+    elf = hashlib.sha256(G2_FAKE_ELF.encode()).hexdigest()
+    plan = json.loads((root / "in" / "plan_g2d.json").read_text())
+    assert res["gated"] == {"tag": "m3d", "elf_sha256": elf, "gz_sha256": plan["gated"]["gz_sha256"], "match": True}
+    assert res["extra_inputs"] == {"AA_G2_START_TRR": plan["extra_inputs"]["AA_G2_START_TRR"]["sha256"]}
+    ob = root / "outbox" / "g2d"
+    assert (ob / "logs" / "md_sha.txt").read_text().strip() == elf  # the script ran exactly the gated ELF
+    assert (ob / "logs" / "g2_start_sha.txt").read_text().strip() == plan["extra_inputs"]["AA_G2_START_TRR"]["sha256"]
+    assert (ob / "logs" / "g2_npt.log").read_text() == "gated engine ran\n"
+    env = dict(x.split("=", 1) for x in (ob / "logs" / "env.txt").read_text().splitlines())
+    assert env["AA_MD_BIN"] == str(root / "work" / "bin" / "m3d_aa_md_cli")
+    assert env["AA_G2_START_TRR"] == str((root / "extra" / "g2d" / "ddao_chtc.trr").resolve())
+    assert man["g2d/bin/aa_md_cli.gz"][1] == plan["gated"]["gz_sha256"]  # LYRA 0815: bin/aa_md_cli.gz, as for G1
+    assert res["collected"]["binaries"] == {}  # nothing was built
+
+
+def test_g2_suite_worker_refuses_a_wrong_gz_elf_or_extra_input_before_the_script(tmp_path, monkeypatch):
+    for i, (kw, why) in enumerate(((dict(tamper_gz=True), "is not the pinned one"),
+                                   (dict(elf_pin="0" * 64), "unpacks to"),
+                                   (dict(tamper_extra=True), "staged files differ from the plan"),
+                                   (dict(env_extra={"AA_MD_BIN": "/tmp/other"}), "suite env AA_MD_BIN refused"))):
+        root = g2_suite_root(tmp_path / str(i), **kw)
+        rc, man, res = run_g2_worker(root, monkeypatch)
+        assert rc != 0 and any(why in x for x in res["problems"]), (why, res["problems"])
+        assert not (root / "work" / "suite_out" / "logs" / "md_sha.txt").exists()  # the script never ran
+
+
+def test_plan_suite_g2_ships_the_r_archive_elf_builds_nothing_and_pins_extra_inputs(tmp_path, monkeypatch):
+    run = tmp_path / "run"
+    (run / "m0" / "results").mkdir(parents=True)
+    m0 = {"inputs": {"in/ddao/pre_em.gro": "b" * 64, "in/ddao/md.mdp": "c" * 64},
+          "systems": {"ddao": {"gro": "pre_em.gro"}},
+          "stock": {"dir": "gmx-2026.4", "so": "11", "gmx_sha256": "d" * 64, "lib_sha256": "e" * 64},
+          "version_require": ["CUDA"]}
+    (run / "plan_m0.json").write_text(json.dumps(m0))
+    (run / "m0" / "MANIFEST.tsv").write_text(f"tpr/ddao/nvt.tpr\t510000\t{'6' * 64}\n")
+    res = {"systems": {"ddao": {"equil": {"dir": "/root/aa/work/ddao/legs/001_equil_ddao_npt_g0"},
+                                "tprs": {"nvt": {"sha256": "6" * 64, "natoms": "21089"}}}}}
+    (run / "m0" / "results" / "m0_results.json").write_text(json.dumps(res))
+    monkeypatch.setattr(ab, "LOCAL_RUN", run)
+    monkeypatch.setattr(ab, "PLAN_PATH", run / "plan_m0.json")
+    m4_rarchive(tmp_path, monkeypatch)  # gated m3w / m3d in a fake R: archive (index-checked)
+    wt = tmp_path / "wt"  # the worktree: NOVA's g2 script and LYRA's start frame
+    (wt / "src").mkdir(parents=True)
+    (wt / "src" / "aa_run_g2_ddao.sh").write_text(G2_STUB_SCRIPT)
+    (wt / "src" / "aa_run_m1_suite.sh").write_text(STUB_SUITE)
+    trr = wt / ".work" / "lyra" / "runs" / "g2start" / "ddao_chtc.trr"
+    trr.parent.mkdir(parents=True)
+    trr.write_bytes(b"chtc start frame")
+    tsha = ab.sha256_file(trr)
+    monkeypatch.setattr(ab, "ROOT", wt)
+    X = f"AA_G2_START_TRR=.work/lyra/runs/g2start/ddao_chtc.trr@{tsha}"
+    base = ["plan-suite", "--tag", "g2d", "--start-cpt", "ddao", "--script", "src/aa_run_g2_ddao.sh", "--gated", "m3d"]
+    assert ab.main([*base, "--extra-input", X, "--env", "AA_G2_NPT_TRR_EVERY=200000"]) == 0
+    plan = json.loads((run / "plan_g2d.json").read_text())
+    g = plan["gated"]
+    assert g["tag"] == "m3d" and g["vm_rel"] == g["local"] == "gated/m3d_aa_md_cli.gz"
+    assert ab.sha256_file(run / g["local"]) == g["gz_sha256"]
+    with gzip.open(run / g["local"], "rb") as f:
+        assert hashlib.sha256(f.read()).hexdigest() == g["elf_sha256"]
+    assert [f["rel"] for f in plan["files"]] == ["src/aa_run_g2_ddao.sh"]  # no sources: nothing can be built
+    e = plan["extra_inputs"]["AA_G2_START_TRR"]
+    assert e == {"local": "extra/g2d/ddao_chtc.trr", "vm_rel": "extra/g2d/ddao_chtc.trr", "sha256": tsha, "size": 16,
+                 "source": ".work/lyra/runs/g2start/ddao_chtc.trr"}
+    assert (run / "extra" / "g2d" / "ddao_chtc.trr").read_bytes() == b"chtc start frame"
+    assert plan["suite"]["env"] == {"AA_NVCC_ARCH": "sm_89", "AA_G2_NPT_TRR_EVERY": "200000"}
+    assert plan["start"]["kind"] == "cpt" and plan["start"]["system"] == "ddao"
+    for bad, why in (
+            (["plan-suite", "--tag", "g2d", "--start-cpt", "ddao", "--script", "src/aa_run_g2_ddao.sh"], "--gated"),
+            (["plan-suite", "--tag", "m3x", "--start-cpt", "ddao", "--gated", "m3d"], "--gated"),
+            ([*base[:6], "src/aa_run_m1_suite.sh", *base[7:]], "takes a src/aa_run_g"),
+            ([*base, "--extra", "src/aa_run_m1_suite.sh"], "not a source file|no --extra sources"),
+            ([*base[:-1], "m3q"], "no gated binary"),
+            ([*base[:-1], "m3d/.."], "not an R: run tag"),
+            ([*base, "--env", "AA_MD_BIN=x"], "set by the worker"),
+            ([*base, "--extra-input", "AA_G2_START_TRR"], "refused"),
+            ([*base, "--extra-input", "AA_G2_START_TRR=.work/lyra/runs/g2start/ddao_chtc.trr"], "refused"),
+            ([*base, "--extra-input", f"AA_MD_BIN=.work/lyra/runs/g2start/ddao_chtc.trr@{tsha}"], "refused"),
+            ([*base, "--extra-input", f"PATH=.work/lyra/runs/g2start/ddao_chtc.trr@{tsha}"], "refused"),
+            ([*base, "--extra-input", f"AA_G2_START_TRR=.work/lyra/runs/g2start/ddao_chtc.trr@{'0' * 64}"],
+             "not the pinned bytes"),
+            ([*base, "--extra-input", f"AA_G2_START_TRR=/etc/hostname@{tsha}"], "not a file in the worktree"),
+            ([*base, "--extra-input", f"AA_G2_START_TRR=../../etc/hostname@{tsha}"], "not a file in the worktree"),
+            ([*base, "--extra-input", X, "--extra-input", X.replace("AA_G2_START_TRR", "AA_OTHER")], "given twice"),
+            ([*base, "--extra-input", X, "--extra-input", X], "refused")):
+        with pytest.raises(ab.BenchError, match=why):
+            ab.main(bad)

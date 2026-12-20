@@ -948,3 +948,242 @@ def test_step0_stage_checks_m0_pins_and_launch_needs_the_stock_window(env):
     bad = dict(plan, kind="suite")
     ar.write_json(ar.RUN / "plan_s0.json", bad)
     assert ar.main(["stage", "--tag", "s0"]) == 2  # kind and tag must agree
+
+
+
+# ------------------------------------------------------------------------------------------------ M4 paired kind
+def test_paired_stock_reservation_counts_until_reconciled_and_must_fit_the_m4_allowance():
+    t0 = 1_800_000_000
+    u = ar.fmt_utc
+    act = {"dph_total": 0.24, "storage_dph": 0.01, "segments": [{"state": "running", "start_utc": u(t0)}],
+           "stock_windows": [], "paired_stock": [{"tag": "m4", "reserved_s": 360.0, "dph": 0.24, "seconds": None}]}
+    lease = {"history": [{"stock_usd": 0.2857}], "active_instance": act, "stock_subcap_usd": 0.35,
+             "stock_m4_allowance_usd": 0.025}
+    assert ar.stock_spend(lease, t0 + 600) == pytest.approx(0.2857 + 360 / 3600 * 0.24)  # the whole reservation
+    act["paired_stock"][0]["seconds"] = 250.0
+    assert ar.stock_spend(lease, t0 + 600) == pytest.approx(0.2857 + 250 / 3600 * 0.24)  # then what was measured
+    assert ar.paired_stock_check(lease, {"stock_budget_s": 120.0}) == pytest.approx(120 / 3600 * 0.24)
+    with pytest.raises(ar.AaError, match="M4 stock allowance"):  # 250 s used + 200 s > $0.025
+        ar.paired_stock_check(lease, {"stock_budget_s": 200.0})
+    with pytest.raises(ar.AaError, match="M4 stock allowance"):  # no allowance recorded: no paired stock at all
+        ar.paired_stock_check(dict(lease, stock_m4_allowance_usd=None), {"stock_budget_s": 10.0})
+    with pytest.raises(ar.AaError, match="M4 stock allowance"):  # a destroyed instance's paired spend still counts
+        ar.paired_stock_check(dict(lease, history=[{"stock_usd": 0.2857, "paired_stock": [
+            {"tag": "m4", "seconds": 300.0, "dph": 0.24}]}]), {"stock_budget_s": 120.0})
+    with pytest.raises(ar.AaError, match="sub-cap"):
+        ar.paired_stock_check(dict(lease, history=[{"stock_usd": 0.345}]), {"stock_budget_s": 60.0})
+
+
+def test_stage_wants_pins_every_paired_start_and_the_replayed_stock_tprs():
+    start = {"kind": "cpt", "system": "w7018", "cpt": "../work/w7018/legs/001/leg.cpt", "tpr": "../work/w7018/nvt.tpr",
+             "tpr_sha256": "1" * 64}
+    suite = {"kind": "suite", "inputs": {"../in/w7018/w7018.gro": "a" * 64}, "start": start}
+    want, cpts = ar.stage_wants(suite)
+    assert want == {"../in/w7018/w7018.gro": "a" * 64, "../work/w7018/nvt.tpr": "1" * 64} and cpts == [start["cpt"]]
+    ddao = dict(start, system="ddao", cpt="../work/ddao/legs/001/leg.cpt", tpr="../work/ddao/nvt.tpr",
+                tpr_sha256="2" * 64)
+    paired = {"kind": "paired", "inputs": {"../in/ddao/pre_em.gro": "c" * 64}, "starts": {"w7018": start, "ddao": ddao},
+              "stock_arms": {"w7018/nvt": {"tpr": "../work/w7018/nvt.tpr", "tpr_sha256": "1" * 64},
+                             "ddao/npt": {"tpr": "../work/ddao/npt.tpr", "tpr_sha256": "3" * 64}}}
+    want, cpts = ar.stage_wants(paired)
+    assert want == {"../in/ddao/pre_em.gro": "c" * 64, "../work/w7018/nvt.tpr": "1" * 64,
+                    "../work/ddao/nvt.tpr": "2" * 64, "../work/ddao/npt.tpr": "3" * 64}
+    assert sorted(cpts) == sorted([start["cpt"], ddao["cpt"]])
+    for bad, why in ((dict(paired, starts={}), "without a start state"),
+                     (dict(paired, starts={"w7018": dict(start, cpt="../../etc/leg.cpt")}), "bad checkpoint path"),
+                     (dict(suite, start=None), "without a start state")):
+        with pytest.raises(ar.AaError, match=why):
+            ar.stage_wants(bad)
+    s0 = {"kind": "step0", "vm_pins": {"../outbox/x": "e" * 64}, "inputs": {}}
+    assert ar.stage_wants(s0) == ({"../outbox/x": "e" * 64}, [])
+    assert ar.stage_wants(dict(suite, stock_arms={"x": {"tpr": "../t", "tpr_sha256": "f" * 64}}))[0] == want_suite(start)
+
+
+def want_suite(start):
+    return {"../in/w7018/w7018.gro": "a" * 64, start["tpr"]: start["tpr_sha256"]}  # a suite never pins stock arms
+
+
+def test_the_watch_reconciles_the_paired_reservation_from_the_r_results(env):
+    assert create(env) == 0
+
+    def reserve(d):
+        d["active_instance"]["paired_stock"] = [{"tag": "m4", "reserved_s": 370.0, "dph": 0.24, "seconds": None}]
+    ar.update_lease(reserve)
+    assert ar.reconcile_paired_stock("m4") is None  # no R: results yet: the reservation stays
+    assert json.loads(ar.LEASE_PATH.read_text())["active_instance"]["paired_stock"][0]["seconds"] is None
+    res = ar.R_DEST / "m4" / "results" / "m4_results.json"
+    res.parent.mkdir(parents=True)
+    res.write_text(json.dumps({"stock_seconds": "NaN"}))
+    assert ar.reconcile_paired_stock("m4") is None  # not a finite measurement: still reserved
+    res.write_text(json.dumps({"state": "done", "stock_seconds": 251.734}))
+    now = time.time()  # the create() stock window is open: price both sides at one instant
+    before = ar.stock_spend(json.loads(ar.LEASE_PATH.read_text()), now)
+    assert ar.reconcile_paired_stock("m4") == pytest.approx(251.734)
+    lease = json.loads(ar.LEASE_PATH.read_text())
+    ps = lease["active_instance"]["paired_stock"][0]
+    assert ps["seconds"] == 251.734 and ps["reconciled_utc"]
+    assert ar.stock_spend(lease, now) == pytest.approx(before - (370.0 - 251.734) / 3600 * 0.24)
+    assert ar.reconcile_paired_stock("m4") is None  # nothing pending: idempotent
+    assert ar.reconcile_paired_stock("m4b") is None
+
+
+def paired_vm(env, budget_s):
+    """M0 leftovers for both systems on the fake VM plus a plan_m4.json (kind paired) that pins them."""
+    remote = suite_vm(env)
+    base = json.loads((ar.RUN / "plan_m1.json").read_text())
+    starts, stock_arms = {}, {}
+    for sysk in ("w7018", "ddao"):
+        tpr = remote / "work" / sysk / "nvt.tpr"
+        tpr.parent.mkdir(parents=True, exist_ok=True)
+        tpr.write_bytes(f"{sysk} tpr".encode())
+        cpt = remote / "work" / sysk / "legs" / "001_equil" / "leg.cpt"
+        cpt.parent.mkdir(parents=True, exist_ok=True)
+        cpt.write_bytes(b"CPT state")
+        starts[sysk] = {"kind": "cpt", "system": sysk, "cpt": f"../work/{sysk}/legs/001_equil/leg.cpt",
+                        "tpr": f"../work/{sysk}/nvt.tpr", "tpr_m0_rel": f"tpr/{sysk}/nvt.tpr",
+                        "tpr_sha256": ar.sha256_file(tpr), "natoms": 3, "frame_step": 0, "frame_time": 0.0}
+        stock_arms[f"{sysk}/nvt"] = {"tpr": f"../work/{sysk}/nvt.tpr", "tpr_sha256": ar.sha256_file(tpr),
+                                     "flags": ["-ntomp", "16", "-notunepme", "-noconfout"], "env": {"GMX_CUDA_GRAPH": "1"}}
+    gz = ar.RUN / "gated" / "m3x_aa_md_cli.gz"
+    gz.parent.mkdir(parents=True, exist_ok=True)
+    gz.write_bytes(b"gated gz bytes")
+    gated = {c: {"tag": "m3x", "local": "gated/m3x_aa_md_cli.gz", "vm_rel": "gated/m3x_aa_md_cli.gz",
+                 "gz_sha256": ar.sha256_file(gz), "elf_sha256": "f" * 64} for c in stock_arms}
+    plan = {"schema": "vera.aa.paired/1", "kind": "paired", "tag": "m4", "files": base["files"][:1],
+            "tool_sha256": base["tool_sha256"], "inputs": base["inputs"], "starts": starts, "stock": base["stock"],
+            "stock_arms": stock_arms, "stock_budget_s": budget_s, "timeout_s": 1800.0, "legs": [], "gated": gated}
+    ar.write_json(ar.RUN / "plan_m4.json", plan)
+    return remote
+
+
+def test_paired_stage_pins_both_starts_and_the_stock_tprs_and_launch_reserves_the_budget(env, capsys):
+    def refused(argv, why):
+        capsys.readouterr()
+        assert ar.main(argv) == 2
+        err = capsys.readouterr().err
+        assert why in err, err
+    assert create(env) == 0  # M0 style: a stock window is open
+    dph = float(json.loads(ar.LEASE_PATH.read_text())["active_instance"]["dph_total"])
+    fits = 0.025 * 3600.0 / dph  # the most stock seconds the M4 allowance buys at this rate
+    remote = paired_vm(env, budget_s=round(fits * 1.05, 1))
+    assert ar.main(["stage", "--tag", "m4"]) == 0
+    m4 = remote / "m4"
+    assert (m4 / "in" / "plan_m4.json").exists() and (m4 / "aa_bench.py").exists()
+    assert (m4 / "gated" / "m3x_aa_md_cli.gz").read_bytes() == b"gated gz bytes"  # shipped, never rebuilt
+    gz = ar.RUN / "gated" / "m3x_aa_md_cli.gz"
+    gz.write_bytes(b"other gz bytes")
+    refused(["stage", "--tag", "m4"], "gated/m3x_aa_md_cli.gz is not the pinned gated binary")
+    gz.write_bytes(b"gated gz bytes")
+    pm = json.loads((ar.RUN / "plan_m4.json").read_text())
+    for cfg, edit, why in (("ddao/nvt", {"local": "../x.gz", "vm_rel": "../x.gz"}, "bad gated binary path"),
+                           ("ddao/nvt", {"vm_rel": "gated/m3y_aa_md_cli.gz"}, "bad gated binary path"),
+                           ("ddao/nvt", {"gz_sha256": "0" * 64}, "is not the pinned gated binary"),
+                           ("w7018/nvt", {"gz_sha256": "0" * 64}, "pinned twice with different digests")):
+        bad = json.loads(json.dumps(pm))  # configs go in sorted order: the second one meets the first's pin
+        bad["gated"][cfg].update(edit)
+        ar.write_json(ar.RUN / "plan_m4.json", bad)
+        refused(["stage", "--tag", "m4"], why)
+    ar.write_json(ar.RUN / "plan_m4.json", pm)
+    nogated = dict(pm, gated={})
+    ar.write_json(ar.RUN / "plan_m4.json", nogated)
+    refused(["stage", "--tag", "m4"], "names no gated binaries")
+    ar.write_json(ar.RUN / "plan_m4.json", pm)
+    (remote / "work" / "ddao" / "nvt.tpr").write_bytes(b"other bytes")
+    refused(["stage", "--tag", "m4"], "../work/ddao/nvt.tpr")  # a replayed stock TPR (= the ddao start TPR) differs
+    (remote / "work" / "ddao" / "nvt.tpr").write_bytes(b"ddao tpr")
+    (remote / "work" / "w7018" / "legs" / "001_equil" / "leg.cpt").unlink()
+    refused(["stage", "--tag", "m4"], "checkpoint is not on this VM")  # one start checkpoint gone
+    (remote / "work" / "w7018" / "legs" / "001_equil" / "leg.cpt").write_bytes(b"CPT state")
+    assert ar.main(["stage", "--tag", "m4"]) == 0
+    refused(["launch", "--tag", "m4"], "stock window is open")
+    assert ar.main(["stop", "--reason", "M0 done"]) == 0
+    assert ar.main(["start", "--reason", "M4 paired"]) == 0
+    refused(["launch", "--tag", "m4"], "M4 stock allowance ($0.0000")  # none recorded in the lease
+    ar.update_lease(lambda d: d.__setitem__("stock_m4_allowance_usd", 0.025))
+    refused(["launch", "--tag", "m4"], "M4 stock allowance ($0.0250")  # 5% over it at this rate
+    assert "paired_stock" not in json.loads(ar.LEASE_PATH.read_text())["active_instance"]
+    plan = json.loads((ar.RUN / "plan_m4.json").read_text())
+    plan["stock_budget_s"] = round(fits * 0.95, 1)
+    ar.write_json(ar.RUN / "plan_m4.json", plan)
+    (m4 / "aa_bench.py").write_text(STUB_BENCH)
+    pids = [m4 / "state" / "worker.stubpid", m4 / "state" / "deadman.stubpid"]
+    try:
+        assert ar.main(["launch", "--tag", "m4"]) == 0
+        lease = json.loads(ar.LEASE_PATH.read_text())
+        ps = lease["active_instance"]["paired_stock"]
+        assert len(ps) == 1 and ps[0]["tag"] == "m4" and ps[0]["reserved_s"] == plan["stock_budget_s"]
+        assert ps[0]["seconds"] is None and ps[0]["dph"] == dph
+        assert lease["stock_spent_usd"] >= round(plan["stock_budget_s"] / 3600 * dph, 4) - 1e-4
+        assert len(lease["active_instance"]["stock_windows"]) == 1  # no stock window: paired stock is reserved
+    finally:
+        end = time.monotonic() + 10.0
+        while not all(p.exists() for p in pids) and time.monotonic() < end:
+            threading.Event().wait(0.1)
+        for p in pids:
+            if p.exists():
+                try:
+                    os.kill(int(p.read_text()), signal.SIGTERM)
+                except (ProcessLookupError, ValueError):
+                    pass
+
+
+
+def test_g2_tags_get_their_own_root():
+    assert ar.root_for("g2d") == f"{ar.REMOTE_ROOT}/g2d"
+    for bad in ("g2", "g3d", "g2dd", "g2D", "g2/d"):
+        with pytest.raises(ar.AaError, match="bad tag"):
+            ar.root_for(bad)
+
+
+def g2_stage_plan(env, remote):
+    """suite_vm's M0 leftovers plus a g2d plan: the script alone, the gated gz and LYRA's start frame as extras."""
+    plan = json.loads((ar.RUN / "plan_m1.json").read_text())
+    gz = ar.RUN / "gated" / "m3d_aa_md_cli.gz"
+    gz.parent.mkdir(parents=True, exist_ok=True)
+    gz.write_bytes(b"\x1f\x8bgated elf")
+    ex = ar.RUN / "extra" / "g2d" / "ddao_chtc.trr"
+    ex.parent.mkdir(parents=True, exist_ok=True)
+    ex.write_bytes(b"chtc start frame")
+    plan.update(tag="g2d", files=[f for f in plan["files"] if f["rel"] == "src/aa_run_m1_suite.sh"],
+                gated={"tag": "m3d", "elf_sha256": "a" * 64, "gz_sha256": ar.sha256_file(gz),
+                       "local": "gated/m3d_aa_md_cli.gz", "vm_rel": "gated/m3d_aa_md_cli.gz"},
+                extra_inputs={"AA_G2_START_TRR": {"local": "extra/g2d/ddao_chtc.trr", "vm_rel": "extra/g2d/ddao_chtc.trr",
+                                                  "sha256": ar.sha256_file(ex), "size": 16}})
+    ar.write_json(ar.RUN / "plan_g2d.json", plan)
+    return plan
+
+
+def test_g2_suite_stage_uploads_the_gated_gz_and_the_pinned_extra_input(env, capsys):
+    assert create(env) == 0
+    remote = suite_vm(env)
+    g2_stage_plan(env, remote)
+    assert ar.main(["stage", "--tag", "g2d"]) == 0
+    g2 = remote / "g2d"
+    assert (g2 / "gated" / "m3d_aa_md_cli.gz").read_bytes() == b"\x1f\x8bgated elf"
+    assert (g2 / "extra" / "g2d" / "ddao_chtc.trr").read_bytes() == b"chtc start frame"
+    assert (g2 / "src" / "aa_run_m1_suite.sh").exists() and not (g2 / "src" / "aa_trr_io.hpp").exists()
+    (ar.RUN / "extra" / "g2d" / "ddao_chtc.trr").write_bytes(b"changed")  # the run copy changed after planning
+    capsys.readouterr()
+    assert ar.main(["stage", "--tag", "g2d"]) == 2
+    assert "is not the pinned extra input" in capsys.readouterr().err
+    plan = g2_stage_plan(env, remote)
+    plan["extra_inputs"]["AA_G2_START_TRR"].update(local="extra/../../x.trr", vm_rel="extra/../../x.trr")
+    ar.write_json(ar.RUN / "plan_g2d.json", plan)
+    assert ar.main(["stage", "--tag", "g2d"]) == 2
+    assert "bad extra input AA_G2_START_TRR" in capsys.readouterr().err
+    plan = g2_stage_plan(env, remote)
+    plan["gated"]["gz_sha256"] = "0" * 64
+    ar.write_json(ar.RUN / "plan_g2d.json", plan)
+    assert ar.main(["stage", "--tag", "g2d"]) == 2
+    assert "is not the pinned gated binary" in capsys.readouterr().err
+
+
+def test_extra_uploads_only_for_suite_plans_and_only_pinned_paths():
+    assert ar.extra_uploads({"kind": "paired", "extra_inputs": {"AA_X": {"local": "extra/g2d/x"}}}) == {}
+    assert ar.extra_uploads({"kind": "suite"}) == {}
+    for bad in ({"AA_X": {"local": "extra/g2d/x", "vm_rel": "extra/g2d/y", "sha256": "a" * 64}},
+                {"aa_x": {"local": "extra/g2d/x", "vm_rel": "extra/g2d/x", "sha256": "a" * 64}},
+                {"AA_X": {"local": "extra/m1/x", "vm_rel": "extra/m1/x", "sha256": "a" * 64}},
+                {"AA_X": {"local": "extra/g2d/missing", "vm_rel": "extra/g2d/missing", "sha256": "a" * 64}}):
+        with pytest.raises(ar.AaError):
+            ar.extra_uploads({"kind": "suite", "extra_inputs": bad})

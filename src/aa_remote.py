@@ -181,6 +181,9 @@ def stock_spend(lease, now=None):
     total = sum(float(h.get("stock_usd", 0.0)) for h in lease.get("history") or [])
     a = lease.get("active_instance")
     if a:
+        for ps in a.get("paired_stock", []):  # M4: stock legs inside an engine session (reservation until reconciled)
+            s = ps.get("seconds") if ps.get("seconds") is not None else ps.get("reserved_s", 0.0)
+            total += float(s) / 3600.0 * float(ps.get("dph") or a["dph_total"])
         for w in a.get("stock_windows", []):
             w0 = parse_utc(w["start_utc"])
             w1 = parse_utc(w["end_utc"]) if w.get("end_utc") else now
@@ -701,7 +704,7 @@ def cmd_stage(a):
     return 0
 
 
-TAG_RE = re.compile(r"m[0-4]|m[1-4][b-z]|s0")  # s0: M0-S0 stock refs (NEON option A); m1b..: milestone re-checks
+TAG_RE = re.compile(r"m[0-4]|m[1-4][b-z]|s0|g2[a-z]")  # g2<x>: G2-only runs of a shipped ELF  # s0: M0-S0 stock refs (NEON option A); m1b..: milestone re-checks
 
 
 def root_for(tag):
@@ -714,14 +717,80 @@ def launch_path(tag):
     return RUN / ("launch.json" if tag == "m0" else f"launch_{tag}.json")
 
 
+def stage_wants(plan):
+    """VM paths the stage verifies by digest, and the checkpoints that must be present, for a suite/step-0/paired
+    plan (M4 paired: every system's start state and the M0 TPRs its stock legs replay)."""
+    kind = plan.get("kind")
+    want = dict(plan["vm_pins"]) if kind == "step0" else dict(plan["inputs"])  # step0: M0 inputs, TPRs, results
+    if kind == "paired":
+        starts = list((plan.get("starts") or {}).values())
+    else:
+        starts = [plan["start"]] if plan.get("start") is not None else []
+    need(starts or kind == "step0", "suite plan without a start state")
+    cpts = []
+    for start in starts:
+        if start.get("kind") == "cpt":
+            want[start["tpr"]] = start["tpr_sha256"]
+            need(re.fullmatch(r"\.\./[A-Za-z0-9_./-]+/leg\.cpt", start["cpt"]) and ".." not in start["cpt"].split("/")[1:],
+                 f"bad checkpoint path {start['cpt']}")
+            cpts.append(start["cpt"])
+        else:
+            want[start["rel"]] = start["sha256"]
+    for sa in (plan.get("stock_arms") or {}).values() if kind == "paired" else ():
+        want[sa["tpr"]] = sa["tpr_sha256"]
+    return want, cpts
+
+
+GATED_BIN_RE = re.compile(r"gated/m[0-9][a-z0-9]{0,3}_aa_md_cli\.gz")
+
+
+def gated_uploads(plan):
+    """M4 (VERA 0721, NEON-approved): each config's gated ELF travels as the gz plan-paired copied out of the R:
+    archive into <run>/gated/; a rebuild on the VM would embed a new nvcc tmpxft_<pid> (never the gated binary)."""
+    if plan.get("kind") == "suite":  # LYRA 0808: a G2-only suite runs one shipped gated ELF (none: it builds)
+        g = plan.get("gated")
+        if not g:
+            return {}
+        rel = g.get("local")
+        need(isinstance(rel, str) and GATED_BIN_RE.fullmatch(rel) and g.get("vm_rel") == rel, f"bad gated binary path: {rel!r}")
+        need((RUN / rel).is_file() and sha256_file(RUN / rel) == g.get("gz_sha256"), f"{rel} is not the pinned gated binary: re-plan")
+        return {rel: g["gz_sha256"]}
+    if plan.get("kind") != "paired":
+        return {}
+    gated = plan.get("gated") or {}
+    need(gated, "the paired plan names no gated binaries")
+    out = {}
+    for c, g in sorted(gated.items()):
+        rel = g.get("local")
+        need(isinstance(rel, str) and GATED_BIN_RE.fullmatch(rel) and g.get("vm_rel") == rel,
+             f"bad gated binary path for {c}: {rel!r}")
+        need(out.get(rel, g.get("gz_sha256")) == g.get("gz_sha256"), f"{rel} pinned twice with different digests")
+        local = RUN / rel
+        need(local.is_file() and sha256_file(local) == g.get("gz_sha256"), f"{rel} is not the pinned gated binary: re-plan")
+        out[rel] = g["gz_sha256"]
+    return out
+
+
+def extra_uploads(plan):
+    """LYRA 0808: pinned extra inputs of a G2-only suite (the g2 start TRR), copied into <run>/extra/<tag>/ at plan time."""
+    out = {}
+    for k, e in sorted((plan.get("extra_inputs") or {}).items()) if plan.get("kind") == "suite" else ():
+        rel = e.get("local")
+        need(isinstance(rel, str) and re.fullmatch(r"extra/g2[a-z]/[A-Za-z0-9_.-]{1,80}", rel) and e.get("vm_rel") == rel
+             and re.fullmatch(r"AA_[A-Z0-9_]{1,40}", k), f"bad extra input {k}: {rel!r}")
+        need((RUN / rel).is_file() and sha256_file(RUN / rel) == e.get("sha256"), f"{rel} is not the pinned extra input: re-plan")
+        out[rel] = e["sha256"]
+    return out
+
+
 def stage_suite(tag):
     """Engine suite leg (M1+): the pinned aa_bench.py, plan and sources into <root>/<tag>; inputs, stock tools and the
     M0 start state must already sit on this VM with the plan's digests (nothing stock is re-staged)."""
     plan_path = RUN / f"plan_{tag}.json"
     plan = read_json(plan_path)
     kind = plan.get("kind")
-    need(kind in ("suite", "step0") and plan.get("tag") == tag and (kind == "step0") == (tag == "s0"),
-         f"{plan_path.name} is not a {tag} suite/step-0 plan")
+    need(kind in ("suite", "step0", "paired") and plan.get("tag") == tag and (kind == "step0") == (tag == "s0")
+         and (kind != "paired" or re.fullmatch(r"m4[b-z]?", tag)), f"{plan_path.name} is not a {tag} suite/step-0/paired plan")
     bench = ROOT / "src" / "aa_bench.py"
     need(plan["tool_sha256"] == sha256_file(bench), "aa_bench.py changed after the plan was written: re-plan")
     root = root_for(tag)
@@ -733,6 +802,8 @@ def stage_suite(tag):
         local = ROOT / rel
         need(local.is_file() and sha256_file(local) == f["sha256"], f"{rel} changed after the plan was written: re-plan")
         files.append((local, f"{root}/{rel}", f["sha256"]))
+    for rel, sha in sorted({**gated_uploads(plan), **extra_uploads(plan)}.items()):  # gated ELFs (never rebuilt), extras
+        files.append((RUN / rel, f"{root}/{rel}", sha))
     rem = Remote().mux()
     rem.run(f"mkdir -p {root}/in {root}/state {root}/src", timeout=60)
     # the VM deadman arms only when <root>/state/lease_id names this container (live M1 2026-12-20: without it the
@@ -741,18 +812,10 @@ def stage_suite(tag):
     got = {}
     for local, remote, sha in files:
         got[remote] = rem.put(local, remote, sha)
-    want = dict(plan["vm_pins"]) if kind == "step0" else dict(plan["inputs"])  # step0: M0 inputs, TPRs, results
-    start = plan.get("start")
-    if start is None:
-        need(kind == "step0", "suite plan without a start state")
-    elif start.get("kind") == "cpt":  # trjconv on the VM from the M0 equilibration checkpoint (no stock MD)
-        want[start["tpr"]] = start["tpr_sha256"]
-        need(re.fullmatch(r"\.\./[A-Za-z0-9_./-]+/leg\.cpt", start["cpt"]) and ".." not in start["cpt"].split("/")[1:],
-             f"bad checkpoint path {start['cpt']}")
-        here = rem.text(f"cd {root} && if test -s {start['cpt']}; then echo present; else echo absent; fi", timeout=60)
+    want, cpts = stage_wants(plan)
+    for cpt in cpts:  # trjconv on the VM from the M0 equilibration checkpoint (no stock MD)
+        here = rem.text(f"cd {root} && if test -s {cpt}; then echo present; else echo absent; fi", timeout=60)
         need(here.strip() == "present", "the M0 equilibration checkpoint is not on this VM (M0 state gone?)")
-    else:
-        want[start["rel"]] = start["sha256"]
     st = plan["stock"]
     want[f"{st['dir']}/bin/gmx"] = st["gmx_sha256"]
     want[f"{st['dir']}/lib/libgromacs.so.{st['so']}.0.0"] = st["lib_sha256"]
@@ -766,6 +829,47 @@ def stage_suite(tag):
     print(json.dumps({"staged": len(files), "uploaded": sum(v == "uploaded" for v in got.values()),
                       "verified_on_vm": len(want), "tag": tag}, indent=1))
     return 0
+
+
+def paired_stock_check(lease, plan):
+    """The paired plan's stock budget, priced at this instance's rate, must fit what is left of NEON's M4 allowance
+    (every paired reservation or measured spend so far counts) and the stock sub-cap. Returns its USD."""
+    a = lease["active_instance"]
+    usd = float(plan["stock_budget_s"]) / 3600.0 * float(a["dph_total"])
+    allow = float(lease.get("stock_m4_allowance_usd") or 0.0)
+    used = 0.0
+    for h in [a] + list(lease.get("history") or []):
+        for ps in h.get("paired_stock", []) or []:
+            s = ps.get("seconds") if ps.get("seconds") is not None else ps.get("reserved_s", 0.0)
+            used += float(s) / 3600.0 * float(ps.get("dph") or a["dph_total"])
+    need(used + usd <= allow + 1e-9,
+         f"the paired stock budget (${usd:.4f}) does not fit the M4 stock allowance (${allow:.4f}, ${used:.4f} used)")
+    need(stock_spend(lease) + usd <= float(lease["stock_subcap_usd"]) + 1e-9,
+         "the paired stock budget would break the stock sub-cap")
+    return usd
+
+
+def reconcile_paired_stock(tag):
+    """M4: replace the launch-time stock reservation with the stock seconds the worker measured, read from the
+    R: copy of its results. Without a readable value the reservation stays (conservative)."""
+    lease = load_lease()
+    act = lease.get("active_instance") or {}
+    if not any(r.get("tag") == tag and r.get("seconds") is None for r in act.get("paired_stock", [])):
+        return None
+    try:
+        secs = float(read_json(R_DEST / tag / "results" / f"{tag}_results.json")["stock_seconds"])
+        need(math.isfinite(secs) and secs >= 0.0, "bad stock_seconds")
+    except (OSError, ValueError, KeyError, TypeError, AaError):
+        event(event="paired_stock_unreconciled", tag=tag)
+        return None
+
+    def upd(d):
+        for r in d["active_instance"].get("paired_stock", []):
+            if r.get("tag") == tag and r.get("seconds") is None:
+                r["seconds"], r["reconciled_utc"] = round(secs, 3), utc_now()
+    update_lease(upd)
+    event(event="paired_stock_reconciled", tag=tag, seconds=round(secs, 3))
+    return secs
 
 
 def suite_deadline(lease, timeout_s, now=None):
@@ -794,6 +898,9 @@ def launch_suite(tag, fresh=False):
     else:
         need(not wins or wins[-1].get("end_utc"),
              "suite legs are engine-only: the stock window is open (stop, then start without --stock-session)")
+    paired = plan.get("kind") == "paired"
+    if paired:  # M4 (NEON ruling b): stock legs inside the engine session, paid from the M4 allowance
+        paired_stock_check(lease, plan)
     st = rem.text(f"cat {root}/state/status.json 2>/dev/null || true", timeout=60)
     if st.strip():
         # live M0-S0 2026-12-20: the s0 worker ended in error before its first leg; a relaunch keeps the old run aside
@@ -813,7 +920,7 @@ def launch_suite(tag, fresh=False):
     if stock_legs:
         deadline = min(worker_deadline(lease), time.time() + float(plan["timeout_s"]))
     else:
-        deadline = suite_deadline(lease, plan["suite"]["timeout_s"])
+        deadline = suite_deadline(lease, plan["timeout_s"] if paired else plan["suite"]["timeout_s"])
     horizon = deadline + 15 * 60
     vcpu = max(1, int(math.floor(float(act.get("vcpu") or 8))))
     w = (f"setsid nohup python3 -B aa_bench.py worker --root {root} --plan-name plan_{tag}.json --deadline-utc "
@@ -831,6 +938,12 @@ def launch_suite(tag, fresh=False):
         probe = json.loads(rem.text(f"cd {root} && python3 -B aa_bench.py probe --root {root}", timeout=60))
     if not probe.get("deadman_alive"):  # warn, never fail: the worker already runs and still needs its watch
         print(f"WARNING: the {tag} VM deadman is not armed: the local watch is the only stop", file=sys.stderr)
+    if paired:
+        def reserve(d):
+            d["active_instance"].setdefault("paired_stock", []).append(
+                {"tag": tag, "reserved_s": float(plan["stock_budget_s"]), "dph": float(act["dph_total"]),
+                 "launched_utc": utc_now(), "seconds": None})
+        update_lease(reserve)
     event(event="launched", tag=tag, deadline=fmt_utc(deadline), deadman_alive=probe.get("deadman_alive"))
     write_json(launch_path(tag), {"tag": tag, "deadline_utc": fmt_utc(deadline), "horizon_utc": fmt_utc(horizon),
                                   "vcpu": vcpu, "launched_utc": utc_now()})
@@ -1287,7 +1400,8 @@ def watch(poll_s=60.0, *, tag="m0", sleep=time.sleep, clock=time.time):
     finally:
         stop_instance(f"watch: {reason}")
     rb = readback_all() if pulled else None
-    return {"reason": reason, "pulled": pulled, "readback_bad": (rb or {}).get("bad")}
+    paired_s = reconcile_paired_stock(tag) if pulled and not (rb or {}).get("bad") else None
+    return {"reason": reason, "pulled": pulled, "readback_bad": (rb or {}).get("bad"), "paired_stock_s": paired_s}
 
 
 def cmd_watch(a):

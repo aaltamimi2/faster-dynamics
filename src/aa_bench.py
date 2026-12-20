@@ -26,6 +26,7 @@ import os
 import re
 import shutil
 import signal
+import statistics
 import struct
 import subprocess
 import sys
@@ -871,6 +872,7 @@ def telemetry_summary(path, window=None):
             "enforced_power_limit_w": sorted(set(col(rows, "enforced.power.limit"))),
             "pstates": sorted({r["pstate"] for r in rows if r.get("pstate")}),
             "throttle_union": u_all, "throttle_counts": c_all,
+            "all": {"power_draw_w": rng(rows, "power.draw"), "temperature_c": rng(rows, "temperature.gpu")},
             "busy": {"power_draw_w": rng(busy, "power.draw"), "clocks_sm_mhz": rng(busy, "clocks.sm"),
                      "clocks_gr_mhz": rng(busy, "clocks.gr"), "clocks_mem_mhz": rng(busy, "clocks.mem"),
                      "temperature_c": rng(busy, "temperature.gpu"), "utilization_pct": rng(busy, "utilization.gpu"),
@@ -1618,6 +1620,9 @@ SUITE_ENTRIES = ("src/aa_md_cli.cu", "src/aa_standalone_bench.cu")
 SUITE_SCRIPT = "src/aa_run_m1_suite.sh"
 INCLUDE_RE = re.compile(r'(?m)^\s*#\s*include\s+"([^"]+)"')
 SUITE_ENV_RE = re.compile(r"^AA_[A-Z0-9_]{1,40}$")
+SUITE_TAG_RE = re.compile(r"m[1-4][b-z]?|g2[a-z]")  # g2<x>: a G2-only run of a shipped gated ELF (LYRA 0808)
+SUITE_RESERVED_ENV = ("AA_NVCC_ARCH", "AA_MD_BIN")
+EXTRA_NAME_RE = re.compile(r"[A-Za-z0-9_.-]{1,80}")
 ALREADY_COMPRESSED = (".gz", ".xtc", ".zst", ".png", ".nsys-rep")
 SUITE_MIN_TIMEOUT_S = 60.0
 
@@ -1648,7 +1653,8 @@ def include_closure(entries, root=ROOT):
 
 def cmd_plan_suite(a):
     """plan_<tag>.json for one engine suite leg on the M0 VM (inputs, stock tools and start state already there)."""
-    need(re.fullmatch(r"m[1-4][b-z]?", a.tag), "tag must be m1..m4 (a re-check: m1b..m4z)")
+    need(SUITE_TAG_RE.fullmatch(a.tag), "tag must be m1..m4 (a re-check: m1b..m4z) or g2<x> (a G2-only run)")
+    need(a.tag.startswith("g") == bool(a.gated), "a g2<x> tag runs a shipped gated ELF (--gated) and only it does")
     m0 = read_json(PLAN_PATH)
     man_path = LOCAL_RUN / "m0" / "MANIFEST.tsv"
     need(man_path.is_file(), "no local M0 manifest (pull M0 first)")
@@ -1671,9 +1677,10 @@ def cmd_plan_suite(a):
         start = m0_cpt_start(read_json(res_path), rows, a.start_cpt)
     sysk = a.start_cpt or "w7018"
     script = a.script or SUITE_SCRIPT
-    need(re.fullmatch(r"src/aa_run_(m[1-4]_(suite|w7018|ddao)|v[1-9]_(probe|w7018|ddao))\.sh", script)
+    need(re.fullmatch(r"src/aa_run_(m[1-4]_(suite|w7018|ddao)|v[1-9]_(probe|w7018|ddao)|g[1-9]_(w7018|ddao))\.sh", script)
          and (ROOT / script).is_file(), f"suite script {script!r} is not an existing src/aa_run_m<k>_<suite|w7018|ddao>.sh"
-                                        " or src/aa_run_v<k>_<probe|w7018|ddao>.sh")
+                                        ", src/aa_run_v<k>_<probe|w7018|ddao>.sh or src/aa_run_g<k>_<w7018|ddao>.sh")
+    need(not a.gated or script.startswith("src/aa_run_g"), "a gated run takes a src/aa_run_g<k>_<sys>.sh script")
     extra = tuple(a.extra or ())
     for e in extra:
         need(re.fullmatch(r"src/[A-Za-z0-9_./-]+\.(cu|cuh|hpp|h|cpp)", e) and ".." not in e.split("/")
@@ -1684,8 +1691,35 @@ def cmd_plan_suite(a):
         need(sep and SUITE_ENV_RE.fullmatch(k) and k != "AA_NVCC_ARCH" and re.fullmatch(r"[A-Za-z0-9_.,:+-]{1,64}", v),
              f"--env {kv!r} refused (AA_KEY=VALUE with a plain value; the arch is --arch)")
         need(k not in env, f"--env {k} given twice")
+        need(k not in SUITE_RESERVED_ENV, f"--env {k} refused (set by the worker)")
         env[k] = v
-    rels = include_closure(SUITE_ENTRIES + extra) + [script]
+    gated = None
+    if a.gated:  # LYRA 0808 / NEON: ship the gated ELF from R:, never rebuild (a rebuild embeds a new tmpxft_<pid>)
+        need(re.fullmatch(r"m[0-9][a-z0-9]{0,3}", a.gated), f"--gated {a.gated!r} is not an R: run tag")
+        need(not extra, "--gated runs the shipped ELF: no --extra sources (nothing is built)")
+        gated = gated_info(a.gated, "nvt")
+    extras = {}
+    for kv in a.extra_input or ():
+        k, sep, rest = kv.partition("=")
+        path, sep2, sha = rest.rpartition("@")
+        need(sep and sep2 and path and SUITE_ENV_RE.fullmatch(k) and k not in SUITE_RESERVED_ENV and k not in env
+             and k not in extras and re.fullmatch(r"[0-9a-f]{64}", sha), f"--extra-input {kv!r} refused (AA_KEY=PATH@SHA256)")
+        p = Path(path) if Path(path).is_absolute() else ROOT / path
+        p = p.resolve()
+        need(p.is_file() and p.is_relative_to(ROOT.resolve()), f"--extra-input {k}: {path} is not a file in the worktree")
+        need(EXTRA_NAME_RE.fullmatch(p.name), f"--extra-input {k}: bad file name {p.name!r}")
+        need(sha256_file(p) == sha, f"--extra-input {k}: {path} is not the pinned bytes ({sha[:16]})")
+        rel = f"extra/{a.tag}/{p.name}"
+        need(all(e["local"] != rel for e in extras.values()), f"--extra-input {k}: {p.name} given twice")
+        local = LOCAL_RUN / rel
+        local.parent.mkdir(parents=True, exist_ok=True)
+        part = local.with_name(local.name + ".part")
+        shutil.copyfile(p, part)
+        os.replace(part, local)
+        need(sha256_file(local) == sha, f"--extra-input {k}: the run copy is not the pinned bytes")
+        extras[k] = {"local": rel, "vm_rel": rel, "sha256": sha, "size": local.stat().st_size,
+                     "source": p.relative_to(ROOT.resolve()).as_posix()}
+    rels = [script] if gated else include_closure(SUITE_ENTRIES + extra) + [script]
     files = [{"rel": r, "sha256": sha256_file(ROOT / r), "size": (ROOT / r).stat().st_size} for r in sorted(set(rels))]
     inputs = {f"../{k}": v for k, v in m0["inputs"].items() if k.startswith(f"in/{sysk}/")}
     gro = (m0.get("systems", {}).get(sysk) or {}).get("gro") or f"{sysk}.gro"
@@ -1699,6 +1733,10 @@ def cmd_plan_suite(a):
             "stock": stock, "version_require": m0["version_require"],
             "suite": {"script": script, "timeout_s": float(a.timeout_s), "env": env},
             "reserve_s": 120.0, "compress_min_bytes": 1 << 20, "outbox_max_bytes": 3 << 30}
+    if gated:
+        plan["gated"] = gated
+    if extras:
+        plan["extra_inputs"] = extras
     need(100 <= a.telemetry_ms <= 60000, "--telemetry-ms is outside 100..60000")
     plan["telemetry"] = {"period_ms": int(a.telemetry_ms), "required": not a.telemetry_optional}
     if a.expect_power_w is not None:
@@ -1712,7 +1750,9 @@ def cmd_plan_suite(a):
     print(json.dumps({"plan": out.name, "sha256": sha256_file(out), "files": len(files),
                       "inputs": len(inputs), "start": a.start_rel or start["cpt"],
                       "timeout_s": plan["suite"]["timeout_s"], "telemetry": plan["telemetry"],
-                      "expect_power_limit_w": plan.get("expect_power_limit_w")}, indent=1))
+                      "expect_power_limit_w": plan.get("expect_power_limit_w"),
+                      "gated": {k: gated[k] for k in ("tag", "elf_sha256", "gz_sha256")} if gated else None,
+                      "extra_inputs": {k: e["sha256"] for k, e in extras.items()}}, indent=1))
     return 0
 
 
@@ -1758,7 +1798,8 @@ class SuiteWorker(Worker):
     def __init__(self, root, deadline_utc, vcpu, *, plan_name, **kw):
         super().__init__(root, deadline_utc, vcpu, plan_name=plan_name, **kw)
         self.tag = self.plan["tag"]
-        need(self.plan.get("kind") == "suite" and re.fullmatch(r"m[1-4][b-z]?", self.tag or ""), "not a suite plan")
+        need(self.plan.get("kind") == "suite" and SUITE_TAG_RE.fullmatch(self.tag or ""), "not a suite plan")
+        self.md_bin = None
         self.build = (self.root / self.plan["stock"]["dir"]).resolve()
         self.gmx = str(self.build / "bin" / "gmx")
         self.results = {"schema": SUITE_SCHEMA, "tag": self.tag, "plan_sha256": sha256_file(self.root / "in" / plan_name),
@@ -1769,6 +1810,11 @@ class SuiteWorker(Worker):
                if not (self.root / f["rel"]).is_file() or sha256_file(self.root / f["rel"]) != f["sha256"]]
         bad += [rel for rel, sha in sorted(self.plan["inputs"].items())
                 if not (self.root / rel).is_file() or sha256_file(self.root / rel) != sha]
+        for k, e in sorted((self.plan.get("extra_inputs") or {}).items()):  # LYRA 0808: e.g. the g2 start TRR
+            need(SUITE_ENV_RE.fullmatch(k) and k not in SUITE_RESERVED_ENV and re.fullmatch(
+                r"extra/g2[a-z]/[A-Za-z0-9_.-]{1,80}", str(e.get("vm_rel"))), f"bad extra input {k}")
+            if not (self.root / e["vm_rel"]).is_file() or sha256_file(self.root / e["vm_rel"]) != e["sha256"]:
+                bad.append(e["vm_rel"])
         need(not bad, f"staged files differ from the plan: {bad[:4]}")
         st = self.plan["start"]
         if st.get("kind") == "cpt":
@@ -1785,11 +1831,38 @@ class SuiteWorker(Worker):
     def start_from_cpt(self, st):
         return self.cpt_start_frame(st, self.work, f"{self.tag}/start")
 
+    def install_gated(self):
+        """LYRA 0808: a G2-only run executes exactly the gated ELF: the staged gz must be the pinned one and must unpack
+        to the pinned ELF before the script starts; the gz travels with the pull."""
+        g = self.plan.get("gated")
+        if not g:
+            return None
+        need(GATED_BIN_RE.fullmatch(str(g.get("vm_rel"))), "bad gated binary path")
+        gz = self.root / g["vm_rel"]
+        need(gz.is_file() and sha256_file(gz) == g["gz_sha256"], f"the gated binary {g['vm_rel']} is not the pinned one")
+        dest = self.work / "bin" / Path(g["vm_rel"]).name[:-3]
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        tmp = dest.with_name(dest.name + ".tmp")
+        with gzip.open(gz, "rb") as f, open(tmp, "wb") as o:
+            shutil.copyfileobj(f, o)
+        os.chmod(tmp, 0o755)
+        os.replace(tmp, dest)
+        elf = sha256_file(dest)
+        need(elf == g["elf_sha256"], f"the gated ELF unpacks to {elf[:16]}, not {g['elf_sha256'][:16]}")
+        self.md_bin = dest
+        self.outbox(gz, f"{self.tag}/bin/aa_md_cli.gz")  # LYRA 0815: bin/aa_md_cli.gz in the run directory, as for G1
+        return {"tag": g["tag"], "elf_sha256": elf, "gz_sha256": g["gz_sha256"], "match": True}
+
     def suite_env(self):
         env = clean_env(os.environ)
         for k, v in self.plan["suite"].get("env", {}).items():
-            need(SUITE_ENV_RE.fullmatch(k), f"suite env {k} refused")
+            need(SUITE_ENV_RE.fullmatch(k) and k not in SUITE_RESERVED_ENV[1:], f"suite env {k} refused")
             env[k] = str(v)
+        if self.plan.get("gated"):
+            need(self.md_bin is not None, "the gated ELF is not installed")
+            env["AA_MD_BIN"] = str(self.md_bin)
+        for k, e in sorted((self.plan.get("extra_inputs") or {}).items()):
+            env[k] = str((self.root / e["vm_rel"]).resolve())
         env["GMX_BIN"] = self.gmx
         env["PATH"] = "/usr/local/cuda/bin" + os.pathsep + env.get("PATH", "/usr/bin:/bin")
         return env
@@ -1855,6 +1928,11 @@ class SuiteWorker(Worker):
             self.telemetry_start()
             self.save(phase="inputs")
             self.results["inputs"] = self.verify_files()
+            if self.plan.get("gated"):
+                self.save(phase="gated")
+                self.results["gated"] = self.install_gated()
+            if self.plan.get("extra_inputs"):
+                self.results["extra_inputs"] = {k: e["sha256"] for k, e in sorted(self.plan["extra_inputs"].items())}
             self.save(phase="suite")
             self.results["suite"] = self.run_suite()
             self.save(phase="collect")
@@ -2033,12 +2111,833 @@ class Step0Worker(Worker):
         return 0 if self.status["state"] == "done" else 1
 
 
+# =============================================================================================== M4: paired timing
+PAIRED_SCHEMA = "vera.aa.paired/1"
+PAIRED_TAG_RE = re.compile(r"m4[b-z]?")
+PAIRED_CONFIG_RE = re.compile(r"(w7018|ddao)/(nvt|npt)")
+ARM_SPEC_SCHEMA = "nova.aa.m4_arms/1"
+PLACEHOLDER_RE = re.compile(r"\{([A-Z]+)\}")
+ARG_TOKEN_RE = re.compile(r"[A-Za-z0-9_.,:=+/@{}-]{1,200}")
+ENGINE_ENV_RE = re.compile(r"GMX5X_AA_[A-Z0-9_]{1,40}")
+ENV_VALUE_RE = re.compile(r"[A-Za-z0-9_.,:+-]{1,64}")
+DEVICE_TEST_RE = re.compile(r"src/tests/aa_[a-z0-9_]+_device_test\.cu")
+DEVICE_BUILD = ["nvcc", "-std=c++17", "-O3", "-arch={ARCH}", "-Isrc", "{SRC}", "-o", "{BIN}"]  # as NOVA's suites
+STDBUF = ["stdbuf", "-oL"]  # LYRA 0657 s6: line-buffered engine/device-test logs without a post-gate source edit (V6)
+R_ARCHIVE = Path("/mnt/r/gmx5x-lab/aa_gpu_kernel_20261220")  # read only here: the gated binaries and their G1 runs
+GATED_RE = re.compile(r"(w7018|ddao)=(m[0-9][a-z0-9]{0,3})")
+GATED_BIN_RE = re.compile(r"gated/m[0-9][a-z0-9]{0,3}_aa_md_cli\.gz")
+PHYSICS_KEYS = ("water_mode", "ewald_mode", "nstlist", "prune_stride", "rlist_outer", "rlist_inner", "rlist_outer_sw",
+                "natoms", "ndof", "pme_mode", "plain_step", "dt")  # LYRA 0657 V6's nine + the M3 mode keys
+PME_TUNE_LINE_RE = re.compile(r"(?m)^.*(?:timed with pme grid|optimal pme grid).*$")
+MDLOG_DT_RE = re.compile(r"(?m)^\s*(?:dt|delta-t)\s*=\s*([0-9.eE+-]+)\s*$")
+NS_DAY_TOL = 0.005  # LYRA 0657: a printed ns/day off the recomputed one by more than 0.5% is flagged
+V4_PER_30S = 22  # LYRA 0657 V4: telemetry samples per 30 s of every leg window
+STOCK_REPLAY_FLAGS = {"-ntomp": 1, "-ntmpi": 1, "-pin": 1, "-nb": 1, "-pme": 1, "-pmefft": 1, "-update": 1,
+                      "-bonded": 1, "-notunepme": 0, "-noconfout": 0}
+
+
+def nvml_sample():
+    """One NVML reading of the telemetry fields just before or after a leg (LYRA 0657 V4); core set as fallback."""
+    err = None
+    for fields in (TELEMETRY_FIELDS, TELEMETRY_CORE_FIELDS):
+        try:
+            p = subprocess.run([NVSMI, "--query-gpu=" + ",".join(fields), "--format=csv,noheader,nounits", "-i", "0"],
+                               capture_output=True, text=True, timeout=30, env=nvsmi_env(), stdin=subprocess.DEVNULL)
+        except (OSError, subprocess.TimeoutExpired) as e:
+            return {"error": f"unavailable: {type(e).__name__}"}
+        lines = p.stdout.strip().splitlines()
+        vals = [x.strip() for x in lines[0].split(",")] if lines else []
+        if p.returncode == 0 and len(vals) == len(fields):
+            return {f: (v if f in ("timestamp", "pstate", "clocks_throttle_reasons.active") else num_or_none(v))
+                    for f, v in zip(fields, vals)}
+        err = redact(f"rc={p.returncode}: {(p.stderr or p.stdout).strip()[:160]}")
+    return {"error": err}
+
+
+def gated_info(tag, ens):
+    """The binary that passed the gates in R: run <tag> (ELF + gz sha256) and its G1 run_summary physics fields
+    (LYRA 0657 V6: M4 times exactly this ELF; the engine legs' physics fields must equal the gated G1 run's)."""
+    base = R_ARCHIVE / tag / tag
+    rel = f"{tag}/{tag}/bin/aa_md_cli.gz"
+    gz_path = R_ARCHIVE / rel
+    need(gz_path.is_file(), f"no gated binary {rel} in the R: archive")
+    idx = {}
+    for ln in (R_ARCHIVE / "SHA256SUMS.txt").read_text().splitlines():
+        sha, _, path = ln.partition("  ")
+        idx[path] = sha  # the last line of a path is its current one
+    local = LOCAL_RUN / "gated" / f"{tag}_aa_md_cli.gz"  # VERA 0721: shipped, never rebuilt (tmpxft_<pid>)
+    local.parent.mkdir(parents=True, exist_ok=True)
+    part = local.with_name(local.name + ".part")
+    shutil.copyfile(gz_path, part)
+    os.replace(part, local)
+    gz_sha = sha256_file(local)
+    need(idx.get(rel) == gz_sha == sha256_file(gz_path),
+         f"the gated binary {rel} is not the archived bytes (R: index {str(idx.get(rel))[:16]}, copy {gz_sha[:16]})")
+    h = hashlib.sha256()
+    with gzip.open(local, "rb") as f:
+        for blk in iter(lambda: f.read(1 << 20), b""):
+            h.update(blk)
+    g1 = next((base / d / "run_summary.json" for d in (f"g1_{ens}", "g1_nve") if (base / d / "run_summary.json").is_file()),
+              None)
+    need(g1 is not None, f"no G1 run_summary.json in R: run {tag}")
+    rs = read_json(g1)
+    return {"tag": tag, "elf_sha256": h.hexdigest(), "gz_sha256": gz_sha, "local": f"gated/{local.name}",
+            "vm_rel": f"gated/{local.name}", "g1_rel": g1.relative_to(R_ARCHIVE).as_posix(),
+            "physics": {k: rs[k] for k in PHYSICS_KEYS if k in rs}}
+
+
+# LYRA aa_m4_score v1.0 (0740 sec 4): every leg's output cadence; V6 needs one identical dict per config, no nulls.
+CADENCE_KEYS = ("nstcalcenergy", "nstenergy", "nstlog", "nsttcouple", "nstcomm", "xtc_group", "xtc_every")
+CADENCE_INT = ("nstcalcenergy", "nstenergy", "nstlog", "nsttcouple", "nstcomm")
+MDLOG_PARAM_RE = {k: re.compile(r"^\s+" + re.escape(k) + r"\s+=\s+(-?\d+)\s*$", re.M)
+                  for k in CADENCE_INT + ("nstxout-compressed",)}
+ENGINE_CADENCE_FLAGS = {k: "--" + k for k in CADENCE_INT}  # aa_md_cli.cu: the last occurrence of a flag wins
+ENGINE_XTC_FLAG = "--solute-xtc-every"  # aa_md_cli.cu: default 0 = no XTC
+MDP_XTC_GRPS_RE = re.compile(r"^\s*(?:compressed[-_]x[-_]grps|xtc[-_]grps)\s*=\s*([^\s;]+)", re.M | re.I)
+
+
+def mdlog_cadence(text, xtc_group):
+    """A stock leg's output cadence from its own md.log parameter block. md.log does not name the xtc group: it is the
+    pinned md.mdp's compressed-x-grps (from the plan) when nstxout-compressed > 0, else "none". Missing -> null."""
+    out = {}
+    for k in CADENCE_INT:
+        m = MDLOG_PARAM_RE[k].search(text or "")
+        out[k] = int(m.group(1)) if m else None
+    m = MDLOG_PARAM_RE["nstxout-compressed"].search(text or "")
+    every = int(m.group(1)) if m else None
+    out["xtc_every"] = every
+    out["xtc_group"] = None if every is None else ((xtc_group or None) if every > 0 else "none")
+    return out
+
+
+def argv_cadence(argv, xtc_group):
+    """An engine leg's output cadence from the argv it ran. An absent --nst* flag is null (the arm must state it); an
+    absent --solute-xtc-every is 0 (the engine writes no XTC); the engine's XTC group is its solute, named in the plan
+    only after plan-paired proved it equals the stock group."""
+    argv = [str(x) for x in argv]
+
+    def val(flag):
+        idx = [i for i, x in enumerate(argv) if x == flag]
+        if not idx:
+            return None
+        i = idx[-1]
+        return int(argv[i + 1]) if i + 1 < len(argv) and re.fullmatch(r"-?\d+", argv[i + 1]) else None
+    out = {k: val(f) for k, f in ENGINE_CADENCE_FLAGS.items()}
+    every = val(ENGINE_XTC_FLAG) if ENGINE_XTC_FLAG in argv else 0
+    out["xtc_every"] = every
+    out["xtc_group"] = None if every is None else ((xtc_group or None) if every > 0 else "none")
+    return out
+
+
+XTC_MAGIC = 1995
+CADENCE_C3_NOTE = ("argv is evidence of the engine cadence only because aa_md_cli.cu's bench-mode rewrite (nstcalcenergy"
+                   " or nstenergy 100 -> 1000; a missing --nstlog defaults to nstenergy) cannot fire at this reference:"
+                   " the guard is exact equality with the stock md.log, no default fill-in (LYRA 0752 C3)")
+
+
+def xtc_head(path):
+    """LYRA 0752 C2: (natoms, first step, error) from a leg's own XTC first frame header, struct >iii = (1995, natoms,
+    step). No file: (None, None, None); an unreadable or foreign header: (None, None, why)."""
+    path = Path(path)
+    if not path.is_file():
+        return None, None, None
+    try:
+        with open(path, "rb") as f:
+            magic, natoms, step = struct.unpack(">iii", f.read(12))
+    except (OSError, struct.error) as e:
+        return None, None, f"unreadable XTC header: {type(e).__name__}"
+    if magic != XTC_MAGIC:
+        return None, None, f"XTC magic {magic} != {XTC_MAGIC}"
+    return natoms, step, None
+
+
+def cadence_same(legs):
+    """Worker mirror of LYRA V6's cadence clause plus LYRA 0752 C2: every run leg of a config records the same cadence
+    (no nulls) and the same XTC observation (natoms, first step), and each observation agrees with its own cadence
+    (a file iff xtc_every > 0, readable)."""
+    run = [x for x in legs if x.get("t0") is not None]
+    cads = {json.dumps(x.get("cadence"), sort_keys=True) for x in run}
+    obs = {(x.get("xtc_natoms"), x.get("xtc_first_step")) for x in run}
+    agree = all(not x.get("xtc_error") and ((((x.get("cadence") or {}).get("xtc_every") or 0) > 0)
+                                            == (x.get("xtc_natoms") is not None)) for x in run)
+    return bool(run) and len(cads) == 1 and len(obs) == 1 and agree and all(
+        isinstance(x.get("cadence"), dict) and all(x["cadence"].get(k) is not None for k in CADENCE_KEYS) for x in run)
+
+
+def tz_offset(env=None):
+    """`date +%z` (LYRA 0752 C4: aa_m4_score reads the nvidia-smi timestamps as UTC)."""
+    try:
+        p = subprocess.run(["date", "+%z"], capture_output=True, text=True, timeout=10, env=env,
+                           stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return p.stdout.strip() or None
+
+
+def iso_utc(t):
+    """An epoch second as the ISO 8601 UTC instant (microseconds) LYRA's scorer reads as t0_utc / t1_utc."""
+    return datetime.fromtimestamp(float(t), timezone.utc).isoformat(timespec="microseconds")
+
+
+def r_archive_index():
+    idx = {}
+    for ln in (R_ARCHIVE / "SHA256SUMS.txt").read_text().splitlines():
+        sha, _, path = ln.partition("  ")
+        idx[path] = sha  # the last line of a path is its current one
+    return idx
+
+
+def m0_input(m0, sysk, name):
+    """A pinned M0 input file (local copy), checked against the M0 plan's sha256."""
+    rel = f"in/{sysk}/{name}"
+    path = LOCAL_INPUTS / sysk / name
+    need(path.is_file() and sha256_file(path) == (m0.get("inputs") or {}).get(rel), f"{rel} is not the M0-pinned input")
+    return path
+
+
+def stock_cadence_ref(leg, sysk, m0):
+    """The M4 cadence reference: the M0 nt leg's own md.log on R: (index-checked; what stock mdrun ran with), plus the
+    pinned md.mdp's xtc group (md.log does not print it)."""
+    rel = f"m0/legs/{leg['id']}/leg.log.gz"
+    path = R_ARCHIVE / rel
+    idx = r_archive_index()
+    need(path.is_file() and idx.get(rel) == sha256_file(path), f"the M0 md.log {rel} is not vouched for by the R: index")
+    text = gzip.decompress(path.read_bytes()).decode(errors="replace")
+    mdp = m0_input(m0, sysk, "md.mdp")
+    grps = MDP_XTC_GRPS_RE.findall(mdp.read_text())
+    group = grps[-1] if grps else "System"  # gmx: no compressed-x-grps writes the whole system
+    ref = mdlog_cadence(text, group)
+    need(all(ref[k] is not None for k in CADENCE_KEYS), f"the M0 md.log {rel} lacks cadence fields: {ref}")
+    return ref, {"m0_mdlog": rel, "m0_mdlog_sha256": idx[rel], "md_mdp_sha256": sha256_file(mdp)}
+
+
+def solute_xtc_proof(sysk, m0, group):
+    """The engine writes its solute (residue names with neither SOL nor WAT, aa_gro_top_loader.hpp) as the XTC; the
+    stock writes the md.mdp group. They are one output iff the ndx group is atoms 1..n and those are exactly the gro's
+    non-water atoms (checked on the M0-pinned inputs)."""
+    sysd = (m0.get("systems") or {}).get(sysk) or {}
+    need(sysd.get("gro") and sysd.get("ndx"), f"{sysk}: the stock writes the XTC group {group} but M0 pins no gro/ndx"
+                                              " to prove it is the engine's solute")
+    gro_p, ndx_p = m0_input(m0, sysk, sysd["gro"]), m0_input(m0, sysk, sysd["ndx"])
+    groups, name = {}, None
+    for ln in ndx_p.read_text().splitlines():
+        s = ln.strip()
+        if s.startswith("[") and s.endswith("]"):
+            name = s[1:-1].strip()
+            groups[name] = []
+        elif name is not None and s:
+            groups[name] += [int(x) for x in s.split()]
+    atoms = groups.get(group) or []
+    lines = gro_p.read_text().splitlines()
+    n = int(lines[1].split()[0])
+    solute = [i + 1 for i, ln in enumerate(lines[2:2 + n]) if "SOL" not in ln[5:10] and "WAT" not in ln[5:10]]
+    need(atoms and atoms == list(range(1, len(atoms) + 1)) and atoms == solute,
+         f"{sysk}: the stock XTC group {group} ({len(atoms)} atoms) is not the engine's solute ({len(solute)} atoms);"
+         " the arms would not write the same output")
+    return {"group": group, "ndx": sysd["ndx"], "ndx_sha256": sha256_file(ndx_p), "gro": sysd["gro"],
+            "gro_sha256": sha256_file(gro_p), "first_atom": 1, "last_atom": len(atoms)}
+
+
+def recompute_ns_day(rec):
+    """ns/day = measured steps x dt / measured wall (LYRA 0657), and the printed value's relative difference."""
+    ms, dt, mw = rec.get("measured_steps"), rec.get("dt"), rec.get("measured_wall_s")
+    if not all(isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0 for v in (ms, dt, mw)):
+        return None, None
+    nsd = float(ms) * float(dt) / float(mw) * 86.4
+    pr = rec.get("ns_day")
+    return round(nsd, 3), (round(abs(float(pr) - nsd) / nsd, 5) if isinstance(pr, (int, float)) else None)
+
+
+def fill_placeholders(tok, vals):
+    def sub(m):
+        need(m.group(1) in vals, f"unknown placeholder {{{m.group(1)}}}")
+        return str(vals[m.group(1)])
+    return PLACEHOLDER_RE.sub(sub, tok)
+
+
+def check_tokens(argv, allowed, what):
+    need(isinstance(argv, list) and argv and all(isinstance(x, str) and ARG_TOKEN_RE.fullmatch(x) for x in argv),
+         f"{what}: argv must be plain string tokens (no spaces or shell syntax)")
+    bad = sorted({m for x in argv for m in PLACEHOLDER_RE.findall(x)} - set(allowed))
+    need(not bad, f"{what}: placeholders {bad} not allowed (only {sorted(allowed)})")
+
+
+def stock_replay_flags(argv):
+    """The M0 baseline leg's mdrun flags without the per-leg ones (-s, -deffnm, -nsteps, -resetstep), verbatim."""
+    need(list(argv[:2]) == ["gmx", "mdrun"], "the M0 leg is not a gmx mdrun leg")
+    out, i = [], 2
+    while i < len(argv):
+        f = argv[i]
+        if f in ("-s", "-deffnm", "-nsteps", "-resetstep"):
+            i += 2
+            continue
+        need(f in STOCK_REPLAY_FLAGS, f"M0 leg flag {f} is not replayable")
+        n = STOCK_REPLAY_FLAGS[f]
+        out += [str(x) for x in argv[i:i + 1 + n]]
+        i += 1 + n
+    need("-notunepme" in out and "-noconfout" in out and "-ntomp" in out, "the M0 leg is not an nt (-notunepme) leg")
+    return out
+
+
+def cmd_plan_paired(a):
+    """plan_<tag>.json for M4 (NEON ruling (b), 2026-12-20): one interleaved same-boot paired timing. Per configuration
+    the stock arm replays the M0 baseline nt leg (argv + env; only -nsteps/-resetstep shortened) and the engine arm runs
+    NOVA's pinned bench argv; arms alternate ABBA by rep; the worker holds a hard stock-seconds budget."""
+    need(PAIRED_TAG_RE.fullmatch(a.tag), "tag must be m4 (a re-run: m4b..m4z)")
+    m0 = read_json(PLAN_PATH)
+    man_path, res_path = LOCAL_RUN / "m0" / "MANIFEST.tsv", LOCAL_RUN / "m0" / "results" / "m0_results.json"
+    need(man_path.is_file() and res_path.is_file(), "no local M0 manifest/results (pull M0 first)")
+    rows = {}
+    for line in man_path.read_text().splitlines():
+        parts = line.split("\t")
+        if len(parts) == 3:
+            rows[parts[0]] = (int(parts[1]), parts[2])
+    m0res = read_json(res_path)
+    need(re.fullmatch(r"src/aa_m4_[a-z0-9_]+\.json", a.engine_spec or "") and (ROOT / a.engine_spec).is_file(),
+         f"--engine-spec {a.engine_spec!r} is not an existing src/aa_m4_<name>.json")
+    spec = read_json(ROOT / a.engine_spec)
+    need(spec.get("schema") == ARM_SPEC_SCHEMA, f"the engine spec schema is not {ARM_SPEC_SCHEMA}")
+    need("build" not in spec, "the arm spec takes no build: M4 times the gated ELFs themselves (a rebuild embeds a"
+                              " new nvcc tmpxft_<pid> and is never the gated binary)")
+    configs = [c.strip() for c in a.configs.split(",") if c.strip()]
+    need(configs and len(set(configs)) == len(configs) and all(PAIRED_CONFIG_RE.fullmatch(c) for c in configs),
+         "--configs is a comma list of <w7018|ddao>/<nvt|npt>, each once")
+    need(1 <= a.reps <= 5, "--reps is 1..5")
+    need(0 < a.stock_resetstep < a.stock_nsteps <= 1_000_000, "need 0 < --stock-resetstep < --stock-nsteps <= 1e6")
+    need(30.0 <= a.stock_budget_s <= 1800.0 and 10.0 <= a.stock_est_s <= a.stock_budget_s,
+         "--stock-budget-s is 30..1800 and --stock-est-s 10..budget")
+    need(100 <= a.telemetry_ms <= 60000, "--telemetry-ms is outside 100..60000")
+    need(1.0 <= a.min_window_s <= 600.0, "--min-window-s is outside 1..600")
+    need(a.stock_target_window_s == 0.0 or a.min_window_s <= a.stock_target_window_s <= 120.0,
+         "--stock-target-window-s is 0 (fixed -nsteps) or --min-window-s..120")
+    need(a.stock_nsteps - a.stock_resetstep >= a.stock_min_measured >= 1000,
+         f"stock legs measure {a.stock_nsteps - a.stock_resetstep} steps < --stock-min-measured {a.stock_min_measured}")
+    need(a.order in ("blocked", "interleaved"), "--order is blocked or interleaved")
+    gmap = {}
+    for x in (a.gated or "").split(","):
+        m = GATED_RE.fullmatch(x.strip())
+        need(m is not None and m.group(1) not in gmap, f"--gated is <system>=<R: run tag>, each system once: {x!r}")
+        gmap[m.group(1)] = m.group(2)
+    need(R_ARCHIVE.is_dir(), "the R: archive is not mounted")
+    dtests = [x.strip() for x in (a.device_tests or "").split(",") if x.strip()]
+    need(len(set(dtests)) == len(dtests) and all(DEVICE_TEST_RE.fullmatch(x) and (ROOT / x).is_file() for x in dtests),
+         "--device-tests is a comma list of existing src/tests/aa_<name>_device_test.cu, each once")
+    stock_arms, engine_arms, starts, gros, inputs, gated = {}, {}, {}, {}, {}, {}
+    cadence = {}
+    for c in configs:
+        sysk, ens = c.split("/")
+        leg = next((x for x in m0res.get("legs", []) if x.get("kind") == "formal" and x.get("verdict") == "OK"
+                    and x.get("arm") == "nt" and x.get("system") == sysk and x.get("ens") == ens), None)
+        need(leg is not None, f"M0 has no OK formal nt leg for {c}")
+        tpr_rel = f"tpr/{sysk}/{ens}.tpr"
+        need(rows.get(tpr_rel, (0, None))[1] == leg.get("tpr_sha256"),
+             f"the M0 manifest's {tpr_rel} is not the TPR the nt leg ran")
+        env = dict(leg.get("env") or {})
+        need(all(k.startswith("GMX_") and not k.startswith("GMX5X") and ENV_VALUE_RE.fullmatch(str(v))
+                 for k, v in env.items()), f"the M0 nt leg env of {c} is not replayable")
+        stock_arms[c] = {"tpr": f"../work/{sysk}/{ens}.tpr", "tpr_sha256": leg["tpr_sha256"],
+                         "flags": stock_replay_flags(leg["argv"]), "env": {k: str(v) for k, v in env.items()},
+                         "m0_leg": leg["id"], "m0_ns_day": leg.get("ns_day")}
+        arm = (spec.get("arms") or {}).get(c)
+        need(isinstance(arm, dict), f"the engine spec has no arm for {c}")
+        check_tokens(arm.get("argv"), {"MD", "INDIR", "GRO", "START", "OUT"}, f"engine arm {c}")
+        need(arm["argv"][0] == "{MD}", f"engine arm {c} must run {{MD}}")
+        aenv = arm.get("env") or {}
+        need(isinstance(aenv, dict) and all(ENGINE_ENV_RE.fullmatch(k) and ENV_VALUE_RE.fullmatch(str(v))
+                                            for k, v in aenv.items()), f"engine arm {c}: env must be GMX5X_AA_*=plain")
+        tmo = float(arm.get("timeout_s", 300))
+        need(30.0 <= tmo <= 900.0, f"engine arm {c}: timeout_s is outside 30..900")
+        engine_arms[c] = {"argv": list(arm["argv"]), "env": {k: str(v) for k, v in aenv.items()}, "timeout_s": tmo}
+        need(sysk in gmap, f"--gated names no gated run for {sysk}")
+        gated[c] = gated_info(gmap[sysk], ens)
+        ref, src = stock_cadence_ref(leg, sysk, m0)  # LYRA 0740 V6: identical output cadence in both arms
+        need(ref["nstcalcenergy"] != 100 and ref["nstenergy"] != 100,
+             f"{c}: the stock reference has nstcalcenergy/nstenergy 100, which aa_md_cli.cu's bench mode rewrites to"
+             " 1000: the engine argv would not be evidence of its cadence (LYRA 0752 C3)")
+        proof = solute_xtc_proof(sysk, m0, ref["xtc_group"]) if ref["xtc_every"] > 0 else None
+        if proof:  # LYRA 0752 C1: the proof read the very gro bytes the engine's --gro names
+            av = [str(x) for x in arm["argv"]]
+            gi = [i for i, x in enumerate(av) if x == "--gro"]
+            need(gi and gi[-1] + 1 < len(av) and av[gi[-1] + 1] == "{GRO}",
+                 f"engine arm {c}: the XTC group proof needs the engine to load --gro {{GRO}} ({proof['gro']})")
+            proof.update(engine_gro="{GRO}", result="the ndx group is the engine's solute (atoms 1..n)")
+        egroup = proof["group"] if proof else "none"  # no XTC at the reference: the engine arm must write none
+        ecad = argv_cadence(arm["argv"], egroup)
+        cdiff = sorted(k for k in CADENCE_KEYS if ecad.get(k) != ref.get(k))
+        need(not cdiff, f"engine arm {c}: output cadence differs from the M0 stock md.log on {cdiff} (engine "
+                        f"{ {k: ecad[k] for k in cdiff} }, stock { {k: ref[k] for k in cdiff} }): LYRA V6")
+        stock_arms[c]["xtc_group"] = ref["xtc_group"] if ref["xtc_every"] > 0 else "none"
+        engine_arms[c]["xtc_group"] = egroup
+        cadence[c] = {"ref": ref, **src, "xtc_proof": proof, "note": CADENCE_C3_NOTE}
+        if sysk not in starts:
+            starts[sysk] = m0_cpt_start(m0res, rows, sysk)
+            gros[sysk] = (m0.get("systems", {}).get(sysk) or {}).get("gro") or f"{sysk}.gro"
+            inputs.update({f"../{k}": v for k, v in m0["inputs"].items() if k.startswith(f"in/{sysk}/")})
+            need(f"../in/{sysk}/{gros[sysk]}" in inputs, f"the M0 plan pins no {sysk} inputs ({gros[sysk]})")
+    legs = []
+
+    def add(c, r):  # ABBA by rep within a configuration
+        for arm in (("stock", "engine") if r % 2 else ("engine", "stock")):
+            k = len(legs) + 1
+            legs.append({"order_index": k, "id": f"{k:03d}_{c.replace('/', '_')}_{arm}_r{r}", "config": c, "arm": arm,
+                         "rep": r})
+    if a.order == "blocked":  # NEON + LYRA 0702: every rep of the first config, then the next (a short budget costs
+        for c in configs:      # only the last config its legs)
+            for r in range(1, a.reps + 1):
+                add(c, r)
+    else:
+        for r in range(1, a.reps + 1):
+            for c in configs:
+                add(c, r)
+    rels = include_closure(("src/aa_md_cli.cu", *dtests), root=ROOT) + [a.engine_spec]  # ROOT at call time
+    files = [{"rel": r, "sha256": sha256_file(ROOT / r), "size": (ROOT / r).stat().st_size} for r in sorted(set(rels))]
+    stock = dict(m0["stock"])
+    stock["dir"] = "../" + stock["dir"]
+    plan = {"schema": PAIRED_SCHEMA, "kind": "paired", "tag": a.tag, "created_utc": utc_now(), "tool": "aa_bench.py",
+            "tool_sha256": sha256_file(Path(__file__).resolve()), "files": files, "inputs": inputs, "starts": starts,
+            "gros": gros, "stock": stock, "version_require": m0["version_require"], "arch": a.arch,
+            "engine": {"spec": a.engine_spec, "arms": engine_arms},
+            "device_tests": [{"src": x, "name": Path(x).stem} for x in dtests], "device_build": list(DEVICE_BUILD),
+            "device_timeout_s": 60.0, "min_window_s": float(a.min_window_s),
+            "stock_arms": stock_arms, "stock_nsteps": int(a.stock_nsteps), "stock_resetstep": int(a.stock_resetstep),
+            "stock_budget_s": float(a.stock_budget_s), "stock_est_s": float(a.stock_est_s),
+            "stock_target_window_s": float(a.stock_target_window_s), "stock_min_measured": int(a.stock_min_measured),
+            "order": a.order, "gated": gated, "cadence": cadence, "legs": legs,
+            "timeout_s": float(a.timeout_s), "reserve_s": 120.0,
+            "telemetry": {"period_ms": int(a.telemetry_ms), "required": True},
+            "compress_min_bytes": 1 << 20, "outbox_max_bytes": 3 << 30}
+    out = LOCAL_RUN / f"plan_{a.tag}.json"
+    write_json(out, plan)
+    print(json.dumps({"plan": out.name, "sha256": sha256_file(out), "files": len(files), "configs": configs,
+                      "reps": a.reps, "legs": len(legs), "stock_legs": sum(x["arm"] == "stock" for x in legs),
+                      "stock_budget_s": plan["stock_budget_s"], "order": a.order,
+                      "gated": {c: g["elf_sha256"][:16] for c, g in gated.items()}}, indent=1))
+    return 0
+
+
+class PairedWorker(Worker):
+    """M4: interleaved same-boot paired timing. Stock legs replay the M0 nt leg (shortened) inside a hard
+    stock-seconds budget (a stock leg is skipped when the budget cannot hold it, and its timeout is what is left);
+    engine legs run NOVA's bench argv on each config's gated ELF, shipped from R: and checked before any leg (a
+    rebuild is never the gated binary); one telemetry stream covers both arms and is cut into per-leg windows."""
+
+    def __init__(self, root, deadline_utc, vcpu, *, plan_name, **kw):
+        super().__init__(root, deadline_utc, vcpu, plan_name=plan_name, **kw)
+        self.tag = self.plan["tag"]
+        need(self.plan.get("kind") == "paired" and PAIRED_TAG_RE.fullmatch(self.tag or ""), "not a paired plan")
+        self.stock_used_s = 0.0
+        self.starts = {}
+        self.mds = {}
+        self.results = {"schema": PAIRED_SCHEMA, "tag": self.tag, "plan_sha256": sha256_file(self.root / "in" / plan_name),
+                        "state": None, "legs": [], "stock_seconds": 0.0}
+
+    def verify_files(self):
+        p = self.plan
+        bad = [f["rel"] for f in p["files"]
+               if not (self.root / f["rel"]).is_file() or sha256_file(self.root / f["rel"]) != f["sha256"]]
+        bad += [rel for rel, sha in sorted(p["inputs"].items())
+                if not (self.root / rel).is_file() or sha256_file(self.root / rel) != sha]
+        bad += [sa["tpr"] for sa in p["stock_arms"].values()
+                if not (self.root / sa["tpr"]).is_file() or sha256_file(self.root / sa["tpr"]) != sa["tpr_sha256"]]
+        need(not bad, f"staged files differ from the plan: {bad[:4]}")
+        out = {"files": len(p["files"]), "inputs": len(p["inputs"]), "starts": {}, "input_sets": {}}
+        for sysk in sorted(p["starts"]):  # LYRA 0657 s6: the input-set sha of the engine's --dir files
+            d = (self.root / f"../in/{sysk}").resolve()
+            lines = sorted(f"{q.relative_to(d).as_posix()}\t{sha256_file(q)}" for q in d.rglob("*") if q.is_file())
+            out["input_sets"][sysk] = {"sha256": hashlib.sha256(("\n".join(lines) + "\n").encode()).hexdigest(),
+                                       "files": len(lines)}
+        for sysk, st in sorted(p["starts"].items()):
+            out["starts"][sysk] = self.cpt_start_frame(st, self.work / f"start_{sysk}", f"{self.tag}/start_{sysk}")
+            self.starts[sysk] = self.work / f"start_{sysk}" / "start.trr"
+        return out
+
+    def engine_env(self, extra=None):
+        env = clean_env(os.environ)
+        env["PATH"] = "/usr/local/cuda/bin" + os.pathsep + env.get("PATH", "/usr/bin:/bin")
+        env.update(extra or {})
+        return env
+
+    def install_gated(self):
+        """LYRA 0657 V6: M4 times exactly the ELF that passed the gates on each system. Each config's gated gz (staged
+        from the R: archive) is unpacked and its ELF digest checked before a single leg or stock second; any
+        mismatch refuses the run. The timed binaries travel with the M4 pull (LYRA A2 H7)."""
+        gated = self.plan.get("gated") or {}
+        need(gated, "V6: the plan names no gated binaries")
+        out = {}
+        for c, g in sorted(gated.items()):
+            need(GATED_BIN_RE.fullmatch(str(g.get("vm_rel"))), f"V6: bad gated binary path for {c}")
+            gz = self.root / g["vm_rel"]
+            need(gz.is_file() and sha256_file(gz) == g["gz_sha256"],
+                 f"V6: the gated binary of {c} ({g['vm_rel']}) is not the pinned one")
+            dest = self.work / "bin" / Path(g["vm_rel"]).name[:-3]
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            tmp = dest.with_name(dest.name + ".tmp")
+            with gzip.open(gz, "rb") as f, open(tmp, "wb") as o:
+                shutil.copyfileobj(f, o)
+            os.chmod(tmp, 0o755)
+            os.replace(tmp, dest)
+            elf = sha256_file(dest)
+            need(elf == g["elf_sha256"], f"V6: the gated ELF of {c} unpacks to {elf[:16]}, not {g['elf_sha256'][:16]}")
+            self.mds[c] = dest
+            out[c] = {"tag": g["tag"], "elf_sha256": elf, "gz_sha256": g["gz_sha256"], "match": True}
+        for vm_rel in sorted({g["vm_rel"] for g in gated.values()}):
+            self.outbox(self.root / vm_rel, f"{self.tag}/bin/{Path(vm_rel).name}")
+        return out
+
+    def run_device_tests(self):
+        """The pinned device unit tests, built as NOVA's suites build them and run once before the legs. A failure is
+        recorded (and becomes a problem) but the timing legs still run."""
+        out = []
+        for t in self.plan.get("device_tests") or []:
+            name = t["name"]
+            binp = self.work / "bin" / name
+            binp.parent.mkdir(parents=True, exist_ok=True)
+            blog = self.work / f"build_{name}.log"
+            argv = [fill_placeholders(x, {"ARCH": self.plan["arch"], "SRC": t["src"], "BIN": str(binp)})
+                    for x in self.plan["device_build"]]
+            rc, wall = self.run(argv, self.root, blog, env=self.engine_env(), timeout=300)
+            rec = {"name": name, "src_sha256": sha256_file(self.root / t["src"]), "src": t["src"], "build_rc": rc, "build_wall_s": wall, "rc": None, "wall_s": None,
+                   "lines": [], "pass": False}
+            if blog.exists():
+                self.outbox(blog, f"{self.tag}/logs/build_{name}.log")
+            if rc == 0 and binp.is_file():
+                d = self.work / "unit_tests"
+                d.mkdir(parents=True, exist_ok=True)
+                rlog = self.work / f"run_{name}.log"
+                rc2, wall2 = self.run([*STDBUF, str(binp)], d, rlog, env=self.engine_env(),
+                                      timeout=float(self.plan.get("device_timeout_s", 60.0)))
+                lines = []
+                for ln in (rlog.read_text(errors="replace") if rlog.exists() else "").splitlines():
+                    ln = ln.strip()
+                    if ln.startswith("{") and ln.endswith("}"):
+                        try:
+                            lines.append(json.loads(ln))
+                        except ValueError:
+                            pass
+                rec.update(rc=rc2, wall_s=wall2, lines=lines[:64], **{"pass": rc2 == 0})
+                if rlog.exists():
+                    self.outbox(rlog, f"{self.tag}/logs/run_{name}.log")
+            out.append(rec)
+            self.event(event="device_test", name=name, build_rc=rc, rc=rec["rc"], ok=rec["pass"])
+        return out
+
+    def next_stock_nsteps(self):
+        """The first stock leg runs the planned -nsteps; later ones are sized so the measured window (after
+        -resetstep) is ~stock_target_window_s at the slowest rate seen, never longer than planned (220 W: stock may
+        run ~1.5-2x slower than at M0's 285 W, and the budget must hold six legs)."""
+        p = self.plan
+        base, reset = int(p["stock_nsteps"]), int(p["stock_resetstep"])
+        target = float(p.get("stock_target_window_s") or 0.0)
+        rates = [x["measured_steps"] / x["mdrun_wall_s"] for x in self.results["legs"]
+                 if x.get("arm") == "stock" and x.get("verdict") == "OK" and (x.get("mdrun_wall_s") or 0) > 0
+                 and x.get("measured_steps")]
+        if target <= 0.0 or not rates:
+            return base
+        meas = int(math.ceil(target * min(rates) / 1000.0)) * 1000
+        floor = max(10000, int(p.get("stock_min_measured") or 0))  # NEON/LYRA 0657: >= 210k measured steps
+        return max(reset + floor, min(base, reset + meas))
+
+    def stock_estimate(self, nsteps):
+        """Expected wall of a stock leg of nsteps: OK legs' walls scaled by step count, +10%; before any OK leg,
+        the planned estimate (or a longer failed leg's wall)."""
+        stock = [x for x in self.results["legs"] if x.get("arm") == "stock" and x.get("wall_s")]
+        ok = [x for x in stock if x.get("verdict") == "OK" and x.get("nsteps")]
+        if ok:
+            return max(1.1 * float(x["wall_s"]) * nsteps / int(x["nsteps"]) for x in ok)
+        return max([float(self.plan["stock_est_s"])] + [float(x["wall_s"]) for x in stock])
+
+    def stock_leg(self, leg, d, nsteps):
+        p, sa = self.plan, self.plan["stock_arms"][leg["config"]]
+        argv = [self.gmx, "mdrun", "-s", str((self.root / sa["tpr"]).resolve()), "-deffnm", "leg",
+                "-nsteps", str(nsteps), *sa["flags"], "-resetstep", str(p["stock_resetstep"])]
+        left = float(p["stock_budget_s"]) - self.stock_used_s
+        tmo = max(1.0, left)
+        tpr_sha = sha256_file((self.root / sa["tpr"]).resolve())  # LYRA 0657 V5: the file this leg runs
+        rc, wall = self.run(argv, d, d / "console.txt", env=clean_env(os.environ, sa["env"]), timeout=tmo)
+        self.stock_used_s += wall
+        log = (d / "leg.log").read_text(errors="replace") if (d / "leg.log").exists() else ""
+        m = parse_mdlog(log)
+        probs = []
+        if rc != 0:
+            probs.append(f"rc={rc}" + (" (killed at the stock budget)" if wall >= 0.99 * left else ""))
+        if not m["finished"]:
+            probs.append("no 'Finished mdrun' line")
+        if m["fatal"]:
+            probs.append("fatal: " + m["fatal"][0])
+        if m["constraint_warnings"]:
+            probs.append(f"{m['constraint_warnings']} constraint warnings")
+        if not m["reset_lines"]:
+            probs.append("no counter-reset line")
+        if m["ns_day"] is None:
+            probs.append("no Performance line")
+        if log and bool(sa["env"].get("GMX_CUDA_GRAPH")) != m["graph_env_seen"]:
+            probs.append("GMX_CUDA_GRAPH arm mismatch (env vs md.log)")
+        for nm in ("leg.log", "console.txt"):
+            if (d / nm).exists():
+                self.outbox(d / nm, f"{self.tag}/legs/{leg['id']}/{nm}", compress=True)
+        dtm = MDLOG_DT_RE.findall(log)
+        return {"argv": ["gmx"] + argv[1:], "env": sa["env"], "rc": rc, "wall_s": wall, "ns_day": m["ns_day"],
+                "mdrun_wall_s": m["wall_s"], "measured_wall_s": m["wall_s"], "nsteps": nsteps,
+                "resetstep": int(p["stock_resetstep"]), "measured_steps": nsteps - int(p["stock_resetstep"]),
+                "dt": float(dtm[-1]) if dtm else None, "tpr_sha256": tpr_sha,
+                "mdlog_sha256": sha256_file(d / "leg.log") if (d / "leg.log").exists() else None,
+                "pme_tuning_lines": PME_TUNE_LINE_RE.findall(log)[:10],
+                "version_line": (self.results.get("stock") or {}).get("version_line"),
+                "cadence": mdlog_cadence(log, sa.get("xtc_group")),
+                **dict(zip(("xtc_natoms", "xtc_first_step", "xtc_error"), xtc_head(d / "leg.xtc"))),
+                "timed_out": rc != 0 and wall >= 0.99 * tmo, "problems": probs}
+
+    def engine_leg(self, leg, d):
+        c = leg["config"]
+        sysk = c.split("/")[0]
+        arm = self.plan["engine"]["arms"][c]
+        vals = {"MD": str(self.mds[c]), "INDIR": str((self.root / f"../in/{sysk}").resolve()),
+                "GRO": self.plan["gros"][sysk], "START": str(self.starts[sysk]), "OUT": str(d)}
+        argv = [fill_placeholders(x, vals) for x in arm["argv"]]
+        tmo = float(arm["timeout_s"])
+        rc, wall = self.run([*STDBUF, *argv], d, d / "console.txt", env=self.engine_env(arm["env"]), timeout=tmo)
+        try:
+            summ = read_json(d / "run_summary.json")
+        except (OSError, ValueError):
+            summ = None
+        summ = summ if isinstance(summ, dict) else {}
+        nsd = summ.get("ns_per_day")
+        probs = [] if rc == 0 else [f"rc={rc}"]
+        if not isinstance(nsd, (int, float)) or isinstance(nsd, bool) or not nsd > 0:
+            probs.append("no ns_per_day in run_summary.json")
+            nsd = None
+        for k in ("missed_pairs", "constraint_warnings", "overflow_flags"):  # a bench leg may not audit; nonzero fails
+            v = summ.get(k)
+            if isinstance(v, (int, float)) and not isinstance(v, bool) and v != 0:
+                probs.append(f"{k}={v}")
+        gp = ((self.plan.get("gated") or {}).get(c) or {}).get("physics") or {}
+        diff = sorted(k for k, v in gp.items() if summ.get(k) != v)
+        if diff:  # LYRA 0657 V6: the timed run's physics fields equal the gated G1 run's
+            probs.append(f"V6: run_summary physics differ from the gated G1 run: {diff}")
+        for nm, comp in (("run_summary.json", False), ("console.txt", True)):
+            if (d / nm).exists():
+                self.outbox(d / nm, f"{self.tag}/legs/{leg['id']}/{nm}", compress=comp)
+        rs_path = d / "run_summary.json"
+        return {"argv": [Path(argv[0]).name] + argv[1:], "env": arm["env"], "rc": rc, "wall_s": wall, "ns_day": nsd,
+                "measured_wall_s": summ.get("wall_s"), "measured_steps": summ.get("meas_steps"), "dt": summ.get("dt"),
+                "us_per_step": summ.get("us_per_step"), "elf_sha256": self.results["gated"][c]["elf_sha256"],
+                "gz_sha256": self.results["gated"][c]["gz_sha256"],
+                "engine_bin": f"{self.tag}/bin/{Path(self.plan['gated'][c]['vm_rel']).name}",  # LYRA 0740: shipped
+                "engine_elf_sha256": self.results["gated"][c]["elf_sha256"],
+                "cadence": argv_cadence(argv, arm.get("xtc_group")),
+                **dict(zip(("xtc_natoms", "xtc_first_step", "xtc_error"), xtc_head(d / "solute.xtc"))),
+                "run_summary_sha256": sha256_file(rs_path) if rs_path.exists() else None,
+                "run_summary": dict(list(summ.items())[:80]), "v6_physics_ok": not diff,
+                "timed_out": rc != 0 and wall >= 0.99 * tmo, "problems": probs}
+
+    def run_legs(self):
+        p = self.plan
+        for leg in p["legs"]:
+            rec = {"order_index": leg.get("order_index"), "id": leg["id"], "config": leg["config"], "arm": leg["arm"],
+                   "rep": leg["rep"]}
+            stock = leg["arm"] == "stock"
+            nsteps = self.next_stock_nsteps() if stock else None
+            est = self.stock_estimate(nsteps) if stock else float(p["engine"]["arms"][leg["config"]]["timeout_s"]) / 3.0
+            why, verdict, reason = None, "NOT_RUN_BUDGET", None  # LYRA 0702/0740: every skip stays in the table
+            if self.stop_requested:
+                why, reason = "stop requested (SIGTERM)", "stop"
+            elif stock and self.stock_used_s + est > float(p["stock_budget_s"]):
+                why = f"stock budget: {self.stock_used_s:.1f} s used + ~{est:.1f} s > {float(p['stock_budget_s']):g} s"
+                reason = "stock_budget"  # LYRA 0702 / spec 9.6
+            else:
+                ok, w = self.can_start(est, leg["id"])
+                why, reason = (None, None) if ok else (w, "deadline")
+            if why:
+                rec.update(verdict=verdict, why=why, skip_reason=reason)
+                self.results["legs"].append(rec)
+                self.event(event="leg_skipped", leg=leg["id"], why=why)
+                continue
+            d = self.work / "legs" / leg["id"]
+            d.mkdir(parents=True, exist_ok=True)
+            self.save(phase=f"leg:{leg['id']}")
+            rec["nvml_before"] = nvml_sample()
+            rec["start_utc"], rec["t0"] = utc_now(), time.time()
+            rec.update(self.stock_leg(leg, d, nsteps) if stock else self.engine_leg(leg, d))
+            rec["t1"], rec["end_utc"] = time.time(), utc_now()
+            rec["t0_utc"], rec["t1_utc"] = iso_utc(rec["t0"]), iso_utc(rec["t1"])  # LYRA aa_m4_score windows
+            rec["dir"] = f"{self.tag}/legs/{leg['id']}"  # the leg's outboxed files, relative to the outbox root
+            rec["nvml_after"] = nvml_sample()
+            probs, timed_out = rec.pop("problems"), rec.pop("timed_out", False)
+            rec["ns_day_recomputed"], rec["ns_day_rel_diff"] = recompute_ns_day(rec)
+            rec["verdict"] = "OK" if not probs else ("TIMEOUT" if timed_out else "FAILED")
+            rec["why"] = "; ".join(probs) or None
+            self.results["legs"].append(rec)
+            self.results["stock_seconds"] = round(self.stock_used_s, 3)
+            self.event(event="leg", leg=leg["id"], arm=leg["arm"], verdict=rec["verdict"], ns_day=rec.get("ns_day"),
+                       wall_s=rec.get("wall_s"), stock_used_s=round(self.stock_used_s, 1))
+
+    def leg_telemetry(self):
+        csv = self.work / "telemetry" / "gpu.csv"
+        if not csv.is_file():
+            return
+        for rec in self.results["legs"]:
+            if rec.get("t0") is None:
+                continue
+            s = telemetry_summary(csv, window=(rec["t0"], rec["t1"]))
+            b = s["busy"]
+            rec["telemetry"] = {"samples": s["samples"], "busy_samples": s["busy_samples"],
+                                "caps_w": s["enforced_power_limit_w"] or s["power_limit_w"],
+                                "busy_sm_mhz": (b["clocks_sm_mhz"] or {}).get("median"),
+                                "busy_mem_mhz": (b["clocks_mem_mhz"] or {}).get("median"),
+                                "busy_draw_w": (b["power_draw_w"] or {}).get("median"),
+                                "busy_temp_max_c": (b["temperature_c"] or {}).get("max"),
+                                "busy_throttle": b["throttle_counts"], "max_gap_s": s["max_gap_s"],
+                                "enforced_limits_w": s["enforced_power_limit_w"] or s["power_limit_w"],
+                                "draw_median_w": ((s.get("all") or {}).get("power_draw_w") or {}).get("median"),
+                                "temp_max_c": ((s.get("all") or {}).get("temperature_c") or {}).get("max"),
+                                "throttle_fractions": {k: round(v / max(1, s["busy_samples"]), 4)
+                                                       for k, v in b["throttle_counts"].items()}}
+
+    @staticmethod
+    def window_s(leg):
+        """The leg's measured (timed) window: mdrun's post-reset Wall t, or the engine's run_summary wall_s."""
+        v = leg.get("mdrun_wall_s") if leg.get("arm") == "stock" else leg.get("measured_wall_s")
+        return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else 0.0
+
+    def paired_summary(self):
+        legs, probs, out = self.results["legs"], [], {}
+        minw = float(self.plan.get("min_window_s", 30.0))
+        per30 = float(self.plan.get("v4_per_30s", V4_PER_30S))
+
+        def v4_ok(x):  # LYRA 0657 V4: >= 22 samples per 30 s of the leg window, plus NVML readings around the leg
+            want = int(per30 * (x["t1"] - x["t0"]) / 30.0)
+            return ((x.get("telemetry") or {}).get("samples", 0) >= want and "error" not in (x.get("nvml_before") or
+                    {"error": 1}) and "error" not in (x.get("nvml_after") or {"error": 1}))
+        for c in sorted({x["config"] for x in legs}):
+            pairs = []
+            for r in sorted({x["rep"] for x in legs if x["config"] == c}):
+                s = next((x for x in legs if x["config"] == c and x["rep"] == r and x["arm"] == "stock"), {})
+                e = next((x for x in legs if x["config"] == c and x["rep"] == r and x["arm"] == "engine"), {})
+                ok = s.get("verdict") == "OK" and e.get("verdict") == "OK"
+                pairs.append({"rep": r, "stock_ns_day": s.get("ns_day"), "engine_ns_day": e.get("ns_day"),
+                              "ratio": round(e["ns_day"] / s["ns_day"], 4) if ok else None,
+                              "window_ok": ok and self.window_s(s) >= minw and self.window_s(e) >= minw})
+            ratios = [x["ratio"] for x in pairs if x["ratio"] is not None]
+            arms = {}
+            for arm in ("stock", "engine"):
+                v = [x["ns_day"] for x in legs if x["config"] == c and x["arm"] == arm and x.get("verdict") == "OK"]
+                arms[arm] = {"n": len(v), "median_ns_day": statistics.median(v) if v else None}
+            cl = [x for x in legs if x["config"] == c]
+            okl = {arm: [x for x in cl if x["arm"] == arm and x.get("verdict") == "OK"] for arm in ("stock", "engine")}
+            ns = {arm: [x["ns_day"] for x in okl[arm]] for arm in okl}
+            ccaps = sorted({cap for x in cl if x.get("t0") is not None
+                            for cap in ((x.get("telemetry") or {}).get("enforced_limits_w") or [])} |
+                           {s.get("enforced.power.limit") for x in cl for s in (x.get("nvml_before"), x.get("nvml_after"))
+                            if isinstance(s, dict) and isinstance(s.get("enforced.power.limit"), (int, float))})
+            g = (self.plan.get("gated") or {}).get(c) or {}
+            cond = {"V1": all(len(okl[arm]) >= 3 for arm in okl),
+                    "V2": all(self.window_s(x) >= minw for arm in okl for x in okl[arm]),
+                    "V3": len(ccaps) == 1,
+                    "V4": all(v4_ok(x) for x in cl if x.get("t0") is not None),
+                    "V5": all(x.get("tpr_sha256") == self.plan["stock_arms"][c]["tpr_sha256"] for x in okl["stock"]),
+                    "V6": bool(g) and all(x.get("elf_sha256") == g.get("elf_sha256") and x.get("v6_physics_ok")
+                                          for x in okl["engine"]) and cadence_same(cl)}
+            both = bool(ns["stock"]) and bool(ns["engine"])
+            head = {"label": "Track A", "cap_w": ccaps, "n_ok": {arm: len(ns[arm]) for arm in ns},
+                    "median_ns_day": {arm: statistics.median(ns[arm]) if ns[arm] else None for arm in ns},
+                    "ratio_of_medians": round(statistics.median(ns["engine"]) / statistics.median(ns["stock"]), 4) if both
+                    else None,
+                    "conservative_min_engine_over_max_stock": round(min(ns["engine"]) / max(ns["stock"]), 4) if both
+                    else None,
+                    "of_record_worker": all(cond.values()),
+                    "status": "of record (worker view; LYRA's aa_m4_score.py decides)" if all(cond.values()) else
+                    "descriptive, conditions not met: " + ",".join(k for k, v in cond.items() if not v)}
+            out[c] = {"headline": head, "conditions_worker": cond, "pairs": pairs, "n_pairs": len(ratios),
+                      "median_ratio": statistics.median(ratios) if ratios else None,
+                      "min_ratio": min(ratios) if ratios else None, "max_ratio": max(ratios) if ratios else None,
+                      "arms": arms, "gated_elf_sha256": g.get("elf_sha256"), "gated_tag": g.get("tag"),
+                      "input_set_sha256": (((self.results.get("inputs") or {}).get("input_sets") or {})
+                                           .get(c.split("/")[0]) or {}).get("sha256")}
+            if not all(cond.values()):
+                probs.append(f"{c}: headline descriptive, conditions not met: "
+                             + ",".join(k for k, v in cond.items() if not v))
+        caps = sorted({cap for x in legs for cap in (x.get("telemetry") or {}).get("caps_w") or []})
+        if len(caps) > 1:
+            probs.append(f"GPU power cap differs across the paired legs: {caps} W")
+        thin = [x["id"] for x in legs if x.get("t0") is not None and not v4_ok(x)]
+        if thin:
+            probs.append(f"telemetry is thin in leg windows: {thin[:4]}")
+        off = [x["id"] for x in legs if (x.get("ns_day_rel_diff") or 0.0) > NS_DAY_TOL]
+        if off:
+            probs.append(f"printed ns/day off the recomputed value by > {NS_DAY_TOL:.1%} in legs: {off[:4]}")
+        short = [x["id"] for x in legs if x.get("verdict") == "OK" and self.window_s(x) < minw]
+        if short:  # NEON/PI: >= 3 reps of >= 30 s each
+            probs.append(f"measured window under {minw:g} s in legs: {short[:4]}")
+        return out, caps, probs
+
+    def finish_paired(self, state):
+        self.telemetry_finish()
+        try:
+            self.leg_telemetry()
+            summ, caps, probs = self.paired_summary()
+            self.results["paired"], self.results["paired_caps_w"] = summ, caps
+        except Exception as e:  # noqa: BLE001
+            probs = [redact(f"paired summary: {type(e).__name__}: {e}")[:200]]
+        probs += [f"leg {x['id']}: {x.get('verdict')} ({x.get('why')})"[:240]
+                  for x in self.results["legs"] if x.get("verdict") != "OK"]
+        probs += [f"device test {x['name']}: build rc={x['build_rc']}, rc={x['rc']}"
+                  for x in self.results.get("device_tests") or [] if not x.get("pass")]
+        for x in probs:
+            if x not in self.status["problems"]:
+                self.status["problems"].append(x)
+        self.results["stock_seconds"] = round(self.stock_used_s, 3)
+        self.results["finished_utc"] = utc_now()
+        self.results["state"] = state
+        self.results["problems"] = self.status["problems"]
+        self.outbox_json(self.results, f"results/{self.tag}_results.json")
+        tsv = ["order_index\tid\tconfig\tarm\trep\tverdict\tns_day\twall_s\tstart_utc\tend_utc\tcaps_w\tbusy_sm_mhz\twhy"]
+        for x in self.results["legs"]:
+            tel = x.get("telemetry") or {}
+            tsv.append("\t".join(str(v) for v in (x.get("order_index"), x["id"], x["config"], x["arm"], x["rep"],
+                                                  x.get("verdict"),
+                                                  x.get("ns_day"), x.get("wall_s"), x.get("start_utc"),
+                                                  x.get("end_utc"), tel.get("caps_w"), tel.get("busy_sm_mhz"),
+                                                  x.get("why"))))
+        (self.state / "legs.tsv").write_text("\n".join(tsv) + "\n")
+        self.outbox(self.state / "legs.tsv", f"results/{self.tag}_legs.tsv")
+        if (self.state / "events.jsonl").exists():
+            self.outbox(self.state / "events.jsonl", f"results/{self.tag}_events.jsonl")
+        self.save(state=state, phase="finished")
+
+    def main(self):
+        try:
+            self.save(phase="verify_stock")
+            self.results["stock"] = self.verify_stock()
+            self.results["host"] = self.host_record()
+            tz = {"vm": tz_offset(), "nvidia_smi_env": tz_offset(nvsmi_env())}
+            self.results["host"]["tz_offset"] = tz
+            need(tz["nvidia_smi_env"] == "+0000", f"LYRA 0752 C4: the telemetry clock is not UTC (date +%z under the"
+                                                  f" nvidia-smi environment: {tz['nvidia_smi_env']!r})")
+            self.power_gate()
+            self.telemetry_start()
+            self.save(phase="inputs")
+            self.results["inputs"] = self.verify_files()
+            self.save(phase="gated")
+            self.results["gated"] = self.install_gated()
+            self.save(phase="device_tests")
+            self.results["device_tests"] = self.run_device_tests()
+            self.save(phase="legs")
+            self.run_legs()
+            self.finish_paired("done")
+        except Exception as e:  # noqa: BLE001 - always leave a result + status behind
+            self.status["problems"].append(redact(f"{type(e).__name__}: {e}")[:400])
+            self.finish_paired("error")
+        return 0 if self.status["state"] == "done" else 1
+
+
 def make_worker(root, deadline_utc, vcpu, plan_name="plan_m0.json", **kw):
     plan = read_json(Path(root) / "in" / plan_name)
     if plan.get("kind") == "suite":
         return SuiteWorker(root, deadline_utc, vcpu, plan_name=plan_name, **kw)
     if plan.get("kind") == "step0":
         return Step0Worker(root, deadline_utc, vcpu, plan_name=plan_name, **kw)
+    if plan.get("kind") == "paired":
+        return PairedWorker(root, deadline_utc, vcpu, plan_name=plan_name, **kw)
     return Worker(root, deadline_utc, vcpu, plan_name=plan_name, **kw)
 
 
@@ -2201,6 +3100,8 @@ def build_parser():
     ps.add_argument("--script", help="suite script (default src/aa_run_m1_suite.sh)")
     ps.add_argument("--extra", action="append", help="more suite sources to stage with their includes (repeatable)")
     ps.add_argument("--env", action="append", help="AA_KEY=VALUE for the suite script, pinned in the plan (repeatable)")
+    ps.add_argument("--gated", help="R: run tag whose gated ELF a G2-only suite runs (shipped, never rebuilt)")
+    ps.add_argument("--extra-input", action="append", help="AA_KEY=PATH@SHA256: a pinned worktree file for the script")
     p0 = sub.add_parser("plan-step0")
     p0.add_argument("--timeout-s", type=float, default=600.0)
     ps.add_argument("--timeout-s", type=float, default=2700.0)
@@ -2209,6 +3110,25 @@ def build_parser():
     ps.add_argument("--telemetry-optional", action="store_true", help="run on when the GPU cannot be sampled")
     ps.add_argument("--expect-power-w", type=float, help="flag a board power cap other than this (W)")
     ps.add_argument("--power-refuse", action="store_true", help="refuse the suite on a power-cap mismatch")
+    pp = sub.add_parser("plan-paired")
+    pp.add_argument("--tag", default="m4")
+    pp.add_argument("--engine-spec", required=True, help="NOVA's src/aa_m4_<name>.json (build + per-config bench argv)")
+    pp.add_argument("--configs", default="w7018/nvt,ddao/nvt")
+    pp.add_argument("--reps", type=int, default=3)
+    pp.add_argument("--stock-nsteps", type=int, default=250000, help="every stock leg (NEON/LYRA 0657: 250k)")
+    pp.add_argument("--stock-min-measured", type=int, default=210000, help="NEON/LYRA 0657: >= 210k measured steps")
+    pp.add_argument("--order", default="blocked", help="blocked (NEON/LYRA 0702: config by config) or interleaved")
+    pp.add_argument("--gated", default="", help="system=R: run tag of its gated binary, e.g. w7018=m3w,ddao=m3d")
+    pp.add_argument("--stock-resetstep", type=int, default=40000)
+    pp.add_argument("--stock-budget-s", type=float, default=370.0, help="hard cap on stock-leg wall seconds")
+    pp.add_argument("--stock-est-s", type=float, default=60.0, help="first stock leg estimate (then the max seen)")
+    pp.add_argument("--timeout-s", type=float, default=2400.0)
+    pp.add_argument("--arch", default="sm_89")
+    pp.add_argument("--telemetry-ms", type=int, default=1000)
+    pp.add_argument("--device-tests", default="", help="pinned src/tests/aa_<name>_device_test.cu, comma list")
+    pp.add_argument("--min-window-s", type=float, default=30.0, help="shortest measured window per leg (NEON: 30 s)")
+    pp.add_argument("--stock-target-window-s", type=float, default=0.0,
+                    help="size later stock legs to this measured window from the slowest rate seen (0: fixed)")
     w = sub.add_parser("worker")
     w.add_argument("--root", required=True)
     w.add_argument("--deadline-utc", required=True)
@@ -2233,6 +3153,8 @@ def main(argv=None):
         return cmd_plan_step0(a)
     if a.cmd == "plan-suite":
         return cmd_plan_suite(a)
+    if a.cmd == "plan-paired":
+        return cmd_plan_paired(a)
     if a.cmd == "worker":
         root = Path(a.root)
         (root / "state").mkdir(parents=True, exist_ok=True)
