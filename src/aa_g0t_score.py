@@ -42,7 +42,7 @@ from pathlib import Path
 import numpy as np
 
 _HERE = Path(__file__).resolve().parent
-GATE_SCORE_SHA256 = "f5af9e5bdb55181219f0bc6412c014721a1ea3f41fa6c2bf7a24f9d142af2956"
+GATE_SCORE_SHA256 = "ac658a52f7c166d9bea867bd11c73860eaf91a6bd2c0031e726f0ed38e726f5a"
 
 
 def _sha256_file(p):
@@ -61,7 +61,7 @@ G = importlib.util.module_from_spec(_gspec)
 _gspec.loader.exec_module(G)
 O = G.O
 
-SCORER_VERSION = "aa_g0t_score/1.0"
+SCORER_VERSION = "aa_g0t_score/1.1"
 EXIT ={"PASS": 0, "BLOCKED": 3, "FAIL": 4, "INCOMPLETE": 5}
 RANK = {"PASS": 0, "INCOMPLETE": 1, "FAIL": 2, "BLOCKED": 3}
 

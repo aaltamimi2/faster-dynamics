@@ -3,7 +3,8 @@
 
 It implements docs/aa_verification_spec.md v1.0 (LOCKED), section 5: G0, G0-CAL and G0-L, with Addendum 1
 (2026-12-20 04:40 CST, AA-SPEC-ADDENDUM-1: gating frame modulo lattice, Coulomb (SR)/Potential CPU validity waiver,
-V2 FLOOR/CAP on the non-constraint basis, checked .gro writes).
+V2 FLOOR/CAP on the non-constraint basis, checked .gro writes). v1.2 (AA-SPEC-ADDENDUM-2, G1 hard-condition
+evidence) changes only the spec pins: Addendum 2 adds G1 rows to aa_dyn_score and no G0 rule.
 - Limits come only from the spec's FLOOR/CAP table and the formula in section 5.3. They are never taken from arguments.
 - Physics comes only from the frozen oracle src/aa_fp64_oracle.py v1.0. It is imported read-only; both the oracle and
   spec SHA-256 pins are checked at import.
@@ -78,11 +79,13 @@ _ROOT = _HERE.parent
 ORACLE_PATH = _HERE / "aa_fp64_oracle.py"
 SPEC_PATH = _ROOT / "docs" / "aa_verification_spec.md"
 ORACLE_SHA256 = "d2795321be524175a061ca1133436044e26e998616a23cc77933706c4ed82ab1"
-SPEC_SHA256 = "cd4df3ef1e4912fdf1a24cccd9177b331ab0fd44b07419af7d644704f1d91650"  # v1.0 + Addendum 1
+SPEC_SHA256 = "ab56f3c6f730fa0928f662fa80ca89fe96c0f7a5e7855cb08273997f21754573"  # v1.0 + Addenda 1-2
+SPEC_A1_SHA256 = "cd4df3ef1e4912fdf1a24cccd9177b331ab0fd44b07419af7d644704f1d91650"  # the v1.0 + Addendum 1 prefix
+SPEC_A1_BYTES = 38245
 SPEC_V10_SHA256 = "b4f99b74f6505cdc6ff0cf385d0e0c3d3dbaf2f8766596b4a473b617e40bda1c"  # the locked v1.0 prefix
 SPEC_V10_BYTES = 33486
-ADDENDUM = "AA-SPEC-ADDENDUM-1 (2026-12-20 04:40 CST)"
-SCORER_VERSION = "aa_gate_score/1.1"
+ADDENDUM = "AA-SPEC-ADDENDUM-1 (2026-12-20 04:40 CST)"  # the G0-CAL addendum; Addendum 2 changes no G0-CAL rule
+SCORER_VERSION = "aa_gate_score/1.2"
 TMP_DIR = _ROOT / ".work" / "lyra" / "tmp"
 
 
@@ -103,9 +106,11 @@ if sha256_file(ORACLE_PATH) != ORACLE_SHA256:
                      "needs a spec addendum and a new scorer pin)")
 if not SPEC_PATH.is_file() or sha256_file(SPEC_PATH) != SPEC_SHA256:
     raise SystemExit("aa_gate_score: docs/aa_verification_spec.md is missing or differs from the LOCKED v1.0 + "
-                     "Addendum 1; refusing")
+                     "Addenda 1-2; refusing")
 if sha256_bytes(SPEC_PATH.read_bytes()[:SPEC_V10_BYTES]) != SPEC_V10_SHA256:
     raise SystemExit("aa_gate_score: the LOCKED v1.0 text above Addendum 1 was altered; refusing")
+if sha256_bytes(SPEC_PATH.read_bytes()[:SPEC_A1_BYTES]) != SPEC_A1_SHA256:
+    raise SystemExit("aa_gate_score: the v1.0 + Addendum 1 text above Addendum 2 was altered; refusing")
 _spec = importlib.util.spec_from_file_location("aa_fp64_oracle", ORACLE_PATH)
 O = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(O)

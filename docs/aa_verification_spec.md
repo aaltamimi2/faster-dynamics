@@ -487,3 +487,77 @@ Root causes:
 ### A1.5 Pins
 - The scorers pin this file's new SHA-256 and keep the oracle pin.
 - Every G0-CAL receipt written under this addendum records it in `addendum`.
+
+---
+
+## Addendum 2 (2026-12-20 06:00 CST): G1 hard-condition evidence `AA-SPEC-ADDENDUM-2` (A2.1 audit coverage, A2.2 literal fields)
+
+- **Status and placement:** proposed by LYRA (0.4) at 05:46 and 05:47 CST, approved by NEON (0.0) the same morning, and appended in place as the "addendum 2" of §0.2.
+  - The v1.0 text and Addendum 1 above are unchanged.
+  - The oracle `src/aa_fp64_oracle.py` stays v1.0 (`d2795321…`).
+- **Category (§0.2):** both items add checks. No limit, metric, reference, calibration or G0/G0-T rule changes.
+
+### Engine results seen before this text was written (§0.2)
+| Who | Seen |
+|---|---|
+| LYRA | Every AA-M1 W7018 receipt, including G1-NVE `9962bb85…` and G1-NVT `c202c070…` (both PASS under aa_dyn_score v1.2) |
+| LYRA | Every AA-m1b receipt, including G1-NVE `11a45f49…` and G1-NVT `1b5aa026…` (both FAIL on H3/H4) |
+| LYRA | Every AA-m1c receipt, including G1-NVE `918a4a49…` and G1-NVT `9cf61d45…` (both PASS) |
+| LYRA | VERA's 0540 note: m2 DDAO g1_nve hard-condition values (missed 0, flags 0, 10,001 audit passes, d_max_outer 0.1513 nm) and m2 timings. No m2 physics value |
+| LYRA | NOVA's 0548 note: the M3 run-summary fields. No M3 result |
+| NEON | LYRA's 0546 and 0547 notes |
+
+This addendum changes the M1 G1 verdicts from PASS to INCOMPLETE (A2.3). That is a tightening; it loosens nothing.
+
+### Trigger
+- **Thinning proposal:** VERA's 0540 note proposed auditing m2b's long G1 legs every 100 steps, because the DDAO solute audit cost about 16 ms per pass.
+- **What the engine audit is:** in this engine, `kFlagListStale` and `missed_pairs` come only from the device list audit (`aa_list_audit.cuh`). A step that is not audited cannot raise the flag or count a miss.
+- **The M1 finding:** LYRA found that the M1 engine binary (`aa_md_cli.gz` `41d81826…`) has no list audit (0 audit symbols, against 110 in m1b and m1c). Its JSON writer contains `"missed_pairs": 0` and `"constraint_warnings": 0` as string constants.
+- **Consequence:** the §6.1 hard conditions of the M1 G1 legs were not measurements.
+
+### A2.1 H6: audit coverage (§6.1; adds a check)
+- **Scope:** on every G1 run, H4 (`missed_pairs` 0) and the `kFlagListStale` part of H3 count only if H6 passes.
+- **H6 passes iff all of these hold:**
+  - the run summary has `audit_enabled: true` and an integer `audit_passes`;
+  - the list schedule is declared, either in the run summary (`nstlist`, `prune_stride`) or, for runs that predate those fields, in the engine log's header line;
+  - `audit_passes` ≥ B, the number of list boundaries in the run.
+- **The boundary count B:**
+  - With P = the prune stride (P = nstlist when there is no prune) and n = the run's step span (D16):
+    B = ⌊n / nstlist⌋·(⌊(nstlist − 1)/P⌋ + 1) + ⌊(n mod nstlist)/P⌋.
+  - B counts every pre-prune step and every epoch tail. The step-0 audit, spot audits and a final-step audit only add passes.
+  - Examples: n = 50,000 with nstlist 25 and P 5 gives B = 10,000; with nstlist 100 and P 10 it gives B = 5,000.
+- **Engine log cross-checks.** When an engine log is given or used, it must have exactly one header line and one `RUN COMPLETE` line. Any disagreement below is BLOCKED (wrong or mixed inputs):
+  - its mode must be `g1-<ensemble>`;
+  - its `nsteps` must equal n;
+  - every count it shares with the summary (`missed`, `cwarn`, `ovf`/`overflow_flags`, `audits`) must be equal;
+  - a schedule declared in both places must agree.
+- **Summary span check:** a run summary's `nsteps`, when present, must equal n. Otherwise the run is BLOCKED.
+- **When H6 does not pass:** H6 is NOT-RUN, and H3 and H4 rows that would pass become NOT-RUN, so the run is INCOMPLETE.
+  - A measured failure (`missed_pairs` > 0, or any flag bit) stays FAIL whatever H6 says.
+- **Why a count:** it detects a missing or thinned audit, not a misplaced one. The audit placement is the engine's documented design. The oracle's G0-L and L3 frames remain the independent evidence.
+
+### A2.2 H7: literal hard-condition fields (§6.1; adds a check)
+- **What is scanned:** before a G1 run is scored, the scorer scans the engine binary that produced it (the suite's `bin/aa_md_cli[.gz]`) for string constants that hard-code a value.
+  - The keys are `missed_pairs`, `constraint_warnings`, `overflow_flags` and `audit_passes`, each followed by a number.
+  - `audit_enabled` is scanned when followed by `true` or `false`.
+- **What the receipt records:** the file's SHA-256, the decompressed binary's SHA-256, and the list of literal fields.
+- **Effect of a literal field:** the row it feeds becomes NOT-RUN if it would pass.
+  - `constraint_warnings` feeds H2, `overflow_flags` feeds H3 and `missed_pairs` feeds H4.
+  - `audit_passes` and `audit_enabled` feed H6.
+- **H7's own status:**
+  - H7 is PASS when the scan ran and found no literal.
+  - It is NOT-RUN when literals were found or no binary was given, so the run is INCOMPLETE.
+- **Limits of the scan:** it is necessary, not sufficient, because a constant can also be computed at runtime. A2.1 and the oracle's frames remain the evidence.
+
+### A2.3 Effect on results already seen (G1 only; G0 and G0-T unchanged)
+| Run | aa_dyn_score v1.2 | Under this addendum (expected) | Why |
+|---|---|---|---|
+| AA-M1 W7018 G1-NVE, G1-NVT | PASS | **INCOMPLETE** | No audit fields, so H6 is NOT-RUN; `missed_pairs` and `constraint_warnings` are literals (H7), so H2, H3 and H4 are NOT-RUN |
+| AA-m1b G1-NVE, G1-NVT | FAIL | FAIL | Full coverage (5,003 ≥ 5,000; 26,003 ≥ 26,000); measured misses and stale flags |
+| AA-m1c G1-NVE, G1-NVT | PASS | PASS | Full coverage (10,001 ≥ 10,000; 52,001 ≥ 52,000); no literal fields |
+
+M1 G0 and G0-T stay PASS. There the oracle measured list completeness itself (G0-L at step 0; L3 at all six frames), so the engine's literal was redundant. The W7018 G1 record is m1c.
+
+### A2.4 Pins
+- `aa_gate_score` v1.2 pins this file's new SHA-256 and the v1.0 + Addendum 1 prefix (38,245 bytes, `cd4df3ef…`). It changes no rule.
+- `aa_dyn_score` v1.3 (H6, H7, conventions D17 and D18) and `aa_g0t_score` v1.1 (pin only) pin `aa_gate_score` v1.2.

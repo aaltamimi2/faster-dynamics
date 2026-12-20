@@ -62,11 +62,25 @@ Conventions (fixed before any engine or AA-M0 result exists; recorded in every r
       must equal 0.002 at float32 (float32(dt) == float32(0.002)), the precision in which stock's update paths and
       the engine integrate. v1.1 compared a float32 dt with the double 0.002 to 1e-12 and the time span to 1e-6 ps.
       No physics row, limit or reference changes.
+  D17 (Addendum 2 A2.1, v1.3) H6 audit coverage. kFlagListStale and missed_pairs come only from the engine's
+      device list audit, so H4 and the stale part of H3 count only if the run summary has audit_enabled true and
+      an integer audit_passes >= B, the run's list boundaries: B = floor(n/nstlist)*(floor((nstlist-1)/P)+1) +
+      floor((n mod nstlist)/P), with n the D16 step span and P the prune stride (nstlist when there is no prune).
+      The schedule comes from the summary (nstlist, prune_stride) or the engine log header (--engine-log). A log
+      must have one header and one RUN COMPLETE line and agree with the series and the summary (mode, nsteps,
+      missed, cwarn, ovf, audits, schedule), and a summary nsteps must equal n; otherwise BLOCKED. If H6 is not
+      PASS, H3 and H4 rows that would pass become NOT-RUN; a measured failure stays FAIL.
+  D18 (Addendum 2 A2.2, v1.3) H7 literal fields. The engine binary (--engine-bin, raw or gzip) is scanned for
+      string constants that hard-code missed_pairs, constraint_warnings, overflow_flags or audit_passes (followed
+      by a number) or audit_enabled (followed by true/false). The receipt records the file and binary SHA-256 and
+      the literal fields; a literal makes the row it feeds (H2, H3, H4, H6) NOT-RUN if it would pass. H7 is
+      NOT-RUN when literals are found or no binary is given.
 """
 from __future__ import annotations
 
 import argparse
 import csv
+import gzip
 import hashlib
 import importlib.util
 import io
@@ -82,7 +96,7 @@ import numpy as np
 
 _HERE = Path(__file__).resolve().parent
 _ROOT = _HERE.parent
-GATE_SCORE_SHA256 = "f5af9e5bdb55181219f0bc6412c014721a1ea3f41fa6c2bf7a24f9d142af2956"
+GATE_SCORE_SHA256 = "ac658a52f7c166d9bea867bd11c73860eaf91a6bd2c0031e726f0ed38e726f5a"
 
 
 def _sha256_file(p):
@@ -101,7 +115,7 @@ G = importlib.util.module_from_spec(_gspec)
 _gspec.loader.exec_module(G)
 O = G.O
 
-SCORER_VERSION = "aa_dyn_score/1.2"
+SCORER_VERSION = "aa_dyn_score/1.3"
 TMP_DIR = G.TMP_DIR
 AMU_KG = 1.66053906660e-27
 KB_J = 1.380649e-23
@@ -129,6 +143,18 @@ N_CHTC_FRAMES = 5001
 BACKBONE = [(i, i + 1, i + 2, i + 3) for i in range(8)]
 FLAG_NAMES = {0: "kFlagListOverflow", 1: "kFlagNonFinite", 2: "kFlagBoxTooSmall", 3: "kFlagCellOverflow",
               4: "kFlagListStale"}
+# D18 (A2.2): string constants that hard-code a hard-condition value, and the row each one feeds
+LITERAL_NUM_RE = re.compile(rb'"(missed_pairs|constraint_warnings|overflow_flags|audit_passes)"[ \t]*:[ \t]*-?[0-9]')
+LITERAL_BOOL_RE = re.compile(rb'"(audit_enabled)"[ \t]*:[ \t]*(?:true|false)')
+LITERAL_FEEDS = {"constraint_warnings": "H2_constraint_warnings", "overflow_flags": "H3_overflow_flags",
+                 "missed_pairs": "H4_missed_pairs", "audit_passes": "H6_audit_coverage",
+                 "audit_enabled": "H6_audit_coverage"}
+# D17 (A2.1): engine log header and completion lines (only these fields are kept; nothing else is copied)
+LOG_HEAD_RE = re.compile(r"^GMX5X_AA_TRACK=(\S+) \| mode=(\S+) \|.*\| nsteps=(\d+) nstlist=(\d+) prune=(\d+)")
+LOG_DONE_RE = re.compile(r"^RUN COMPLETE \(([^)]*)\): meas_steps=(\d+)")
+LOG_COUNT_RE = re.compile(r"\b(missed|cwarn|ovf|audits|overflow_flags)=(-?\d+)\b")
+LOG_VS_SUMMARY = (("missed", "missed_pairs"), ("cwarn", "constraint_warnings"), ("ovf", "overflow_flags"),
+                  ("overflow_flags", "overflow_flags"), ("audits", "audit_passes"))
 EXIT = {"PASS": 0, "BLOCKED": 3, "FAIL": 4, "INCOMPLETE": 5, "INCONCLUSIVE": 6}
 SERIES_ALIASES = {
     "Step": ["Step", "step"], "Time": ["Time", "time", "Time (ps)"],
@@ -379,6 +405,142 @@ def hard_conditions(summary, cols, system):
     return rows
 
 
+def step_span(cols):
+    """D16 step span n: the Step column, else Time / float32(0.002)."""
+    _, st = scol(cols, "Step")
+    if st is not None and len(st) >= 2:
+        return int(round(float(st[-1] - st[0])))
+    _, t = scol(cols, "Time")
+    if t is not None and len(t) >= 2:
+        return int(round(float(t[-1] - t[0]) / float(np.float32(0.002))))
+    return None
+
+
+def boundary_count(n, nstlist, prune):
+    """D17: pre-prune steps plus epoch tails in an n-step run (the engine audits at each)."""
+    p = prune if 0 < prune < nstlist else nstlist
+    return (n // nstlist) * ((nstlist - 1) // p + 1) + (n % nstlist) // p
+
+
+def literal_scan(path):
+    """D18: string constants in the engine binary that hard-code a hard-condition field."""
+    raw = Path(path).read_bytes()
+    data = gzip.decompress(raw) if raw[:2] == b"\x1f\x8b" else raw
+    found = {m.group(1).decode() for m in LITERAL_NUM_RE.finditer(data)}
+    found |= {m.group(1).decode() for m in LITERAL_BOOL_RE.finditer(data)}
+    return dict(file=Path(path).name, sha256_file=hashlib.sha256(raw).hexdigest(),
+                sha256_binary=hashlib.sha256(data).hexdigest(), bytes=len(data), literal_fields=sorted(found))
+
+
+def parse_engine_log(path):
+    """D17: the header and RUN COMPLETE lines of an engine log, reduced to the fields A2.1 uses."""
+    heads, dones = [], []
+    with open(path, errors="replace") as f:
+        for line in f:
+            m = LOG_HEAD_RE.match(line)
+            if m:
+                heads.append(dict(track=m.group(1), mode=m.group(2), nsteps=int(m.group(3)), nstlist=int(m.group(4)),
+                                  prune=int(m.group(5))))
+                continue
+            m = LOG_DONE_RE.match(line)
+            if m:
+                d = dict(mode=m.group(1), meas_steps=int(m.group(2)))
+                d.update({k: int(v) for k, v in LOG_COUNT_RE.findall(line)})
+                dones.append(d)
+    return dict(file=Path(path).name, sha256=_sha256_file(path), headers=heads, completes=dones)
+
+
+def _is_int(v):
+    return v is not None and not isinstance(v, bool) and isinstance(v, (int, float)) and float(v).is_integer()
+
+
+def audit_evidence(summary, ens, n, log_path, bin_path):
+    """Addendum 2: H6 (A2.1 audit coverage) and H7 (A2.2 literal fields), plus their BLOCKED identity checks."""
+    blocked, info = [], {}
+    if bin_path:
+        sc = literal_scan(bin_path)
+        info["engine_bin"] = sc
+        lit = sc["literal_fields"]
+        h7 = dict(status="PASS" if not lit else "NOT-RUN", literal_fields=lit,
+                  why=None if not lit else "literal hard-condition fields in the engine binary (A2.2)")
+    else:
+        info["engine_bin"] = None
+        lit = []
+        h7 = dict(status="NOT-RUN", literal_fields=None, why="no engine binary scanned (A2.2)")
+    sched = src = None
+    if summary.get("nstlist") is not None and summary.get("prune_stride") is not None:
+        if _is_int(summary["nstlist"]) and _is_int(summary["prune_stride"]):
+            sched, src = (int(summary["nstlist"]), int(summary["prune_stride"])), "run_summary"
+    info["engine_log"] = None
+    if log_path:
+        lg = parse_engine_log(log_path)
+        info["engine_log"] = lg
+        if len(lg["headers"]) != 1 or len(lg["completes"]) != 1:
+            blocked.append(f"engine log has {len(lg['headers'])} header and {len(lg['completes'])} RUN COMPLETE "
+                           f"lines; exactly one of each is required (A2.1)")
+        else:
+            h, c = lg["headers"][0], lg["completes"][0]
+            if h["mode"] != f"g1-{ens}" or c["mode"] != f"g1-{ens}":
+                blocked.append(f"engine log mode {h['mode']}/{c['mode']} is not g1-{ens} (A2.1)")
+            if n is not None and h["nsteps"] != n:
+                blocked.append(f"engine log nsteps {h['nsteps']} != series step span {n} (A2.1)")
+            if c["meas_steps"] != h["nsteps"]:
+                blocked.append(f"engine log meas_steps {c['meas_steps']} != nsteps {h['nsteps']} (A2.1)")
+            if summary.get("GMX5X_AA_TRACK") is not None and h["track"] != str(summary["GMX5X_AA_TRACK"]):
+                blocked.append(f"engine log track {h['track']} != run summary {summary['GMX5X_AA_TRACK']} (A2.1)")
+            for lk, sk in LOG_VS_SUMMARY:
+                if lk in c and summary.get(sk) is not None and (not _is_int(summary[sk]) or int(summary[sk]) != c[lk]):
+                    blocked.append(f"engine log {lk}={c[lk]} != run summary {sk}={summary[sk]} (A2.1)")
+            if sched is not None and (h["nstlist"], h["prune"]) != sched:
+                blocked.append(f"engine log schedule nstlist={h['nstlist']} prune={h['prune']} != run summary "
+                               f"nstlist={sched[0]} prune_stride={sched[1]} (A2.1)")
+            if sched is None:
+                sched, src = (h["nstlist"], h["prune"]), "engine_log"
+    if summary.get("nsteps") is not None and n is not None and (not _is_int(summary["nsteps"])
+                                                                or int(summary["nsteps"]) != n):
+        blocked.append(f"run summary nsteps {summary['nsteps']} != series step span {n} (A2.1)")
+    en, ap = summary.get("audit_enabled"), summary.get("audit_passes")
+    why = []
+    if en is not True:
+        why.append(f"audit_enabled is {en!r}, not true")
+    if not _is_int(ap):
+        why.append(f"no integer audit_passes ({ap!r})")
+    if sched is None:
+        why.append("no declared list schedule (run summary nstlist/prune_stride or the --engine-log header)")
+    elif sched[0] <= 0 or sched[1] < 0:
+        why.append(f"invalid list schedule nstlist={sched[0]} prune={sched[1]}")
+    if n is None:
+        why.append("no step span")
+    B = None
+    if sched is not None and sched[0] > 0 and sched[1] >= 0 and n is not None:
+        B = boundary_count(n, sched[0], sched[1])
+        if _is_int(ap) and int(ap) < B:
+            why.append(f"audit_passes {int(ap)} < {B} list boundaries (missing, thinned or partial audit)")
+    lit6 = [f for f in lit if LITERAL_FEEDS[f] == "H6_audit_coverage"]
+    if lit6:
+        why.append(f"{lit6} hard-coded in the engine binary (A2.2)")
+    h6 = dict(status="NOT-RUN" if why else "PASS", audit_enabled=en, audit_passes=ap, n_steps=n,
+              nstlist=None if sched is None else sched[0], prune_stride=None if sched is None else sched[1],
+              schedule_source=src, boundaries_required=B, why=why or None)
+    return dict(blocked=blocked, rows={"H6_audit_coverage": h6, "H7_literal_fields": h7}, info=info, literal=lit)
+
+
+def apply_a2(rows, a2):
+    """D17/D18 demotions: a hard-condition row that would PASS becomes NOT-RUN; FAIL rows are never touched."""
+    def demote(k, reason):
+        r = rows.get(k)
+        if r is not None and (r["status"] == "PASS" or r.get("a2_why")):
+            r["status"] = "NOT-RUN"
+            r.setdefault("a2_why", []).append(reason)
+    if rows["H6_audit_coverage"]["status"] != "PASS":
+        for k in ("H3_overflow_flags", "H4_missed_pairs"):
+            demote(k, "A2.1: audit coverage (H6) not established; kFlagListStale and missed_pairs come only "
+                      "from the engine's list audit")
+    for f in a2["literal"]:
+        if LITERAL_FEEDS[f] != "H6_audit_coverage":
+            demote(LITERAL_FEEDS[f], f"A2.2: '{f}' is a string constant in the engine binary")
+
+
 def series_window(cols, t_from):
     _, t = scol(cols, "Time")
     return t >= t[0] + t_from - 1e-9
@@ -453,6 +615,11 @@ def cmd_g1(a):
         blocked.append(f"engine natoms {summary['natoms']} != {natoms}")
     blocked += g1_protocol(cols, ens, summary)
     rows = hard_conditions(summary, cols, system)
+    a2 = audit_evidence(summary, ens, step_span(cols), getattr(a, "engine_log", None),
+                        getattr(a, "engine_bin", None))
+    blocked += a2["blocked"]
+    rows.update(a2["rows"])
+    apply_a2(rows, a2)
     legs = parse_legs(a.stock_leg, a.grid, a.rc)
     obs = "Total Energy" if ens == "nve" else "Conserved En."
     used, stock_info = [], []
@@ -592,7 +759,8 @@ def cmd_g1(a):
                                   t0=float(t[0]), t1=float(t[-1])),
                engine_summary=dict(path=a.engine_summary, sha256=_sha256_file(a.engine_summary)
                                    if a.engine_summary else None, track=summary.get("GMX5X_AA_TRACK")),
-               stock_legs=stock_info, rows=rows, descriptive=desc, blocked=blocked, verdict=v)
+               stock_legs=stock_info, addendum2=a2["info"], rows=rows, descriptive=desc, blocked=blocked,
+               verdict=v)
     write_receipt(a.out, rec)
     print(json.dumps(dict(verdict=v, rows={k: r["status"] for k, r in rows.items()}), indent=1))
     return EXIT[v]
@@ -1200,11 +1368,16 @@ def cmd_selftest(a):
         cols.update(extra)
         _csv(path, cols)
 
-    def summ(path, **kw):
+    def summ(path, _n=50000, **kw):
         d = dict(GMX5X_AA_TRACK="A", ndof=42188, natoms=natoms, dt=0.002, missed_pairs=0, overflow_flags=0,
-                 constraint_warnings=0)
+                 constraint_warnings=0, nsteps=_n, nstlist=25, prune_stride=5, audit_enabled=True,
+                 audit_passes=1 + boundary_count(_n, 25, 5))
         d.update(kw)
         Path(path).write_text(json.dumps(d))
+
+    bin_clean = out_dir / "bin_clean"  # m1c-like writer: every hard-condition value is appended at runtime
+    bin_clean.write_bytes(b"\x7fELF\x00  \"missed_pairs\": \x00, \"constraint_warnings\": \x00, \"audit_passes\": "
+                          b"\x00, \"overflow_flags\": \x00  \"audit_enabled\": \x00true\x00false\x00")
 
     t_nve = np.round(np.arange(0, 50001, 100) * 0.002, 6)
 
@@ -1228,10 +1401,12 @@ def cmd_selftest(a):
     leg_nve = stock_leg("000_nve_ddao", t_nve, {"Total Energy": E_s, "Temperature": 300 + 2 * rng.standard_normal(
         len(t_nve))})
 
-    def run_g1(tag, ens, ser, sm, legs=(), trr=None, s1=(), system="ddao", water=False):
+    def run_g1(tag, ens, ser, sm, legs=(), trr=None, s1=(), system="ddao", water=False, bin_=str(bin_clean),
+               log_=None):
         ns = argparse.Namespace(ensemble=ens, system=system, top=top, water_only=water, engine_series=ser,
                                 engine_summary=sm, engine_trr=trr, stock_leg=list(legs), stock_step1=list(s1),
-                                grid=52, rc=1.2, compressibility=4.5e-5, out=str(out_dir / f"g1_{tag}.json"), argv=[])
+                                grid=52, rc=1.2, compressibility=4.5e-5, out=str(out_dir / f"g1_{tag}.json"), argv=[],
+                                engine_log=log_, engine_bin=bin_)
         rc_ = cmd_g1(ns)
         return rc_, json.loads((out_dir / f"g1_{tag}.json").read_text())
 
@@ -1315,7 +1490,7 @@ def cmd_selftest(a):
         series(out_dir / f"{tag}.csv", t_nvt, {
             "Conserved En.": -211600.0 + cdrift * natoms * t_nvt + 2.0 * rng.standard_normal(n),
             "Temperature": Tmean + sT * rng.standard_normal(n), "Constr. rmsd": rmsd * (1 + 0.1 * rng.random(n))})
-        summ(out_dir / f"{tag}.json", **sk)
+        summ(out_dir / f"{tag}.json", _n=260000, **sk)
         return str(out_dir / f"{tag}.csv"), str(out_dir / f"{tag}.json")
 
     t_leg = np.round(np.arange(0, 330001, 5000) * 0.002, 6)
@@ -1341,7 +1516,7 @@ def cmd_selftest(a):
     t_ns = np.arange(0, 259901, 100) * f32dt
     series(out_dir / "e_nvt_short.csv", t_ns, {"Conserved En.": -211600.0 + 0 * t_ns, "Temperature": 300 + 0 * t_ns,
                                                "Constr. rmsd": 4e-6 + 0 * t_ns})
-    summ(out_dir / "e_nvt_short.json", dt=f32dt)
+    summ(out_dir / "e_nvt_short.json", _n=259900, dt=f32dt)
     _, r = run_g1("nvt_short", "nvt", str(out_dir / "e_nvt_short.csv"), str(out_dir / "e_nvt_short.json"),
                   legs=[leg_nvt])
     rec("S4c_g1_nvt_259900_steps_BLOCKED", r["verdict"] == "BLOCKED"
@@ -1356,7 +1531,7 @@ def cmd_selftest(a):
             "Conserved En.": -211600.0 + 1e-5 * natoms * t_npt + 2.0 * rng.standard_normal(n),
             "Temperature": 300.0 + sdT * rng.standard_normal(n), "Constr. rmsd": 4e-6 + 0 * t_npt,
             "Pressure": Pm + 140.0 * rng.standard_normal(n), "Volume": V})
-        summ(out_dir / f"{tag}.json")
+        summ(out_dir / f"{tag}.json", _n=260000)
         return str(out_dir / f"{tag}.csv"), str(out_dir / f"{tag}.json")
 
     _, r = run_g1("npt_nostock", "npt", *npt_engine("e_npt_ok"), trr=str(out_dir / "eng_t5.trr"), s1=s1)
@@ -1517,6 +1692,107 @@ def cmd_selftest(a):
         R2=(r["rows"]["R2"]["r_engine"], r["rows"]["R2"]["r_stock"]), R3=r["rows"]["R3"]["n_engine"])
     r = run_rdf("bad", "rdf_eng_bad.xtc")
     rec("S9b_g2_rdf_FAIL", r["verdict"] == "FAIL", rows={k: v["status"] for k, v in r["rows"].items()})
+    # S10: Addendum 2 (D17 H6 audit coverage, D18 H7 literal fields)
+    bc = {(50000, 25, 5): 10000, (50000, 100, 10): 5000, (260000, 25, 5): 52000, (1010000, 25, 5): 202000,
+          (50000, 25, 0): 2000, (50000, 25, 25): 2000, (50010, 25, 5): 10002, (50000, 24, 5): 10416}
+    got = {k: boundary_count(*k) for k in bc}
+    rec("S10a_boundary_count_examples", got == bc, got={str(k): v for k, v in got.items()})
+    _, r = run_g1("a2_full", "nve", *nve_engine("e_a2_full", 3e-5), legs=[leg_nve])
+    h6 = r["rows"]["H6_audit_coverage"]
+    rec("S10b_full_coverage_PASS", r["verdict"] == "PASS" and h6["status"] == "PASS" and h6["boundaries_required"]
+        == 10000 and h6["schedule_source"] == "run_summary" and r["rows"]["H7_literal_fields"]["status"] == "PASS",
+        H6=h6)
+
+    def log_file(tag, mode="g1-nve", nsteps=50000, nstlist=25, prune=5, done=None):
+        done = "missed=0 cwarn=0 ovf=0 audits=10001 dMaxOut=0.1094 dMaxIn=0.0198 nm" if done is None else done
+        p_ = out_dir / f"{tag}.log"
+        p_.write_text(f"GMX5X_AA_TRACK=A | mode={mode} | GPU=synthetic | nSol=35 nWat=7018 ndof=42188 | waterMode=0 "
+                      f"pmeMode=1 overlap=1 | nsteps={nsteps} nstlist={nstlist} prune={prune} nstcalc=100\n"
+                      f"step lines ...\nRUN COMPLETE ({mode}): meas_steps={nsteps} wall=17.4 s | 348.79 us/step | "
+                      f"495.43 ns/day | {done}\n")
+        return str(p_)
+
+    # S10c: the M1 case (NEON's requested negative control): no audit fields, schedule only in the log, missed/cwarn literal in the binary
+    bin_m1 = out_dir / "bin_m1"
+    bin_m1.write_bytes(b"\x7fELF\x00  \"missed_pairs\": 0, \"overflow_flags\": \x00, \"constraint_warnings\": 0,\x00")
+    ser, sm = nve_engine("e_a2_m1", 3e-5)
+    d = json.loads(Path(sm).read_text())
+    for k in ("nstlist", "prune_stride", "audit_enabled", "audit_passes"):
+        d.pop(k)
+    Path(sm).write_text(json.dumps(d))
+    lm1 = log_file("log_m1", nstlist=100, prune=10, done="overflow_flags=0")
+    _, r = run_g1("a2_m1", "nve", ser, sm, legs=[leg_nve], bin_=str(bin_m1), log_=lm1)
+    st = {k: v["status"] for k, v in r["rows"].items()}
+    rec("S10c_m1_literal_zero_INCOMPLETE", r["verdict"] == "INCOMPLETE" and not r["blocked"]
+        and st["H2_constraint_warnings"] == st["H3_overflow_flags"] == st["H4_missed_pairs"] == "NOT-RUN"
+        and st["H6_audit_coverage"] == st["H7_literal_fields"] == "NOT-RUN"
+        and r["rows"]["H7_literal_fields"]["literal_fields"] == ["constraint_warnings", "missed_pairs"]
+        and st["N1_drift"] == st["N2_sigmaE"] == st["N3_meanT"] == "PASS", rows=st)
+    ser, sm = nve_engine("e_a2_thin", 3e-5, audit_passes=501)
+    _, r = run_g1("a2_thin", "nve", ser, sm, legs=[leg_nve])
+    st = {k: v["status"] for k, v in r["rows"].items()}
+    rec("S10d_thinned_audit_every_100_INCOMPLETE", r["verdict"] == "INCOMPLETE" and st["H6_audit_coverage"] ==
+        st["H3_overflow_flags"] == st["H4_missed_pairs"] == "NOT-RUN", why=r["rows"]["H6_audit_coverage"]["why"])
+    ser, sm = nve_engine("e_a2_off", 3e-5, audit_enabled=False)
+    _, r = run_g1("a2_off", "nve", ser, sm, legs=[leg_nve])
+    rec("S10e_audit_disabled_INCOMPLETE", r["verdict"] == "INCOMPLETE"
+        and r["rows"]["H4_missed_pairs"]["status"] == "NOT-RUN")
+    ser, sm = nve_engine("e_a2_nosched", 3e-5)
+    d = json.loads(Path(sm).read_text())
+    d.pop("nstlist")
+    d.pop("prune_stride")
+    Path(sm).write_text(json.dumps(d))
+    _, r = run_g1("a2_nosched", "nve", ser, sm, legs=[leg_nve])
+    rec("S10f_no_schedule_INCOMPLETE", r["verdict"] == "INCOMPLETE"
+        and r["rows"]["H6_audit_coverage"]["status"] == "NOT-RUN")
+    _, r = run_g1("a2_logsched", "nve", ser, sm, legs=[leg_nve], log_=log_file("log_m1c"))
+    h6 = r["rows"]["H6_audit_coverage"]
+    rec("S10g_schedule_from_engine_log_PASS", r["verdict"] == "PASS" and h6["schedule_source"] == "engine_log"
+        and h6["boundaries_required"] == 10000 and r["addendum2"]["engine_log"]["sha256"] is not None, H6=h6)
+    _, r = run_g1("a2_logcount", "nve", ser, sm, legs=[leg_nve], log_=log_file(
+        "log_cnt", done="missed=0 cwarn=0 ovf=0 audits=10002 dMaxOut=0.1094 dMaxIn=0.0198 nm"))
+    rec("S10h_log_count_mismatch_BLOCKED", r["verdict"] == "BLOCKED" and any("audits=10002" in b for b in
+                                                                           r["blocked"]), blocked=r["blocked"])
+    _, r = run_g1("a2_logmode", "nve", ser, sm, legs=[leg_nve], log_=log_file("log_mode", mode="g1-nvt"))
+    rec("S10i_log_wrong_mode_BLOCKED", r["verdict"] == "BLOCKED" and any("is not g1-nve" in b for b in r["blocked"]))
+    _, r = run_g1("a2_logsch2", "nve", *nve_engine("e_a2_sch2", 3e-5), legs=[leg_nve], log_=log_file(
+        "log_sch2", nstlist=100, prune=10))
+    rec("S10j_log_schedule_disagrees_BLOCKED", r["verdict"] == "BLOCKED" and any("schedule" in b for b in r["blocked"]))
+    ser, sm = nve_engine("e_a2_nsteps", 3e-5, nsteps=50100)
+    _, r = run_g1("a2_nsteps", "nve", ser, sm, legs=[leg_nve])
+    rec("S10k_summary_nsteps_mismatch_BLOCKED", r["verdict"] == "BLOCKED"
+        and any("run summary nsteps 50100" in b for b in r["blocked"]))
+    ser, sm = nve_engine("e_a2_missthin", 3e-5, missed_pairs=5, overflow_flags=16, audit_passes=501)
+    _, r = run_g1("a2_missthin", "nve", ser, sm, legs=[leg_nve])
+    st = {k: v["status"] for k, v in r["rows"].items()}
+    rec("S10l_measured_miss_thin_audit_stays_FAIL", r["verdict"] == "FAIL" and st["H3_overflow_flags"] == "FAIL"
+        and st["H4_missed_pairs"] == "FAIL" and st["H6_audit_coverage"] == "NOT-RUN", rows=st)
+    ser, sm = nve_engine("e_a2_m1b", 3e-5, nstlist=100, prune_stride=10, audit_passes=5003, missed_pairs=31256,
+                         overflow_flags=16)
+    _, r = run_g1("a2_m1b", "nve", ser, sm, legs=[leg_nve])
+    st = {k: v["status"] for k, v in r["rows"].items()}
+    rec("S10m_m1b_like_full_coverage_FAIL", r["verdict"] == "FAIL" and st["H6_audit_coverage"] == "PASS"
+        and st["H3_overflow_flags"] == st["H4_missed_pairs"] == "FAIL", rows=st)
+    _, r = run_g1("a2_nobin", "nve", *nve_engine("e_a2_nobin", 3e-5), legs=[leg_nve], bin_=None)
+    rec("S10n_no_binary_INCOMPLETE", r["verdict"] == "INCOMPLETE"
+        and r["rows"]["H7_literal_fields"]["status"] == "NOT-RUN" and r["rows"]["H4_missed_pairs"]["status"] == "PASS")
+    bin_m1_gz = out_dir / "bin_m1.gz"
+    bin_m1_gz.write_bytes(gzip.compress(bin_m1.read_bytes()))
+    s_raw, s_gz, s_clean = literal_scan(bin_m1), literal_scan(bin_m1_gz), literal_scan(bin_clean)
+    rec("S10o_literal_scan_gzip_and_clean", s_gz["literal_fields"] == s_raw["literal_fields"] == [
+        "constraint_warnings", "missed_pairs"] and s_gz["sha256_binary"] == s_raw["sha256_file"] and
+        s_gz["sha256_file"] != s_raw["sha256_file"] and s_clean["literal_fields"] == [])
+    bin_aud = out_dir / "bin_audit_literal"
+    bin_aud.write_bytes(bin_clean.read_bytes() + b"\x00  \"audit_passes\": 10001,\x00\"audit_enabled\": true\x00")
+    _, r = run_g1("a2_audlit", "nve", *nve_engine("e_a2_audlit", 3e-5), legs=[leg_nve], bin_=str(bin_aud))
+    st = {k: v["status"] for k, v in r["rows"].items()}
+    rec("S10p_literal_audit_fields_INCOMPLETE", r["verdict"] == "INCOMPLETE" and st["H6_audit_coverage"] == "NOT-RUN"
+        and st["H4_missed_pairs"] == "NOT-RUN" and r["rows"]["H7_literal_fields"]["literal_fields"] == [
+            "audit_enabled", "audit_passes"], rows=st)
+    _, r = run_g1("a2_npt", "npt", *npt_engine("e_a2_npt"), legs=[leg_npt], trr=str(out_dir / "eng_t5.trr"), s1=s1)
+    h6 = r["rows"]["H6_audit_coverage"]
+    rec("S10q_npt_full_coverage_H6_PASS", h6["status"] == "PASS" and h6["boundaries_required"] == 52000
+        and r["rows"]["H4_missed_pairs"]["status"] == "PASS", H6=h6, verdict=r["verdict"])
     for pat in ("*.trr", "*.xtc", "*.f32", "*.edr", "*.csv"):
         for p in out_dir.rglob(pat):
             p.unlink()
@@ -1547,6 +1823,8 @@ def main(argv=None):
     s.add_argument("--engine-series", required=True)
     s.add_argument("--engine-summary", required=True)
     s.add_argument("--engine-trr", help="engine trr with >= 3 frames (T5)")
+    s.add_argument("--engine-log", help="engine stdout log of this run (D17: schedule source and cross-check)")
+    s.add_argument("--engine-bin", help="engine binary that produced the run, raw or .gz (D18 literal scan)")
     s.add_argument("--stock-leg", action="append", help="EDR,LOG of an AA-M0 stock leg (repeat)")
     s.add_argument("--stock-step1", action="append", help="AA-M0 step-0 run trr[.gz]; frame 1 is used (T5)")
     s.add_argument("--grid", type=int, default=52)
