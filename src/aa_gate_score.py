@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """aa_gate_score.py: LYRA's G0 gate scorer for the AA GPU kernel.
 
-It implements docs/aa_verification_spec.md v1.0 (LOCKED), section 5: G0, G0-CAL and G0-L.
+It implements docs/aa_verification_spec.md v1.0 (LOCKED), section 5: G0, G0-CAL and G0-L, with Addendum 1
+(2026-12-20 04:40 CST, AA-SPEC-ADDENDUM-1: gating frame modulo lattice, Coulomb (SR)/Potential CPU validity waiver,
+V2 FLOOR/CAP on the non-constraint basis, checked .gro writes).
 - Limits come only from the spec's FLOOR/CAP table and the formula in section 5.3. They are never taken from arguments.
 - Physics comes only from the frozen oracle src/aa_fp64_oracle.py v1.0. It is imported read-only; both the oracle and
   spec SHA-256 pins are checked at import.
@@ -32,8 +34,8 @@ Implementation choices (recorded in every receipt under "conventions"; no engine
  C4  T-coupling at step 0 (tcoupl != No and nsttcouple == 1) or a non-md integrator makes the post-update metrics
      UNCALIBRATED, because the replay has no stochastic lambda. This never happens for the AA-M0 TPRs
      (nsttcouple = 10).
- C5  The V1 floor/cap use ||Xi_o||_F of the non-constraint virial. The V2 floor/cap use the total virial, including
-     the oracle replay's constraint virial.
+ C5  The V1 and V2 floor/cap both use ||Xi_o||_F of the oracle's non-constraint virial (Addendum 1 A1.3; v1.0 used
+     the total virial for V2, a 6.9-7.8x cancellation of float-computed parts). V2 still measures the total virial.
  C6  e_s(P1) = max(max_ab |dP_ab|, |dP_scalar|).
  C7  A metric that is applicable but has no stock value in any run is UNCALIBRATED. The engine metric is then NOT-RUN,
      so G0 can be at best INCOMPLETE. G0 is BLOCKED only when stock exceeds a CAP (section 5.3), or when an
@@ -43,6 +45,16 @@ Implementation choices (recorded in every receipt under "conventions"; no engine
  C9  "Q = 0" for the slot-11 rule means |sum of charges| <= 1e-4, stock's own uncharged cut-off (forcerec.cpp
      set_chargesum). Slot 11 must then be exactly 0.0, the literal section 5.2 rule. Stock itself evaluates
      -V*vc of about -2e-18 kJ/mol for DDAO from its float charges, which no E_T limit can see.
+ C10 Gating-frame identity (Addendum 1 A1.1): the stock frames must have bitwise-equal boxes and float32 x equal
+     modulo lattice translations, with every per-component residual (after removing the nearest lattice vector)
+     <= 1 float32 ULP of max(|x_a|, |x_b|, L). The gating frame is the first run's in the order gpu_a, gpu_b, cpu_a,
+     cpu_b. Each run is still compared with the oracle on its own frame. Per-run shifts and residuals are recorded.
+ C11 Validity waiver (Addendum 1 A1.2): e_s > CAP on E:Coulomb (SR) or E:Potential does not block when the run is a
+     CPU leg (cpu_a, cpu_b) and e_s <= 3 CAP; it is recorded under waived_cap_exceedances. A GPU leg, e_s > 3 CAP or
+     any other row still blocks. Limits are unchanged; GPU-only maxima and formula values are recorded descriptively.
+ C12 Every write_gro call checks the returned round-trip failure count and retries with 12, 13, 14 and 15 decimals
+     (Addendum 1 A1.4); the precision used, or the failure, is recorded. C10-C12 were written after LYRA saw one W7018
+     engine step-0 energy row (no virial, no DDAO; spec Addendum 1).
 """
 from __future__ import annotations
 
@@ -66,8 +78,11 @@ _ROOT = _HERE.parent
 ORACLE_PATH = _HERE / "aa_fp64_oracle.py"
 SPEC_PATH = _ROOT / "docs" / "aa_verification_spec.md"
 ORACLE_SHA256 = "d2795321be524175a061ca1133436044e26e998616a23cc77933706c4ed82ab1"
-SPEC_SHA256 = "b4f99b74f6505cdc6ff0cf385d0e0c3d3dbaf2f8766596b4a473b617e40bda1c"
-SCORER_VERSION = "aa_gate_score/1.0"
+SPEC_SHA256 = "cd4df3ef1e4912fdf1a24cccd9177b331ab0fd44b07419af7d644704f1d91650"  # v1.0 + Addendum 1
+SPEC_V10_SHA256 = "b4f99b74f6505cdc6ff0cf385d0e0c3d3dbaf2f8766596b4a473b617e40bda1c"  # the locked v1.0 prefix
+SPEC_V10_BYTES = 33486
+ADDENDUM = "AA-SPEC-ADDENDUM-1 (2026-12-20 04:40 CST)"
+SCORER_VERSION = "aa_gate_score/1.1"
 TMP_DIR = _ROOT / ".work" / "lyra" / "tmp"
 
 
@@ -87,7 +102,10 @@ if sha256_file(ORACLE_PATH) != ORACLE_SHA256:
     raise SystemExit("aa_gate_score: oracle SHA-256 differs from the pinned v1.0; refusing (a new oracle version "
                      "needs a spec addendum and a new scorer pin)")
 if not SPEC_PATH.is_file() or sha256_file(SPEC_PATH) != SPEC_SHA256:
-    raise SystemExit("aa_gate_score: docs/aa_verification_spec.md is missing or differs from the LOCKED v1.0; refusing")
+    raise SystemExit("aa_gate_score: docs/aa_verification_spec.md is missing or differs from the LOCKED v1.0 + "
+                     "Addendum 1; refusing")
+if sha256_bytes(SPEC_PATH.read_bytes()[:SPEC_V10_BYTES]) != SPEC_V10_SHA256:
+    raise SystemExit("aa_gate_score: the LOCKED v1.0 text above Addendum 1 was altered; refusing")
 _spec = importlib.util.spec_from_file_location("aa_fp64_oracle", ORACLE_PATH)
 O = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(O)
@@ -96,7 +114,7 @@ _spec.loader.exec_module(O)
 def _conventions():
     items, cur = {}, None
     for line in __doc__.split("Implementation choices", 1)[1].splitlines():
-        m = re.match(r"^ (C\d)\s+(.*)$", line)
+        m = re.match(r"^ (C\d+)\s+(.*)$", line)
         if m:
             cur = m.group(1)
             items[cur] = m.group(2).strip()
@@ -661,9 +679,56 @@ def floor_cap(mname, oraw):
         return energy_floor_cap(oraw["E"][mname[2:]])
     if mname == "V1":
         return virial_floor_cap(float(np.linalg.norm(oraw["vir_nc"])))
-    if mname == "V2":
-        return virial_floor_cap(float(np.linalg.norm(oraw["vir_tot"]))) if "vir_tot" in oraw else (None, None)
+    if mname == "V2":  # Addendum 1 A1.3 (C5): the non-constraint basis; available only with the replay's total
+        return virial_floor_cap(float(np.linalg.norm(oraw["vir_nc"]))) if "vir_tot" in oraw else (None, None)
     return FLOOR_CAP["F1" if mname.startswith("F1_") else mname]
+
+
+# Addendum 1 A1.2 (C11): rows whose CPU-leg CAP exceedance is a stock float32 accumulation artifact
+CAP_WAIVER_ROWS = ("E:Coulomb (SR)", "E:Potential")
+CAP_WAIVER_LEGS = ("cpu_a", "cpu_b")
+CAP_WAIVER_MAX_FACTOR = 3.0
+GPU_LABELS = ("gpu_a", "gpu_b")
+
+
+def lattice_identity(xa, Ha, xb, Hb):
+    """Addendum 1 A1.1 (C10): are float32 frames a and b equal modulo lattice translations?
+    Boxes must be bitwise equal. For every atom and component the residual after removing the nearest lattice vector
+    must be <= 1 float32 ULP of max(|x_a|, |x_b|, L) (the scale of the put-in-box shift arithmetic)."""
+    xa = np.asarray(xa, np.float32)
+    xb = np.asarray(xb, np.float32)
+    Ha = np.asarray(Ha, np.float32)
+    Hb = np.asarray(Hb, np.float32)
+    if xa.shape != xb.shape:
+        return dict(ok=False, why="atom counts differ")
+    if not np.array_equal(Ha, Hb):
+        return dict(ok=False, why="boxes differ")
+    H = Ha.astype(np.float64)
+    d = xb.astype(np.float64) - xa.astype(np.float64)
+    k = np.rint(d @ np.linalg.inv(H))  # GROMACS rows are the box vectors: a lattice vector is k @ H
+    r = d - k @ H
+    Ld = np.abs(np.diag(H))[None, :]
+    scale = np.maximum(np.maximum(np.abs(xa), np.abs(xb)).astype(np.float64), Ld)
+    ulp = np.spacing(scale.astype(np.float32)).astype(np.float64)
+    ratio = np.abs(r) / ulp
+    shifted = np.any(k != 0, axis=1)
+    ok = bool(np.all(ratio <= 1.0))
+    return dict(ok=ok, bitwise=bool(np.array_equal(xa, xb)), n_atoms_lattice_shifted=int(shifted.sum()),
+                n_atoms_rounding_only=int((~shifted & np.any(d != 0, axis=1)).sum()),
+                max_abs_shift_vectors=int(np.abs(k).max()) if k.size else 0, max_residual_nm=float(np.abs(r).max()),
+                max_residual_over_ulp=float(ratio.max()),
+                n_components_over_1ulp=int((ratio > 1.0).sum()))
+
+
+def write_gro_checked(path, x32, H32, template_lines, title="aa_gate_score frame", precs=(10, 12, 13, 14, 15)):
+    """Addendum 1 A1.4 (C12): oracle write_gro with its return checked; retry 12-15 decimals. Returns a record."""
+    tried = []
+    for prec in precs:
+        bad = O.write_gro(path, x32, H32, template_lines, title=title, prec=prec)
+        tried.append(dict(prec=prec, roundtrip_failures=int(bad)))
+        if bad == 0:
+            return dict(path=str(path), written=True, prec=prec, tried=tried, sha256=sha256_file(path))
+    return dict(path=str(path), written=False, prec=None, tried=tried, sha256=None)
 
 
 # ---------------------------------------------------------------------------------------------------------------
@@ -703,13 +768,17 @@ def cmd_g0_cal(a):
         notes_s[label]["files"] = dict(trr=str(trr), trr_sha256=sha256_file(trr), edr=str(edr_path),
                                        edr_sha256=sha256_file(edr_path), edr_precision_bytes=edr["precision"])
         starts.setdefault(frames[label], (x32, H32, v32))
-    if len({f[0] for f in frames.values()}) != 1:
-        blocked.append("the stock runs do not share one gating frame (frame-0 x/box differ)")
-    # Each run is compared with the oracle replay from its own frame-0 v(-dt/2). They are identical for the AA-M0
-    # TPRs (continuation = yes: no startup COM removal, md.cpp); a thread-order ULP difference would not block.
+    # Each run is compared with the oracle replay from its own frame-0 x and v(-dt/2). The v are identical for the
+    # AA-M0 TPRs (continuation = yes: no startup COM removal, md.cpp); a thread-order ULP difference would not block.
     first = next(lab for lab in STOCK_LABELS + tuple(runs) if lab in runs)
     fsha, vsha = frames[first]
     x32, H32, v32 = starts[frames[first]]
+    # Addendum 1 A1.1 (C10): one gating frame modulo lattice translations (stock DD update groups re-image waters)
+    frame_identity = {lab: lattice_identity(x32, H32, *starts[frames[lab]][:2]) for lab in runs}
+    if not all(fi["ok"] for fi in frame_identity.values()):
+        bad_fi = sorted(lab for lab, fi in frame_identity.items() if not fi["ok"])
+        blocked.append("the stock runs do not share one gating frame (frame-0 x/box differ beyond lattice translations "
+                       f"<= 1 float32 ULP; Addendum 1 A1.1): {bad_fi}")
     H = H32.astype(np.float64)
     oraw_by_start = {k: oracle_raw(S, *st, P, cfg) for k, st in starts.items()}
     oraw, R, gv = oraw_by_start[frames[first]]
@@ -721,7 +790,7 @@ def cmd_g0_cal(a):
             trr_force_replay[lab] = {k: v for k, v in compare(raw_s[lab], o2, solute, H).items() if k in POST_UPDATE}
     repeat = {f"{p}_vs_{q}": compare(raw_s[p], raw_s[q], solute, H) for p, q in REPEAT_PAIRS
               if p in raw_s and q in raw_s}
-    limits, invalid = {}, []
+    limits, invalid, waived = {}, [], []
     for mname in applicable_metrics(counts):
         if mname == "V1":
             continue
@@ -736,11 +805,20 @@ def cmd_g0_cal(a):
             limits[mname] = dict(status="UNCALIBRATED", why=why, per_run_absent=absent)
             continue
         smax = max(vals.values())
+        gvals = [v for lab, v in vals.items() if lab in GPU_LABELS]
+        gpu_only = (dict(stock_max=max(gvals), limit_formula=limit_formula(fl, cp, max(gvals)),
+                         note="descriptive (Addendum 1 A1.2); the gating limit is 'limit'") if gvals else None)
         limits[mname] = dict(floor=fl, cap=cp, stock_max=smax, limit=limit_formula(fl, cp, smax), stock=vals,
-                             per_run_absent=absent or None, repeat={k: r.get(mname) for k, r in repeat.items()})
+                             per_run_absent=absent or None, repeat={k: r.get(mname) for k, r in repeat.items()},
+                             gpu_only_descriptive=gpu_only)
         for lab, v in vals.items():
             if not v <= cp:
-                invalid.append(f"{mname}: {lab} e_s={v:.6g} > CAP {cp:.6g}")
+                msg = f"{mname}: {lab} e_s={v:.6g} > CAP {cp:.6g}"
+                if (mname in CAP_WAIVER_ROWS and lab in CAP_WAIVER_LEGS
+                        and math.isfinite(v) and v <= CAP_WAIVER_MAX_FACTOR * cp):
+                    waived.append(msg + f" (<= {CAP_WAIVER_MAX_FACTOR:g} CAP; waived by Addendum 1 A1.2)")
+                else:
+                    invalid.append(msg)
     fl, cp = floor_cap("V1", oraw)
     if limits.get("V2", {}).get("limit") is not None:
         limits["V1"] = dict(floor=fl, cap=cp, stock_max_from_V2=limits["V2"]["stock_max"],
@@ -768,10 +846,11 @@ def cmd_g0_cal(a):
                runs={lab: dict(e_s=e_s[lab], notes=notes_s[lab], stock_rmsd=raw_s[lab].get("rmsd"),
                                stock_T=raw_s[lab].get("T")) for lab in runs},
                trr_force_replay_descriptive=trr_force_replay, repeat_floors_descriptive=repeat, limits=limits,
-               calibration_valid=valid, blocked_reasons=blocked,
+               addendum=ADDENDUM, frame_identity=frame_identity, gating_frame_run=first,
+               waived_cap_exceedances=waived, calibration_valid=valid, blocked_reasons=blocked,
                verdict="CALIBRATION VALID" if valid else "G0 BLOCKED")
     _write_json(a.out, out)
-    print(json.dumps(_jsonable(dict(system=a.system, verdict=out["verdict"], blocked=blocked,
+    print(json.dumps(_jsonable(dict(system=a.system, verdict=out["verdict"], blocked=blocked, waived=waived,
                                     limits={k: v.get("limit", v.get("status")) for k, v in limits.items()})), indent=1))
     return 0 if valid else 3
 
@@ -1149,7 +1228,8 @@ def cmd_selftest(a):
     e = read_edr(out_dir / "rt.edr")
     rec("E2_edr_writer_reader_roundtrip", e["names"] == names and float(e["frames"][1]["e"][1]) == 301.0
         and e["precision"] == 4 and len(e["frames"]) == 2)
-    rec("E3_conventions_parsed", sorted(CONVENTIONS) == [f"C{k}" for k in range(1, 10)], n=len(CONVENTIONS))
+    rec("E3_conventions_parsed", sorted(CONVENTIONS, key=lambda c: int(c[1:])) == [f"C{k}" for k in range(1, 13)],
+        n=len(CONVENTIONS))
     # T1: TPR dump parsing + identity, positive and negative
     T = O.parse_topology(Path(a.inputs) / "SURF74__q0__pH4p8-AA.top")
     S = O.build_system(T)
@@ -1185,7 +1265,8 @@ def cmd_selftest(a):
         [f"Vir-{c}" for c in VIR9] + [f"Pres-{c}" for c in VIR9]
     top = str(Path(a.inputs) / "SURF74__q0__pH4p8-AA.top")
 
-    def synth_run(tag, noise=2e-7, solute_scale=1.0, gpu=False, term_shift=None, v_ulp=False):
+    def synth_run(tag, noise=2e-7, solute_scale=1.0, gpu=False, term_shift=None, v_ulp=False, lattice=None,
+                  x0_delta=None, nudge=None, vir_xx_shift=0.0):
         F = Fo * (1.0 + noise * rng.standard_normal(Fo.shape))
         F[:35] *= solute_scale
         F32 = F.astype(np.float32)
@@ -1200,10 +1281,21 @@ def cmd_selftest(a):
         Pt = 2.0 / abs(np.linalg.det(H64)) * (rp["ekin"] - vir) * O.PRESFAC
         vals = [g[n] for n in GMX_EDR_TERMS] + [float(np.trace(rp["ekin"])), rp["T"], float(np.trace(Pt) / 3.0),
                                                  0.0 if gpu else rp["rmsd"]]
-        vals += list(vir.reshape(-1)) + list(Pt.reshape(-1))
+        vir_w = vir.copy()
+        vir_w[0, 0] += vir_xx_shift  # V2-only perturbation (the Pres-* terms keep the unshifted virial)
+        vals += list(vir_w.reshape(-1)) + list(Pt.reshape(-1))
         trr, edr = out_dir / f"{tag}.trr", out_dir / f"{tag}.edr"
-        _write_trr_frames(trr, H32, [(x32, vr32, F32), (rp["x_new"].astype(np.float32),
-                                                        rp["v_out"].astype(np.float32), F32)])
+        x0w, x1w = x32.copy(), rp["x_new"].astype(np.float32)
+        for at, kv in (lattice or []):  # Addendum 1 A1.1: exact float32 lattice moves of frames 0 and 1 alike
+            sh = (np.asarray(kv, np.float64) @ H64).astype(np.float32)
+            x0w[at] = (x0w[at] + sh).astype(np.float32)
+            x1w[at] = (x1w[at] + sh).astype(np.float32)
+        for at, dv in (x0_delta or []):
+            x0w[at] = (x0w[at] + np.asarray(dv, np.float32)).astype(np.float32)
+        for at, c, n_ulp in (nudge or []):
+            for _ in range(n_ulp):
+                x0w[at, c] = np.nextafter(x0w[at, c], np.float32(np.inf))
+        _write_trr_frames(trr, H32, [(x0w, vr32, F32), (x1w, rp["v_out"].astype(np.float32), F32)])
         _write_edr_test(edr, names, [(0, 0.0, vals), (1, 0.0001, vals)])
         return f"{tag.split('.')[0]},{trr},{edr}"
 
@@ -1260,7 +1352,10 @@ def cmd_selftest(a):
         entity.astype("<i4").tofile(out_dir / f"{name}_entity.i32")
         return str(out_dir / f"{name}.i32"), str(out_dir / f"{name}_entity.i32")
 
-    O.write_gro(out_dir / "frame.gro", x32, H32, (Path(a.inputs) / "pre_em.gro").read_text().splitlines()[2:2 + N])
+    gro_rec = write_gro_checked(out_dir / "frame.gro", x32, H32,
+                                (Path(a.inputs) / "pre_em.gro").read_text().splitlines()[2:2 + N])
+    if not gro_rec["written"]:
+        raise SystemExit(f"selftest frame.gro could not be written exactly: {gro_rec['tried']}")
 
     def g0l(tag, files, kind, radius):
         lp, ep = files
@@ -1359,6 +1454,88 @@ def cmd_selftest(a):
     rec("S15_engine_trackB_refused", str(s7["verdict"]).startswith("REFUSED"))
     _, s8 = eng("bg_tiny", bg=-2e-18)
     rec("S16_engine_slot11_exact_zero", s8["verdict"] == "FAIL" and "slot11_zero" in s8["failing"])
+    # ---- Addendum 1 controls (A1.1 lattice identity, A1.2 waiver, A1.3 V2 basis, A1.4 checked .gro) ----
+    gE = O.gmx_energies(E)
+    cap_c = energy_floor_cap(gE["Coulomb (SR)"])[1]
+    cap_p = energy_floor_cap(gE["Potential"])[1]
+    cap_lj = energy_floor_cap(gE["LJ (SR)"])[1]
+    vnc = gv["total_no_constraint"]
+    cap_v_old = virial_floor_cap(float(np.linalg.norm(vnc + rp_o["vir_c"])))[1]
+    cap_v_new = virial_floor_cap(float(np.linalg.norm(vnc)))[1]
+    wo = int(o[60])  # one whole water (O, H, H) and one lone H of another water
+    lat = [(wo, (1, 0, 0)), (wo + 1, (1, 0, 0)), (wo + 2, (1, 0, 0)), (int(o[80]) + 1, (0, -1, 0))]
+    L0 = np.float32(H32[0, 0])
+
+    def one_binade(v):
+        return v.min() > 0.5 and np.all(np.frexp(v)[1] == np.frexp(v)[1][0])
+
+    # a water whose three x (and x + L) share one float32 binade: an n-ULP nudge of all three is a rigid move, so
+    # the dt = 1e-4 synthetic SETTLE replay sees no distortion and only the identity check can fire
+    wn = next(int(ow) for ow in o[100:] if one_binade(x32[ow:ow + 3, 0]) and one_binade(x32[ow:ow + 3, 0] + L0))
+    lat_n = [(wn + q, (1, 0, 0)) for q in range(3)]
+
+    def cal_case(tag, runs4):
+        rcx = cmd_g0_cal(argparse.Namespace(run=runs4, out=str(out_dir / f"cal_{tag}.json"), **ns))
+        cj = json.loads((out_dir / f"cal_{tag}.json").read_text())
+        return rcx, cj, [b for b in cj["blocked_reasons"] if not b.startswith("TPR identity: dt=")]
+
+    pos_runs = good[:2] + [synth_run("cpu_a.lat", lattice=lat),
+                           synth_run("cpu_b.b1", term_shift={"Coulomb (SR)": 1.5 * cap_c, "Potential": 1.5 * cap_p})]
+    _, cp_, oth = cal_case("add1_pos", pos_runs)
+    fi = cp_["frame_identity"]["cpu_a"]
+    rec("S17_A1_lattice_and_waiver_positive", not oth and fi["ok"] and not fi["bitwise"]
+        and fi["n_atoms_lattice_shifted"] == 4 and len(cp_["waived_cap_exceedances"]) == 2
+        and all("cpu_b" in w for w in cp_["waived_cap_exceedances"])
+        and cp_["limits"]["E:Coulomb (SR)"]["limit"] == cp_["limits"]["E:Coulomb (SR)"]["cap"]
+        and cp_["limits"]["E:Coulomb (SR)"]["gpu_only_descriptive"]["stock_max"] < cap_c
+        and cp_["runs"]["cpu_a"]["e_s"]["U1"] < 1e-5 and cp_["addendum"] == ADDENDUM,
+        blocked_other=oth, frame_identity=fi, waived=cp_["waived_cap_exceedances"])
+    # A1.3: a V2-only stock deviation half-way between the v1.0 CAP (total basis) and the A1.3 CAP (non-constraint
+    # basis) blocks iff the A1.3 CAP is the smaller one (the synthetic pre_em replay need not cancel like real water)
+    dv_mid = 0.5 * (cap_v_old + cap_v_new)
+    _, cv2, ov2 = cal_case("add1_v2mid", good[:3] + [synth_run("cpu_b.v2mid", vir_xx_shift=dv_mid)])
+    v2_blocked = any(b.startswith("stock exceeds CAP: V2: cpu_b") for b in ov2)
+    rec("S18_A1_V2_basis_nonconstraint", abs(cap_v_new - cap_v_old) > 0.05 * cap_v_new
+        and abs(cv2["limits"]["V2"]["cap"] - cap_v_new) <= 1e-9 * cap_v_new
+        and abs(cv2["limits"]["V1"]["cap"] - cv2["limits"]["V2"]["cap"]) <= 1e-9 * cap_v_new
+        and v2_blocked == (cap_v_new < cap_v_old) and all(b.startswith("stock exceeds CAP: V2") for b in ov2),
+        cap_old=cap_v_old, cap_new=cap_v_new, e_s_V2=cv2["runs"]["cpu_b"]["e_s"]["V2"], blocked=ov2)
+    # 8 ULPs at the C10 tolerance scale (max(|x|, L)): a float32-exact rigid move of the whole water
+    u_tol = float(np.spacing(np.float32(max(float(L0), float(np.abs(x32[wn:wn + 3, 0]).max())))))
+    _, c1, o1 = cal_case("add1_perturbed", good[:3] + [synth_run("cpu_b.pert",
+                                                                 x0_delta=[(wn + q, (8 * u_tol, 0.0, 0.0))
+                                                                           for q in range(3)])])
+    rec("S19_A1_negative_rigid_8ulp_move", len(o1) == 1 and "beyond lattice" in o1[0] and "['cpu_b']" in o1[0]
+        and c1["frame_identity"]["cpu_b"]["n_components_over_1ulp"] == 3, blocked=o1,
+        over=c1["frame_identity"]["cpu_b"]["max_residual_over_ulp"])
+    _, c2, o2 = cal_case("add1_offlattice", good[:3] + [synth_run("cpu_b.off", lattice=lat_n,
+                                                                  nudge=[(wn + q, 0, 3) for q in range(3)])])
+    rec("S20_A1_negative_off_lattice_3ulp", len(o2) == 1 and "beyond lattice" in o2[0]
+        and c2["frame_identity"]["cpu_b"]["n_components_over_1ulp"] == 3, blocked=o2,
+        over=c2["frame_identity"]["cpu_b"]["max_residual_over_ulp"])
+    _, _, o3 = cal_case("add1_gpu_leg", [good[0], synth_run("gpu_b.b1", gpu=True,
+                                                            term_shift={"Coulomb (SR)": 1.5 * cap_c})] + good[2:])
+    rec("S21_A1_negative_waiver_not_for_gpu_legs", len(o3) == 1 and "E:Coulomb (SR): gpu_b" in o3[0], blocked=o3)
+    _, _, o4 = cal_case("add1_mag", good[:3] + [synth_run("cpu_b.mag", term_shift={"Coulomb (SR)": 3.5 * cap_c})])
+    rec("S22_A1_negative_waiver_above_3cap", len(o4) == 1 and "E:Coulomb (SR): cpu_b" in o4[0], blocked=o4)
+    _, _, o5 = cal_case("add1_row", good[:3] + [synth_run("cpu_b.lj", term_shift={"LJ (SR)": 1.5 * cap_lj})])
+    rec("S23_A1_negative_waiver_other_row", len(o5) == 1 and "E:LJ (SR): cpu_b" in o5[0], blocked=o5)
+    _, _, o6 = cal_case("add1_v2", good[:3] + [synth_run("cpu_b.v2", vir_xx_shift=1.2 * cap_v_new)])
+    rec("S24_A1_negative_V2_above_new_cap", any(b.startswith("stock exceeds CAP: V2: cpu_b") for b in o6), blocked=o6)
+    rec("S25_A1_term_map_still_blocks", any("E:Coulomb (SR): cpu_b" in b for b in cm["blocked_reasons"])
+        and not cm["waived_cap_exceedances"])
+    tl = (Path(a.inputs) / "pre_em.gro").read_text().splitlines()[2:2 + N]
+    xz = x32.copy()
+    xz[0, 0] = np.float32(9.579531e-05)  # the DDAO S0 case: 10 decimals cannot round-trip it
+    g1 = write_gro_checked(out_dir / "near_zero.gro", xz, H32, tl)
+    back = O.read_gro(out_dir / "near_zero.gro")[0].astype(np.float32) if g1["written"] else None
+    rec("S26_A1_gro_retry_positive", g1["written"] and g1["prec"] in (12, 13, 14, 15)
+        and g1["tried"][0]["roundtrip_failures"] >= 1 and back is not None and np.array_equal(back, xz),
+        tried=g1["tried"])
+    xz[0, 0] = np.float32(1e-20)
+    g2 = write_gro_checked(out_dir / "tiny.gro", xz, H32, tl)
+    rec("S27_A1_gro_retry_negative", not g2["written"] and not (out_dir / "tiny.gro").exists()
+        and len(g2["tried"]) == 5, tried=g2["tried"])
     meta = dict(scorer=SCORER_VERSION, scorer_sha256=sha256_file(__file__), oracle_sha256=ORACLE_SHA256,
                 spec_sha256=SPEC_SHA256, n_pass=sum(1 for v in res.values() if v["ok"] is True),
                 n_fail=sum(1 for v in res.values() if v["ok"] is False),

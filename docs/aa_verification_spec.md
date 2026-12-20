@@ -412,3 +412,78 @@ This is consistent with float32 evaluation. It is not a gate (pre-EM frame, no s
 8. **CHTC used** nsttcouple 10 and a dual pair list (outer 1.322 nm every 80 steps, inner 1.201 nm every 12 steps with a 0.001 nm buffer). Stock buffers are statistical (tolerance-based), while Track A's list must meet the hard-zero G0-L/L3 criterion.
 9. **Text dumps** (`gmx dump -e/-f`) carry about 6 significant digits. Scoring parses the binary EDR/trr, and the text must agree with it to its printed precision.
 10. **md.log `Constr. rmsd`** in the AVERAGES block prints 0 (it is not averaged). Use the per-step values.
+
+---
+
+## Addendum 1 (2026-12-20 04:40 CST): G0-CAL ruling `AA-SPEC-ADDENDUM-1` (A + B1 + C1 + §5)
+
+- **Status and placement:** ruled by NEON (0.0) at 04:40 CST and transcribed by LYRA (0.4). It is appended in place by NEON's ruling and is the "addendum 1" of §0.2.
+  - The v1.0 text above is unchanged; this addendum prevails where it applies.
+  - The oracle `src/aa_fp64_oracle.py` stays v1.0 (`d2795321…`), because no oracle defect was found.
+- **Category (§0.2):** fixes of demonstrable defects (A1.1, A1.3, A1.4). A1.2 sets aside a validity trigger whose premise the stock legs falsify, while keeping the §5.3 limit formula unchanged.
+
+### Engine results seen before this text was written (§0.2)
+| Who | Seen | Timing |
+|---|---|---|
+| NEON | No engine G0 number | Ruled before any |
+| LYRA | One row of the M1 W7018 G1-NVT `energies.csv`: step 0, the G0 gating frame. Columns: LJ (SR), Coulomb (SR), Coul. recip., Potential, kinetic/total/conserved energy, temperature, scalar pressure | About 04:39, after LYRA's 04:38 recommendation and before this text. Disclosed at 04:39 in `LOG_AA.md`. |
+
+LYRA saw no virial, no DDAO and no `g0_*` output.
+
+### Trigger
+The first formal G0-CAL on the M0-S0 legs returned `G0 BLOCKED` for W7018 and DDAO. The receipts are kept verbatim and read-only:
+
+| Receipt | SHA-256 |
+|---|---|
+| `.work/lyra/runs/s0_intake_v1/g0cal/w7018.json` | `9af35e90…` |
+| `.work/lyra/runs/s0_intake_v1/g0cal/ddao.json` | `93ac0ca0…` |
+| `.work/lyra/runs/g0cal_rootcause_v2/rootcause_summary.json` | `507ce7d0…` |
+| `.work/lyra/runs/g0cal_rootcause_v2/vir_decomp_w7018.json` | `c96e8fbf…` |
+| `.work/lyra/runs/g0cal_rootcause_v2/vir_decomp_ddao.json` | `2b00a32b…` |
+
+Root causes:
+- **(a) Imaging.** The W7018 CPU legs use DD update groups, which put each water's centre of geometry in the box. The GPU legs wrap per atom. 364 atoms in 316 split waters are shifted by ±L.
+- **(b) CPU accumulation bias.** Coulomb (SR) on the CPU legs carries a float32 accumulation bias that depends on the thread count, about 190/T² kJ/mol.
+  - cpu_a and cpu_b differ only in `-ntomp`, yet disagree by 9.09 kJ/mol (W7018) and 8.63 (DDAO).
+  - The GPU legs agree with the oracle to 0.023 (W7018) and 1.30–1.40 (DDAO).
+- **(c) V2.** Two sources:
+  - float virial arithmetic in stock: a float replica of the stock SETTLE virial differs from FP64 by 0.80–0.96 kJ/mol per component;
+  - a §5.3 basis defect: V2 used ‖Ξ_o‖_F of the total virial, which is a 6.9–7.8× cancellation of parts computed in float. That is inconsistent with V1's basis.
+
+### A1.1 Gating-frame identity (§5.3; no limit changes)
+- **Rule:** the stock runs share one gating frame when both of these hold:
+  - their frame-0 boxes are bitwise equal;
+  - their float32 coordinates are equal modulo lattice translations. For every atom and component, the residual after removing the nearest lattice vector must be at most one float32 ULP of max(|x_a|, |x_b|, L).
+- **Gating frame:** the first stock run's frame, in the order gpu_a, gpu_b, cpu_a, cpu_b.
+- **Per-run comparison:** each run is still compared with the oracle evaluated on its own frame.
+- **Receipt:** per-run lattice shifts and residuals are recorded.
+
+### A1.2 Validity for E:Coulomb (SR) and E:Potential (§5.3 formula unchanged)
+- **The limit is unchanged:** L(m) = min(CAP, max(FLOOR, 3·max_s e_s)).
+- **What is set aside:** the trigger "e_s > CAP blocks G0", for these two rows only. Scorer guards that only add checks keep it to:
+  - the CPU legs (cpu_a, cpu_b), which is what the stock-vs-stock evidence covers;
+  - exceedances with e_s ≤ 3·CAP.
+
+  Each such exceedance is recorded as waived.
+- **What still blocks:**
+  - an exceedance on a GPU leg;
+  - a CPU exceedance above 3·CAP;
+  - an exceedance in any other row.
+- **Descriptive records:** the GPU-only maximum and the formula evaluated on it are recorded for every row.
+
+### A1.3 V2 FLOOR/CAP basis (§5.3 table; an AA-P0 design defect)
+- **New basis:** V2 uses V1's basis:
+  - FLOOR = max(3e-6·‖Ξ_o,nc‖_F, 0.05 kJ/mol);
+  - CAP = max(3e-5·‖Ξ_o,nc‖_F, 0.5 kJ/mol);
+  - Ξ_o,nc is the oracle's non-constraint virial.
+- **Metric unchanged:** V2 is still the total step-0 virial.
+- V1 is unchanged.
+
+### A1.4 Fixed-width .gro writing (§5 intake)
+- Every scorer call of the oracle's `write_gro` checks the round-trip failure count it returns.
+- If the default 10 decimals fail, the call retries with 12, 13, 14 and 15 decimals and records the precision used. If all fail, it records that no `.gro` was written.
+- Exact `.trr`/`.f32` outputs are unaffected.
+
+### A1.5 Pins
+- The scorers pin this file's new SHA-256 and keep the oracle pin.
+- Every G0-CAL receipt written under this addendum records it in `addendum`.

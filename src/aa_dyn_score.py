@@ -53,6 +53,9 @@ Conventions (fixed before any engine or AA-M0 result exists; recorded in every r
       geometry, minimum image). The stock value is the maximum over the AA-M0 step-1 frames given, and the limit is
       min(1e-5, max(3 stock, 2e-6)). The float32 storage floor is reported (descriptive).
   D14 Verdicts: BLOCKED (protocol/identity) > FAIL > INCONCLUSIVE > INCOMPLETE (a NOT-RUN row) > PASS.
+  D15 (Addendum 1 A1.4, 2026-12-20) g2-start writes its x-only .gro through aa_gate_score.write_gro_checked:
+      10 decimals, then 12, 13, 14 and 15 when a float32 coordinate does not round-trip (|x| < 1e-3 nm). The receipt
+      records the precision used, or that no .gro was written; the exact trr and raw x/v/box dumps are unaffected.
 """
 from __future__ import annotations
 
@@ -73,7 +76,7 @@ import numpy as np
 
 _HERE = Path(__file__).resolve().parent
 _ROOT = _HERE.parent
-GATE_SCORE_SHA256 = "652abfcd8bb36e0ab778208b106ce42ba5bbb954e178ecc1d0803e0936352b0c"
+GATE_SCORE_SHA256 = "f5af9e5bdb55181219f0bc6412c014721a1ea3f41fa6c2bf7a24f9d142af2956"
 
 
 def _sha256_file(p):
@@ -92,7 +95,7 @@ G = importlib.util.module_from_spec(_gspec)
 _gspec.loader.exec_module(G)
 O = G.O
 
-SCORER_VERSION = "aa_dyn_score/1.0"
+SCORER_VERSION = "aa_dyn_score/1.1"
 TMP_DIR = G.TMP_DIR
 AMU_KG = 1.66053906660e-27
 KB_J = 1.380649e-23
@@ -732,8 +735,10 @@ def cmd_g2_start(a):
         outs[key] = dict(path=str(p), sha256=_sha256_file(p))
     gro = Path(f"{prefix}.gro")
     tmpl = [f"{(int(molid[k]) + 1) % 100000:5d}{S['resnames'][k]:<5s}{S['names'][k]:>5s}" for k in range(S["natoms"])]
-    O.write_gro(gro, xn, Hn, tmpl, title="aa_dyn_score g2-start (COM-scaled to the CHTC box; x only)")
-    outs["gro"] = dict(path=str(gro), sha256=_sha256_file(gro))
+    G._refuse(gro)
+    # D15 (Addendum 1 A1.4): checked write; the exact trr and raw dumps above are the engine inputs either way
+    outs["gro"] = G.write_gro_checked(gro, xn, Hn, tmpl,
+                                      title="aa_dyn_score g2-start (COM-scaled to the CHTC box; x only)")
     rec = dict(_meta=meta(a.argv), input=dict(trr=str(a.trr), trr_sha256=_sha256_file(a.trr), frame=a.frame,
                                              step=fr["step"], frame_x32_sha256=G.frame_sha(x32, H32)),
                L_M0=Lm0, L_CHTC=L_CHTC, scale=s, n_molecules=nm, max_com_shift_nm=float(np.abs(shift).max()),
@@ -741,7 +746,8 @@ def cmd_g2_start(a):
                velocities_bitwise_unchanged=True, frame_x32_sha256=G.frame_sha(xn, Hn), outputs=outs)
     write_receipt(Path(f"{prefix}_receipt.json"), rec)
     print(json.dumps(G._jsonable(dict(scale=s, com_err=com_err, rel_change_max=max(dev),
-                                      frame_x32_sha256=rec["frame_x32_sha256"])), indent=1))
+                                      frame_x32_sha256=rec["frame_x32_sha256"], gro_written=outs["gro"]["written"],
+                                      gro_prec=outs["gro"]["prec"])), indent=1))
     return 0
 
 
@@ -1325,8 +1331,30 @@ def cmd_selftest(a):
     gs = json.loads((out_dir / "g2s_receipt.json").read_text())
     fr = O.read_trr(out_dir / "g2s.trr")[0]
     rec("S6_g2_start", np.array_equal(fr["v"], vv.astype(np.float64)) and np.all(np.diag(fr["box"]) == L_CHTC)
-        and gs["intramolecular_rel_change_max"] < 1e-5 and gs["com_scaling_max_err_nm"] < 1e-6,
-        rel=gs["intramolecular_rel_change_max"], com_err=gs["com_scaling_max_err_nm"], scale=gs["scale"])
+        and gs["intramolecular_rel_change_max"] < 1e-5 and gs["com_scaling_max_err_nm"] < 1e-6
+        and gs["outputs"]["gro"]["written"] is True,
+        rel=gs["intramolecular_rel_change_max"], com_err=gs["com_scaling_max_err_nm"], scale=gs["scale"],
+        gro=gs["outputs"]["gro"]["prec"])
+    # S6b/S6c (Addendum 1 A1.4): a near-zero coordinate needs > 10 decimals; an unrepresentable one is recorded
+    Hc = (np.eye(3) * np.float32(L_CHTC)).astype(np.float32)  # scale 1: atom 0 (BFS root) keeps its coordinate
+    gro_recs = {}
+    for tag, val in (("near0", 9.579531e-05), ("tiny", 1e-20)):
+        xt = np.mod(xp, L_CHTC).astype(np.float32)
+        xt[0, 0] = np.float32(val)
+        G._write_trr_frames(out_dir / f"s0_{tag}.trr", Hc, [(xt, vv, None)])
+        nst = argparse.Namespace(trr=str(out_dir / f"s0_{tag}.trr"), frame=0, top=top,
+                                 out_prefix=str(out_dir / f"g2s_{tag}"), argv=[])
+        rc_t = cmd_g2_start(nst)
+        gro_recs[tag] = (rc_t, json.loads((out_dir / f"g2s_{tag}_receipt.json").read_text())["outputs"]["gro"],
+                         O.read_trr(out_dir / f"g2s_{tag}.trr")[0]["x"][0, 0])
+    rc_n, gn, x0n = gro_recs["near0"]
+    back = (O.read_gro(out_dir / "g2s_near0.gro")[0].astype(np.float32) if gn["written"] else None)
+    rec("S6b_g2_start_gro_retry", rc_n == 0 and gn["written"] and gn["prec"] in (12, 13, 14, 15)
+        and gn["tried"][0]["roundtrip_failures"] >= 1 and x0n == np.float32(9.579531e-05)
+        and back is not None and float(back[0, 0]) == float(np.float32(9.579531e-05)), tried=gn["tried"])
+    rc_t, gt, _ = gro_recs["tiny"]
+    rec("S6c_g2_start_gro_unwritable_recorded", rc_t == 0 and gt["written"] is False
+        and not (out_dir / "g2s_tiny.gro").exists() and len(gt["tried"]) == 5, tried=gt["tried"])
     # S7: G2-NVT (thermo rows synthetic; solute rows from the CHTC XTC with discard 0)
     t2 = np.round(np.arange(0, 1100001, 500) * 0.002, 6)
     n2 = len(t2)
