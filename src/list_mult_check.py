@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
-"""list_mult_check/1 (LYRA): orientation- and multiplicity-aware re-check of engine spec-5.5 list dumps.
+"""list_mult_check/2 (LYRA): orientation- and multiplicity-aware re-check of engine spec-5.5 list dumps.
+
+v2 (M5, additive + defect fix): water_mode quad4x8 (M5 Q4xW8 half lists: intra-quad + owned j-waters, one entry per
+computed unordered pair) maps to the half check; unknown modes (cluster4x8 dumps carry no WW pairs) stay SKIPPED,
+and a SKIPPED row now fails the batch (v1 let a batch of only SKIPPED rows print ALL_PASS); batch takes
+--tags T... to scan <T>/<T>/g0_*, g1_*, g2_* (fixed depth). Checks and verdicts are otherwise identical to v1.
 
 Why: aa_fp64_oracle.py check-list (d2795321) collapses list entries with np.unique on UNORDERED entity pairs, so it
 cannot see (a) one-sided full-list misses or (b) duplicated entries; the engine's device audit is ordered (catches
@@ -13,7 +18,7 @@ Out-of-range duplicate entries are reported as structural counts (no physics eff
 
 Usage (worktree root):
   python3 -B .work/lyra/list_mult_check.py one --trr F [--frame K] --entity E --list L --mode full|half --rc 1.2 --out J
-  python3 -B .work/lyra/list_mult_check.py batch <archive_root> <out_dir>
+  python3 -B .work/lyra/list_mult_check.py batch <archive_root> <out_dir> [--tags m5w m5d g2e]
 """
 import argparse
 import gzip
@@ -89,7 +94,7 @@ def check(trr, frame, entity, lst, mode, rc=RC):
     n_hi = len(need_pairs(rc + TIE)[0])
     f, r = n_of(lo, hi), n_of(hi, lo)
     ww, sw, ss = lo >= nS, (lo < nS) & (hi >= nS), hi < nS
-    out = dict(tool="list_mult_check/1", mode=mode, rc=rc, frame_step=int(fr.get("step", -1)), natoms=int(len(x)),
+    out = dict(tool="list_mult_check/2", mode=mode, rc=rc, frame_step=int(fr.get("step", -1)), natoms=int(len(x)),
                n_solute=nS, n_entities=M, entries=count, required_entity_pairs=int(len(lo)),
                tie_band_pairs=int(n_hi - n_lo), self_entries=int((a == b).sum()))
     if mode == "full":
@@ -138,22 +143,28 @@ def cmd_one(a):
     return 0 if res["verdict"] == "PASS" else 2
 
 
+_MODE_MAP = {"full": "full", "half": "half", "quad4x8": "half"}  # aa_md_cli waterModeName; cluster4x8 -> unknown
+
+
 def _mode_of(d):
     s = d / "run_summary.json"
     if s.is_file():
-        wm = str(json.loads(s.read_text()).get("water_mode", "")).lower()
-        return "half" if "half" in wm else ("full" if "full" in wm else None)
+        return _MODE_MAP.get(str(json.loads(s.read_text()).get("water_mode", "")).lower())
     n = d.name.lower()
     return "half" if "_half_" in n else ("full" if "_full_" in n else None)
 
 
-def cmd_batch(root, out_dir):
+def cmd_batch(root, out_dir, tags=None):
     root, out_dir = Path(root), Path(out_dir)
     if out_dir.exists():
         raise SystemExit(f"refusing to overwrite {out_dir}")
     out_dir.mkdir(parents=True)
     jobs = []
-    for d in sorted(list(root.glob("m3?/m3?/g0_*")) + list(root.glob("m3?/m3?/g1_*")) + list(root.glob("g2d/g2d/g2_nvt"))):
+    if tags:
+        dirs = [d for t in tags for g in ("g0_*", "g1_*", "g2_*") for d in root.glob(f"{t}/{t}/{g}") if d.is_dir()]
+    else:
+        dirs = list(root.glob("m3?/m3?/g0_*")) + list(root.glob("m3?/m3?/g1_*")) + list(root.glob("g2d/g2d/g2_nvt"))
+    for d in sorted(set(dirs)):
         mode = _mode_of(d)
         if (d / "g0_list_inner.i32.gz").is_file():
             jobs.append((d, d / "g0_step01.trr.gz", 0, d / "g0_list_entity.i32", d / "g0_list_inner.i32.gz", mode, "g0"))
@@ -165,6 +176,7 @@ def cmd_batch(root, out_dir):
         rel = str(d.relative_to(root))
         if mode is None:
             rows.append(dict(run=rel, tag=tag, verdict="SKIPPED", why="water_mode unknown"))
+            allok = False
             continue
         try:
             res = check(trr, fi, ent, lst, mode)
@@ -180,15 +192,19 @@ def cmd_batch(root, out_dir):
                          SW=res.get("SW"), SS_dup=res.get("SS", {}).get("duplicated"),
                          structural_dup=res.get("structural_dup_entries_out_of_range"), tie_band=res.get("tie_band_pairs")))
         print(json.dumps(rows[-1]), flush=True)
-    summ = dict(tool="list_mult_check/1", n=len(rows), all_pass=bool(allok and rows), rows=rows)
+    summ = dict(tool="list_mult_check/2", n=len(rows), all_pass=bool(allok and rows), rows=rows)
     (out_dir / "summary.json").write_text(json.dumps(summ, indent=1) + "\n")
     print("ALL_PASS" if summ["all_pass"] else "NOT_ALL_PASS")
     return 0 if summ["all_pass"] else 2
 
 
 def main():
-    if len(sys.argv) >= 2 and sys.argv[1] == "batch" and len(sys.argv) == 4:
-        return cmd_batch(sys.argv[2], sys.argv[3])
+    if len(sys.argv) >= 2 and sys.argv[1] == "batch":
+        if len(sys.argv) == 4:
+            return cmd_batch(sys.argv[2], sys.argv[3])
+        if len(sys.argv) >= 6 and sys.argv[4] == "--tags":
+            return cmd_batch(sys.argv[2], sys.argv[3], sys.argv[5:])
+        raise SystemExit("usage: batch <archive_root> <out_dir> [--tags T ...]")
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sp = ap.add_subparsers(dest="cmd", required=True)
     s = sp.add_parser("one")
