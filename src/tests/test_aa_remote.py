@@ -1206,6 +1206,7 @@ def test_restore_m0_puts_the_m0_state_from_r_on_a_fresh_vm(env, monkeypatch):
     rdest = ar.R_DEST
     m0 = {"m0/legs/001_equil_ddao_npt_g0/leg.cpt": b"DDAO CPT", "m0/legs/001_equil_w7018_npt_g0/leg.cpt": b"W CPT",
           "m0/tpr/ddao/nvt.tpr": b"ddao nvt", "m0/tpr/ddao/npt.tpr": b"ddao npt", "m0/tpr/w7018/nvt.tpr": b"w nvt",
+          "m0/tpr/ddao/npt_eq.tpr": b"ddao npt_eq",
           "m0/tpr/ddao/em.log.gz": b"not a tpr", "m0/legs/002_formal_ddao/leg.cpt": b"not the equilibration"}
     for rel, data in m0.items():
         (rdest / rel).parent.mkdir(parents=True, exist_ok=True)
@@ -1241,6 +1242,9 @@ def test_restore_m0_puts_the_m0_state_from_r_on_a_fresh_vm(env, monkeypatch):
     assert (remote / "outbox/tpr/ddao/nvt.tpr").read_bytes() == b"ddao nvt"
     assert (remote / "outbox/tpr/ddao/npt.tpr").read_bytes() == b"ddao npt"
     assert (remote / "outbox/tpr/w7018/nvt.tpr").read_bytes() == b"w nvt"
+    assert (remote / "work/ddao/nvt.tpr").read_bytes() == b"ddao nvt"  # where the M0 worker kept them (paired pins)
+    assert (remote / "work/ddao/npt_eq.tpr").read_bytes() == b"ddao npt_eq"
+    assert (remote / "work/w7018/nvt.tpr").read_bytes() == b"w nvt" and not (remote / "work/ddao/npt.tpr").exists()
     assert not (remote / "outbox/tpr/ddao/em.log.gz").exists() and not list(remote.glob("work/*/legs/002_*"))
     assert (remote / "in/ddao/pre_em.gro").read_bytes() == b"ddao gro\n"
     assert (remote / "in/w7018/w7018.gro").read_bytes() == b"w gro\n"
@@ -1277,3 +1281,42 @@ def test_create_min_duration_waiver_is_targeted_and_recorded(env):
     act = json.loads(ar.LEASE_PATH.read_text())["active_instance"]
     assert act["offer_id"] == 201 and act["duration_waiver"]["min_days"] == 1.0
     assert act["duration_waiver"]["offer_days"] == 1.3 and "NEON" in act["duration_waiver"]["reason"]
+
+
+def test_paired_stage_accepts_m5_tags_like_m4(env):
+    """AA-M5-3 stages a paired plan under m5 (aa_bench PAIRED_TAG_RE m[45][b-z]?); other tags stay refused."""
+    assert create(env) == 0
+    paired_vm(env, budget_s=60.0)
+    pm = json.loads((ar.RUN / "plan_m4.json").read_text())
+    for tag in ("m5", "m5b"):
+        ar.write_json(ar.RUN / f"plan_{tag}.json", dict(pm, tag=tag))
+        assert ar.main(["stage", "--tag", tag]) == 0
+        assert (env["remote"] / tag / "in" / f"plan_{tag}.json").exists()
+    for tag in ("m3", "m1b"):  # a paired plan under a suite tag is refused before any upload
+        ar.write_json(ar.RUN / f"plan_{tag}.json", dict(pm, tag=tag))
+        assert ar.main(["stage", "--tag", tag]) == 2
+        assert not (env["remote"] / tag).exists()
+
+
+def test_paired_stock_allowance_is_per_milestone():
+    """NEON 2026-12-20: M5-3 pays from stock_m5_allowance_usd ($0.040) and counts only m5* paired spend; the M4
+    allowance and its spend stay as they were; both stay inside the stock sub-cap."""
+    t0 = 1_800_000_000
+    act = {"dph_total": 0.2006, "storage_dph": 0.01, "segments": [{"state": "running", "start_utc": ar.fmt_utc(t0)}],
+           "stock_windows": [], "paired_stock": []}
+    lease = {"history": [{"stock_usd": 0.3023, "paired_stock": [{"tag": "m4", "seconds": 370.0, "dph": 0.238},
+                                                               {"tag": "m4b", "seconds": 60.0, "dph": 0.238}]}],
+             "active_instance": act, "stock_subcap_usd": 0.35, "stock_m4_allowance_usd": 0.025,
+             "stock_m5_allowance_usd": 0.040}
+    with pytest.raises(ar.AaError, match="M4 stock allowance"):  # M4's allowance is spent
+        ar.paired_stock_check(lease, {"tag": "m4c", "stock_budget_s": 60.0})
+    assert ar.paired_stock_check(lease, {"tag": "m5", "stock_budget_s": 460.0}) == pytest.approx(460 / 3600 * 0.2006)
+    with pytest.raises(ar.AaError, match="M5 stock allowance"):  # 0.040 buys ~718 s at this rate
+        ar.paired_stock_check(lease, {"tag": "m5", "stock_budget_s": 720.0})
+    act["paired_stock"].append({"tag": "m5", "seconds": 500.0, "dph": 0.2006})  # an earlier M5-3 attempt counts
+    with pytest.raises(ar.AaError, match="M5 stock allowance"):
+        ar.paired_stock_check(lease, {"tag": "m5b", "stock_budget_s": 300.0})
+    with pytest.raises(ar.AaError, match="M5 stock allowance"):  # no allowance recorded: no M5 paired stock
+        ar.paired_stock_check(dict(lease, stock_m5_allowance_usd=None), {"tag": "m5", "stock_budget_s": 10.0})
+    with pytest.raises(ar.AaError, match="no paired stock allowance"):
+        ar.paired_stock_check(lease, {"tag": "m3", "stock_budget_s": 10.0})

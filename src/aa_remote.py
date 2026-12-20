@@ -726,6 +726,7 @@ def cmd_stage(a):
 INPUTS_ROOT = ROOT / ".work" / "aa_inputs"
 M0_EQUIL_RE = re.compile(r"m0/legs/001_equil_(ddao|w7018)_npt_g0/leg\.cpt")
 M0_TPR_RE = re.compile(r"m0/tpr/(ddao|w7018)/([a-z0-9_]{1,40})\.tpr")
+M0_WORK_TPRS = ("nvt", "npt_eq")  # the M0 worker ran these from work/<sys>/ (tpr_for); paired stock arms and R1 replay them
 
 
 def m0_state_uploads():
@@ -741,6 +742,8 @@ def m0_state_uploads():
             out.append((R_DEST / rel, f"{REMOTE_ROOT}/work/{s}/legs/001_equil_{s}_npt_g0/leg.cpt", sha))
         else:
             out.append((R_DEST / rel, f"{REMOTE_ROOT}/outbox/tpr/{t.group(1)}/{t.group(2)}.tpr", sha))
+            if t.group(2) in M0_WORK_TPRS:  # the same bytes where the M0 worker kept them (paired plans pin ../work/)
+                out.append((R_DEST / rel, f"{REMOTE_ROOT}/work/{t.group(1)}/{t.group(2)}.tpr", sha))
     vm = {v for _, v, _ in out}
     for s in ("ddao", "w7018"):
         need(f"{REMOTE_ROOT}/work/{s}/legs/001_equil_{s}_npt_g0/leg.cpt" in vm, f"the R: index lists no {s} M0 checkpoint")
@@ -830,6 +833,9 @@ def stage_wants(plan):
             want[start["rel"]] = start["sha256"]
     for sa in (plan.get("stock_arms") or {}).values() if kind == "paired" else ():
         want[sa["tpr"]] = sa["tpr_sha256"]
+    r1 = ((plan.get("host_reprobe") or {}).get("r1") or {}) if kind == "paired" else {}
+    if r1:  # LYRA 0930 R1: the M0 layout-probe TPR it replays
+        want[r1["tpr"]] = r1["tpr_sha256"]
     return want, cpts
 
 
@@ -882,7 +888,8 @@ def stage_suite(tag):
     plan = read_json(plan_path)
     kind = plan.get("kind")
     need(kind in ("suite", "step0", "paired") and plan.get("tag") == tag and (kind == "step0") == (tag == "s0")
-         and (kind != "paired" or re.fullmatch(r"m4[b-z]?", tag)), f"{plan_path.name} is not a {tag} suite/step-0/paired plan")
+         and (kind != "paired" or re.fullmatch(r"m[45][b-z]?", tag)),  # m5<x>: AA-M5-3 (aa_bench PAIRED_TAG_RE)
+         f"{plan_path.name} is not a {tag} suite/step-0/paired plan")
     bench = ROOT / "src" / "aa_bench.py"
     need(plan["tool_sha256"] == sha256_file(bench), "aa_bench.py changed after the plan was written: re-plan")
     root = root_for(tag)
@@ -924,18 +931,24 @@ def stage_suite(tag):
 
 
 def paired_stock_check(lease, plan):
-    """The paired plan's stock budget, priced at this instance's rate, must fit what is left of NEON's M4 allowance
-    (every paired reservation or measured spend so far counts) and the stock sub-cap. Returns its USD."""
+    """The paired plan's stock budget, priced at this instance's rate, must fit what is left of NEON's allowance for
+    its milestone (M4: stock_m4_allowance_usd; M5-3: stock_m5_allowance_usd, NEON 2026-12-20; every paired reservation
+    or measured spend of the same milestone so far counts) and the stock sub-cap. Returns its USD."""
     a = lease["active_instance"]
+    ms = str(plan.get("tag") or "m4")[:2]
+    need(ms in ("m4", "m5"), f"no paired stock allowance for milestone {ms!r}")
     usd = float(plan["stock_budget_s"]) / 3600.0 * float(a["dph_total"])
-    allow = float(lease.get("stock_m4_allowance_usd") or 0.0)
+    allow = float(lease.get(f"stock_{ms}_allowance_usd") or 0.0)
     used = 0.0
     for h in [a] + list(lease.get("history") or []):
         for ps in h.get("paired_stock", []) or []:
+            if str(ps.get("tag") or "m4")[:2] != ms:  # per-milestone accounting (NEON 2026-12-20)
+                continue
             s = ps.get("seconds") if ps.get("seconds") is not None else ps.get("reserved_s", 0.0)
             used += float(s) / 3600.0 * float(ps.get("dph") or a["dph_total"])
     need(used + usd <= allow + 1e-9,
-         f"the paired stock budget (${usd:.4f}) does not fit the M4 stock allowance (${allow:.4f}, ${used:.4f} used)")
+         f"the paired stock budget (${usd:.4f}) does not fit the {ms.upper()} stock allowance (${allow:.4f}, "
+         f"${used:.4f} used)")
     need(stock_spend(lease) + usd <= float(lease["stock_subcap_usd"]) + 1e-9,
          "the paired stock budget would break the stock sub-cap")
     return usd

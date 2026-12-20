@@ -2135,6 +2135,19 @@ NS_DAY_TOL = 0.005  # LYRA 0657: a printed ns/day off the recomputed one by more
 V4_PER_30S = 22  # LYRA 0657 V4: telemetry samples per 30 s of every leg window
 STOCK_REPLAY_FLAGS = {"-ntomp": 1, "-ntmpi": 1, "-pin": 1, "-nb": 1, "-pme": 1, "-pmefft": 1, "-update": 1,
                       "-bonded": 1, "-notunepme": 0, "-noconfout": 0}
+# LYRA 0930 R1-R3 (a non-g2 M5-3; VERA 1122 schema): R1 re-probes -ntomp under M0's own layout-probe protocol before the
+# first paired leg, R2 runs every comparator leg at R1's choice, R3 adds one GRAPH-unset sentinel per config block.
+R1_ARM, R3_ARM, WARMUP_ARM = "r1_probe", "r3_sentinel", "r1_warmup"
+STOCKLIKE_ARMS = ("stock", R1_ARM, R3_ARM, WARMUP_ARM)
+R1_LEG_ARMS = (WARMUP_ARM, R1_ARM)
+R1_WARMUP_NTOMP, R1_WARMUP_NSTEPS = 16, 100000  # LYRA 1127: M0's nt16 probe argv, only -nsteps changed; must be OK
+R3_POSITION = "after_rep1"  # LYRA 1127: S E [R3] E S S E, strictly inside the block
+# LYRA's aa_v7_census/1 lines (src/aa_v7_census.py 87ddcf4b): R1's L is the processing-unit count, lowered to the
+# recommended max threads when the OS CPU-limit line is printed (LYRA 1127)
+CENSUS_RUN_RE = re.compile(r"^Running on (\d+) nodes? with total (\d+) cores?, (\d+) processing units?"
+                           r"(?:, (\d+) compatible GPUs?)?", re.M)
+CENSUS_LIM_RE = re.compile(r"^\s*CPU limit set by OS:\s+([0-9.]+)\s+Recommended max number of threads:\s+(\d+)", re.M)
+R1_PER_LEG_FLAGS = ("-s", "-deffnm", "-nsteps", "-ntomp", "-resetstep")
 
 
 def nvml_sample():
@@ -2380,6 +2393,127 @@ def stock_replay_flags(argv):
     return out
 
 
+def flag_value(flags, name):
+    """The token after the last occurrence of name in a flag list (mdrun: the last occurrence wins)."""
+    idx = [i for i, x in enumerate(flags) if x == name]
+    need(idx and idx[-1] + 1 < len(flags), f"no {name} value in {flags}")
+    return str(flags[idx[-1] + 1])
+
+
+def replace_ntomp(flags, n):
+    """R2: the comparator's replayed M0 flags with only the -ntomp value replaced (every occurrence)."""
+    out = [str(x) for x in flags]
+    idx = [i for i, x in enumerate(out) if x == "-ntomp"]
+    need(idx and all(i + 1 < len(out) for i in idx), f"no -ntomp value in {flags}")
+    for i in idx:
+        out[i + 1] = str(int(n))
+    return out
+
+
+def mdlog_census(text):
+    """The md.log 'Running on' and OS CPU-limit lines (aa_v7_census/1: one distinct value each, re.M) and the L they
+    give R1 (LYRA 1127): processing units, lowered to the recommended max threads when the CPU-limit line is printed."""
+    runs = []
+    for m in CENSUS_RUN_RE.finditer(text or ""):
+        v = tuple(int(x) if x is not None else None for x in m.groups())
+        if v not in runs:
+            runs.append(v)
+    lims = []
+    for m in CENSUS_LIM_RE.finditer(text or ""):
+        v = (m.group(1), int(m.group(2)))
+        if v not in lims:
+            lims.append(v)
+    out = {"running_on": None, "cpu_limit": None, "L": None, "problems": []}
+    if len(runs) == 1:
+        out["running_on"] = dict(zip(("nodes", "cores", "processing_units", "compatible_gpus"), runs[0]))
+    else:
+        out["problems"].append("running_on " + ("missing" if not runs else "conflict"))
+    if len(lims) == 1:
+        out["cpu_limit"] = {"cpu_limit_os": lims[0][0], "recommended_max_threads": lims[0][1]}
+    elif lims:
+        out["problems"].append("cpu_limit conflict")
+    if out["running_on"] and len(lims) <= 1:
+        L = int(out["running_on"]["processing_units"])
+        out["L"] = min(L, out["cpu_limit"]["recommended_max_threads"]) if out["cpu_limit"] else L
+    return out
+
+
+def r1_from_m0(m0res, m0, rows):
+    """LYRA 0930/1127 R1: M0's own layout-probe legs, copied from M0's results (never retyped). Every probe argv is
+    kept verbatim (the worker frees only the -s value); the four legs must be identical but for -ntomp, GRAPH unset,
+    PME tuning on. The warm-up is M0's nt16 probe argv with only the -nsteps value changed (100000)."""
+    probes = [x for x in m0res.get("legs", []) if x.get("kind") == "probe"]
+    need(probes, "M0 has no layout-probe legs")
+    lay = m0res.get("layout") or {}
+
+    def split(leg):
+        argv = [str(x) for x in leg.get("argv") or []]
+        need(argv[:2] == ["gmx", "mdrun"], f"M0 probe leg {leg.get('id')} is not a gmx mdrun leg")
+        flags, vals, i = [], {}, 2
+        while i < len(argv):
+            if argv[i] in R1_PER_LEG_FLAGS:
+                need(i + 1 < len(argv) and argv[i] not in vals, f"M0 probe leg {leg.get('id')}: bad {argv[i]}")
+                vals[argv[i]] = argv[i + 1]
+                i += 2
+                continue
+            flags.append(argv[i])
+            i += 1
+        need(all(k in vals for k in R1_PER_LEG_FLAGS), f"M0 probe leg {leg.get('id')} lacks a per-leg flag")
+        need(vals["-deffnm"] == "leg", f"M0 probe leg {leg.get('id')}: -deffnm is not leg")
+        return argv, flags, vals
+    argv0, flags0, vals0 = split(probes[0])
+    m0_argv = {}
+    for leg in probes:
+        argv, f, v = split(leg)
+        need(f == flags0 and v["-nsteps"] == vals0["-nsteps"] and v["-resetstep"] == vals0["-resetstep"]
+             and v["-s"] == vals0["-s"] and leg.get("tpr_sha256") == probes[0].get("tpr_sha256")
+             and int(v["-ntomp"]) == int(leg.get("ntomp") if leg.get("ntomp") is not None else v["-ntomp"])
+             and [t for t in argv if t != v["-ntomp"]] == [t for t in argv0 if t != vals0["-ntomp"]],
+             f"M0 probe leg {leg.get('id')} differs from {probes[0].get('id')} beyond -ntomp")
+        need(not (leg.get("env") or {}), f"M0 probe leg {leg.get('id')} did not run with GMX_CUDA_GRAPH unset")
+        need(leg.get("system") == probes[0].get("system") and leg.get("ens") == probes[0].get("ens"),
+             "M0's probe legs ran different systems")
+        need(v["-ntomp"] not in m0_argv, f"two M0 probe legs ran -ntomp {v['-ntomp']}")
+        m0_argv[str(int(v["-ntomp"]))] = argv
+    need("-notunepme" not in flags0, "M0's probe legs ran with -notunepme: R1 replays tuned probes only (LYRA 0930)")
+    need(all(f in STOCK_REPLAY_FLAGS for f in flags0 if f.startswith("-")), f"M0 probe flags not replayable: {flags0}")
+    sysk, ens, name = probes[0]["system"], probes[0]["ens"], Path(vals0["-s"]).name
+    need(re.fullmatch(r"[a-z0-9_]{1,40}\.tpr", name) is not None, f"bad M0 probe TPR name {name}")
+    rel = f"tpr/{sysk}/{name}"
+    need(rows.get(rel, (0, None))[1] == probes[0].get("tpr_sha256"), f"the M0 manifest's {rel} is not the TPR M0's probe ran")
+    cands = [int(c) for c in (lay.get("candidates") or m0.get("ntomp_candidates") or [])]
+    need(cands and sorted(set(cands)) == sorted(cands) and all(1 <= c <= 256 for c in cands), "bad R1 candidates")
+    need(sorted(int(c) for c in m0_argv) == sorted(cands), "M0's probe legs are not its layout candidates")
+    tie = float((m0.get("probe") or {}).get("tie_frac", 0.02))
+    need(0.0 < tie < 0.1, "bad R1 tie fraction")
+    need(str(R1_WARMUP_NTOMP) in m0_argv, f"M0 has no nt{R1_WARMUP_NTOMP} probe leg for the R1 warm-up")
+    wargv = list(m0_argv[str(R1_WARMUP_NTOMP)])
+    wargv[wargv.index("-nsteps") + 1] = str(R1_WARMUP_NSTEPS)
+    rates = {int(c): float(v) for c, v in (lay.get("ns_day") or {}).items() if isinstance(v, (int, float))}
+    startup = float(m0.get("startup_s", 7.0))
+
+    def est(nsteps, c):  # M0's measured rate at that -ntomp, + startup (dt 0.002 ps)
+        return round(nsteps / (rates[c] / 86400.0 * 1000.0 / 0.002) + startup, 1) if rates.get(c) else None
+    nst = int(vals0["-nsteps"])
+    ests = {str(c): est(nst, c) for c in cands}
+    ests["warmup"] = est(R1_WARMUP_NSTEPS, R1_WARMUP_NTOMP)
+    r1 = {"system": sysk, "ens": ens, "tpr": f"../work/{sysk}/{name}", "tpr_m0_rel": rel,
+          "tpr_sha256": probes[0]["tpr_sha256"], "m0_probe_legs": [x["id"] for x in probes],
+          "m0_layout": {"ns_day": lay.get("ns_day"), "chosen_ntomp": lay.get("chosen_ntomp")},
+          "m0_argv": m0_argv, "flags": flags0, "env": {}, "nsteps": nst, "resetstep": int(vals0["-resetstep"]),
+          "candidates": cands, "tie_frac": tie,
+          "rule": lay.get("rule") or f"fastest; within {tie:.0%} of it the fewest threads",
+          "logical_cpus_rule": "L = md.log processing units, lowered to the recommended max threads when the OS "
+                               "CPU-limit line is printed (aa_v7_census/1 lines; L from the warm-up's md.log)",
+          "est_s_m0": ests}
+    warm = {"arm": WARMUP_ARM, "ntomp": R1_WARMUP_NTOMP, "nsteps": R1_WARMUP_NSTEPS,
+            "resetstep": int(vals0["-resetstep"]),
+            "m0_probe_leg": next(x["id"] for x in probes if int(x["ntomp"] if x.get("ntomp") is not None else
+                                                                split(x)[2]["-ntomp"]) == R1_WARMUP_NTOMP),
+            "argv": wargv, "env": {}, "must_be_ok": True, "in_choice": False}
+    return r1, warm
+
+
 def cmd_plan_paired(a):
     """plan_<tag>.json for M4 (NEON ruling (b), 2026-12-20): one interleaved same-boot paired timing. Per configuration
     the stock arm replays the M0 baseline nt leg (argv + env; only -nsteps/-resetstep shortened) and the engine arm runs
@@ -2414,6 +2548,12 @@ def cmd_plan_paired(a):
     need(a.stock_nsteps - a.stock_resetstep >= a.stock_min_measured >= 1000,
          f"stock legs measure {a.stock_nsteps - a.stock_resetstep} steps < --stock-min-measured {a.stock_min_measured}")
     need(a.order in ("blocked", "interleaved"), "--order is blocked or interleaved")
+    if a.host_reprobe:  # LYRA 0930 R1-R3 (VERA 1122 schema + LYRA 1127 amendments)
+        need(a.tag.startswith("m5"), "R1-R3 are pre-registered for M5-3 (LYRA 0930): m5 tags only")
+        need(a.order == "blocked", "R3 sentinels sit inside each config's block: --host-reprobe needs --order blocked")
+        need(a.reps >= 2, "the R3 sentinel must sit strictly inside each block (after rep 1): --reps >= 2")
+        need(not a.stock_target_window_s, "LYRA 1127 R3: the sentinel's argv equals every stock leg's argv, so the "
+                                          "stock -nsteps stays fixed (no --stock-target-window-s)")
     gmap = {}
     for x in (a.gated or "").split(","):
         m = GATED_RE.fullmatch(x.strip())
@@ -2477,15 +2617,30 @@ def cmd_plan_paired(a):
             need(f"../in/{sysk}/{gros[sysk]}" in inputs, f"the M0 plan pins no {sysk} inputs ({gros[sysk]})")
     legs = []
 
+    def push(c, arm, r, **extra):
+        k = len(legs) + 1
+        tail = f"nt{extra['ntomp']}" if arm in (R1_ARM, WARMUP_ARM) else f"r{r}"
+        legs.append({"order_index": k, "id": f"{k:03d}_{c.replace('/', '_')}_{arm}_{tail}", "config": c, "arm": arm,
+                     "rep": r, **extra})
+
     def add(c, r):  # ABBA by rep within a configuration
         for arm in (("stock", "engine") if r % 2 else ("engine", "stock")):
-            k = len(legs) + 1
-            legs.append({"order_index": k, "id": f"{k:03d}_{c.replace('/', '_')}_{arm}_r{r}", "config": c, "arm": arm,
-                         "rep": r})
+            push(c, arm, r)
+    host = None
+    if a.host_reprobe:  # LYRA 0930/1127: warm-up, R1 probes, then the blocks, each with its R3 sentinel after rep 1
+        r1, warm = r1_from_m0(m0res, m0, rows)
+        r1c = f"{r1['system']}/{r1['ens']}"
+        push(r1c, WARMUP_ARM, 0, ntomp=warm["ntomp"])  # unscored, must be OK (LYRA 1127)
+        for c_n in r1["candidates"]:
+            push(r1c, R1_ARM, 0, ntomp=c_n)
+        host = {"rules": "LYRA 0930 R1-R3", "schema": "VERA 1122 + LYRA 1127", "r1": r1, "warmup": warm,
+                "r3": {"per_config": 1, "position": R3_POSITION, "env_unset": ["GMX_CUDA_GRAPH"]}}
     if a.order == "blocked":  # NEON + LYRA 0702: every rep of the first config, then the next (a short budget costs
         for c in configs:      # only the last config its legs)
             for r in range(1, a.reps + 1):
                 add(c, r)
+                if host and r == 1:  # LYRA 1127: S E [R3] E S S E, strictly inside the block
+                    push(c, R3_ARM, 0)
     else:
         for r in range(1, a.reps + 1):
             for c in configs:
@@ -2504,6 +2659,7 @@ def cmd_plan_paired(a):
             "stock_budget_s": float(a.stock_budget_s), "stock_est_s": float(a.stock_est_s),
             "stock_target_window_s": float(a.stock_target_window_s), "stock_min_measured": int(a.stock_min_measured),
             "order": a.order, "gated": gated, "cadence": cadence, "legs": legs,
+            **({"host_reprobe": host} if host else {}),
             "timeout_s": float(a.timeout_s), "reserve_s": 120.0,
             "telemetry": {"period_ms": int(a.telemetry_ms), "required": True},
             "compress_min_bytes": 1 << 20, "outbox_max_bytes": 3 << 30}
@@ -2511,6 +2667,9 @@ def cmd_plan_paired(a):
     write_json(out, plan)
     print(json.dumps({"plan": out.name, "sha256": sha256_file(out), "files": len(files), "configs": configs,
                       "reps": a.reps, "legs": len(legs), "stock_legs": sum(x["arm"] == "stock" for x in legs),
+                      "r1_legs": sum(x["arm"] == R1_ARM for x in legs), "r3_legs": sum(x["arm"] == R3_ARM for x in legs),
+                      "warmup_legs": sum(x["arm"] == WARMUP_ARM for x in legs),
+                      "r1_est_s_m0": (host or {}).get("r1", {}).get("est_s_m0"),
                       "stock_budget_s": plan["stock_budget_s"], "order": a.order,
                       "gated": {c: g["elf_sha256"][:16] for c, g in gated.items()}}, indent=1))
     return 0
@@ -2529,6 +2688,8 @@ class PairedWorker(Worker):
         self.stock_used_s = 0.0
         self.starts = {}
         self.mds = {}
+        self.r1_ntomp, self.r1_source = None, None  # LYRA 0930 R1: set before the first paired leg
+        self.r1_census = None  # the warm-up md.log census that gives R1's L (LYRA 1127)
         self.results = {"schema": PAIRED_SCHEMA, "tag": self.tag, "plan_sha256": sha256_file(self.root / "in" / plan_name),
                         "state": None, "legs": [], "stock_seconds": 0.0}
 
@@ -2540,6 +2701,9 @@ class PairedWorker(Worker):
                 if not (self.root / rel).is_file() or sha256_file(self.root / rel) != sha]
         bad += [sa["tpr"] for sa in p["stock_arms"].values()
                 if not (self.root / sa["tpr"]).is_file() or sha256_file(self.root / sa["tpr"]) != sa["tpr_sha256"]]
+        r1 = (p.get("host_reprobe") or {}).get("r1")
+        if r1 and (not (self.root / r1["tpr"]).is_file() or sha256_file(self.root / r1["tpr"]) != r1["tpr_sha256"]):
+            bad.append(r1["tpr"])
         need(not bad, f"staged files differ from the plan: {bad[:4]}")
         out = {"files": len(p["files"]), "inputs": len(p["inputs"]), "starts": {}, "input_sets": {}}
         for sysk in sorted(p["starts"]):  # LYRA 0657 s6: the input-set sha of the engine's --dir files
@@ -2648,13 +2812,48 @@ class PairedWorker(Worker):
         return max([float(self.plan["stock_est_s"])] + [float(x["wall_s"]) for x in stock])
 
     def stock_leg(self, leg, d, nsteps):
+        """A comparator stock leg (the replayed M0 nt leg) or, with R1-R3, an R3 sentinel: the same argv at R1's
+        -ntomp (R2: only the -ntomp value changes), the sentinel with GMX_CUDA_GRAPH unset (LYRA 1127)."""
         p, sa = self.plan, self.plan["stock_arms"][leg["config"]]
-        argv = [self.gmx, "mdrun", "-s", str((self.root / sa["tpr"]).resolve()), "-deffnm", "leg",
-                "-nsteps", str(nsteps), *sa["flags"], "-resetstep", str(p["stock_resetstep"])]
+        flags, env, extra = list(sa["flags"]), dict(sa["env"]), {}
+        host = p.get("host_reprobe")
+        if host:
+            n = self.r1_ntomp_used()
+            flags = replace_ntomp(flags, n)
+            extra = {"ntomp": n, "ntomp_m0": int(flag_value(sa["flags"], "-ntomp")), "ntomp_source": self.r1_source}
+            if leg["arm"] == R3_ARM:
+                env = {k: v for k, v in env.items() if k not in host["r3"]["env_unset"]}
+        tpr = (self.root / sa["tpr"]).resolve()
+        reset = int(p["stock_resetstep"])
+        argv = [self.gmx, "mdrun", "-s", str(tpr), "-deffnm", "leg", "-nsteps", str(nsteps), *flags,
+                "-resetstep", str(reset)]
+        rec = self.mdrun_stock(leg, d, argv, tpr, env, nsteps, reset, sa.get("xtc_group"))
+        rec.update(extra)
+        return rec
+
+    def r1_leg(self, leg, d):
+        """LYRA 0930/1127 R1 probe or its warm-up: M0's own probe argv for that -ntomp, verbatim but for the -s value
+        (the warm-up: M0's nt16 probe argv with -nsteps 100000), env {} (GMX_CUDA_GRAPH unset), PME tuning on."""
+        host = self.plan["host_reprobe"]
+        r1 = host["r1"]
+        warm = leg["arm"] == WARMUP_ARM
+        argv = [self.gmx] + list(host["warmup"]["argv"] if warm else r1["m0_argv"][str(int(leg["ntomp"]))])[1:]
+        tpr = (self.root / r1["tpr"]).resolve()
+        argv[argv.index("-s") + 1] = str(tpr)
+        need(int(flag_value(argv, "-ntomp")) == int(leg["ntomp"]), f"R1 leg {leg['id']}: -ntomp is not the leg's")
+        rec = self.mdrun_stock(leg, d, argv, tpr, dict(r1["env"]), int(flag_value(argv, "-nsteps")),
+                               int(flag_value(argv, "-resetstep")), None)
+        rec["ntomp"] = int(leg["ntomp"])
+        rec["census"] = mdlog_census((d / "leg.log").read_text(errors="replace") if (d / "leg.log").exists() else "")
+        return rec
+
+    def mdrun_stock(self, leg, d, argv, tpr, env, nsteps, resetstep, xtc_group):
+        """Run one stock mdrun leg (argv[0] the stock gmx) inside what is left of the stock budget; checks + record."""
+        p = self.plan
         left = float(p["stock_budget_s"]) - self.stock_used_s
         tmo = max(1.0, left)
-        tpr_sha = sha256_file((self.root / sa["tpr"]).resolve())  # LYRA 0657 V5: the file this leg runs
-        rc, wall = self.run(argv, d, d / "console.txt", env=clean_env(os.environ, sa["env"]), timeout=tmo)
+        tpr_sha = sha256_file(tpr)  # LYRA 0657 V5: the file this leg runs
+        rc, wall = self.run(argv, d, d / "console.txt", env=clean_env(os.environ, env), timeout=tmo)
         self.stock_used_s += wall
         log = (d / "leg.log").read_text(errors="replace") if (d / "leg.log").exists() else ""
         m = parse_mdlog(log)
@@ -2671,22 +2870,101 @@ class PairedWorker(Worker):
             probs.append("no counter-reset line")
         if m["ns_day"] is None:
             probs.append("no Performance line")
-        if log and bool(sa["env"].get("GMX_CUDA_GRAPH")) != m["graph_env_seen"]:
+        if log and bool(env.get("GMX_CUDA_GRAPH")) != m["graph_env_seen"]:
             probs.append("GMX_CUDA_GRAPH arm mismatch (env vs md.log)")
         for nm in ("leg.log", "console.txt"):
             if (d / nm).exists():
                 self.outbox(d / nm, f"{self.tag}/legs/{leg['id']}/{nm}", compress=True)
         dtm = MDLOG_DT_RE.findall(log)
-        return {"argv": ["gmx"] + argv[1:], "env": sa["env"], "rc": rc, "wall_s": wall, "ns_day": m["ns_day"],
+        return {"argv": ["gmx"] + argv[1:], "env": env, "rc": rc, "wall_s": wall, "ns_day": m["ns_day"],
                 "mdrun_wall_s": m["wall_s"], "measured_wall_s": m["wall_s"], "nsteps": nsteps,
-                "resetstep": int(p["stock_resetstep"]), "measured_steps": nsteps - int(p["stock_resetstep"]),
+                "resetstep": int(resetstep), "measured_steps": nsteps - int(resetstep),
                 "dt": float(dtm[-1]) if dtm else None, "tpr_sha256": tpr_sha,
                 "mdlog_sha256": sha256_file(d / "leg.log") if (d / "leg.log").exists() else None,
                 "pme_tuning_lines": PME_TUNE_LINE_RE.findall(log)[:10],
                 "version_line": (self.results.get("stock") or {}).get("version_line"),
-                "cadence": mdlog_cadence(log, sa.get("xtc_group")),
+                "cadence": mdlog_cadence(log, xtc_group),
                 **dict(zip(("xtc_natoms", "xtc_first_step", "xtc_error"), xtc_head(d / "leg.xtc"))),
                 "timed_out": rc != 0 and wall >= 0.99 * tmo, "problems": probs}
+
+    def r1_logical_cpus(self):
+        """R1's L (LYRA 1127): from the warm-up md.log census; the worker's vCPU count only if that census is absent
+        (the warm-up then failed, and R1 with it)."""
+        L = (self.r1_census or {}).get("L")
+        return (int(L), "warmup_mdlog_census") if L else (max(1, int(self.vcpu)), "vcpu")
+
+    def r1_ntomp_used(self):
+        need(self.r1_ntomp is not None, "R1 has not been recorded before this stock leg")
+        return self.r1_ntomp
+
+    def r1_estimate(self, leg):
+        """An R1 leg's wall for the budget check: M0's measured rate at that -ntomp (+ startup), +25%."""
+        key = "warmup" if leg["arm"] == WARMUP_ARM else str(int(leg["ntomp"]))
+        est = (self.plan["host_reprobe"]["r1"].get("est_s_m0") or {}).get(key)
+        return 1.25 * float(est) if est else float(self.plan["stock_est_s"])
+
+    @staticmethod
+    def r1_choice(rows, tie):
+        """LYRA 0930 R1: the fastest; within tie of it, the fewest threads. rows: [(ns_day, ntomp)]."""
+        if not rows:
+            return None
+        top = max(v for v, _ in rows)
+        return min(c for v, c in rows if v >= top * (1.0 - tie))
+
+    def finalize_r1(self):
+        """LYRA 0930/1127 R1, recorded (results.r1 + outbox <tag>/r1.json) before any paired leg. PASS needs the
+        warm-up OK, every candidate <= L OK and every candidate > L NOT_RUN, and one choice from the printed and the
+        recomputed ns/day. Otherwise the comparator runs at M0's -ntomp (clipped to L) and the headline is LYRA's
+        call (v1.2: descriptive when V7 FAILs)."""
+        r1 = self.plan["host_reprobe"]["r1"]
+        tie = float(r1["tie_frac"])
+        L, lsrc = self.r1_logical_cpus()
+        legs = [x for x in self.results["legs"] if x.get("arm") == R1_ARM]
+        warm = [x for x in self.results["legs"] if x.get("arm") == WARMUP_ARM]
+        ok_legs = [x for x in legs if x.get("verdict") == "OK" and x.get("ns_day")]
+        c_print = self.r1_choice([(float(x["ns_day"]), int(x["ntomp"])) for x in ok_legs], tie)
+        c_recomp = self.r1_choice([(float(x["ns_day_recomputed"]), int(x["ntomp"])) for x in ok_legs
+                                   if x.get("ns_day_recomputed")], tie)
+        m0_nt = int(flag_value(next(iter(self.plan["stock_arms"].values()))["flags"], "-ntomp"))
+        want_ok = [c for c in r1["candidates"] if c <= L]
+        want_nr = [c for c in r1["candidates"] if c > L]
+        why = []
+        if len(warm) != 1 or warm[0].get("verdict") != "OK":
+            why.append("the warm-up is not OK")
+        if lsrc != "warmup_mdlog_census":
+            why.append("no md.log census for L")
+        got_ok = sorted(int(x["ntomp"]) for x in ok_legs)
+        got_nr = sorted(int(x["ntomp"]) for x in legs if x.get("verdict") == "NOT_RUN")
+        if got_ok != want_ok:
+            why.append(f"OK candidates {got_ok} are not the candidates <= L ({want_ok})")
+        if got_nr != want_nr:
+            why.append(f"NOT_RUN candidates {got_nr} are not the candidates > L ({want_nr})")
+        if c_print is None or c_print != c_recomp:
+            why.append(f"no single choice (printed {c_print}, recomputed {c_recomp})")
+        ok = not why
+        if ok:
+            used, source = c_print, "r1"
+        else:
+            fits = [c for c in r1["candidates"] if c <= L]
+            used = m0_nt if m0_nt <= L else (max(fits) if fits else L)
+            source = "m0" if m0_nt <= L else "m0_clipped"
+        self.r1_ntomp, self.r1_source = used, source
+        rec = {"ok": ok, "why": why, "candidates_planned": list(r1["candidates"]),
+               "candidates_run": [int(x["ntomp"]) for x in legs if x.get("t0") is not None],
+               "logical_cpus": L, "logical_cpus_source": lsrc, "census": self.r1_census,
+               "warmup": {"leg": warm[0]["id"] if warm else None, "verdict": warm[0].get("verdict") if warm else None},
+               "ns_day": {str(int(x["ntomp"])): x["ns_day"] for x in ok_legs},
+               "ns_day_recomputed": {str(int(x["ntomp"])): x.get("ns_day_recomputed") for x in ok_legs},
+               "legs": [x["id"] for x in legs], "chosen_ntomp": c_print if ok else None,
+               "chosen_ntomp_recomputed": c_recomp, "ntomp_used": used, "ntomp_source": source, "ntomp_m0": m0_nt,
+               "tie_frac": tie, "rule": r1["rule"], "recorded_utc": iso_utc(time.time()), "first_paired_leg_utc": None}
+        self.results["r1"] = rec
+        path = self.work / "r1.json"
+        write_json(path, rec)
+        self.outbox(path, f"{self.tag}/r1.json")
+        self.save(phase="r1_recorded")
+        self.event(event="r1", ok=ok, ntomp_used=used, source=source)
+        return rec
 
     def engine_leg(self, leg, d):
         c = leg["config"]
@@ -2733,15 +3011,29 @@ class PairedWorker(Worker):
 
     def run_legs(self):
         p = self.plan
+        host = p.get("host_reprobe")
         for leg in p["legs"]:
             rec = {"order_index": leg.get("order_index"), "id": leg["id"], "config": leg["config"], "arm": leg["arm"],
                    "rep": leg["rep"]}
-            stock = leg["arm"] == "stock"
-            nsteps = self.next_stock_nsteps() if stock else None
-            est = self.stock_estimate(nsteps) if stock else float(p["engine"]["arms"][leg["config"]]["timeout_s"]) / 3.0
+            arm = leg["arm"]
+            probe = arm in R1_LEG_ARMS
+            if host and not probe and self.r1_ntomp is None:
+                self.finalize_r1()  # LYRA 0930 R1: recorded before any paired leg
+            stock = arm in STOCKLIKE_ARMS
+            if probe:
+                rec["ntomp"] = int(leg["ntomp"])
+                nsteps, est = None, self.r1_estimate(leg)
+            elif stock:
+                nsteps = self.next_stock_nsteps()
+                est = self.stock_estimate(nsteps)
+            else:
+                nsteps, est = None, float(p["engine"]["arms"][leg["config"]]["timeout_s"]) / 3.0
             why, verdict, reason = None, "NOT_RUN_BUDGET", None  # LYRA 0702/0740: every skip stays in the table
             if self.stop_requested:
                 why, reason = "stop requested (SIGTERM)", "stop"
+            elif arm == R1_ARM and int(leg["ntomp"]) > self.r1_logical_cpus()[0]:  # LYRA 1127: the only NOT_RUN
+                why = "-ntomp {} > L = {} ({})".format(leg["ntomp"], *self.r1_logical_cpus())
+                verdict, reason = "NOT_RUN", "logical_cpus"
             elif stock and self.stock_used_s + est > float(p["stock_budget_s"]):
                 why = f"stock budget: {self.stock_used_s:.1f} s used + ~{est:.1f} s > {float(p['stock_budget_s']):g} s"
                 reason = "stock_budget"  # LYRA 0702 / spec 9.6
@@ -2758,7 +3050,10 @@ class PairedWorker(Worker):
             self.save(phase=f"leg:{leg['id']}")
             rec["nvml_before"] = nvml_sample()
             rec["start_utc"], rec["t0"] = utc_now(), time.time()
-            rec.update(self.stock_leg(leg, d, nsteps) if stock else self.engine_leg(leg, d))
+            if host and not probe and self.results["r1"].get("first_paired_leg_utc") is None:
+                self.results["r1"]["first_paired_leg_utc"] = iso_utc(rec["t0"])  # == this leg's t0_utc
+            rec.update(self.r1_leg(leg, d) if probe else
+                       self.stock_leg(leg, d, nsteps) if stock else self.engine_leg(leg, d))
             rec["t1"], rec["end_utc"] = time.time(), utc_now()
             rec["t0_utc"], rec["t1_utc"] = iso_utc(rec["t0"]), iso_utc(rec["t1"])  # LYRA aa_m4_score windows
             rec["dir"] = f"{self.tag}/legs/{leg['id']}"  # the leg's outboxed files, relative to the outbox root
@@ -2767,10 +3062,14 @@ class PairedWorker(Worker):
             rec["ns_day_recomputed"], rec["ns_day_rel_diff"] = recompute_ns_day(rec)
             rec["verdict"] = "OK" if not probs else ("TIMEOUT" if timed_out else "FAILED")
             rec["why"] = "; ".join(probs) or None
+            if arm == WARMUP_ARM:
+                self.r1_census = rec.get("census")  # L for the R1 probes (LYRA 1127)
             self.results["legs"].append(rec)
             self.results["stock_seconds"] = round(self.stock_used_s, 3)
             self.event(event="leg", leg=leg["id"], arm=leg["arm"], verdict=rec["verdict"], ns_day=rec.get("ns_day"),
                        wall_s=rec.get("wall_s"), stock_used_s=round(self.stock_used_s, 1))
+        if host and self.r1_ntomp is None:  # a plan of R1 legs only still records its choice
+            self.finalize_r1()
 
     def leg_telemetry(self):
         csv = self.work / "telemetry" / "gpu.csv"
@@ -2797,7 +3096,7 @@ class PairedWorker(Worker):
     @staticmethod
     def window_s(leg):
         """The leg's measured (timed) window: mdrun's post-reset Wall t, or the engine's run_summary wall_s."""
-        v = leg.get("mdrun_wall_s") if leg.get("arm") == "stock" else leg.get("measured_wall_s")
+        v = leg.get("mdrun_wall_s") if leg.get("arm") in STOCKLIKE_ARMS else leg.get("measured_wall_s")
         return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else 0.0
 
     def paired_summary(self):
@@ -2809,9 +3108,9 @@ class PairedWorker(Worker):
             want = int(per30 * (x["t1"] - x["t0"]) / 30.0)
             return ((x.get("telemetry") or {}).get("samples", 0) >= want and "error" not in (x.get("nvml_before") or
                     {"error": 1}) and "error" not in (x.get("nvml_after") or {"error": 1}))
-        for c in sorted({x["config"] for x in legs}):
+        for c in sorted({x["config"] for x in legs if x.get("arm") in ("stock", "engine")}):
             pairs = []
-            for r in sorted({x["rep"] for x in legs if x["config"] == c}):
+            for r in sorted({x["rep"] for x in legs if x["config"] == c and x.get("arm") in ("stock", "engine")}):
                 s = next((x for x in legs if x["config"] == c and x["rep"] == r and x["arm"] == "stock"), {})
                 e = next((x for x in legs if x["config"] == c and x["rep"] == r and x["arm"] == "engine"), {})
                 ok = s.get("verdict") == "OK" and e.get("verdict") == "OK"
@@ -2823,7 +3122,7 @@ class PairedWorker(Worker):
             for arm in ("stock", "engine"):
                 v = [x["ns_day"] for x in legs if x["config"] == c and x["arm"] == arm and x.get("verdict") == "OK"]
                 arms[arm] = {"n": len(v), "median_ns_day": statistics.median(v) if v else None}
-            cl = [x for x in legs if x["config"] == c]
+            cl = [x for x in legs if x["config"] == c and x.get("arm") not in R1_LEG_ARMS]  # R1 is shared, not this config's
             okl = {arm: [x for x in cl if x["arm"] == arm and x.get("verdict") == "OK"] for arm in ("stock", "engine")}
             ns = {arm: [x["ns_day"] for x in okl[arm]] for arm in okl}
             ccaps = sorted({cap for x in cl if x.get("t0") is not None
@@ -2848,6 +3147,14 @@ class PairedWorker(Worker):
                     "of_record_worker": all(cond.values()),
                     "status": "of record (worker view; LYRA's aa_m4_score.py decides)" if all(cond.values()) else
                     "descriptive, conditions not met: " + ",".join(k for k, v in cond.items() if not v)}
+            r3 = [x for x in cl if x.get("arm") == R3_ARM]
+            if self.plan.get("host_reprobe"):  # LYRA 0930 R3 (informational here; v1.2 decides)
+                sent = next((x for x in r3 if x.get("verdict") == "OK" and x.get("ns_day")), None)
+                med = head["median_ns_day"].get("stock")
+                head["r3_sentinel"] = {"legs": [x["id"] for x in r3], "ns_day": (sent or {}).get("ns_day"),
+                                       "comparator_median_ns_day": med,
+                                       "beats_comparator_median": (sent["ns_day"] > med) if sent and med else None}
+                head["r1"] = {k: (self.results.get("r1") or {}).get(k) for k in ("ok", "ntomp_used", "ntomp_source")}
             out[c] = {"headline": head, "conditions_worker": cond, "pairs": pairs, "n_pairs": len(ratios),
                       "median_ratio": statistics.median(ratios) if ratios else None,
                       "min_ratio": min(ratios) if ratios else None, "max_ratio": max(ratios) if ratios else None,
@@ -2866,7 +3173,8 @@ class PairedWorker(Worker):
         off = [x["id"] for x in legs if (x.get("ns_day_rel_diff") or 0.0) > NS_DAY_TOL]
         if off:
             probs.append(f"printed ns/day off the recomputed value by > {NS_DAY_TOL:.1%} in legs: {off[:4]}")
-        short = [x["id"] for x in legs if x.get("verdict") == "OK" and self.window_s(x) < minw]
+        short = [x["id"] for x in legs if x.get("verdict") == "OK" and self.window_s(x) < minw
+                 and x.get("arm") not in R1_LEG_ARMS]  # R1 keeps M0's probe sizing (LYRA 0930)
         if short:  # NEON/PI: >= 3 reps of >= 30 s each
             probs.append(f"measured window under {minw:g} s in legs: {short[:4]}")
         return out, caps, probs
@@ -3130,6 +3438,10 @@ def build_parser():
     pp.add_argument("--min-window-s", type=float, default=30.0, help="shortest measured window per leg (NEON: 30 s)")
     pp.add_argument("--stock-target-window-s", type=float, default=0.0,
                     help="size later stock legs to this measured window from the slowest rate seen (0: fixed)")
+    pp.add_argument("--host-reprobe", action="store_true",
+                    help="LYRA 0930/1127 R1-R3 for a non-g2 M5-3: a 100k-step nt16 warm-up and the R1 -ntomp "
+                         "re-probe first, R2 comparator at R1's choice, one R3 GRAPH-unset sentinel after each "
+                         "config's rep 1")
     w = sub.add_parser("worker")
     w.add_argument("--root", required=True)
     w.add_argument("--deadline-utc", required=True)

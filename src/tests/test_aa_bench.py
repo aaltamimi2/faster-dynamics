@@ -328,6 +328,12 @@ if a[0] == "mdrun":
         Path(d + ".edr").write_bytes(b"edr")
         sys.exit(0)
     L = ["GROMACS version:     2026.4-dev-20261002-6c69f72-unknown", "Input Parameters:"]
+    cen = os.environ.get("FAKE_CENSUS", "")  # R1 (LYRA 1127): "PU" or "PU:OSLIMIT:RECOMMENDED"
+    if cen:
+        pu, _, lim = cen.partition(":")
+        L.insert(1, "Running on 1 node with total %d cores, %s processing units, 1 compatible GPU" % (int(pu) // 2, pu))
+        if lim:
+            L.insert(2, "    CPU limit set by OS: %s   Recommended max number of threads: %s" % tuple(lim.split(":")))
     L += ["   %-30s = %s" % (k, m[k]) for k in ("dt", "nstcomm", "nstlog", "nstcalcenergy", "nstenergy",
                                                "nstxout-compressed", "nsttcouple") if k in m]
     if graph:
@@ -342,6 +348,9 @@ if a[0] == "mdrun":
               "              optimal pme grid 48 48 48, coulomb cutoff 1.287"]
     r = opt("-resetstep")
     nsd = 1600.0 * (1.03 if graph else 1.0) * (0.97 if "-notunepme" in a else 1.0)
+    rates = json.loads(os.environ.get("FAKE_RATE_BY_NTOMP") or "{}")  # R1: a rate per -ntomp, Wall t to match
+    nsd *= float(rates.get(opt("-ntomp"), 1.0))
+    wall = (n - int(r)) * float(m.get("dt", "0.002")) * 86400.0 / (nsd * 1000.0) if rates and r else 30.0
     # stock 2026 (pme_load_balancing.cpp, resethandler.cpp): tuning starts after 5 s wall, the scan takes ~3 s more,
     # and a counter reset while it is active is fatal (live 2026-12-20, fixed 30000-step reset on a 4080S)
     if r and n >= 20000 and "-notunepme" not in a and int(r) / (nsd / 86400.0 * 1000.0 / 0.002) < 8.0:
@@ -352,7 +361,7 @@ if a[0] == "mdrun":
         sys.exit(1)
     if r:
         L.append("step %s: resetting all time and cycle counters" % r)
-    L += ["", "               Core t (s)   Wall t (s)        (%)", "       Time:      300.000       30.000     1000.0",
+    L += ["", "               Core t (s)   Wall t (s)        (%)", "       Time:      %.3f       %.3f     1000.0" % (10 * wall, wall),
           "                 (ns/day)    (hour/ns)    (ms/step)  (Matom*steps/s) ",
           "Performance:     %.3f        0.015        0.108          195.000 " % nsd,
           "Finished mdrun on rank 0 Sat Dec 20 01:00:00 2026"]
@@ -2421,3 +2430,257 @@ def test_plan_suite_g2_ships_the_r_archive_elf_builds_nothing_and_pins_extra_inp
     with pytest.raises(ab.BenchError, match=r"is not the pinned bytes \(0{16}\)"):
         ab.main([*base, "--extra-input", f"AA_G2_START_TRR=.work/lyra/runs/g2start/ddao_chtc.trr@{'0' * 64}"])
     assert not copy.exists()
+
+
+# ------------------------------------------------------------------------------------------------ AA-M5-3 R1-R3
+M0_PROBE_FLAGS = ["-ntmpi", "1", "-pin", "on", "-nb", "gpu", "-pme", "gpu", "-pmefft", "gpu", "-update", "gpu",
+                  "-bonded", "gpu", "-noconfout"]
+R1_RATES = {"6": 0.80, "8": 0.90, "12": 0.95, "16": 1.0}
+
+
+def m0_probe_argv(c, tpr="/root/aa/work/ddao/npt_eq.tpr"):
+    """The live M0 layout-probe argv (m0_results.json legs 001-004)."""
+    return ["gmx", "mdrun", "-s", tpr, "-deffnm", "leg", "-nsteps", "123000", "-ntomp", str(c), *M0_PROBE_FLAGS,
+            "-resetstep", "82000"]
+
+
+def m0_warmup_argv():
+    w = m0_probe_argv(16)
+    w[w.index("-nsteps") + 1] = "100000"
+    return w
+
+
+def add_m0_probes(run, *, edit=None, sha="4" * 64, cands=(6, 8, 12, 16)):
+    """M0's layout probe: plan_m0 candidates/tie, results layout + one probe leg per candidate, manifest npt_eq."""
+    m0 = json.loads((run / "plan_m0.json").read_text())
+    m0.update(ntomp_candidates=list(cands), startup_s=7.0,
+              probe={"arm": "g0", "ens": "npt", "system": "ddao", "tie_frac": 0.02})
+    (run / "plan_m0.json").write_text(json.dumps(m0))
+    res_p = run / "m0" / "results" / "m0_results.json"
+    res = json.loads(res_p.read_text())
+    res["legs"] = [{"id": f"00{i + 1}_probe_ddao_npt_g0_nt{c}", "kind": "probe", "arm": "g0", "system": "ddao",
+                    "ens": "npt", "ntomp": c, "env": {}, "tpr_sha256": sha, "argv": m0_probe_argv(c), "verdict": "OK"}
+                   for i, c in enumerate(cands)] + res["legs"]
+    res["layout"] = {"candidates": list(cands), "chosen_ntomp": max(cands), "rule": "fastest; within 2% of it the "
+                     "fewest threads", "ns_day": {str(c): 800.0 + 10 * c for c in cands}}
+    if edit:
+        edit(res)
+    res_p.write_text(json.dumps(res))
+    with open(run / "m0" / "MANIFEST.tsv", "a") as f:
+        f.write(f"tpr/ddao/npt_eq.tpr\t541644\t{sha}\n")
+
+
+def test_mdlog_census_gives_r1_its_logical_cpu_count():
+    live = ("Running on 1 node with total 28 cores, 56 processing units, 1 compatible GPU\n"
+            "    CPU limit set by OS: 53.76   Recommended max number of threads: 54\n")
+    c = ab.mdlog_census(live)  # the live M0 g2 lines: L = 54, not 56 (LYRA 1127)
+    assert c["L"] == 54 and c["running_on"]["processing_units"] == 56 and c["cpu_limit"]["cpu_limit_os"] == "53.76"
+    assert ab.mdlog_census(live.splitlines()[0] + "\n")["L"] == 56  # no OS limit printed: the processing units
+    assert ab.mdlog_census(live + live)["L"] == 54  # the same lines twice are one census
+    bad = ab.mdlog_census(live + live.replace("56 processing", "48 processing"))
+    assert bad["L"] is None and bad["problems"] == ["running_on conflict"]
+    assert ab.mdlog_census("")["L"] is None and ab.mdlog_census("")["problems"] == ["running_on missing"]
+
+
+def test_plan_paired_host_reprobe_copies_m0s_probe_and_places_r1_and_r3(tmp_path, monkeypatch):
+    run, root = m4_planner_env(tmp_path, monkeypatch)
+    m4_rarchive(tmp_path, monkeypatch)
+    add_m0_probes(run)
+    (root / "src" / "aa_m5_arms.json").write_text((root / "src" / "aa_m4_arms.json").read_text())
+    G = ["--engine-spec", "src/aa_m5_arms.json", "--gated", "w7018=m3w,ddao=m3d"]
+    assert ab.main(["plan-paired", "--tag", "m5", *G, "--host-reprobe"]) == 0
+    plan = json.loads((run / "plan_m5.json").read_text())
+    h = plan["host_reprobe"]
+    r1, warm = h["r1"], h["warmup"]
+    assert r1["tpr"] == "../work/ddao/npt_eq.tpr" and r1["tpr_m0_rel"] == "tpr/ddao/npt_eq.tpr"
+    assert r1["tpr_sha256"] == "4" * 64 and r1["env"] == {} and r1["flags"] == M0_PROBE_FLAGS
+    assert r1["m0_argv"] == {str(c): m0_probe_argv(c) for c in (6, 8, 12, 16)}  # verbatim: only -s is free
+    assert (r1["nsteps"], r1["resetstep"], r1["candidates"], r1["tie_frac"]) == (123000, 82000, [6, 8, 12, 16], 0.02)
+    assert warm["argv"] == m0_warmup_argv() and warm["ntomp"] == 16 and warm["must_be_ok"] and not warm["in_choice"]
+    assert warm["m0_probe_leg"] == "004_probe_ddao_npt_g0_nt16" and r1["est_s_m0"]["warmup"] > 7.0
+    assert h["r3"] == {"per_config": 1, "position": "after_rep1", "env_unset": ["GMX_CUDA_GRAPH"]}
+    legs = plan["legs"]
+    assert [(x["arm"], x.get("ntomp")) for x in legs[:5]] == [("r1_warmup", 16), ("r1_probe", 6), ("r1_probe", 8),
+                                                              ("r1_probe", 12), ("r1_probe", 16)]
+    assert all(x["config"] == "ddao/npt" and x["rep"] == 0 for x in legs[:5])
+    for c in ("w7018/nvt", "ddao/nvt"):  # LYRA 1127: S E [R3] E S S E, strictly inside each block
+        block = [x for x in legs if x["config"] == c]
+        assert [x["arm"] for x in block] == ["stock", "engine", "r3_sentinel", "engine", "stock", "stock", "engine"]
+        assert [x["rep"] for x in block] == [1, 1, 0, 2, 2, 3, 3]
+    assert [x["order_index"] for x in legs] == list(range(1, 20)) and len({x["id"] for x in legs}) == 19
+    for bad, why in ((["--order", "interleaved"], "needs --order blocked"), (["--reps", "1"], "strictly inside"),
+                     (["--stock-target-window-s", "40"], "stays fixed")):
+        with pytest.raises(ab.BenchError, match=why):
+            ab.main(["plan-paired", "--tag", "m5", *G, "--host-reprobe", *bad])
+    with pytest.raises(ab.BenchError, match="m5 tags only"):
+        ab.main(["plan-paired", "--engine-spec", "src/aa_m4_arms.json", "--gated", "w7018=m3w,ddao=m3d", "--host-reprobe"])
+
+
+@pytest.mark.parametrize("edit,why", [
+    (lambda r: r["legs"][1]["argv"].__setitem__(7, "124000"), "differs from .* beyond -ntomp"),
+    (lambda r: r["legs"][2].__setitem__("env", {"GMX_CUDA_GRAPH": "1"}), "GMX_CUDA_GRAPH unset"),
+    (lambda r: r["legs"][3].__setitem__("tpr_sha256", "5" * 64), "differs from .* beyond -ntomp"),
+    (lambda r: [x["argv"].insert(-2, "-notunepme") for x in r["legs"][:4]], "replays tuned probes only"),
+    (lambda r: r["layout"].__setitem__("candidates", [6, 8, 12]), "not its layout candidates"),
+])
+def test_plan_paired_host_reprobe_refuses_an_m0_probe_it_cannot_replay(tmp_path, monkeypatch, edit, why):
+    run, root = m4_planner_env(tmp_path, monkeypatch)
+    m4_rarchive(tmp_path, monkeypatch)
+    add_m0_probes(run, edit=edit)
+    (root / "src" / "aa_m5_arms.json").write_text((root / "src" / "aa_m4_arms.json").read_text())
+    with pytest.raises(ab.BenchError, match=why):
+        ab.main(["plan-paired", "--tag", "m5", "--engine-spec", "src/aa_m5_arms.json", "--gated", "w7018=m3w,ddao=m3d",
+                 "--host-reprobe"])
+
+
+def test_plan_paired_host_reprobe_needs_m0s_npt_eq_tpr_and_an_nt16_probe(tmp_path, monkeypatch):
+    run, root = m4_planner_env(tmp_path, monkeypatch)
+    m4_rarchive(tmp_path, monkeypatch)
+    (root / "src" / "aa_m5_arms.json").write_text((root / "src" / "aa_m4_arms.json").read_text())
+    G = ["plan-paired", "--tag", "m5", "--engine-spec", "src/aa_m5_arms.json", "--gated", "w7018=m3w,ddao=m3d",
+         "--host-reprobe"]
+    with pytest.raises(ab.BenchError, match="no layout-probe legs"):
+        ab.main(G)
+    add_m0_probes(run, cands=(6, 8, 12))
+    with pytest.raises(ab.BenchError, match="no nt16 probe leg"):
+        ab.main(G)
+    run2, root2 = m4_planner_env(tmp_path / "b", monkeypatch)
+    m4_rarchive(tmp_path / "b", monkeypatch)
+    (root2 / "src" / "aa_m5_arms.json").write_text((root2 / "src" / "aa_m4_arms.json").read_text())
+    add_m0_probes(run2)
+    man = run2 / "m0" / "MANIFEST.tsv"
+    man.write_text(man.read_text().replace("tpr/ddao/npt_eq.tpr\t541644\t" + "4" * 64, "tpr/ddao/npt_eq.tpr\t541644\t" + "6" * 64))
+    with pytest.raises(ab.BenchError, match="is not the TPR M0's probe ran"):
+        ab.main(G)
+
+
+def r1_paired_root(tmp_path):
+    """paired_root as an M5-3 plan with R1-R3 (VERA 1122 + LYRA 1127): warm-up, R1 x4, S E [R3] E S S E blocks."""
+    root = paired_root(tmp_path)
+    vm = root.parent
+    plan = json.loads((root / "in" / "plan_m4.json").read_text())
+    tpr = vm / "work" / "ddao" / "npt_eq.tpr"
+    tpr.write_text(json.dumps({"mdp": {"nsteps": "5000000", "dt": "0.002", **CADENCE_MDP, "nstxout-compressed": "0"},
+                               "natoms": 3, "cpt": None, "gro": str(vm / "in" / "ddao" / "pre_em.gro")}))
+    plan["tag"] = "m5"
+    plan["host_reprobe"] = {
+        "rules": "LYRA 0930 R1-R3", "schema": "VERA 1122 + LYRA 1127",
+        "r1": {"system": "ddao", "ens": "npt", "tpr": "../work/ddao/npt_eq.tpr", "tpr_m0_rel": "tpr/ddao/npt_eq.tpr",
+               "tpr_sha256": ab.sha256_file(tpr), "m0_argv": {str(c): m0_probe_argv(c) for c in (6, 8, 12, 16)},
+               "flags": M0_PROBE_FLAGS, "env": {}, "nsteps": 123000, "resetstep": 82000, "candidates": [6, 8, 12, 16],
+               "tie_frac": 0.02, "rule": "fastest; within 2% of it the fewest threads",
+               "est_s_m0": {"6": 2.0, "8": 2.0, "12": 2.0, "16": 2.0, "warmup": 2.0}},
+        "warmup": {"arm": "r1_warmup", "ntomp": 16, "nsteps": 100000, "resetstep": 82000, "argv": m0_warmup_argv(),
+                   "env": {}, "must_be_ok": True, "in_choice": False},
+        "r3": {"per_config": 1, "position": "after_rep1", "env_unset": ["GMX_CUDA_GRAPH"]}}
+    legs = [{"config": "ddao/npt", "arm": "r1_warmup", "rep": 0, "ntomp": 16}]
+    legs += [{"config": "ddao/npt", "arm": "r1_probe", "rep": 0, "ntomp": c} for c in (6, 8, 12, 16)]
+    for c in ("w7018/nvt", "ddao/nvt"):
+        for r in (1, 2, 3):
+            legs += [{"config": c, "arm": arm, "rep": r} for arm in (("stock", "engine") if r % 2 else ("engine", "stock"))]
+            if r == 1:
+                legs.append({"config": c, "arm": "r3_sentinel", "rep": 0})
+    for k, x in enumerate(legs, 1):
+        x.update(order_index=k, id=f"{k:03d}_{x['config'].replace('/', '_')}_{x['arm']}_" +
+                 (f"nt{x['ntomp']}" if "ntomp" in x else f"r{x['rep']}"))
+    plan["legs"] = legs
+    (root / "in" / "plan_m4.json").unlink()
+    (root / "in" / "plan_m5.json").write_text(json.dumps(plan))
+    return root
+
+
+def run_r1_worker(root, monkeypatch, tmp_path, *, census, fail=None):
+    monkeypatch.setenv("FAKE_LOG", str(tmp_path / "gmx_calls.jsonl"))
+    monkeypatch.setenv("FAKE_MD_LOG", str(tmp_path / "md_calls.jsonl"))
+    monkeypatch.setenv("FAKE_RATE_BY_NTOMP", json.dumps(R1_RATES))
+    monkeypatch.setenv("FAKE_CENSUS", census)
+    if fail:
+        monkeypatch.setenv("FAKE_FAIL", fail)
+    monkeypatch.setattr(ab, "effective_cpus", lambda: 16.0)
+    monkeypatch.setattr(ab.Worker, "verify_stock", lambda self: {"ok": True, "stubbed": True})
+    deadline = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + 3600))
+    rc = ab.main(["worker", "--root", str(root), "--plan-name", "plan_m5.json", "--deadline-utc", deadline, "--vcpu", "16"])
+    res = json.loads((root / "outbox" / "results" / "m5_results.json").read_text())
+    calls = [json.loads(x) for x in (tmp_path / "gmx_calls.jsonl").read_text().splitlines()]
+    return rc, res, calls
+
+
+def free_s(argv):
+    """argv with the -s value masked (LYRA 1127: the only free value of an R1 leg)."""
+    return [("<s>" if i and argv[i - 1] == "-s" else t) for i, t in enumerate(argv)]
+
+
+def test_r1_warmup_and_probes_replay_m0_then_r2_and_r3_run_at_the_choice(tmp_path, monkeypatch):
+    root = r1_paired_root(tmp_path)
+    rc, res, calls = run_r1_worker(root, monkeypatch, tmp_path, census="16")
+    legs = {x["id"]: x for x in res["legs"]}
+    assert rc == 0 and res["state"] == "done", res["problems"]
+    w = next(x for x in res["legs"] if x["arm"] == "r1_warmup")
+    probes = [x for x in res["legs"] if x["arm"] == "r1_probe"]
+    assert w["verdict"] == "OK" and free_s(w["argv"]) == free_s(m0_warmup_argv()) and w["env"] == {}
+    assert w["census"]["L"] == 16 and w["ntomp"] == 16 and w["rep"] == 0
+    for x in probes:  # M0's probe argv verbatim but for -s; GRAPH unset; the contract fields LYRA 1127 lists
+        assert x["verdict"] == "OK" and free_s(x["argv"]) == free_s(m0_probe_argv(x["ntomp"])) and x["env"] == {}
+        assert all(k in x for k in ("t0_utc", "t1_utc", "dir", "argv", "env", "tpr_sha256", "ntomp", "nvml_before",
+                                    "nvml_after")) and x["rep"] == 0
+        assert (root / "outbox" / x["dir"] / "leg.log.gz").is_file()
+    assert [c["graph"] for c in calls if c["argv"][0] == "mdrun" and "123000" in c["argv"]] == [None] * 4
+    r1 = res["r1"]
+    assert r1["ok"] and r1["why"] == [] and r1["chosen_ntomp"] == 16 and r1["chosen_ntomp_recomputed"] == 16
+    assert (r1["logical_cpus"], r1["logical_cpus_source"], r1["candidates_run"]) == (16, "warmup_mdlog_census",
+                                                                                     [6, 8, 12, 16])
+    assert (r1["ntomp_used"], r1["ntomp_source"], r1["ntomp_m0"]) == (16, "r1", 16)
+    first = next(x for x in res["legs"] if x["arm"] not in ("r1_warmup", "r1_probe"))
+    assert r1["first_paired_leg_utc"] == first["t0_utc"] and r1["recorded_utc"] <= first["t0_utc"]
+    assert max(x["t1_utc"] for x in probes + [w]) <= first["t0_utc"]
+    disk = json.loads((root / "outbox" / "m5" / "r1.json").read_text())
+    assert disk == dict(r1, first_paired_leg_utc=None)  # LYRA 1127: equal but for first_paired_leg_utc
+    for c in ("w7018/nvt", "ddao/nvt"):
+        st = [x for x in res["legs"] if x["config"] == c and x["arm"] == "stock"]
+        r3 = [x for x in res["legs"] if x["config"] == c and x["arm"] == "r3_sentinel"]
+        assert len(st) == 3 and len(r3) == 1 and all(x["verdict"] == "OK" for x in st + r3)
+        assert all(x["argv"] == st[0]["argv"] for x in st + r3)  # LYRA 1127 R3: argv equal to every stock leg's
+        assert st[0]["argv"][st[0]["argv"].index("-ntomp") + 1] == "16"
+        assert all((x["ntomp"], x["ntomp_m0"], x["ntomp_source"]) == (16, 16, "r1") for x in st + r3)
+        assert all(x["env"] == {"GMX_CUDA_GRAPH": "1"} for x in st) and r3[0]["env"] == {}
+        assert r3[0]["cadence"] == st[0]["cadence"] and r3[0]["rep"] == 0
+        p = res["paired"][c]
+        assert p["n_pairs"] == 3 and p["conditions_worker"]["V1"] and p["headline"]["r1"]["ntomp_source"] == "r1"
+        assert p["headline"]["r3_sentinel"]["legs"] == [r3[0]["id"]]
+        assert p["headline"]["r3_sentinel"]["beats_comparator_median"] is False  # 0.97 tuned-off vs 1.03 GRAPH
+    sent = [c for c in calls if c["argv"][0] == "mdrun" and "30000" in c["argv"]]
+    assert sorted(c["graph"] for c in sent if c["graph"]) == ["1"] * 6 and [c["graph"] for c in sent].count(None) == 2
+    assert "ddao/npt" not in res["paired"] and not any("ddao/npt" in x for x in res["problems"])
+    assert len(legs) == 19
+
+
+def test_r1_os_cpu_limit_marks_candidates_above_l_not_run_and_r2_follows(tmp_path, monkeypatch):
+    root = r1_paired_root(tmp_path)
+    rc, res, calls = run_r1_worker(root, monkeypatch, tmp_path, census="16:11.52:12")
+    assert rc == 0 and res["state"] == "done", res["problems"]
+    w = next(x for x in res["legs"] if x["arm"] == "r1_warmup")
+    assert w["verdict"] == "OK" and w["ntomp"] == 16  # the warm-up is M0's nt16 argv whatever L is (LYRA 1127)
+    pr = {x["ntomp"]: x for x in res["legs"] if x["arm"] == "r1_probe"}
+    assert [pr[c]["verdict"] for c in (6, 8, 12)] == ["OK"] * 3 and pr[16]["verdict"] == "NOT_RUN"
+    assert pr[16]["why"] == "-ntomp 16 > L = 12 (warmup_mdlog_census)" and "t0" not in pr[16]
+    r1 = res["r1"]
+    assert r1["ok"] and (r1["logical_cpus"], r1["candidates_run"], r1["chosen_ntomp"]) == (12, [6, 8, 12], 12)
+    st = [x for x in res["legs"] if x["arm"] in ("stock", "r3_sentinel")]
+    assert all(x["argv"][x["argv"].index("-ntomp") + 1] == "12" and x["ntomp"] == 12 and x["ntomp_m0"] == 16
+               for x in st)
+    assert [c["argv"][c["argv"].index("-ntomp") + 1] for c in calls if c["argv"][0] == "mdrun" and "123000" in
+            c["argv"]] == ["6", "8", "12"]
+
+
+def test_r1_fails_closed_without_an_ok_warmup_and_the_comparator_keeps_m0s_ntomp(tmp_path, monkeypatch):
+    root = r1_paired_root(tmp_path)
+    rc, res, calls = run_r1_worker(root, monkeypatch, tmp_path, census="16", fail="g0_100000_3")
+    w = next(x for x in res["legs"] if x["arm"] == "r1_warmup")
+    assert w["verdict"] == "FAILED" and w["census"]["L"] is None
+    r1 = res["r1"]
+    assert not r1["ok"] and r1["chosen_ntomp"] is None and r1["logical_cpus_source"] == "vcpu"
+    assert "the warm-up is not OK" in r1["why"] and "no md.log census for L" in r1["why"]
+    assert (r1["ntomp_used"], r1["ntomp_source"]) == (16, "m0")
+    st = [x for x in res["legs"] if x["arm"] in ("stock", "r3_sentinel")]
+    assert st and all(x["ntomp_source"] == "m0" and x["argv"][x["argv"].index("-ntomp") + 1] == "16" for x in st)
+    assert any("r1_warmup" in x and "FAILED" in x for x in res["problems"])
