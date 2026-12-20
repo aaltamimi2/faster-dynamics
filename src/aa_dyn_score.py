@@ -1,0 +1,1517 @@
+#!/usr/bin/env python3
+"""aa_dyn_score.py -- G1 (short dynamics) and G2 (multi-ns parity) scorer, AA GPU kernel track (LYRA, independent).
+
+Implements docs/aa_verification_spec.md v1.0 (LOCKED): section 6 (G1), section 7 (G2) and the section 9.2 rule that
+physics references use only stock runs at the TPR's rc and PME grid. It reuses the frozen FP64 oracle (topology, trr,
+SETTLE geometry) and the committed G0 scorer (independent EDR reader). Both are SHA-pinned at import.
+
+Subcommands
+  leg-check  section 9.2 qualification of one stock leg (md.log PME tuning lines) plus a summary of its EDR terms
+  g1         G1-NVE (N1-N3), G1-NVT (T1-T5) or G1-NPT (P1-P4) verdict of one engine run vs the AA-M0 stock envelope
+  g2-start   COM-scaled CHTC-box start (7.2): exact float32 trr, raw x/v/box dumps, x-only gro
+  g2-nvt     G2-NVT TOST rows (thermo from the engine energy series, solute Rg/trans from its solute XTC)
+  g2-npt     G2-NPT density TOST vs the first qualifying AA-M0 DDAO NPT leg
+  g2-rdf     G2-RDF water O-O (engine G1-NVE frames vs stock AA-M0 NVE frames)
+  selftest   synthetic positive/negative controls, plus exact reproduction of the pinned CHTC solute references
+
+Conventions (fixed before any engine or AA-M0 result exists; recorded in every receipt)
+  D1  Drift (6.1): D = the OLS slope of the named energy vs time over the whole run, divided by N_atoms, in
+      kJ mol-1 ps-1 atom-1 (also x1000 per ns). The slope over the production window alone is descriptive.
+  D2  Stock drift from several legs = the common within-leg OLS slope (per-leg intercepts); per-leg slopes are reported.
+      sigma_E (N2) pools the residuals of that fit; <T> (N3) pools all frames.
+  D3  Leg qualification (9.2): every upstream printGrid line in md.log ('timed with' / 'optimal' pme grid X Y Z, coulomb
+      cutoff R) is at the TPR grid and rc (%.3f), and there is no 'PP/PME load balancing changed the cut-off' block.
+      '-notunepme' guarantees this. Legs that do not qualify are reported, never used.
+  D4  A stock leg whose 'Constr. rmsd' is 0.0 in every frame did not compute it (GPU update; upstream constr.cpp), so it
+      gives no T4 value. With no computed stock value, T4 uses the spec fallback 2.92e-6, labelled. A system with no
+      LINCS constraints (W7018) has no T4 (N/A).
+  D5  Windows: the G1-NVT/NPT statistics T1, T2, T4, P1 and P3 use t >= t0 + 20 ps (also the stock T4 mean, per leg);
+      G2 uses t >= t0 + 200 ps. Drift always uses the whole run (D1).
+  D6  Block SE (7.1): 10 equal blocks of floor(N/10) consecutive samples (trailing remainder dropped);
+      SE = SD(block means, ddof 1)/sqrt(10). It is valid iff floor(N/10) >= 5 g, where g is the statistical inefficiency
+      (integrated autocorrelation summed while C(t) > 0 after 3 lags, Chodera 2007). This estimator reproduces the
+      pinned CHTC SE_ref exactly.
+  D7  SE_ref for the 7.2 log rows = sqrt((sigma_snap sqrt(g2/5001))^2 + (h/sqrt 3)^2). Here g2 is the engine's g
+      with its series sub-sampled at 2 ps (min 1), and h is half the last digit of the 6-significant-digit pinned
+      average.
+  D8  Solute rows: each frame is made whole along the topology bonds and constraints (BFS from atom 0, minimum image).
+      Rg is mass-weighted over all 35 atoms; trans = |phi| >= 120 deg over the 8 dihedrals (i, i+1, i+2, i+3), i = 0..7
+      (the 11-carbon chain). These reproduce the pinned CHTC values from aa_mol.xtc exactly (selftest X2).
+  D9  G2-NPT reference: rho = sum(topology masses) / Volume (kg m-3) on the reference leg's EDR frames with
+      t >= t0 + 20 ps, and SE_ref from the D6 estimator. If floor(N/10) < 5 g the SE is still used, and flagged.
+  D10 G2-RDF frames: 10 <= t - t_first < 100 ps (90 at 1 ps). O-O distances are minimum-image, via a periodic KD-tree.
+      Per frame, g_k = 2 n_k V_f / (N_O (N_O - 1) 4/3 pi (r_k+1^3 - r_k^3)), averaged over frames. R1 is taken over
+      the bins with centre in [0.24, 1.00]. R2 fits a least-squares parabola through the max bin of that range
+      +/- 3 bins.
+      R3: n(0.335) = 2 #pairs(r < 0.335) / (N_O n_frames).
+  D11 Engine energy series: CSV with a header row, or JSON lines. Keys are the GROMACS EDR term names ('Total Energy',
+      'Conserved En.', 'Temperature', 'Pressure', 'Volume', 'Constr. rmsd', 'Potential', 'Bond', 'Angle', ...) plus
+      'Step' and 'Time' (ps). Every value must be finite (a 6.1 hard condition).
+  D12 Engine run-summary JSON (the 6.1 hard conditions): 'ndof', 'missed_pairs', 'overflow_flags' (OR over the run,
+      including kFlagListStale) and 'constraint_warnings'. A missing key is NOT-RUN (verdict INCOMPLETE), never a pass.
+  D13 T5: the maximum over the engine trr frames of |d - d0| / d0, over every O-H and H-H distance (oracle SETTLE
+      geometry, minimum image). The stock value is the maximum over the AA-M0 step-1 frames given, and the limit is
+      min(1e-5, max(3 stock, 2e-6)). The float32 storage floor is reported (descriptive).
+  D14 Verdicts: BLOCKED (protocol/identity) > FAIL > INCONCLUSIVE > INCOMPLETE (a NOT-RUN row) > PASS.
+"""
+from __future__ import annotations
+
+import argparse
+import csv
+import hashlib
+import importlib.util
+import io
+import json
+import math
+import os
+import re
+import sys
+import time
+from pathlib import Path
+
+import numpy as np
+
+_HERE = Path(__file__).resolve().parent
+_ROOT = _HERE.parent
+GATE_SCORE_SHA256 = "652abfcd8bb36e0ab778208b106ce42ba5bbb954e178ecc1d0803e0936352b0c"
+
+
+def _sha256_file(p):
+    h = hashlib.sha256()
+    with open(p, "rb") as f:
+        for b in iter(lambda: f.read(1 << 20), b""):
+            h.update(b)
+    return h.hexdigest()
+
+
+_GS = _HERE / "aa_gate_score.py"
+if _sha256_file(_GS) != GATE_SCORE_SHA256:
+    raise SystemExit(f"aa_gate_score.py sha256 mismatch: this scorer is pinned to {GATE_SCORE_SHA256[:16]}...")
+_gspec = importlib.util.spec_from_file_location("aa_gate_score", _GS)
+G = importlib.util.module_from_spec(_gspec)
+_gspec.loader.exec_module(G)
+O = G.O
+
+SCORER_VERSION = "aa_dyn_score/1.0"
+TMP_DIR = G.TMP_DIR
+AMU_KG = 1.66053906660e-27
+KB_J = 1.380649e-23
+REF_T = 300.0
+EXPECTED = {"ddao": dict(natoms=21089, ndof=42188), "w7018": dict(natoms=21054, ndof=42105)}
+DRIFT_FALLBACK = 1.37e-4  # CHTC "Conserved energy drift", 2021.5 CPU, V-rescale, 10 ns (spec 6.2, 6.3)
+RMSD_FALLBACK = 2.92e-6  # CHTC md.log snapshot mean of Constr. rmsd (spec 6.3 T4)
+L_CHTC = 5.990379810333252  # nm, float32-exact (spec 7.2)
+CHTC_LOG_SHA256 = "19c6426cfda6226a9cddd1655027fff21380e02fbaeb8991da9c94a550a07f79"
+CHTC_AVG = {  # md.log "A V E R A G E S" (5001 frames, %15.5e); descriptive 7.2 rows. 2021.5 prints "Improper Dih."
+    "Bond": 16.6013, "Angle": 69.0290, "Proper Dih.": 87.9562, "Per. Imp. Dih.": 0.763947, "LJ-14": 14.5164,
+    "Coulomb-14": -183.106, "LJ (SR)": 43569.4, "Coulomb (SR)": -323191.0, "Coul. recip.": 948.599,
+    "Potential": -278668.0, "Kinetic En.": 52606.1, "Total Energy": -226062.0, "Temperature": 299.946,
+    "Pressure": 29.6828}
+G2_LOG_ROWS = {  # spec 7.2 table (X_ref, sigma_snap, delta_X)
+    "Potential": dict(ref=-278668.0, sigma_snap=499.18, delta=3e-4 * 278668.0),
+    "Temperature": dict(ref=299.946, sigma_snap=1.9064, delta=0.25),
+    "Pressure": dict(ref=29.6828, sigma_snap=141.4, delta=15.0),
+    "Bond": dict(ref=16.6013, sigma_snap=7.879, delta=0.6),
+    "Angle": dict(ref=69.0290, sigma_snap=13.18, delta=1.5)}
+G2_XTC_ROWS = {"Rg": dict(ref=0.388651, se_ref=0.003225, delta=0.015),
+               "trans": dict(ref=0.580634, se_ref=0.020302, delta=0.08)}
+HEAVY_RG_CHTC = 0.384615
+N_CHTC_FRAMES = 5001
+BACKBONE = [(i, i + 1, i + 2, i + 3) for i in range(8)]
+FLAG_NAMES = {0: "kFlagListOverflow", 1: "kFlagNonFinite", 2: "kFlagBoxTooSmall", 3: "kFlagCellOverflow",
+              4: "kFlagListStale"}
+EXIT = {"PASS": 0, "BLOCKED": 3, "FAIL": 4, "INCOMPLETE": 5, "INCONCLUSIVE": 6}
+SERIES_ALIASES = {
+    "Step": ["Step", "step"], "Time": ["Time", "time", "Time (ps)"],
+    "Conserved En.": ["Conserved En.", "Conserved Energy", "conserved_energy"],
+    "Total Energy": ["Total Energy", "total_energy"], "Temperature": ["Temperature", "temperature"],
+    "Pressure": ["Pressure", "Pressure (bar)", "pressure"], "Volume": ["Volume", "volume"],
+    "Constr. rmsd": ["Constr. rmsd", "constr_rmsd"], "Potential": ["Potential", "potential"],
+    "Kinetic En.": ["Kinetic En.", "kinetic_energy"], "Bond": ["Bond", "bond"], "Angle": ["Angle", "angle"],
+    "Proper Dih.": ["Proper Dih.", "dih_prop"], "Per. Imp. Dih.": ["Per. Imp. Dih.", "Improper Dih.", "dih_imp"],
+    "LJ-14": ["LJ-14", "lj_14"], "Coulomb-14": ["Coulomb-14", "coul_14"], "LJ (SR)": ["LJ (SR)", "lj_sr"],
+    "Coulomb (SR)": ["Coulomb (SR)", "gmx_coulomb_sr"], "Coul. recip.": ["Coul. recip.", "gmx_coul_recip"],
+    "missed_pairs": ["missed_pairs"], "overflow_flags": ["overflow_flags"]}
+
+
+def _conventions():
+    doc = __doc__.split("Conventions", 1)[1]
+    out, key = {}, None
+    for line in doc.splitlines():
+        m = re.match(r"^\s{2}(D\d+)\s+(.*)$", line)
+        if m:
+            key = m.group(1)
+            out[key] = m.group(2).strip()
+        elif key and line.startswith("      "):
+            out[key] += " " + line.strip()
+    return out
+
+
+CONVENTIONS = _conventions()
+
+
+def meta(argv=None):
+    return dict(scorer=SCORER_VERSION, scorer_sha256=_sha256_file(__file__), gate_score_sha256=GATE_SCORE_SHA256,
+                oracle_sha256=G.ORACLE_SHA256, spec_sha256=G.SPEC_SHA256, conventions=CONVENTIONS,
+                argv=list(argv) if argv is not None else sys.argv[1:], utc=time.strftime("%Y-%m-%dT%H:%M:%SZ",
+                                                                                         time.gmtime()))
+
+
+def write_receipt(path, rec):
+    path = Path(path)
+    G._refuse(path)
+    tmp = Path(str(path) + ".part")
+    tmp.write_text(json.dumps(G._jsonable(rec), indent=1) + "\n")
+    os.replace(tmp, path)
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# Statistics (D1, D2, D6) and the 7.1 decision rule.
+# ---------------------------------------------------------------------------------------------------------------
+def ols(t, y):
+    t = np.asarray(t, float)
+    y = np.asarray(y, float)
+    tm, ym = t.mean(), y.mean()
+    b = float(np.sum((t - tm) * (y - ym)) / np.sum((t - tm) ** 2))
+    r = (y - ym) - b * (t - tm)
+    return b, float(np.sqrt(np.mean(r * r)))
+
+
+def pooled_slope(series):
+    num = den = 0.0
+    for t, y in series:
+        t = np.asarray(t, float)
+        y = np.asarray(y, float)
+        num += float(np.sum((t - t.mean()) * (y - y.mean())))
+        den += float(np.sum((t - t.mean()) ** 2))
+    b = num / den
+    res = np.concatenate([(np.asarray(y, float) - np.mean(y)) - b * (np.asarray(t, float) - np.mean(t))
+                          for t, y in series])
+    return b, float(np.sqrt(np.mean(res * res)))
+
+
+def stat_ineff(y, mintime=3):
+    y = np.asarray(y, float)
+    n = len(y)
+    if n < 3:
+        return 1.0
+    d = y - y.mean()
+    s2 = float(np.mean(d * d))
+    if s2 == 0.0:
+        return 1.0
+    nfft = 1 << int(math.ceil(math.log2(2 * n)))
+    f = np.fft.rfft(d, nfft)
+    acf = np.fft.irfft(f * np.conj(f), nfft)[:n]
+    g = 1.0
+    for t in range(1, n - 1):
+        c = acf[t] / ((n - t) * s2)
+        if c <= 0.0 and t > mintime:
+            break
+        g += 2.0 * c * (1.0 - t / n)
+    return max(1.0, float(g))
+
+
+def block_se(y, nblocks=10):
+    y = np.asarray(y, float)
+    n = len(y)
+    L = n // nblocks
+    g = stat_ineff(y)
+    if L < 2:
+        return dict(mean=float(y.mean()) if n else None, se=None, n=n, block_len=L, g=g, valid=False)
+    bm = y[:L * nblocks].reshape(nblocks, L).mean(1)
+    return dict(mean=float(y.mean()), se=float(bm.std(ddof=1) / math.sqrt(nblocks)), n=n, block_len=L, g=g,
+                valid=bool(L >= 5.0 * g))
+
+
+def tost(delta, se, lim):
+    if abs(delta) + 2.0 * se <= lim:
+        return "PASS"
+    if abs(delta) - 2.0 * se > lim:
+        return "FAIL"
+    return "INCONCLUSIVE"
+
+
+def half_last_digit6(x):
+    return 0.5 * 10.0 ** (math.floor(math.log10(abs(x))) - 5)
+
+
+def verdict(rows, blocked):
+    if blocked:
+        return "BLOCKED"
+    st = [r["status"] for r in rows.values()]
+    for v in ("FAIL", "INCONCLUSIVE"):
+        if v in st:
+            return v
+    return "INCOMPLETE" if "NOT-RUN" in st else "PASS"
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# Inputs: engine energy series (D11), engine run summary (D12), stock EDR legs, md.log qualification (D3).
+# ---------------------------------------------------------------------------------------------------------------
+def read_series(path):
+    raw = G._open_bytes(path).decode("utf-8")
+    lines = [ln for ln in raw.splitlines() if ln.strip() and not ln.lstrip().startswith("#")]
+    if not lines:
+        raise ValueError(f"{path}: empty energy series")
+    cols = {}
+    if lines[0].lstrip().startswith("{"):
+        rows = [json.loads(ln) for ln in lines]
+        keys = list(rows[0])
+        if any(set(r) != set(keys) for r in rows):
+            raise ValueError(f"{path}: JSON lines with differing keys")
+        for k in keys:
+            vals = [r[k] for r in rows]
+            if all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in vals):
+                cols[k] = np.array(vals, dtype=float)
+    else:
+        rd = csv.reader(io.StringIO("\n".join(lines)))
+        hdr = [h.strip() for h in next(rd)]
+        data = list(rd)
+        if any(len(r) != len(hdr) for r in data):
+            raise ValueError(f"{path}: CSV rows with a different number of fields")
+        for i, h in enumerate(hdr):
+            cols[h] = np.array([float(r[i]) for r in data], dtype=float)
+    return cols
+
+
+def scol(cols, name):
+    for cand in SERIES_ALIASES.get(name, [name]):
+        if cand in cols:
+            return cand, cols[cand]
+    return None, None
+
+
+def edr_series(path, names):
+    e = G.read_edr(path)
+    out = dict(Step=np.array([fr["step"] for fr in e["frames"]], float),
+               Time=np.array([fr["t"] for fr in e["frames"]], float))
+    for n in names:
+        vals = [G.edr_term(e, fr, n) for fr in e["frames"]]
+        out[n] = None if (not vals or any(v is None for v in vals)) else np.array(vals, float)
+    return out, e
+
+
+PG_RE = re.compile(r"(timed with|optimal) pme grid (\d+) (\d+) (\d+), coulomb cutoff ([0-9]+\.[0-9]+)")
+CHANGED_TXT = "PP/PME load balancing changed the cut-off"
+CMDLINE_RE = re.compile(r"Command line:\s*\n([^\n]*)")
+
+
+def leg_qualification(log_path, grid=52, rc=1.2):
+    txt = G._open_bytes(log_path).decode("latin-1")
+    m = CMDLINE_RE.search(txt)
+    notune = bool(m and "-notunepme" in m.group(1).split())
+    setups = [(k, int(a), int(b), int(c), r) for k, a, b, c, r in PG_RE.findall(txt)]
+    off = [s for s in setups if (s[1], s[2], s[3]) != (grid, grid, grid) or s[4] != f"{rc:.3f}"]
+    changed = CHANGED_TXT in txt
+    return dict(log=str(log_path), log_sha256=_sha256_file(log_path), notunepme=notune, n_pme_setup_lines=len(setups),
+                off_tpr_setups=[list(s) for s in off[:20]], n_off_tpr=len(off), changed_block=changed,
+                lincs_warnings=len(re.findall(r"LINCS WARNING", txt)),
+                settle_warnings=len(re.findall(r"can ?not be settled", txt, re.I)),
+                qualifies=bool(not off and not changed), tpr_grid=grid, tpr_rc=rc)
+
+
+LEG_IDX_RE = re.compile(r"^(\d{3})_")
+
+
+def parse_legs(specs, grid, rc):
+    """'EDR,LOG' items -> leg records sorted by execution order (the 3-digit id prefix of the leg directory when
+    present, otherwise the order given)."""
+    legs = []
+    for k, s in enumerate(specs or []):
+        parts = s.split(",")
+        if len(parts) != 2:
+            raise SystemExit(f"--stock-leg wants EDR,LOG: {s}")
+        edr, log = parts
+        m = LEG_IDX_RE.match(Path(edr).parent.name)
+        q = leg_qualification(log, grid, rc)
+        legs.append(dict(edr=edr, edr_sha256=_sha256_file(edr), log=log, leg_id=Path(edr).parent.name,
+                         exec_idx=int(m.group(1)) if m else None, given_order=k, qualification=q))
+    if legs and all(l["exec_idx"] is not None for l in legs):
+        legs.sort(key=lambda l: l["exec_idx"])
+    return legs
+
+
+def ensemble_matches(ens, edr):
+    names = edr["names"]
+    has_cons = "Conserved En." in names
+    has_vol = "Volume" in names
+    return dict(nve=not has_cons, nvt=has_cons and not has_vol, npt=has_cons and has_vol)[ens]
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# Hard conditions (6.1) and G1 protocol checks.
+# ---------------------------------------------------------------------------------------------------------------
+def hard_conditions(summary, cols, system):
+    rows = {}
+    bad = sorted(k for k, v in cols.items() if not np.all(np.isfinite(v)))
+    nf = summary.get("nonfinite") if summary else None
+    rows["H1_finite"] = dict(status="FAIL" if (bad or nf not in (None, 0, False)) else "PASS",
+                             nonfinite_columns=bad, summary_nonfinite=nf)
+    cw = summary.get("constraint_warnings") if summary else None
+    rows["H2_constraint_warnings"] = dict(status="NOT-RUN" if cw is None else ("PASS" if int(cw) == 0 else "FAIL"),
+                                          value=cw)
+    flags = [int(summary["overflow_flags"])] if summary and summary.get("overflow_flags") is not None else []
+    _, fc = scol(cols, "overflow_flags")
+    if fc is not None and np.all(np.isfinite(fc)):
+        flags.append(int(np.bitwise_or.reduce(fc.astype(np.int64))))
+    of = None if not flags else int(np.bitwise_or.reduce(np.array(flags, dtype=np.int64)))
+    rows["H3_overflow_flags"] = dict(status="NOT-RUN" if of is None else ("PASS" if of == 0 else "FAIL"), value=of,
+                                     bits=[FLAG_NAMES.get(b, f"bit{b}") for b in range(32) if of and of >> b & 1])
+    mp = [int(summary["missed_pairs"])] if summary and summary.get("missed_pairs") is not None else []
+    _, mc = scol(cols, "missed_pairs")
+    if mc is not None and np.all(np.isfinite(mc)):
+        mp.append(int(mc.sum()))
+    mpv = None if not mp else max(mp)
+    rows["H4_missed_pairs"] = dict(status="NOT-RUN" if mpv is None else ("PASS" if mpv == 0 else "FAIL"), value=mpv)
+    nd = summary.get("ndof") if summary else None
+    want = EXPECTED[system]["ndof"]
+    rows["H5_ndof"] = dict(status="NOT-RUN" if nd is None else ("PASS" if float(nd) == want else "FAIL"),
+                           value=nd, required=want)
+    return rows
+
+
+def series_window(cols, t_from):
+    _, t = scol(cols, "Time")
+    return t >= t[0] + t_from - 1e-9
+
+
+def g1_protocol(cols, ens, summary):
+    blocked = []
+    _, t = scol(cols, "Time")
+    _, st = scol(cols, "Step")
+    if t is None or len(t) < 3:
+        return ["engine series lacks a Time column with >= 3 frames"]
+    if st is not None:
+        ds = np.diff(st)
+        if np.any(ds != 100):
+            blocked.append(f"energy series cadence is not 100 steps (6.1): {sorted(set(ds.tolist()))[:5]}")
+    elif np.any(np.abs(np.diff(t) - 0.2) > 1e-6):
+        blocked.append("energy series cadence is not 0.2 ps = 100 steps (6.1)")
+    span = float(t[-1] - t[0])
+    if ens == "nve" and abs(span - 100.0) > 1e-6:
+        blocked.append(f"G1-NVE must span 50,000 steps = 100 ps (6.2): {span:.6f} ps")
+    if ens in ("nvt", "npt") and span < 520.0 - 1e-6:
+        blocked.append(f"G1-{ens.upper()} must run >= 500 ps after a 20 ps discard (6.3/6.4): {span:.3f} ps")
+    if summary and summary.get("dt") is not None and abs(float(summary["dt"]) - 0.002) > 1e-12:
+        blocked.append(f"dt {summary['dt']} != 0.002")
+    return blocked
+
+
+def settle_dev(S, x, H):
+    st = np.asarray(S["settles"])[:, 0]
+    par = np.asarray(S["settle_par"], float)
+    doh = par[:, 0] if len(par) == len(st) else np.full(len(st), par[0, 0])
+    dhh = par[:, 1] if len(par) == len(st) else np.full(len(st), par[0, 1])
+    Hinv = np.linalg.inv(H)
+    d1 = np.linalg.norm(O.min_image(x[st + 1] - x[st], H, Hinv), axis=1)
+    d2 = np.linalg.norm(O.min_image(x[st + 2] - x[st], H, Hinv), axis=1)
+    d3 = np.linalg.norm(O.min_image(x[st + 2] - x[st + 1], H, Hinv), axis=1)
+    r = np.concatenate([np.abs(d1 - doh) / doh, np.abs(d2 - doh) / doh, np.abs(d3 - dhh) / dhh])
+    xmax = float(np.max(np.abs(x[np.concatenate([st, st + 1, st + 2])])))
+    floor = float(2.0 * math.sqrt(3.0) * 0.5 * np.spacing(np.float32(xmax)) / float(np.min(doh)))
+    return dict(max=float(r.max()), rms=float(np.sqrt(np.mean(r * r))), float32_floor=floor)
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# G1 (section 6).
+# ---------------------------------------------------------------------------------------------------------------
+def cmd_g1(a):
+    ens, system = a.ensemble, a.system
+    S = G.load_system(a.top, a.water_only)
+    blocked = []
+    if S["natoms"] != EXPECTED[system]["natoms"]:
+        blocked.append(f"topology natoms {S['natoms']} != {EXPECTED[system]['natoms']} ({system})")
+    if O.ndof(S) != EXPECTED[system]["ndof"]:
+        blocked.append(f"topology N_dof {O.ndof(S)} != {EXPECTED[system]['ndof']}")
+    natoms = int(S["natoms"])
+    n_lincs = len(S["cons"])
+    cols = read_series(a.engine_series)
+    summary = json.loads(Path(a.engine_summary).read_text()) if a.engine_summary else {}
+    if summary.get("natoms") is not None and int(summary["natoms"]) != natoms:
+        blocked.append(f"engine natoms {summary['natoms']} != {natoms}")
+    blocked += g1_protocol(cols, ens, summary)
+    rows = hard_conditions(summary, cols, system)
+    legs = parse_legs(a.stock_leg, a.grid, a.rc)
+    obs = "Total Energy" if ens == "nve" else "Conserved En."
+    used, stock_info = [], []
+    for leg in legs:
+        s, e = edr_series(leg["edr"], [obs, "Temperature", "Constr. rmsd", "Pressure", "Volume"])
+        info = dict(leg_id=leg["leg_id"], exec_idx=leg["exec_idx"], qualification=leg["qualification"],
+                    edr_sha256=leg["edr_sha256"], n_frames=len(s["Time"]), ensemble_ok=ensemble_matches(ens, e))
+        if not info["ensemble_ok"]:
+            blocked.append(f"stock leg {leg['leg_id']} EDR terms do not match ensemble {ens}")
+        elif s[obs] is None or len(s["Time"]) < 3:
+            info["skipped"] = f"no '{obs}' series with >= 3 frames"
+        elif leg["qualification"]["qualifies"]:
+            b, rr = ols(s["Time"], s[obs])
+            info.update(slope=b, D=b / natoms, resid_rms=rr)
+            used.append((leg, s))
+        else:
+            info["skipped"] = "not at the TPR rc/grid (9.2, D3)"
+        stock_info.append(info)
+    _, t = scol(cols, "Time")
+    _, ys = scol(cols, obs)
+    _, T = scol(cols, "Temperature")
+    desc = {}
+    if blocked or ys is None or T is None:
+        if ys is None or T is None:
+            blocked.append(f"engine series lacks '{obs}' or 'Temperature'")
+        rec = dict(_meta=meta(a.argv), gate=f"G1-{ens.upper()}", system=system, blocked=blocked, rows=rows,
+                   stock_legs=stock_info, verdict="BLOCKED")
+        write_receipt(a.out, rec)
+        print(json.dumps(dict(verdict="BLOCKED", blocked=blocked), indent=1))
+        return EXIT["BLOCKED"]
+    b_e, rms_e = ols(t, ys)
+    D_e = b_e / natoms
+    if used:
+        b_s, rms_s = pooled_slope([(s["Time"], s[obs]) for _, s in used])
+        D_s, d_label = b_s / natoms, "stock"
+    else:
+        rms_s, D_s, d_label = None, None, "fallback"
+    if ens == "nve":
+        Ds = D_s if D_s is not None else DRIFT_FALLBACK
+        lim = max(2.0 * abs(Ds), 5e-5)
+        rows["N1_drift"] = dict(status="PASS" if abs(D_e) <= lim and abs(D_e) <= 5e-4 else "FAIL", D_engine=D_e,
+                                D_stock=Ds, label=d_label, limit=min(lim, 5e-4), per_ns_engine=D_e * 1e3)
+        if rms_s is None:
+            rows["N2_sigmaE"] = dict(status="NOT-RUN", why="no qualifying stock NVE leg (no fallback for N2)")
+            rows["N3_meanT"] = dict(status="NOT-RUN", why="no qualifying stock NVE leg (no fallback for N3)")
+        else:
+            lim2 = 1.5 * rms_s + 0.5
+            rows["N2_sigmaE"] = dict(status="PASS" if rms_e <= lim2 else "FAIL", sigma_engine=rms_e,
+                                     sigma_stock=rms_s, limit=lim2)
+            Ts = float(np.mean(np.concatenate([s["Temperature"] for _, s in used])))
+            rows["N3_meanT"] = dict(status="PASS" if abs(float(np.mean(T)) - Ts) <= 1.0 else "FAIL",
+                                    T_engine=float(np.mean(T)), T_stock=Ts, limit=1.0)
+    else:
+        w = series_window(cols, 20.0)
+        Tp = T[w]
+        rows["T1_meanT"] = dict(status="PASS" if abs(float(Tp.mean()) - REF_T) <= 0.5 else "FAIL",
+                                T_mean=float(Tp.mean()), limit=0.5, n=int(w.sum()))
+        if ens == "nvt":
+            ratio = float(Tp.std(ddof=1)) / (REF_T * math.sqrt(2.0 / EXPECTED[system]["ndof"]))
+            rows["T2_sigmaT"] = dict(status="PASS" if 0.85 <= ratio <= 1.15 else "FAIL", ratio=ratio,
+                                     sigma_T=float(Tp.std(ddof=1)), band=[0.85, 1.15])
+            Ds = D_s if D_s is not None else DRIFT_FALLBACK
+            lim = max(2.0 * abs(Ds), 5e-5)
+            rows["T3_drift"] = dict(status="PASS" if abs(D_e) <= lim and abs(D_e) <= 5e-4 else "FAIL",
+                                    D_engine=D_e, D_stock=Ds, label=d_label, limit=min(lim, 5e-4))
+        else:
+            _, P = scol(cols, "Pressure")
+            _, V = scol(cols, "Volume")
+            if P is None or V is None:
+                rows["P1_meanP"] = dict(status="NOT-RUN", why="engine series lacks Pressure/Volume")
+            else:
+                Pm = float(P[w].mean())
+                rows["P1_meanP"] = dict(status="PASS" if abs(Pm - 1.0) <= 15.0 else "FAIL", P_mean=Pm, limit=15.0)
+                Vp = V[w]
+                h = len(Vp) // 2
+                drift_v = abs(float(Vp[h:].mean() - Vp[:h].mean())) / float(Vp.mean())
+                rows["P3_volume"] = dict(status="PASS" if drift_v <= 0.005 else "FAIL", rel_change=drift_v,
+                                         limit=0.005)
+                kap = a.compressibility * 1e-5
+                vm = float(Vp.mean()) * 1e-27
+                desc["volume_fluct_ratio"] = (float(Vp.std(ddof=1)) / float(Vp.mean())) / math.sqrt(
+                    KB_J * float(Tp.mean()) * kap / vm)
+            if D_s is None:
+                rows["P2_drift"] = dict(status="INCONCLUSIVE", D_engine=D_e,
+                                        why="no qualifying stock NPT leg (spec 6.4: no fallback)")
+            else:
+                lim = max(2.0 * abs(D_s), 1e-4)
+                rows["P2_drift"] = dict(status="PASS" if abs(D_e) <= lim and abs(D_e) <= 1e-3 else "FAIL",
+                                        D_engine=D_e, D_stock=D_s, limit=min(lim, 1e-3))
+        # T4 (D4) and T5 (D13), also for NPT (P4)
+        if n_lincs == 0:
+            rows["T4_lincs"] = dict(status="N/A", why="no LINCS constraints")
+        else:
+            _, R = scol(cols, "Constr. rmsd")
+            vals = []
+            for leg, s in used:
+                if s["Constr. rmsd"] is not None and np.any(s["Constr. rmsd"] != 0.0):
+                    ws = s["Time"] >= s["Time"][0] + 20.0 - 1e-9
+                    vals.append(s["Constr. rmsd"][ws])
+            rs, rlabel = (float(np.mean(np.concatenate(vals))), "stock") if vals else (RMSD_FALLBACK, "fallback")
+            if R is None:
+                rows["T4_lincs"] = dict(status="NOT-RUN", why="engine series lacks Constr. rmsd")
+            else:
+                lim = max(2.0 * rs, 1e-5)
+                rm, rx = float(R[w].mean()), float(R[w].max())
+                rows["T4_lincs"] = dict(status="PASS" if rm <= lim and rx <= 3e-5 else "FAIL", mean_engine=rm,
+                                        max_engine=rx, stock=rs, label=rlabel, limit_mean=lim, limit_max=3e-5)
+        stock_dev = []
+        for p in a.stock_step1 or []:
+            frs = G.read_trr_any(p)
+            if len(frs) >= 2 and frs[1]["natoms"] == natoms:
+                stock_dev.append(dict(trr=p, trr_sha256=_sha256_file(p), step=frs[1]["step"],
+                                      **settle_dev(S, frs[1]["x"], frs[1]["box"])))
+        eng_dev = []
+        if a.engine_trr:
+            for fr in G.read_trr_any(a.engine_trr):
+                if fr["natoms"] == natoms:
+                    eng_dev.append(dict(step=fr["step"], **settle_dev(S, fr["x"], fr["box"])))
+        if len(eng_dev) < 3:
+            rows["T5_settle"] = dict(status="NOT-RUN", why=f"{len(eng_dev)} engine trr frames (>= 3 required)")
+        elif not stock_dev:
+            rows["T5_settle"] = dict(status="NOT-RUN", why="no AA-M0 step-1 frames (no fallback for T5)")
+        else:
+            sv = max(d["max"] for d in stock_dev)
+            lim = min(1e-5, max(3.0 * sv, 2e-6))
+            ev = max(d["max"] for d in eng_dev)
+            rows["T5_settle"] = dict(status="PASS" if ev <= lim else "FAIL", engine_max=ev, stock_max=sv, limit=lim,
+                                     engine_frames=eng_dev, stock_frames=stock_dev)
+    desc["D_engine_production_window"] = ols(t[series_window(cols, 20.0)], ys[series_window(cols, 20.0)])[0] / natoms
+    if ens != "nve":
+        desc["T_sigma"] = float(T[series_window(cols, 20.0)].std(ddof=1))
+    if ens == "nvt" and len(used) > 0:
+        desc["stock_per_leg_D"] = [i.get("D") for i in stock_info if "D" in i]
+    v = verdict(rows, blocked)
+    rec = dict(_meta=meta(a.argv), gate=f"G1-{ens.upper()}", system=system, observable=obs, natoms=natoms,
+               engine_series=dict(path=str(a.engine_series), sha256=_sha256_file(a.engine_series), n=len(t),
+                                  t0=float(t[0]), t1=float(t[-1])),
+               engine_summary=dict(path=a.engine_summary, sha256=_sha256_file(a.engine_summary)
+                                   if a.engine_summary else None, track=summary.get("GMX5X_AA_TRACK")),
+               stock_legs=stock_info, rows=rows, descriptive=desc, blocked=blocked, verdict=v)
+    write_receipt(a.out, rec)
+    print(json.dumps(dict(verdict=v, rows={k: r["status"] for k, r in rows.items()}), indent=1))
+    return EXIT[v]
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# Molecules: whole along bonds (D8), COM scaling (7.2 start), solute Rg / trans.
+# ---------------------------------------------------------------------------------------------------------------
+def bond_edges(S, atoms=None):
+    e = [tuple(map(int, p)) for p in np.asarray(S["bonds"]).reshape(-1, 2)]
+    e += [tuple(map(int, p)) for p in np.asarray(S["cons"]).reshape(-1, 2)]
+    for o in np.asarray(S["settles"])[:, 0]:
+        e += [(int(o), int(o) + 1), (int(o), int(o) + 2)]
+    if atoms is not None:
+        keep = set(int(i) for i in atoms)
+        e = [p for p in e if p[0] in keep and p[1] in keep]
+    return e
+
+
+def bfs_tree(n, edges, roots):
+    """(child, parent) pairs in BFS order from each root; raises if a molecule is not connected."""
+    adj = [[] for _ in range(n)]
+    for i, j in edges:
+        adj[i].append(j)
+        adj[j].append(i)
+    seen = np.zeros(n, bool)
+    order = []
+    for r in roots:
+        if seen[r]:
+            continue
+        seen[r] = True
+        q = [r]
+        while q:
+            i = q.pop(0)
+            for j in adj[i]:
+                if not seen[j]:
+                    seen[j] = True
+                    order.append((j, i))
+                    q.append(j)
+    if not seen.all():
+        raise ValueError(f"{int((~seen).sum())} atoms not reached along bonds")
+    return order
+
+
+def make_whole(x, box_diag, order):
+    """x (..., n, 3) with a rectangular box (..., 3): each child placed at the minimum image of its parent."""
+    xw = np.array(x, dtype=np.float64, copy=True)
+    L = np.asarray(box_diag, float)[..., None, :]
+    for j, i in order:
+        d = xw[..., j, :] - xw[..., i, :]
+        d -= L[..., 0, :] * np.round(d / L[..., 0, :])
+        xw[..., j, :] = xw[..., i, :] + d
+    return xw
+
+
+def _rect(H):
+    H = np.asarray(H, float)
+    if np.any(H[~np.eye(3, dtype=bool)] != 0.0):
+        raise ValueError("triclinic box: this tool handles rectangular boxes only")
+    return np.diag(H).copy()
+
+
+def dihedral(p0, p1, p2, p3):
+    b0, b1, b2 = p0 - p1, p2 - p1, p3 - p2
+    b1n = b1 / np.linalg.norm(b1, axis=-1, keepdims=True)
+    v = b0 - (b0 * b1n).sum(-1, keepdims=True) * b1n
+    w = b2 - (b2 * b1n).sum(-1, keepdims=True) * b1n
+    return np.degrees(np.arctan2((np.cross(b1n, v) * w).sum(-1), (v * w).sum(-1)))
+
+
+def solute_observables(xs, boxes, mass, order):
+    """xs (F, 35, 3): per-frame Rg (35 atoms, mass-weighted), heavy-atom Rg, pooled trans fraction and per-dihedral
+    trans indicators, after making each frame whole (D8)."""
+    xw = make_whole(xs, np.array([_rect(b) for b in boxes]), order)
+    m = np.asarray(mass, float)
+
+    def rg(sel):
+        mm = m[sel]
+        c = (xw[:, sel] * mm[None, :, None]).sum(1) / mm.sum()
+        return np.sqrt(((xw[:, sel] - c[:, None]) ** 2 * mm[None, :, None]).sum((1, 2)) / mm.sum())
+
+    allat = np.arange(xw.shape[1])
+    heavy = np.array([i for i in allat if m[i] > 2.0])
+    phi = np.stack([dihedral(xw[:, i], xw[:, j], xw[:, k], xw[:, l]) for i, j, k, l in BACKBONE], 1)
+    tr = np.abs(phi) >= 120.0
+    return dict(rg=rg(allat), rg_heavy=rg(heavy), trans_frame=tr.mean(1), trans_per_dihedral=tr.mean(0))
+
+
+def read_xtc(path, keep=None):
+    sys.modules.setdefault("rdkit", None)  # MDAnalysis treats rdkit as optional; the local build targets NumPy 1.x
+    from MDAnalysis.lib.formats.libmdaxdr import XTCFile  # noqa: E402
+    xs, boxes, ts, steps, prec = [], [], [], [], None
+    with XTCFile(str(path), "r") as f:
+        for fr in f:
+            x = np.asarray(fr.x, dtype=np.float32)
+            xs.append(x if keep is None else x[keep])
+            boxes.append(np.asarray(fr.box, dtype=np.float32))
+            ts.append(float(fr.time))
+            steps.append(int(fr.step))
+            prec = float(fr.prec)
+    return dict(x=np.array(xs), box=np.array(boxes), t=np.array(ts), step=np.array(steps), prec=prec)
+
+
+def mdanalysis_version():
+    sys.modules.setdefault("rdkit", None)
+    import MDAnalysis  # noqa: E402
+    return MDAnalysis.__version__
+
+
+def cmd_g2_start(a):
+    frs = G.read_trr_any(a.trr)
+    fr = frs[a.frame]
+    if fr["precision"] != 4 or fr.get("v") is None:
+        raise SystemExit("need a float32 trr frame with velocities (the M0 NVT start state, s0.trr frame 0)")
+    S = G.load_system(a.top, False)
+    if fr["natoms"] != S["natoms"] or S["natoms"] != EXPECTED["ddao"]["natoms"]:
+        raise SystemExit("G2-NVT start is DDAO (21,089 atoms)")
+    x32 = np.asarray(fr["x"], np.float32)
+    v32 = np.asarray(fr["v"], np.float32)
+    H32 = np.asarray(fr["box"], np.float32)
+    Lm0 = _rect(H32.astype(np.float64))
+    s = L_CHTC / Lm0
+    molid = np.asarray(S["molid"])
+    roots = [int(np.where(molid == k)[0][0]) for k in np.unique(molid)]
+    order = bfs_tree(S["natoms"], bond_edges(S), roots)
+    xw = make_whole(x32.astype(np.float64), Lm0, order)
+    m = np.asarray(S["mass"], float)
+    nm = int(molid.max()) + 1
+    msum = np.bincount(molid, weights=m, minlength=nm)
+    com = np.stack([np.bincount(molid, weights=m * xw[:, d], minlength=nm) for d in range(3)], 1) / msum[:, None]
+    shift = (s[None, :] - 1.0) * com
+    xn = (xw + shift[molid]).astype(np.float32)
+    Hn = np.diag(np.full(3, L_CHTC)).astype(np.float32)
+    if not np.all(np.diag(Hn).astype(np.float64) == L_CHTC):
+        raise SystemExit("L_CHTC is not float32-exact")
+    # intramolecular geometry change from the float32 rounding of the new positions (descriptive)
+    dev = []
+    for i, j in order:
+        d0 = np.linalg.norm(xw[i] - xw[j])
+        d1 = np.linalg.norm(xn[i].astype(np.float64) - xn[j].astype(np.float64))
+        dev.append(abs(d1 - d0) / d0)
+    com_n = np.stack([np.bincount(molid, weights=m * xn[:, d].astype(np.float64), minlength=nm)
+                      for d in range(3)], 1) / msum[:, None]
+    com_err = float(np.max(np.abs(com_n - s[None, :] * com)))
+    prefix = Path(a.out_prefix)
+    outs = {}
+    trr = Path(f"{prefix}.trr")
+    G._refuse(trr)
+    O.write_trr(trr, xn, Hn, v=v32, step=0, t=0.0)
+    back = O.read_trr(trr)[0]
+    if not (np.array_equal(back["x"], xn.astype(np.float64)) and np.array_equal(back["v"], v32.astype(np.float64))
+            and np.array_equal(back["box"], Hn.astype(np.float64))):
+        raise SystemExit("trr float32 round trip failed")
+    outs["trr"] = dict(path=str(trr), sha256=_sha256_file(trr))
+    for key, arr in (("x", xn), ("v", v32), ("box", Hn)):
+        p = Path(f"{prefix}_{key}.f32")
+        G._refuse(p)
+        O.write_raw(p, arr, "<f4")
+        outs[key] = dict(path=str(p), sha256=_sha256_file(p))
+    gro = Path(f"{prefix}.gro")
+    tmpl = [f"{(int(molid[k]) + 1) % 100000:5d}{S['resnames'][k]:<5s}{S['names'][k]:>5s}" for k in range(S["natoms"])]
+    O.write_gro(gro, xn, Hn, tmpl, title="aa_dyn_score g2-start (COM-scaled to the CHTC box; x only)")
+    outs["gro"] = dict(path=str(gro), sha256=_sha256_file(gro))
+    rec = dict(_meta=meta(a.argv), input=dict(trr=str(a.trr), trr_sha256=_sha256_file(a.trr), frame=a.frame,
+                                             step=fr["step"], frame_x32_sha256=G.frame_sha(x32, H32)),
+               L_M0=Lm0, L_CHTC=L_CHTC, scale=s, n_molecules=nm, max_com_shift_nm=float(np.abs(shift).max()),
+               com_scaling_max_err_nm=com_err, intramolecular_rel_change_max=float(max(dev)),
+               velocities_bitwise_unchanged=True, frame_x32_sha256=G.frame_sha(xn, Hn), outputs=outs)
+    write_receipt(Path(f"{prefix}_receipt.json"), rec)
+    print(json.dumps(G._jsonable(dict(scale=s, com_err=com_err, rel_change_max=max(dev),
+                                      frame_x32_sha256=rec["frame_x32_sha256"])), indent=1))
+    return 0
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# G2 (section 7).
+# ---------------------------------------------------------------------------------------------------------------
+def _prior(a):
+    if not getattr(a, "prior_receipt", None):
+        return None
+    p = json.loads(Path(a.prior_receipt).read_text())
+    if p.get("attempt", 1) >= 2:
+        raise SystemExit("7.1: an INCONCLUSIVE observable may be extended once only")
+    return p
+
+
+def _apply_prior(rows, prior, prod_ps, blocked):
+    """7.1 extension rule: rows decided in attempt 1 keep that verdict; INCONCLUSIVE rows are re-scored once."""
+    if prior is None:
+        return 1
+    for k, r in rows.items():
+        pr = prior["rows"].get(k)
+        if pr is None:
+            continue
+        r["attempt1"] = dict(status=pr["status"], production_ps=prior.get("production_ps", {}).get(k))
+        p1 = prior.get("production_ps", {}).get(k)
+        if pr["status"] in ("PASS", "FAIL"):
+            r["status"] = pr["status"]
+            r["kept_from_attempt1"] = True
+        elif p1 and prod_ps.get(k) and prod_ps[k] > 2.0 * p1 + 1e-6:
+            blocked.append(f"{k}: extension {prod_ps[k]:.1f} ps > 2x attempt 1 ({p1:.1f} ps)")
+    return 2
+
+
+def cmd_g2_nvt(a):
+    S = G.load_system(a.top, False)
+    blocked, rows, prod_ps, desc = [], {}, {}, {}
+    if S["natoms"] != EXPECTED["ddao"]["natoms"]:
+        blocked.append("G2-NVT is DDAO only")
+    prior = _prior(a)
+    cols = read_series(a.engine_series)
+    summary = json.loads(Path(a.engine_summary).read_text()) if a.engine_summary else {}
+    hc = hard_conditions(summary, cols, "ddao")
+    for k, r in hc.items():
+        if r["status"] == "FAIL":
+            blocked.append(f"hard condition {k} failed")
+    box = summary.get("box")
+    if box is None:
+        rows["Z_box_identity"] = dict(status="NOT-RUN", why="engine summary lacks 'box' (must be the CHTC box)")
+    elif not np.all(np.float32(np.asarray(box, float)) == np.float32(L_CHTC)):
+        blocked.append(f"engine box {box} is not the CHTC box {L_CHTC}")
+    if a.start_receipt and summary.get("start_frame_x32_sha256") != json.loads(
+            Path(a.start_receipt).read_text())["frame_x32_sha256"]:
+        blocked.append("engine start frame is not the g2-start frame (start_frame_x32_sha256)")
+    _, t = scol(cols, "Time")
+    _, st = scol(cols, "Step")
+    if st is not None and (np.any(np.diff(st) > 1000) or len(set(np.diff(st).tolist())) != 1):
+        blocked.append("engine energy series must be written at a fixed interval of <= 1000 steps (7.2)")
+    w = series_window(cols, a.discard_ps)
+    span = float(t[w][-1] - t[w][0]) if w.sum() > 1 else 0.0
+    dts = float(np.median(np.diff(t)))
+    k2 = int(round(2.0 / dts)) if dts > 0 else 0
+    for name, ref in G2_LOG_ROWS.items():
+        _, y = scol(cols, name)
+        prod_ps[name] = span
+        if y is None:
+            rows[name] = dict(status="NOT-RUN", why=f"engine series lacks '{name}'")
+            continue
+        if span < 2000.0 - 1e-6:
+            rows[name] = dict(status="NOT-RUN", why=f"production {span:.1f} ps < 2 ns (7.2)")
+            continue
+        yp = y[w]
+        bs = block_se(yp)
+        g2 = max(1.0, stat_ineff(yp[::k2])) if k2 >= 1 and abs(k2 * dts - 2.0) < 1e-6 else None
+        if g2 is None:
+            rows[name] = dict(status="NOT-RUN", why=f"series interval {dts} ps does not divide 2 ps")
+            continue
+        h = half_last_digit6(ref["ref"])
+        se_ref = math.sqrt((ref["sigma_snap"] * math.sqrt(g2 / N_CHTC_FRAMES)) ** 2 + (h / math.sqrt(3.0)) ** 2)
+        dlt = bs["mean"] - ref["ref"]
+        row = dict(engine_mean=bs["mean"], ref=ref["ref"], delta=dlt, se_engine=bs["se"], se_ref=se_ref, g=bs["g"],
+                   g2=g2, block_len=bs["block_len"], n=bs["n"], limit=ref["delta"])
+        if not bs["valid"]:
+            row.update(status="INCONCLUSIVE", why="block rule 10 x >= 5g not met (7.1: extend once)")
+        else:
+            se = math.sqrt(bs["se"] ** 2 + se_ref ** 2)
+            row.update(status=tost(dlt, se, ref["delta"]), se_comb=se)
+        rows[name] = row
+    for name, ref in CHTC_AVG.items():
+        _, y = scol(cols, name)
+        if y is not None and name not in G2_LOG_ROWS and w.sum() > 0:
+            desc[name] = dict(engine_mean=float(y[w].mean()), chtc=ref, delta=float(y[w].mean()) - ref)
+    _, T = scol(cols, "Temperature")
+    if T is not None and w.sum() > 1:
+        desc["sigma_T"] = float(T[w].std(ddof=1))
+    # solute rows (D8)
+    if a.engine_solute_xtc:
+        xt = read_xtc(a.engine_solute_xtc)
+        if xt["x"].shape[1] != 35:
+            blocked.append(f"solute XTC has {xt['x'].shape[1]} atoms (K7 DT2_SOLUTE = 35)")
+        else:
+            if len(xt["step"]) > 1 and np.any(np.diff(xt["step"]) != 1000):
+                blocked.append("solute XTC must be written every 1000 steps (7.2)")
+            if not np.all(xt["box"][:, [0, 1, 2], [0, 1, 2]] == np.float32(L_CHTC)):
+                blocked.append("solute XTC box is not the CHTC box")
+            wx = xt["t"] >= xt["t"][0] + a.discard_ps - 1e-9
+            spx = float(xt["t"][wx][-1] - xt["t"][wx][0]) if wx.sum() > 1 else 0.0
+            order = bfs_tree(35, bond_edges(S, range(35)), [0])
+            ob = solute_observables(xt["x"][wx].astype(np.float64), xt["box"][wx].astype(np.float64),
+                                    S["mass"][:35], order)
+            for name, series in (("Rg", ob["rg"]), ("trans", ob["trans_frame"])):
+                ref = G2_XTC_ROWS[name]
+                prod_ps[name] = spx
+                if spx < 10000.0 - 1e-6:
+                    rows[name] = dict(status="NOT-RUN", why=f"solute production {spx:.1f} ps < 10 ns (7.2)")
+                    continue
+                bs = block_se(series)
+                dlt = bs["mean"] - ref["ref"]
+                row = dict(engine_mean=bs["mean"], ref=ref["ref"], delta=dlt, se_engine=bs["se"],
+                           se_ref=ref["se_ref"], g=bs["g"], block_len=bs["block_len"], n=bs["n"], limit=ref["delta"])
+                if not bs["valid"]:
+                    row.update(status="INCONCLUSIVE", why="block rule 10 x >= 5g not met (7.1: extend once)")
+                else:
+                    se = math.sqrt(bs["se"] ** 2 + ref["se_ref"] ** 2)
+                    row.update(status=tost(dlt, se, ref["delta"]), se_comb=se)
+                rows[name] = row
+            desc["rg_heavy"] = dict(engine_mean=float(ob["rg_heavy"].mean()), chtc=HEAVY_RG_CHTC)
+            desc["trans_per_dihedral"] = ob["trans_per_dihedral"].tolist()
+            desc["solute_xtc"] = dict(path=str(a.engine_solute_xtc), sha256=_sha256_file(a.engine_solute_xtc),
+                                      frames=int(wx.sum()), precision=xt["prec"], mdanalysis=mdanalysis_version())
+    else:
+        for name in G2_XTC_ROWS:
+            rows[name] = dict(status="NOT-RUN", why="no engine solute XTC")
+    attempt = _apply_prior(rows, prior, prod_ps, blocked)
+    v = verdict(rows, blocked)
+    rec = dict(_meta=meta(a.argv), gate="G2-NVT", attempt=attempt, discard_ps=a.discard_ps, production_ps=prod_ps,
+               engine_series=dict(path=str(a.engine_series), sha256=_sha256_file(a.engine_series)),
+               hard_conditions=hc, rows=rows, descriptive=desc, blocked=blocked, verdict=v)
+    write_receipt(a.out, rec)
+    print(json.dumps(dict(verdict=v, rows={k: r["status"] for k, r in rows.items()}), indent=1))
+    return EXIT[v]
+
+
+def cmd_g2_npt(a):
+    S = G.load_system(a.top, False)
+    blocked, rows = [], {}
+    if S["natoms"] != EXPECTED["ddao"]["natoms"]:
+        blocked.append("G2-NPT is DDAO only (spec 7.3: W7018 has no G2-NPT gate)")
+    prior = _prior(a)
+    mtot = float(np.sum(S["mass"]))
+    cols = read_series(a.engine_series)
+    summary = json.loads(Path(a.engine_summary).read_text()) if a.engine_summary else {}
+    hc = hard_conditions(summary, cols, "ddao")
+    for k, r in hc.items():
+        if r["status"] == "FAIL":
+            blocked.append(f"hard condition {k} failed")
+    legs = parse_legs(a.stock_leg, a.grid, a.rc)
+    ref, others = None, []
+    for leg in legs:
+        s, e = edr_series(leg["edr"], ["Volume"])
+        info = dict(leg_id=leg["leg_id"], exec_idx=leg["exec_idx"], qualification=leg["qualification"],
+                    edr_sha256=leg["edr_sha256"])
+        if s["Volume"] is None or not ensemble_matches("npt", e):
+            info["skipped"] = "not an NPT EDR with Volume"
+            others.append(info)
+            continue
+        ws = s["Time"] >= s["Time"][0] + 20.0 - 1e-9
+        rho = mtot * AMU_KG / (s["Volume"][ws] * 1e-27)
+        bs = block_se(rho)
+        info.update(rho_mean=bs["mean"], se=bs["se"], g=bs["g"], n=bs["n"], block_rule_met=bs["valid"])
+        if ref is None and leg["qualification"]["qualifies"]:
+            ref = info
+        else:
+            others.append(info)
+    _, t = scol(cols, "Time")
+    _, V = scol(cols, "Volume")
+    w = series_window(cols, a.discard_ps)
+    span = float(t[w][-1] - t[w][0]) if w.sum() > 1 else 0.0
+    if V is None:
+        rows["density"] = dict(status="NOT-RUN", why="engine series lacks Volume")
+    elif ref is None:
+        rows["density"] = dict(status="NOT-RUN", why="no qualifying AA-M0 DDAO NPT leg (9.2)")
+    elif span < 2000.0 - 1e-6:
+        rows["density"] = dict(status="NOT-RUN", why=f"production {span:.1f} ps < 2 ns (7.3)")
+    else:
+        rho_e = mtot * AMU_KG / (V[w] * 1e-27)
+        bs = block_se(rho_e)
+        dlt = bs["mean"] - ref["rho_mean"]
+        lim = 0.004 * ref["rho_mean"]
+        row = dict(engine_mean=bs["mean"], ref=ref["rho_mean"], delta=dlt, se_engine=bs["se"], se_ref=ref["se"],
+                   g=bs["g"], n=bs["n"], limit=lim, ref_leg=ref["leg_id"], ref_block_rule_met=ref["block_rule_met"])
+        if not bs["valid"]:
+            row.update(status="INCONCLUSIVE", why="block rule 10 x >= 5g not met (7.1: extend once)")
+        else:
+            se = math.sqrt(bs["se"] ** 2 + ref["se"] ** 2)
+            row.update(status=tost(dlt, se, lim), se_comb=se)
+        rows["density"] = row
+    attempt = _apply_prior(rows, prior, {"density": span}, blocked)
+    v = verdict(rows, blocked)
+    rec = dict(_meta=meta(a.argv), gate="G2-NPT", attempt=attempt, discard_ps=a.discard_ps,
+               production_ps={"density": span}, total_mass_amu=mtot, reference_leg=ref, other_legs_descriptive=others,
+               engine_series=dict(path=str(a.engine_series), sha256=_sha256_file(a.engine_series)),
+               hard_conditions=hc, rows=rows, blocked=blocked, verdict=v)
+    write_receipt(a.out, rec)
+    print(json.dumps(dict(verdict=v, rows={k: r["status"] for k, r in rows.items()}), indent=1))
+    return EXIT[v]
+
+
+RDF_EDGES = np.round(np.arange(0.200, 1.000 + 1e-9, 0.002), 6)
+
+
+def rdf_from_xtc(path, oidx, t_lo=10.0, t_hi=100.0):
+    from scipy.spatial import cKDTree
+    xt = read_xtc(path, keep=oidx)
+    sel = (xt["t"] - xt["t"][0] >= t_lo - 1e-6) & (xt["t"] - xt["t"][0] < t_hi - 1e-6)
+    no = len(oidx)
+    shell = 4.0 / 3.0 * math.pi * (RDF_EDGES[1:] ** 3 - RDF_EDGES[:-1] ** 3)
+    gsum = np.zeros(len(RDF_EDGES) - 1)
+    half = [np.zeros(len(RDF_EDGES) - 1), np.zeros(len(RDF_EDGES) - 1)]
+    nhalf = [0, 0]
+    t_mid = 0.5 * (t_lo + t_hi)
+    n335 = 0
+    for k in np.where(sel)[0]:
+        L = _rect(xt["box"][k].astype(np.float64))
+        xo = np.mod(xt["x"][k].astype(np.float64), L)
+        xo[xo >= L] -= np.broadcast_to(L, xo.shape)[xo >= L]
+        tree = cKDTree(xo, boxsize=L)
+        pr = tree.query_pairs(r=RDF_EDGES[-1], output_type="ndarray")
+        d = xo[pr[:, 1]] - xo[pr[:, 0]]
+        d -= L * np.round(d / L)
+        r = np.sqrt((d * d).sum(1))
+        cnt, _ = np.histogram(r, bins=RDF_EDGES)
+        gk = 2.0 * cnt * float(np.prod(L)) / (no * (no - 1) * shell)
+        gsum += gk
+        hk = int(xt["t"][k] - xt["t"][0] >= t_mid - 1e-6)
+        half[hk] += gk
+        nhalf[hk] += 1
+        n335 += int(np.sum(r < 0.335))
+    nf = int(sel.sum())
+    c = 0.5 * (RDF_EDGES[1:] + RDF_EDGES[:-1])
+    rng_ = (c >= 0.24 - 1e-9) & (c <= 1.00 + 1e-9)
+    null = None
+    if min(nhalf) > 0:
+        dh = half[0] / nhalf[0] - half[1] / nhalf[1]
+        null = float(np.max(np.abs(dh[rng_])) / math.sqrt(2.0))
+    return dict(g=gsum / max(nf, 1), n335=2.0 * n335 / (no * max(nf, 1)), frames=nf, prec=xt["prec"],
+                r1_null_half_split=null,
+                times=[float(xt["t"][sel][0] - xt["t"][0]), float(xt["t"][sel][-1] - xt["t"][0])] if nf else None)
+
+
+def first_peak(g):
+    c = 0.5 * (RDF_EDGES[1:] + RDF_EDGES[:-1])
+    rng = np.where((c >= 0.24 - 1e-9) & (c <= 1.00 + 1e-9))[0]
+    k = int(rng[np.argmax(g[rng])])
+    idx = np.arange(k - 3, k + 4)
+    a2, a1, a0 = np.polyfit(c[idx], g[idx], 2)
+    return float(-a1 / (2 * a2)), float(a0 - a1 * a1 / (4 * a2)), float(c[k])
+
+
+def cmd_g2_rdf(a):
+    S = G.load_system(a.top, a.water_only)
+    oidx = np.asarray(S["settles"])[:, 0]
+    rows, blocked = {}, []
+    eng = rdf_from_xtc(a.engine_xtc, oidx)
+    if eng["frames"] != 90:
+        blocked.append(f"engine frames in [10, 100) ps: {eng['frames']} (90 required at 1 ps)")
+    if not a.stock_xtc:
+        for k in ("R1", "R2", "R3"):
+            rows[k] = dict(status="NOT-RUN", why="stock AA-M0 NVE frames missing (7.4; literature never used)")
+        stk = None
+    else:
+        stk = rdf_from_xtc(a.stock_xtc, oidx)
+        if stk["frames"] != 90:
+            blocked.append(f"stock frames in [10, 100) ps: {stk['frames']} (90 required)")
+        c = 0.5 * (RDF_EDGES[1:] + RDF_EDGES[:-1])
+        rng = (c >= 0.24 - 1e-9) & (c <= 1.00 + 1e-9)
+        dmax = float(np.max(np.abs(eng["g"][rng] - stk["g"][rng])))
+        rows["R1"] = dict(status="PASS" if dmax <= 0.05 else "FAIL", max_abs_dg=dmax, limit=0.05,
+                          at_r=float(c[rng][np.argmax(np.abs(eng["g"][rng] - stk["g"][rng]))]))
+        re_, ge_, _ = first_peak(eng["g"])
+        rs_, gs_, _ = first_peak(stk["g"])
+        rows["R2"] = dict(status="PASS" if abs(re_ - rs_) <= 0.003 and abs(ge_ - gs_) <= 0.05 else "FAIL",
+                          r_engine=re_, r_stock=rs_, g_engine=ge_, g_stock=gs_, limit_r=0.003, limit_g=0.05)
+        rows["R3"] = dict(status="PASS" if abs(eng["n335"] - stk["n335"]) <= 0.05 else "FAIL",
+                          n_engine=eng["n335"], n_stock=stk["n335"], limit=0.05)
+        if eng["prec"] != stk["prec"]:
+            rows["R1"]["note"] = f"XTC precision differs: engine {eng['prec']} vs stock {stk['prec']}"
+        rows["R1"]["null_estimate_descriptive"] = dict(
+            engine=eng["r1_null_half_split"], stock=stk["r1_null_half_split"],
+            how="max over the R1 bins of |g(10-55 ps) - g(55-100 ps)| / sqrt 2, within one run (not gated)")
+    v = verdict(rows, blocked)
+    rec = dict(_meta=meta(a.argv), gate="G2-RDF", n_oxygen=len(oidx), mdanalysis=mdanalysis_version(),
+               engine=dict(path=str(a.engine_xtc), sha256=_sha256_file(a.engine_xtc), frames=eng["frames"],
+                           times=eng["times"], prec=eng["prec"]),
+               stock=None if stk is None else dict(path=str(a.stock_xtc), sha256=_sha256_file(a.stock_xtc),
+                                                    frames=stk["frames"], times=stk["times"], prec=stk["prec"]),
+               g_engine=eng["g"], g_stock=None if stk is None else stk["g"], rows=rows, blocked=blocked, verdict=v)
+    write_receipt(a.out, rec)
+    print(json.dumps(dict(verdict=v, rows={k: r["status"] for k, r in rows.items()}), indent=1))
+    return EXIT[v]
+
+
+def cmd_leg_check(a):
+    q = leg_qualification(a.log, a.grid, a.rc)
+    s, e = edr_series(a.edr, ["Total Energy", "Conserved En.", "Temperature", "Pressure", "Volume", "Constr. rmsd"])
+    out = dict(qualification=q, edr_sha256=_sha256_file(a.edr), n_frames=len(s["Time"]),
+               t=[float(s["Time"][0]), float(s["Time"][-1])] if len(s["Time"]) else None,
+               ensemble={k: ensemble_matches(k, e) for k in ("nve", "nvt", "npt")}, terms={})
+    for k in ("Total Energy", "Conserved En.", "Temperature", "Pressure", "Volume", "Constr. rmsd"):
+        if s[k] is not None and len(s[k]) >= 3:
+            out["terms"][k] = dict(mean=float(np.mean(s[k])), sd=float(np.std(s[k], ddof=1)),
+                                   slope_per_ps=ols(s["Time"], s[k])[0], all_zero=bool(np.all(s[k] == 0.0)))
+    print(json.dumps(G._jsonable(out), indent=1))
+    return 0
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# Self-test.
+# ---------------------------------------------------------------------------------------------------------------
+def _csv(path, cols):
+    keys = list(cols)
+    n = len(cols[keys[0]])
+    with open(path, "w") as f:
+        f.write(",".join(keys) + "\n")
+        for i in range(n):
+            f.write(",".join(repr(float(cols[k][i])) for k in keys) + "\n")
+
+
+def _log(path, cmd, lines):
+    Path(path).write_text("Log file opened\nCommand line:\n  gmx mdrun " + cmd + "\n\n" + "\n".join(lines) + "\n")
+
+
+def _pg(step, grid, rc, kind="timed with"):
+    pre = f"step {step:4d}: " if step is not None else ""
+    return f"{pre:<11s}{kind:>10s} pme grid {grid} {grid} {grid}, coulomb cutoff {rc:.3f}" + (
+        ": 12.3 M-cycles" if step is not None else "")
+
+
+def cmd_selftest(a):
+    out_dir = Path(a.out)
+    if out_dir.exists():
+        raise SystemExit(f"refusing to overwrite {out_dir}")
+    out_dir.mkdir(parents=True)
+    res = {}
+    rng = np.random.default_rng(20261220)
+
+    def rec(k, ok, **kw):
+        res[k] = dict(ok=bool(ok), **kw)
+        print(f"[{'PASS' if ok else 'FAIL'}] {k} {json.dumps(G._jsonable(kw))[:300]}")
+
+    inp = Path(a.inputs)
+    top = str(inp / "SURF74__q0__pH4p8-AA.top")
+    S = G.load_system(top, False)
+    Sw = G.load_system(top, True)
+    # X1/X2: XTC reader and D8 reproduce the pinned CHTC solute references exactly
+    xtc = Path(a.chtc_xtc)
+    if xtc.is_file():
+        xt = read_xtc(xtc)
+        npy = xtc.parent / "aa_mol_xyz.npy"
+        if npy.is_file():
+            rec("X1_xtc_reader_bitwise", np.array_equal(xt["x"].astype(np.float64), np.load(npy)),
+                frames=len(xt["t"]))
+        order = bfs_tree(35, bond_edges(S, range(35)), [0])
+        ob = solute_observables(xt["x"].astype(np.float64), xt["box"].astype(np.float64), S["mass"][:35], order)
+        b1, b2 = block_se(ob["rg"]), block_se(ob["trans_frame"])
+        got = [round(b1["mean"], 6), round(b1["se"], 6), round(b2["mean"], 6), round(b2["se"], 6),
+               round(float(ob["rg_heavy"].mean()), 6)]
+        rec("X2_chtc_solute_refs_exact", got == [0.388651, 0.003225, 0.580634, 0.020302, 0.384615], got=got)
+        # X3: making whole is invariant to box-vector moves of single atoms
+        xb = xt["x"][:50].astype(np.float64).copy()
+        xb[:, 7, 0] += L_CHTC
+        xb[:, 30, 1] -= L_CHTC
+        ob2 = solute_observables(xb, xt["box"][:50].astype(np.float64), S["mass"][:35], order)
+        rec("X3_make_whole_pbc", np.allclose(ob2["rg"], ob["rg"][:50], rtol=0, atol=1e-12)
+            and np.array_equal(ob2["trans_frame"], ob["trans_frame"][:50]))
+    else:
+        rec("X1_X2_chtc_xtc_missing", False, path=str(xtc))
+    chtc_log = Path(a.chtc_log)
+    if chtc_log.is_file() and _sha256_file(chtc_log) == CHTC_LOG_SHA256:
+        txt = chtc_log.read_text(errors="replace")
+        blk = txt[txt.index("A V E R A G E S"):]
+        ends = [blk.index(k) for k in ("Box-X", "Total Virial") if k in blk]
+        blk = blk[:min(ends) if ends else len(blk)]
+        vals = {}
+        lines = blk.splitlines()
+        for i in range(len(lines) - 1):
+            nl, vl = lines[i], lines[i + 1]
+            if re.match(r"^\s+-?\d\.\d{5}e[+-]\d\d", vl) and not re.search(r"\d\.\d{5}e", nl):
+                names = [nl[k:k + 15].strip() for k in range(0, len(nl), 15)]
+                nums = [float(vl[k:k + 15]) for k in range(0, len(vl.rstrip()), 15)]
+                vals.update({n: v for n, v in zip(names, nums) if n})
+        vals["Per. Imp. Dih."] = vals.pop("Improper Dih.", None)
+        vals["Pressure"] = vals.pop("Pressure (bar)", None)
+        bad = {k: (v, vals.get(k)) for k, v in CHTC_AVG.items() if vals.get(k) is None or abs(vals[k] - v) > 1e-9}
+        rec("X4_chtc_averages_pinned", not bad, bad=bad)
+    # S1: statistics
+    tt = np.arange(0, 100.0001, 0.2)
+    y = 3.0 + 0.25 * tt
+    b, r = ols(tt, y)
+    bp, _ = pooled_slope([(tt, y), (tt + 50, y + 7.0 + 0.25 * 50)])
+    ar = np.zeros(200000)
+    e = rng.standard_normal(len(ar))
+    for i in range(1, len(ar)):
+        ar[i] = 0.8 * ar[i - 1] + e[i]
+    g = stat_ineff(ar)
+    wn = rng.standard_normal(20000)
+    bs = block_se(wn)
+    rec("S1_stats", abs(b - 0.25) < 1e-12 and r < 1e-9 and abs(bp - 0.25) < 1e-12 and 7.5 < g < 10.5
+        and 0.5 < bs["se"] / (1 / math.sqrt(20000)) < 1.6 and bs["valid"]
+        and tost(0.1, 0.1, 0.5) == "PASS" and tost(1.0, 0.1, 0.5) == "FAIL" and tost(0.45, 0.1, 0.5) == "INCONCLUSIVE",
+        g_ar1=g, g_theory=9.0, se_ratio=bs["se"] * math.sqrt(20000))
+    # S2: leg qualification (D3) on upstream printGrid formats
+    cases = {
+        "notunepme": ("-deffnm leg -notunepme", [], True),
+        "timed_at_tpr": ("-deffnm leg", [_pg(400, 52, 1.2), _pg(None, 52, 1.2, "optimal")], True),
+        "trial_then_back": ("-deffnm leg", [_pg(400, 52, 1.2), _pg(800, 48, 1.287),
+                                            _pg(None, 52, 1.2, "optimal")], False),
+        "changed_block": ("-deffnm leg", [_pg(400, 52, 1.2), " PP/PME load balancing changed the cut-off and PME "
+                                                             "settings:"], False),
+        "no_lines": ("-deffnm leg", [], True)}
+    okq = {}
+    for k, (cmd, lines, want) in cases.items():
+        p = out_dir / f"q_{k}.log"
+        _log(p, cmd, lines)
+        okq[k] = leg_qualification(p)["qualifies"] == want
+    rec("S2_leg_qualification", all(okq.values()), cases=okq)
+    # S3: G1-NVE
+    natoms = EXPECTED["ddao"]["natoms"]
+
+    def series(path, t, extra):
+        cols = {"Step": np.round(t / 0.002), "Time": t}
+        cols.update(extra)
+        _csv(path, cols)
+
+    def summ(path, **kw):
+        d = dict(GMX5X_AA_TRACK="A", ndof=42188, natoms=natoms, dt=0.002, missed_pairs=0, overflow_flags=0,
+                 constraint_warnings=0)
+        d.update(kw)
+        Path(path).write_text(json.dumps(d))
+
+    t_nve = np.round(np.arange(0, 50001, 100) * 0.002, 6)
+
+    def nve_engine(tag, drift, noise=1.0, **sk):
+        E = -226000.0 + drift * natoms * t_nve + noise * rng.standard_normal(len(t_nve))
+        Tq = 300.0 + 2.0 * rng.standard_normal(len(t_nve))
+        series(out_dir / f"{tag}.csv", t_nve, {"Total Energy": E, "Temperature": Tq})
+        summ(out_dir / f"{tag}.json", **sk)
+        return str(out_dir / f"{tag}.csv"), str(out_dir / f"{tag}.json")
+
+    def stock_leg(tag, t, terms, logcmd="-notunepme", lines=()):
+        d = out_dir / tag
+        d.mkdir()
+        names = list(terms)
+        rows_ = [(int(round(tq / 0.002)), float(tq), [float(terms[n][i]) for n in names]) for i, tq in enumerate(t)]
+        G._write_edr_test(d / "leg.edr", names, rows_)
+        _log(d / "leg.log", logcmd, list(lines))
+        return f"{d / 'leg.edr'},{d / 'leg.log'}"
+
+    E_s = -226000.0 + 2e-5 * natoms * t_nve + 1.0 * rng.standard_normal(len(t_nve))
+    leg_nve = stock_leg("000_nve_ddao", t_nve, {"Total Energy": E_s, "Temperature": 300 + 2 * rng.standard_normal(
+        len(t_nve))})
+
+    def run_g1(tag, ens, ser, sm, legs=(), trr=None, s1=(), system="ddao", water=False):
+        ns = argparse.Namespace(ensemble=ens, system=system, top=top, water_only=water, engine_series=ser,
+                                engine_summary=sm, engine_trr=trr, stock_leg=list(legs), stock_step1=list(s1),
+                                grid=52, rc=1.2, compressibility=4.5e-5, out=str(out_dir / f"g1_{tag}.json"), argv=[])
+        rc_ = cmd_g1(ns)
+        return rc_, json.loads((out_dir / f"g1_{tag}.json").read_text())
+
+    e_, l_ = leg_nve.split(",")
+    rec("S2b_leg_check_runs", cmd_leg_check(argparse.Namespace(edr=e_, log=l_, grid=52, rc=1.2)) == 0)
+    _, r = run_g1("nve_pass", "nve", *nve_engine("e_nve_ok", 3e-5), legs=[leg_nve])
+    rec("S3a_g1_nve_pass", r["verdict"] == "PASS", rows={k: v["status"] for k, v in r["rows"].items()},
+        D_engine=r["rows"]["N1_drift"]["D_engine"])
+    _, r = run_g1("nve_drift", "nve", *nve_engine("e_nve_drift", 3e-4), legs=[leg_nve])
+    rec("S3b_g1_nve_drift_FAIL", r["verdict"] == "FAIL" and r["rows"]["N1_drift"]["status"] == "FAIL")
+    _, r = run_g1("nve_fallback", "nve", *nve_engine("e_nve_fb", 3e-5))
+    rec("S3c_g1_nve_fallback_INCOMPLETE", r["rows"]["N1_drift"]["label"] == "fallback"
+        and r["rows"]["N1_drift"]["status"] == "PASS" and r["verdict"] == "INCOMPLETE")
+    ser, sm = nve_engine("e_nve_nan", 3e-5)
+    txt = Path(ser).read_text().splitlines()
+    txt[100] = ",".join(txt[100].split(",")[:2] + ["nan"] + txt[100].split(",")[3:])
+    Path(ser).write_text("\n".join(txt) + "\n")
+    _, r = run_g1("nve_nan", "nve", ser, sm, legs=[leg_nve])
+    rec("S3d_g1_nve_nan_FAIL", r["verdict"] == "FAIL" and r["rows"]["H1_finite"]["status"] == "FAIL")
+    ser, sm = nve_engine("e_nve_nokeys", 3e-5)
+    d = json.loads(Path(sm).read_text())
+    d.pop("constraint_warnings")
+    Path(sm).write_text(json.dumps(d))
+    _, r = run_g1("nve_nokeys", "nve", ser, sm, legs=[leg_nve])
+    rec("S3e_g1_missing_summary_key_INCOMPLETE", r["verdict"] == "INCOMPLETE")
+    ser, sm = nve_engine("e_nve_flags", 3e-5, overflow_flags=16)
+    _, r = run_g1("nve_flags", "nve", ser, sm, legs=[leg_nve])
+    rec("S3f_g1_stale_flag_FAIL", r["verdict"] == "FAIL" and r["rows"]["H3_overflow_flags"]["bits"] == [
+        "kFlagListStale"])
+    t_bad = np.round(np.arange(0, 50001, 200) * 0.002, 6)
+    series(out_dir / "e_nve_cad.csv", t_bad, {"Total Energy": -226000.0 + 0 * t_bad, "Temperature": 300 + 0 * t_bad})
+    summ(out_dir / "e_nve_cad.json")
+    _, r = run_g1("nve_cadence", "nve", str(out_dir / "e_nve_cad.csv"), str(out_dir / "e_nve_cad.json"), legs=[leg_nve])
+    rec("S3g_g1_cadence_BLOCKED", r["verdict"] == "BLOCKED")
+    # S4: G1-NVT (T1-T5) with real SETTLE geometry for T5
+    x, H, _, _ = O.read_gro(str(inp / "pre_em.gro"))
+    xp = O.settle_project(S, x, H)
+    H32 = H.astype(np.float32)
+    frames = [(xp + 0.01 * k).astype(np.float32) for k in range(3)]
+    G._write_trr_frames(out_dir / "eng_t5.trr", H32, [(f, None, None) for f in frames])
+    G._write_trr_frames(out_dir / "stk_s1.trr", H32, [(frames[0], None, None), (frames[1], None, None)])
+    bad = [f.copy() for f in frames]
+    o0 = int(np.asarray(S["settles"])[0, 0])
+    vb = bad[1][o0 + 1].astype(np.float64) - bad[1][o0].astype(np.float64)
+    bad[1][o0 + 1] = (bad[1][o0].astype(np.float64) + vb * (1 + 3e-5)).astype(np.float32)
+    G._write_trr_frames(out_dir / "eng_t5_bad.trr", H32, [(f, None, None) for f in bad])
+    t_nvt = np.round(np.arange(0, 260001, 100) * 0.002, 6)
+    sdT = REF_T * math.sqrt(2.0 / 42188)
+
+    def nvt_engine(tag, cdrift=1e-5, Tmean=300.0, sT=sdT, rmsd=4e-6, **sk):
+        n = len(t_nvt)
+        series(out_dir / f"{tag}.csv", t_nvt, {
+            "Conserved En.": -211600.0 + cdrift * natoms * t_nvt + 2.0 * rng.standard_normal(n),
+            "Temperature": Tmean + sT * rng.standard_normal(n), "Constr. rmsd": rmsd * (1 + 0.1 * rng.random(n))})
+        summ(out_dir / f"{tag}.json", **sk)
+        return str(out_dir / f"{tag}.csv"), str(out_dir / f"{tag}.json")
+
+    t_leg = np.round(np.arange(0, 330001, 5000) * 0.002, 6)
+    leg_nvt = stock_leg("001_formal_ddao_nvt_g0_r1", t_leg, {
+        "Conserved En.": -211600.0 + 2e-5 * natoms * t_leg + 3.0 * rng.standard_normal(len(t_leg)),
+        "Temperature": 300 + 2 * rng.standard_normal(len(t_leg)), "Constr. rmsd": 0.0 * t_leg},
+        logcmd="-deffnm leg", lines=[_pg(400, 52, 1.2), _pg(None, 52, 1.2, "optimal")])
+    leg_nvt_tuned = stock_leg("002_formal_ddao_nvt_g1_r1", t_leg, {
+        "Conserved En.": -211600.0 + 9e-4 * natoms * t_leg, "Temperature": 300 + 0 * t_leg,
+        "Constr. rmsd": 0.0 * t_leg}, logcmd="-deffnm leg", lines=[_pg(400, 52, 1.2), _pg(800, 48, 1.287)])
+    s1 = [str(out_dir / "stk_s1.trr")]
+    _, r = run_g1("nvt_pass", "nvt", *nvt_engine("e_nvt_ok"), legs=[leg_nvt, leg_nvt_tuned],
+                  trr=str(out_dir / "eng_t5.trr"), s1=s1)
+    st = {k: v["status"] for k, v in r["rows"].items()}
+    rec("S4a_g1_nvt_pass", r["verdict"] == "PASS" and r["rows"]["T4_lincs"]["label"] == "fallback"
+        and r["rows"]["T3_drift"]["label"] == "stock" and len([l for l in r["stock_legs"] if "D" in l]) == 1,
+        rows=st, T5=(r["rows"]["T5_settle"].get("engine_max"), r["rows"]["T5_settle"].get("limit")))
+    _, r = run_g1("nvt_bad", "nvt", *nvt_engine("e_nvt_bad", Tmean=300.8, sT=1.5 * sdT, rmsd=2e-5),
+                  legs=[leg_nvt], trr=str(out_dir / "eng_t5_bad.trr"), s1=s1)
+    st = {k: v["status"] for k, v in r["rows"].items()}
+    rec("S4b_g1_nvt_negatives", st["T1_meanT"] == "FAIL" and st["T2_sigmaT"] == "FAIL" and st["T4_lincs"] == "FAIL"
+        and st["T5_settle"] == "FAIL", rows=st)
+    # S5: G1-NPT
+    t_npt = t_nvt
+
+    def npt_engine(tag, Pm=1.0, vrun=0.0):
+        n = len(t_npt)
+        V = 216.0 * (1 + vrun * t_npt / t_npt[-1]) + 0.3 * rng.standard_normal(n)
+        series(out_dir / f"{tag}.csv", t_npt, {
+            "Conserved En.": -211600.0 + 1e-5 * natoms * t_npt + 2.0 * rng.standard_normal(n),
+            "Temperature": 300.0 + sdT * rng.standard_normal(n), "Constr. rmsd": 4e-6 + 0 * t_npt,
+            "Pressure": Pm + 140.0 * rng.standard_normal(n), "Volume": V})
+        summ(out_dir / f"{tag}.json")
+        return str(out_dir / f"{tag}.csv"), str(out_dir / f"{tag}.json")
+
+    _, r = run_g1("npt_nostock", "npt", *npt_engine("e_npt_ok"), trr=str(out_dir / "eng_t5.trr"), s1=s1)
+    st = {k: v["status"] for k, v in r["rows"].items()}
+    rec("S5a_g1_npt_P2_INCONCLUSIVE", r["verdict"] == "INCONCLUSIVE" and st["P2_drift"] == "INCONCLUSIVE"
+        and st["P1_meanP"] == "PASS" and st["P3_volume"] == "PASS", rows=st,
+        vfr=r["descriptive"].get("volume_fluct_ratio"))
+    leg_npt = stock_leg("003_formal_ddao_npt_g0_r1", t_leg, {
+        "Conserved En.": -211600.0 + 5e-5 * natoms * t_leg + 3.0 * rng.standard_normal(len(t_leg)),
+        "Temperature": 300 + 2 * rng.standard_normal(len(t_leg)), "Constr. rmsd": 0.0 * t_leg,
+        "Pressure": 1 + 140 * rng.standard_normal(len(t_leg)), "Volume": 216.0 + 0.3 * rng.standard_normal(len(t_leg))})
+    _, r = run_g1("npt_bad", "npt", *npt_engine("e_npt_bad", Pm=40.0, vrun=0.02), legs=[leg_npt],
+                  trr=str(out_dir / "eng_t5.trr"), s1=s1)
+    st = {k: v["status"] for k, v in r["rows"].items()}
+    rec("S5b_g1_npt_negatives", st["P1_meanP"] == "FAIL" and st["P3_volume"] == "FAIL" and st["P2_drift"] == "PASS",
+        rows=st)
+    _, r = run_g1("nvt_wrong_leg", "nvt", *nvt_engine("e_nvt_wl"), legs=[leg_npt])
+    rec("S5c_g1_wrong_ensemble_leg_BLOCKED", r["verdict"] == "BLOCKED")
+    # S6: g2-start
+    vv = (0.3 * rng.standard_normal(x.shape)).astype(np.float32)
+    Lf = float(np.float32(6.012345))
+    Hs = (np.eye(3) * Lf).astype(np.float32)
+    xs32 = np.mod(xp, Lf).astype(np.float32)  # wrapped atoms: molecules split across the box
+    G._write_trr_frames(out_dir / "s0_like.trr", Hs, [(xs32, vv, None)])
+    ns = argparse.Namespace(trr=str(out_dir / "s0_like.trr"), frame=0, top=top, out_prefix=str(out_dir / "g2s"),
+                            argv=[])
+    cmd_g2_start(ns)
+    gs = json.loads((out_dir / "g2s_receipt.json").read_text())
+    fr = O.read_trr(out_dir / "g2s.trr")[0]
+    rec("S6_g2_start", np.array_equal(fr["v"], vv.astype(np.float64)) and np.all(np.diag(fr["box"]) == L_CHTC)
+        and gs["intramolecular_rel_change_max"] < 1e-5 and gs["com_scaling_max_err_nm"] < 1e-6,
+        rel=gs["intramolecular_rel_change_max"], com_err=gs["com_scaling_max_err_nm"], scale=gs["scale"])
+    # S7: G2-NVT (thermo rows synthetic; solute rows from the CHTC XTC with discard 0)
+    t2 = np.round(np.arange(0, 1100001, 500) * 0.002, 6)
+    n2 = len(t2)
+
+    def g2_series(tag, offU=0.0):
+        cols = {}
+        for name, ref in G2_LOG_ROWS.items():
+            sig = 0.1 * ref["sigma_snap"]
+            z = np.zeros(n2)
+            ee = rng.standard_normal(n2)
+            for i in range(1, n2):
+                z[i] = 0.6 * z[i - 1] + math.sqrt(1 - 0.36) * ee[i]
+            cols[name] = ref["ref"] + (offU if name == "Potential" else 0.0) + sig * z
+        series(out_dir / f"{tag}.csv", t2, cols)
+        summ(out_dir / f"{tag}.json", box=[L_CHTC] * 3)
+        return str(out_dir / f"{tag}.csv"), str(out_dir / f"{tag}.json")
+
+    def run_g2(tag, ser, sm, xtc_=None, discard=200.0, prior=None):
+        ns = argparse.Namespace(top=top, engine_series=ser, engine_summary=sm, engine_solute_xtc=xtc_,
+                                start_receipt=None, prior_receipt=prior, discard_ps=discard,
+                                out=str(out_dir / f"g2_{tag}.json"), argv=[])
+        cmd_g2_nvt(ns)
+        return json.loads((out_dir / f"g2_{tag}.json").read_text())
+
+    r = run_g2("thermo_ok", *g2_series("g2_ok"))
+    st = {k: v["status"] for k, v in r["rows"].items()}
+    rec("S7a_g2_thermo_pass_solute_notrun", all(st[k] == "PASS" for k in G2_LOG_ROWS) and st["Rg"] == "NOT-RUN"
+        and r["verdict"] == "INCOMPLETE", rows=st)
+    # S7d/S7e: 7.1 extension rule (decided rows keep attempt 1; INCONCLUSIVE rows re-scored once; no third attempt)
+    pr = json.loads((out_dir / "g2_thermo_ok.json").read_text())
+    pr["rows"]["Pressure"]["status"] = "INCONCLUSIVE"
+    pr["rows"]["Bond"]["status"] = "FAIL"
+    (out_dir / "prior1.json").write_text(json.dumps(pr))
+    r2 = run_g2("ext", *g2_series("s_ext"), prior=str(out_dir / "prior1.json"))
+    rec("S7d_extension_rule", r2["attempt"] == 2 and r2["rows"]["Pressure"]["status"] == "PASS"
+        and r2["rows"]["Bond"]["status"] == "FAIL" and r2["rows"]["Bond"].get("kept_from_attempt1") is True
+        and r2["verdict"] == "FAIL", rows={k: v["status"] for k, v in r2["rows"].items()})
+    try:
+        run_g2("ext3", *g2_series("s_ext3"), prior=str(out_dir / "g2_ext.json"))
+        third = False
+    except SystemExit:
+        third = True
+    rec("S7e_no_third_attempt", third)
+    r = run_g2("thermo_bad", *g2_series("g2_bad", offU=400.0))
+    rec("S7b_g2_potential_FAIL", r["rows"]["Potential"]["status"] == "FAIL" and r["verdict"] == "FAIL",
+        delta=r["rows"]["Potential"]["delta"])
+    if xtc.is_file():
+        r = run_g2("solute_chtc", *g2_series("g2_ok2"), xtc_=str(xtc), discard=0.0)
+        rec("S7c_g2_solute_rows_on_chtc_PASS", r["rows"]["Rg"]["status"] == "PASS"
+            and r["rows"]["trans"]["status"] == "PASS" and abs(r["rows"]["Rg"]["delta"]) <= 5e-7
+            and abs(r["rows"]["trans"]["delta"]) <= 5e-7,
+            rg=r["rows"]["Rg"].get("engine_mean"), trans=r["rows"]["trans"].get("engine_mean"))
+    # S8: G2-NPT (first qualifying leg in execution order)
+    t3 = np.round(np.arange(0, 1100001, 500) * 0.002, 6)
+    mtot = float(np.sum(S["mass"]))
+    V0 = mtot * AMU_KG / (1000.0 * 1e-27)
+    tl = np.round(np.arange(0, 330001, 5000) * 0.002, 6)
+    l_tuned = stock_leg("010_formal_ddao_npt_g0_r1", tl, {"Conserved En.": 0 * tl, "Volume": 1.02 * V0 + 0 * tl},
+                        logcmd="-deffnm leg", lines=[_pg(400, 52, 1.2), _pg(800, 48, 1.287)])
+    l_ok = stock_leg("012_formal_ddao_npt_nt_r1", tl, {"Conserved En.": 0 * tl,
+                                                       "Volume": V0 * (1 + 0.002 * rng.standard_normal(len(tl)))})
+
+    def run_npt(tag, scale):
+        Vv = V0 * scale * (1 + 0.002 * rng.standard_normal(len(t3)))
+        series(out_dir / f"{tag}.csv", t3, {"Volume": Vv})
+        summ(out_dir / f"{tag}.json")
+        ns = argparse.Namespace(top=top, engine_series=str(out_dir / f"{tag}.csv"),
+                                engine_summary=str(out_dir / f"{tag}.json"), stock_leg=[l_ok, l_tuned], grid=52,
+                                rc=1.2, prior_receipt=None, discard_ps=200.0, out=str(out_dir / f"g2n_{tag}.json"),
+                                argv=[])
+        cmd_g2_npt(ns)
+        return json.loads((out_dir / f"g2n_{tag}.json").read_text())
+
+    r = run_npt("npt_ok", 1.0)
+    rec("S8a_g2_npt_pass_first_qualifying", r["verdict"] == "PASS"
+        and r["reference_leg"]["leg_id"] == "012_formal_ddao_npt_nt_r1", ref=r["reference_leg"]["leg_id"])
+    r = run_npt("npt_bad", 1.01)
+    rec("S8b_g2_npt_density_FAIL", r["verdict"] == "FAIL")
+    # S9: G2-RDF on synthetic W7018 frames written as XTC (precision 1000)
+    sys.modules.setdefault("rdkit", None)
+    from MDAnalysis.lib.formats.libmdaxdr import XTCFile  # noqa: E402
+    xw0 = O.settle_project(Sw, x[35:], H)
+
+    def write_xtc(path, sigma, seed):
+        rr = np.random.default_rng(seed)
+        with XTCFile(str(path), "w") as f:
+            for k in range(101):
+                xx = (xw0 + sigma * rr.standard_normal(xw0.shape)).astype(np.float32)
+                f.write(xx, H32, 500 * k, float(k), 1000.0)
+
+    write_xtc(out_dir / "rdf_stock.xtc", 0.010, 1)
+    write_xtc(out_dir / "rdf_eng_ok.xtc", 0.010, 2)
+    write_xtc(out_dir / "rdf_eng_bad.xtc", 0.040, 3)
+
+    def run_rdf(tag, eng_):
+        ns = argparse.Namespace(top=top, water_only=True, engine_xtc=str(out_dir / eng_),
+                                stock_xtc=str(out_dir / "rdf_stock.xtc"), out=str(out_dir / f"rdf_{tag}.json"), argv=[])
+        cmd_g2_rdf(ns)
+        return json.loads((out_dir / f"rdf_{tag}.json").read_text())
+
+    r = run_rdf("ok", "rdf_eng_ok.xtc")
+    rec("S9a_g2_rdf_pass", r["verdict"] == "PASS" and r["rows"]["R1"]["null_estimate_descriptive"]["stock"] is not None,
+        R1=r["rows"]["R1"]["max_abs_dg"], null=r["rows"]["R1"]["null_estimate_descriptive"],
+        R2=(r["rows"]["R2"]["r_engine"], r["rows"]["R2"]["r_stock"]), R3=r["rows"]["R3"]["n_engine"])
+    r = run_rdf("bad", "rdf_eng_bad.xtc")
+    rec("S9b_g2_rdf_FAIL", r["verdict"] == "FAIL", rows={k: v["status"] for k, v in r["rows"].items()})
+    for pat in ("*.trr", "*.xtc", "*.f32", "*.edr", "*.csv"):
+        for p in out_dir.rglob(pat):
+            p.unlink()
+    n_fail = sum(1 for v in res.values() if not v["ok"])
+    summary = dict(_meta=meta([]), results=res, n_pass=len(res) - n_fail, n_fail=n_fail)
+    write_receipt(out_dir / "selftest.json", summary)
+    print(json.dumps(dict(scorer=SCORER_VERSION, scorer_sha256=_sha256_file(__file__), n_pass=len(res) - n_fail,
+                          n_fail=n_fail)))
+    return 0 if n_fail == 0 else 1
+
+
+def main(argv=None):
+    argv = sys.argv[1:] if argv is None else argv
+    p = argparse.ArgumentParser(description=__doc__.split("Conventions")[0],
+                                formatter_class=argparse.RawDescriptionHelpFormatter)
+    sp = p.add_subparsers(dest="cmd", required=True)
+    s = sp.add_parser("leg-check")
+    s.add_argument("--edr", required=True)
+    s.add_argument("--log", required=True)
+    s.add_argument("--grid", type=int, default=52)
+    s.add_argument("--rc", type=float, default=1.2)
+    s.set_defaults(fn=cmd_leg_check)
+    s = sp.add_parser("g1")
+    s.add_argument("--ensemble", choices=["nve", "nvt", "npt"], required=True)
+    s.add_argument("--system", choices=["ddao", "w7018"], required=True)
+    s.add_argument("--top", required=True)
+    s.add_argument("--water-only", action="store_true", help="W7018 as the water subset of the DDAO topology")
+    s.add_argument("--engine-series", required=True)
+    s.add_argument("--engine-summary", required=True)
+    s.add_argument("--engine-trr", help="engine trr with >= 3 frames (T5)")
+    s.add_argument("--stock-leg", action="append", help="EDR,LOG of an AA-M0 stock leg (repeat)")
+    s.add_argument("--stock-step1", action="append", help="AA-M0 step-0 run trr[.gz]; frame 1 is used (T5)")
+    s.add_argument("--grid", type=int, default=52)
+    s.add_argument("--rc", type=float, default=1.2)
+    s.add_argument("--compressibility", type=float, default=4.5e-5, help="bar^-1 (descriptive volume fluctuations)")
+    s.add_argument("--out", required=True)
+    s.set_defaults(fn=cmd_g1)
+    s = sp.add_parser("g2-start")
+    s.add_argument("--trr", required=True, help="M0 DDAO NVT start state: an AA-M0 step-0 s0.trr[.gz]")
+    s.add_argument("--frame", type=int, default=0)
+    s.add_argument("--top", required=True)
+    s.add_argument("--out-prefix", required=True)
+    s.set_defaults(fn=cmd_g2_start)
+    s = sp.add_parser("g2-nvt")
+    s.add_argument("--top", required=True)
+    s.add_argument("--engine-series", required=True)
+    s.add_argument("--engine-summary", required=True)
+    s.add_argument("--engine-solute-xtc")
+    s.add_argument("--start-receipt", help="g2-start receipt; the engine summary must cite its frame SHA")
+    s.add_argument("--prior-receipt", help="attempt-1 receipt when an INCONCLUSIVE row is extended (7.1)")
+    s.add_argument("--out", required=True)
+    s.set_defaults(fn=cmd_g2_nvt, discard_ps=200.0)
+    s = sp.add_parser("g2-npt")
+    s.add_argument("--top", required=True)
+    s.add_argument("--engine-series", required=True)
+    s.add_argument("--engine-summary", required=True)
+    s.add_argument("--stock-leg", action="append", help="EDR,LOG of an AA-M0 DDAO NPT leg (repeat)")
+    s.add_argument("--grid", type=int, default=52)
+    s.add_argument("--rc", type=float, default=1.2)
+    s.add_argument("--prior-receipt")
+    s.add_argument("--out", required=True)
+    s.set_defaults(fn=cmd_g2_npt, discard_ps=200.0)
+    s = sp.add_parser("g2-rdf")
+    s.add_argument("--top", required=True)
+    s.add_argument("--water-only", action="store_true")
+    s.add_argument("--engine-xtc", required=True)
+    s.add_argument("--stock-xtc")
+    s.add_argument("--out", required=True)
+    s.set_defaults(fn=cmd_g2_rdf)
+    s = sp.add_parser("selftest")
+    s.add_argument("--inputs", required=True, help="AA input folder (topology, pre_em.gro)")
+    s.add_argument("--chtc-xtc", required=True, help="CHTC aa_mol.xtc (with aa_mol_xyz.npy beside it)")
+    s.add_argument("--chtc-log", required=True, help="CHTC md.log (sha256 pinned)")
+    s.add_argument("--out", required=True)
+    s.set_defaults(fn=cmd_selftest)
+    a = p.parse_args(argv)
+    a.argv = list(argv)
+    return a.fn(a)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
