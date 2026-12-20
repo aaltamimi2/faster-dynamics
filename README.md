@@ -6,6 +6,14 @@
 
 **Experimental.** Use a fresh working directory. General production use remains unverified.
 
+## Architecture walkthrough (2:54, silent)
+
+[![How much of a simulation step can stay on the GPU? Watch the 2:54 silent walkthrough](docs/validation/media/architecture-v6-poster.png)](https://github.com/aaltamimi2/faster-dynamics/raw/main/docs/validation/media/gmx5x_architecture_v6.mp4)
+
+[Watch MP4 (2:54, silent)](https://github.com/aaltamimi2/faster-dynamics/raw/main/docs/validation/media/gmx5x_architecture_v6.mp4) · [Beat-timed transcript](docs/validation/media/transcript_v6.md) · [26-beat contact sheet](docs/validation/media/contact_sheet_v6.png) · [Virtual-site GPU detail](docs/validation/media/virtual_sites_v6.png) · [Director's brief](docs/validation/ARCHITECTURE-VIDEO-V6.md)
+
+Stock GROMACS already runs forces on the GPU, and often the update too. In one example schedule the CPU launches all 50 steps, pressure control needs it on 20, and the neighbor search on 1. Faster Dynamics moves search, coupling, and cholesterol virtual-site updates onto the GPU and submits each eligible block with one launch. Diagram motion is schematic and measures nothing; the mixture pilot and four-GPU survey used earlier build V71.3, and only the RTX 4090 and RTX 5090 rows used the same board for both engines.
+
 <picture>
   <source media="(max-width: 660px)" srcset="docs/validation/figures/systems-narrow.png">
   <img src="docs/validation/figures/systems.png" alt="Three earlier periodic cells, each scaled separately. The original 5,259-bead bilayer and 67,566-bead neutral micelles are shown at 100 ns. The separate 90,483-bead ionic system is shown at 20 ns.">
