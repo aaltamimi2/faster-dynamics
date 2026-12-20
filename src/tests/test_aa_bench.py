@@ -934,6 +934,13 @@ def test_plan_suite_m2_ddao_takes_its_inputs_start_script_and_extra_sources(tmp_
     for bad in ("m6", "m6p", "m5pp", "m5a", "m0"):
         with pytest.raises(ab.BenchError, match="tag must be"):
             ab.main(["plan-suite", "--tag", bad, "--start-cpt", "ddao"])
+    # AA-M5-2 gate suites may be named aa_run_m5_<sys>.sh (the regex alone; no stub files in the worktree)
+    for good in ("src/aa_run_m5_ddao.sh", "src/aa_run_m5_w7018.sh", "src/aa_run_m1_suite.sh", "src/aa_run_v5_probe.sh",
+                 "src/aa_run_g2_ddao.sh"):
+        assert ab.SUITE_SCRIPT_RE.fullmatch(good), good
+    for bad in ("src/aa_run_m6_ddao.sh", "src/aa_run_m5_gate.sh", "src/aa_run_m0_ddao.sh", "src/aa_run_v0_probe.sh",
+                "src/x/aa_run_m5_ddao.sh", "src/aa_run_m5_ddao.sh.bak"):
+        assert not ab.SUITE_SCRIPT_RE.fullmatch(bad), bad
     assert ab.main(["plan-suite", "--tag", "m3x", "--start-cpt", "ddao", "--telemetry-ms", "500", "--telemetry-optional",
                     "--expect-power-w", "220", "--power-refuse"]) == 0
     px = json.loads((run / "plan_m3x.json").read_text())
@@ -1674,13 +1681,25 @@ def test_plan_paired_replays_the_m0_nt_legs_and_pins_the_engine_spec(tmp_path, m
     assert plan["engine"]["arms"]["ddao/nvt"]["env"] == {"GMX5X_AA_WATER_MODE": "half", "GMX5X_AA_PLAIN_STEP": "1"}
     with pytest.raises(ab.BenchError, match="manifest's tpr/ddao/npt.tpr is not the TPR"):  # live M0: npt TPRs differ
         ab.main(["plan-paired", "--engine-spec", "src/aa_m4_arms.json", "--configs", "ddao/npt", "--gated", "ddao=m3d"])
-    for bad, why in ((["--tag", "m5"], "tag must be m4"), (["--configs", "w7018/nvt,w7018/nvt"], "each once"),
+    for bad, why in ((["--tag", "m6"], "tag must be m4 or m5"), (["--tag", "m5pp"], "tag must be m4 or m5"),
+                     (["--configs", "w7018/nvt,w7018/nvt"], "each once"),
                      (["--configs", "w7018/em"], "comma list"), (["--reps", "0"], "reps"),
                      (["--stock-resetstep", "300000"], "stock-resetstep"), (["--stock-budget-s", "5"], "budget"),
                      (["--stock-target-window-s", "20"], "stock-target-window-s"),
                      (["--engine-spec", "src/other.json"], "not an existing")):
         with pytest.raises(ab.BenchError, match=why):
             ab.main(["plan-paired", "--engine-spec", "src/aa_m4_arms.json", "--gated", "w7018=m3w,ddao=m3d", *bad])
+    # AA-M5-3: the same paired harness with an m5 tag and NOVA's src/aa_m5_<name>.json; m6 names stay refused
+    spec = (root / "src" / "aa_m4_arms.json").read_text()
+    for name in ("aa_m5_arms.json", "aa_m6_arms.json"):
+        (root / "src" / name).write_text(spec)
+    assert ab.main(["plan-paired", "--tag", "m5", "--engine-spec", "src/aa_m5_arms.json",
+                    "--gated", "w7018=m3w,ddao=m3d"]) == 0
+    p5 = json.loads((run / "plan_m5.json").read_text())
+    assert p5["kind"] == "paired" and p5["tag"] == "m5" and p5["engine"]["spec"] == "src/aa_m5_arms.json"
+    assert "src/aa_m5_arms.json" in {f["rel"] for f in p5["files"]} and len(p5["legs"]) == 12
+    with pytest.raises(ab.BenchError, match="not an existing"):
+        ab.main(["plan-paired", "--tag", "m5b", "--engine-spec", "src/aa_m6_arms.json", "--gated", "w7018=m3w,ddao=m3d"])
 
 
 def test_plan_paired_refuses_unsafe_engine_specs_and_unreplayable_stock_legs(tmp_path, monkeypatch):

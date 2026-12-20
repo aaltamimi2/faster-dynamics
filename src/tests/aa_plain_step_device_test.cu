@@ -10,12 +10,26 @@
 // kernel concurrent on an aux stream; zeroWaterNb false; plain steps captured into CUDA graphs) and must equal A
 // bitwise the same way, except that with zeroWaterNb false the water fNb rows keep the forces the step was given
 // (checked, and required to differ from A's zeroed rows somewhere). enqueueStepPlain's refusals are checked too.
+// M5-1b fix (m5p: start_equal false and rel-0 mismatches on all 11 paths, legacy0 included, before any plain step):
+// the update's KE / COM / virial reductions add c_block-128 block partials with FP64 atomicAdd (3+ partials here),
+// so two runs of the same general step need not agree in the last bits; and the legacy pageable cudaMemcpy uploads
+// could race the non-blocking stream. Now one device sync follows the uploads (before initialKinetic), and before
+// every step B, C and each variant get a device copy of A's whole pre-step state (the snapshot set). After the step
+// the snapshot must equal A's bitwise on every plain step (no path reduces anything there: Pillar 1's claim). On the
+// other steps (the same general kernels in both) every byte must be equal except the FP64 accumulator fields
+// (CouplingState doubles, AaAccumulators energies and virials: within 1e-9 of 1 + the field's largest magnitude)
+// and the float coupling outputs lambda, mu, invMu and vcm (within 2 ulp); energy records likewise (step and ints
+// bitwise). The start check is the same typed comparison of the independently initialised runs; the JSON names the
+// first raw start mismatch and the largest relative deviation per field, so a large one (an upload race) stands
+// apart from last-bit summation-order noise. C counts only the steps it runs plain where B may not.
 // One JSON line; exit 0 iff it passes.
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstdio>
 #include <cstring>
+#include <limits>
+#include <map>
 #include <memory>
 #include <random>
 #include <stdexcept>
@@ -180,9 +194,31 @@ struct Run
         std::memset(&ph, 0, sizeof(ph));
         ph.dt = float(cfg.dt), ph.mO = float(c_mO), ph.mH = float(c_mH), ph.dOH = float(c_dOH), ph.dHH = float(c_dHH);
         const double b[3] = { s.L, s.L, s.L };
+        CK(cudaDeviceSynchronize());  // the legacy pageable uploads above land before st's kernels read them
         integ.init(cfg, ph, W, S, b, 64, st);
         integ.initSolute(s.cons, s.smass, 4, 1, 30.0F, st);
         integ.initialKinetic(st);
+    }
+
+    // B, C and the variants start every step from A's pre-step state: every device byte snapshot() covers
+    void cloneFrom(const Run& a, cudaStream_t st)
+    {
+        const float4* src[12] = { a.W.wO,   a.W.wH1,   a.W.wH2,   a.W.vO,    a.W.vH1,    a.W.vH2,
+                                  a.W.fNbO, a.W.fNbH1, a.W.fNbH2, a.W.fPmeO, a.W.fPmeH1, a.W.fPmeH2 };
+        float4* dst[12] = { W.wO, W.wH1, W.wH2, W.vO, W.vH1, W.vH2, W.fNbO, W.fNbH1, W.fNbH2, W.fPmeO, W.fPmeH1, W.fPmeH2 };
+        for (int k = 0; k < 12; ++k)
+        {
+            CK(cudaMemcpyAsync(dst[k], src[k], size_t(c_nw) * sizeof(float4), cudaMemcpyDeviceToDevice, st));
+        }
+        const float4* ssrc[4] = { a.S.xq, a.S.vm, a.S.fNb, a.S.fPme };
+        float4*       sdst[4] = { S.xq, S.vm, S.fNb, S.fPme };
+        for (int k = 0; k < 4; ++k)
+        {
+            CK(cudaMemcpyAsync(sdst[k], ssrc[k], size_t(c_ns) * sizeof(float4), cudaMemcpyDeviceToDevice, st));
+        }
+        CK(cudaMemcpyAsync(integ.state(), a.integ.state(), sizeof(gmx5x::CouplingState), cudaMemcpyDeviceToDevice, st));
+        CK(cudaMemcpyAsync(box, a.box, sizeof(AaBoxState), cudaMemcpyDeviceToDevice, st));
+        CK(cudaMemcpyAsync(acc, a.acc, sizeof(AaAccumulators), cudaMemcpyDeviceToDevice, st));
     }
 
     void forces(const std::vector<float4> (&fw)[6], const std::vector<float4>& fs, cudaStream_t st) const
@@ -259,6 +295,260 @@ size_t firstDiff(const std::vector<unsigned char>& a, const std::vector<unsigned
     }
     return a.size() == b.size() ? size_t(-1) : std::min(a.size(), b.size());
 }
+
+// Typed comparison for the steps every path runs with the general kernels, for the start and for the records:
+// bytes outside the regions bitwise; a double region within c_relTol * (1 + its largest |value| in either run),
+// which is >= 1e3 x the summation-order noise of a few FP64 partials and <= 1e-6 x a lost or doubled partial;
+// a float region within c_ulpTol ulp.
+struct TolRegion
+{
+    const char* name;
+    size_t      off;      // byte offset in the compared buffer
+    size_t      count;    // elements
+    bool        isFloat;  // float (ulp limit) instead of double (relative limit)
+};
+
+constexpr double  c_relTol = 1e-9;
+constexpr int64_t c_ulpTol = 2;
+
+struct TypedCmp
+{
+    bool        ok       = true;
+    size_t      firstBad = size_t(-1);  // lowest violating byte
+    std::string what;                   // the region element, when the lowest violation is a typed one
+    double      maxRel   = 0.0;
+    int64_t     maxUlp   = 0;
+};
+
+const std::vector<TolRegion>& snapshotTolRegions()
+{
+    static const std::vector<TolRegion> r = [] {
+        using CS         = gmx5x::CouplingState;
+        const size_t cs0 = 12 * size_t(c_nw) * sizeof(float4) + 4 * size_t(c_ns) * sizeof(float4);
+        const size_t ac0 = cs0 + sizeof(CS) + sizeof(AaBoxState);
+        std::vector<TolRegion> v;
+#define AA_TOL_CS(f, flt)                                                                                   \
+    v.push_back({ "CouplingState." #f, cs0 + offsetof(CS, f), sizeof(CS::f) / ((flt) ? sizeof(float) : sizeof(double)), \
+                  (flt) })
+        AA_TOL_CS(ekinh, false);
+        AA_TOL_CS(ekinhOld, false);
+        AA_TOL_CS(ekinf, false);
+        AA_TOL_CS(ekinTotal, false);
+        AA_TOL_CS(ekinAccum, false);
+        AA_TOL_CS(vcmAccum, false);
+        AA_TOL_CS(lambda, true);
+        AA_TOL_CS(thermIntegral, false);
+        AA_TOL_CS(prevThermIntegral, false);
+        AA_TOL_CS(box, false);
+        AA_TOL_CS(lastBox, false);
+        AA_TOL_CS(mu, true);
+        AA_TOL_CS(invMu, true);
+        AA_TOL_CS(pres, false);
+        AA_TOL_CS(scalarPres, false);
+        AA_TOL_CS(barosIntegral, false);
+        AA_TOL_CS(tempFull, false);
+        AA_TOL_CS(ekinFullScalar, false);
+        AA_TOL_CS(vcm, true);
+        AA_TOL_CS(cDrift, false);
+        AA_TOL_CS(cRefP, false);
+        AA_TOL_CS(cNoise, false);
+        AA_TOL_CS(vFac, false);
+        AA_TOL_CS(vC1, false);
+        AA_TOL_CS(vC2, false);
+#undef AA_TOL_CS
+#define AA_TOL_AC(f) v.push_back({ "accumulators." #f, ac0 + offsetof(AaAccumulators, f), sizeof(AaAccumulators::f) / sizeof(double), false })
+        AA_TOL_AC(energy);
+        AA_TOL_AC(virialForce);
+        AA_TOL_AC(virialPme);
+        AA_TOL_AC(virialConstraint);
+#undef AA_TOL_AC
+        return v;
+    }();
+    return r;
+}
+
+const std::vector<TolRegion>& recordTolRegions()
+{
+    static const std::vector<TolRegion> r = [] {
+        std::vector<TolRegion> v;
+#define AA_TOL_REC(f) v.push_back({ "record." #f, offsetof(AaEnergyRecord, f), sizeof(AaEnergyRecord::f) / sizeof(double), false })
+        AA_TOL_REC(energy);
+        AA_TOL_REC(virialForce);
+        AA_TOL_REC(virialPme);
+        AA_TOL_REC(virialConstraint);
+        AA_TOL_REC(ekinh);
+        AA_TOL_REC(ekinhOld);
+        AA_TOL_REC(thermIntegral);
+        AA_TOL_REC(barosIntegral);
+        AA_TOL_REC(box);
+#undef AA_TOL_REC
+        return v;
+    }();
+    return r;
+}
+
+int64_t floatKey(float f)  // monotonic in f; +0 and -0 share a key
+{
+    uint32_t u = 0;
+    std::memcpy(&u, &f, sizeof(u));
+    return (u & 0x80000000U) ? int64_t(0x80000000U) - int64_t(u & 0x7fffffffU) : int64_t(0x80000000U) + int64_t(u);
+}
+
+// by (optional): per region, the largest relative deviation (doubles) or ulp distance (floats, key + " ulp")
+TypedCmp typedCompare(const unsigned char* a, const unsigned char* b, size_t n, const std::vector<TolRegion>& regs,
+                      std::map<std::string, double>* by)
+{
+    TypedCmp          out;
+    std::vector<char> tol(n, 0);
+    for (const TolRegion& r : regs)
+    {
+        const size_t es = r.isFloat ? sizeof(float) : sizeof(double);
+        std::fill(tol.begin() + long(r.off), tol.begin() + long(r.off + r.count * es), char(1));
+    }
+    for (size_t k = 0; k < n; ++k)
+    {
+        if (!tol[k] && a[k] != b[k])
+        {
+            out.ok       = false;
+            out.firstBad = k;
+            break;
+        }
+    }
+    auto bad = [&out](size_t off, const std::string& what) {
+        out.ok = false;
+        if (off < out.firstBad)
+        {
+            out.firstBad = off;
+            out.what     = what;
+        }
+    };
+    for (const TolRegion& r : regs)
+    {
+        if (r.isFloat)
+        {
+            int64_t worst = 0;
+            for (size_t e = 0; e < r.count; ++e)
+            {
+                float x = 0.0F, y = 0.0F;
+                std::memcpy(&x, a + r.off + e * sizeof(float), sizeof(float));
+                std::memcpy(&y, b + r.off + e * sizeof(float), sizeof(float));
+                int64_t d = 0;
+                if (std::isfinite(x) && std::isfinite(y))
+                {
+                    const int64_t kx = floatKey(x), ky = floatKey(y);
+                    d                = kx > ky ? kx - ky : ky - kx;
+                }
+                else if (std::memcmp(&x, &y, sizeof(float)) != 0)
+                {
+                    d = std::numeric_limits<int64_t>::max();
+                }
+                worst = std::max(worst, d);
+                if (d > c_ulpTol)
+                {
+                    bad(r.off + e * sizeof(float), std::string(r.name) + "[" + std::to_string(e) + "]");
+                }
+            }
+            out.maxUlp = std::max(out.maxUlp, worst);
+            if (by && worst > 0)
+            {
+                double& m = (*by)[std::string(r.name) + " ulp"];
+                m         = std::max(m, double(worst));
+            }
+            continue;
+        }
+        double scale = 1.0;
+        for (size_t e = 0; e < r.count; ++e)
+        {
+            double x = 0.0, y = 0.0;
+            std::memcpy(&x, a + r.off + e * sizeof(double), sizeof(double));
+            std::memcpy(&y, b + r.off + e * sizeof(double), sizeof(double));
+            if (std::isfinite(x) && std::isfinite(y))
+            {
+                scale = std::max(scale, 1.0 + std::max(std::fabs(x), std::fabs(y)));
+            }
+        }
+        double worst = 0.0;
+        for (size_t e = 0; e < r.count; ++e)
+        {
+            double x = 0.0, y = 0.0;
+            std::memcpy(&x, a + r.off + e * sizeof(double), sizeof(double));
+            std::memcpy(&y, b + r.off + e * sizeof(double), sizeof(double));
+            double rel = 0.0;
+            if (std::isfinite(x) && std::isfinite(y))
+            {
+                rel = std::fabs(x - y) / scale;
+            }
+            else if (std::memcmp(&x, &y, sizeof(double)) != 0)
+            {
+                rel = std::numeric_limits<double>::infinity();
+            }
+            worst = std::max(worst, rel);
+            if (!(rel <= c_relTol))
+            {
+                bad(r.off + e * sizeof(double), std::string(r.name) + "[" + std::to_string(e) + "]");
+            }
+        }
+        out.maxRel = std::max(out.maxRel, worst);
+        if (by && worst > 0.0)
+        {
+            double& m = (*by)[r.name];
+            m         = std::max(m, worst);
+        }
+    }
+    return out;
+}
+
+TypedCmp typedCompare(const std::vector<unsigned char>& a, const std::vector<unsigned char>& b,
+                      std::map<std::string, double>* by)
+{
+    if (a.size() != b.size())
+    {
+        TypedCmp out;
+        out.ok       = false;
+        out.firstBad = std::min(a.size(), b.size());
+        return out;
+    }
+    return typedCompare(a.data(), b.data(), a.size(), snapshotTolRegions(), by);
+}
+
+TypedCmp recordsCompare(const std::vector<AaEnergyRecord>& ra, const std::vector<AaEnergyRecord>& rb,
+                        std::map<std::string, double>* by)
+{
+    TypedCmp out;
+    if (ra.size() != rb.size() || ra.empty())
+    {
+        out.ok       = false;
+        out.firstBad = 0;
+        out.what     = "record count";
+        return out;
+    }
+    for (size_t k = 0; k < ra.size(); ++k)
+    {
+        const TypedCmp c = typedCompare(reinterpret_cast<const unsigned char*>(&ra[k]),
+                                        reinterpret_cast<const unsigned char*>(&rb[k]), sizeof(AaEnergyRecord),
+                                        recordTolRegions(), by);
+        out.maxRel = std::max(out.maxRel, c.maxRel);
+        if (!c.ok && out.ok)
+        {
+            out.ok       = false;
+            out.firstBad = k * sizeof(AaEnergyRecord) + c.firstBad;
+            out.what     = "record " + std::to_string(k) + " " + (c.what.empty() ? "byte " + std::to_string(c.firstBad) : c.what);
+        }
+    }
+    return out;
+}
+
+std::string jsonMap(const std::map<std::string, double>& m)
+{
+    std::string s = "{";
+    for (const auto& kv : m)
+    {
+        char buf[64];
+        std::snprintf(buf, sizeof(buf), "%.3g", kv.second);
+        s += std::string(s.size() > 1 ? ", " : "") + "\"" + kv.first + "\": " + buf;
+    }
+    return s + "}";
+}
 } // namespace
 
 struct Variant
@@ -316,20 +606,38 @@ int main()
         R.push_back(std::make_unique<Run>());
         R.back()->init(s0, cfg, st);
     }
-    std::vector<long long>   vMis(vs.size(), -1);
-    std::vector<std::string> vWhat(vs.size());
+    std::vector<long long>   vMis(vs.size(), -1), vGen(vs.size(), -1);
+    std::vector<std::string> vWhat(vs.size()), vGenWhat(vs.size());
     std::vector<int>         vKeptNb(vs.size(), 0);
-    CK(cudaStreamSynchronize(st));
+    CK(cudaDeviceSynchronize());
     const auto&                       fl = A.integ.flags();
     std::mt19937_64                   rng(11);
     std::uniform_real_distribution<float> uf(-60.0F, 60.0F);
-    int                               plain = 0, naivePlain = 0, negDiff = 0;
-    long long                         mismatchStep = -1;
-    std::string                       mismatchWhat;
-    bool                              b0 = false;
+    int                               plain = 0, naivePlain = 0, negDiff = 0, negSteps = 0, genCompares = 0, genBitDiff = 0;
+    long long                         mismatchStep = -1, genStep = -1;
+    std::string                       mismatchWhat, genWhat;
+    std::map<std::string, double>     startBy, genBy;
+    double                            genMaxRel = 0.0;
+    int64_t                           genMaxUlp = 0;
+    bool                              b0 = false, startClose = true;
+    std::string                       startWhere;
+    double                            startMaxRel = 0.0;
     {
-        const auto a0 = A.snapshot(), bb = B.snapshot();
-        b0            = firstDiff(a0, bb) == size_t(-1);
+        const auto   a0 = A.snapshot(), bb = B.snapshot();
+        const size_t d0 = firstDiff(a0, bb);
+        b0              = d0 == size_t(-1);
+        startWhere      = b0 ? std::string() : where(d0);
+        std::vector<const Run*> others = { &B, &C };
+        for (auto& r : R)
+        {
+            others.push_back(r.get());
+        }
+        for (const Run* r : others)
+        {
+            const TypedCmp c = typedCompare(a0, r->snapshot(), &startBy);
+            startClose       = startClose && c.ok;
+            startMaxRel      = std::max(startMaxRel, c.maxRel);
+        }
     }
     for (int64_t rel = 0; rel <= cfg.nsteps; ++rel)
     {
@@ -355,6 +663,10 @@ int main()
         }
         for (Run* r : all)
         {
+            if (r != &A)
+            {
+                r->cloneFrom(A, st);  // every path starts the step from A's state: reduction order cannot carry over
+            }
             r->forces(fw, fs, st);
             if (f.calcVir)  // the CLI zeroes the energy/virial accumulators before calcEV steps
             {
@@ -405,22 +717,52 @@ int main()
         }
         CK(cudaGetLastError());
         CK(cudaStreamSynchronize(st));
-        plain += B.integ.plainStepOk(rel) ? 1 : 0;
+        const bool bPlain = B.integ.plainStepOk(rel);
+        plain += bPlain ? 1 : 0;
         naivePlain += naive ? 1 : 0;
         const auto sa = A.snapshot(), sb = B.snapshot(), sc = C.snapshot();
-        const size_t d = firstDiff(sa, sb);
-        if (d != size_t(-1) && mismatchStep < 0)
+        // a general step (the same kernels in A and the path): typed; gated through genStep / vGen
+        auto general = [&](const std::vector<unsigned char>& sx, long long& firstStep, std::string& firstWhat) {
+            ++genCompares;
+            genBitDiff += firstDiff(sa, sx) != size_t(-1) ? 1 : 0;
+            const TypedCmp c = typedCompare(sa, sx, &genBy);
+            genMaxRel        = std::max(genMaxRel, c.maxRel);
+            genMaxUlp        = std::max(genMaxUlp, c.maxUlp);
+            if (!c.ok && firstStep < 0)
+            {
+                firstStep = cfg.initStep + rel;
+                firstWhat = c.what.empty() ? where(c.firstBad) : c.what;
+            }
+        };
+        if (bPlain)  // Pillar 1's claim: bitwise
         {
-            mismatchStep = cfg.initStep + rel;
-            mismatchWhat = where(d);
+            const size_t d = firstDiff(sa, sb);
+            if (d != size_t(-1) && mismatchStep < 0)
+            {
+                mismatchStep = cfg.initStep + rel;
+                mismatchWhat = where(d);
+            }
         }
-        negDiff += firstDiff(sa, sc) != size_t(-1) ? 1 : 0;
+        else
+        {
+            general(sb, genStep, genWhat);
+        }
+        if (naive && !bPlain)  // C runs plain where the rel-1 / device-TC terms forbid it: it must differ somewhere
+        {
+            ++negSteps;
+            negDiff += firstDiff(sa, sc) != size_t(-1) ? 1 : 0;
+        }
         const size_t wb = size_t(c_nw) * sizeof(float4);
         for (size_t i = 0; i < vs.size(); ++i)
         {
-            const auto sv     = R[i]->snapshot();
-            auto       expect = sa;
-            if (!vs[i].zeroNb && R[i]->integ.plainStepOk(rel))  // the water fNb rows keep this step's forces
+            const auto sv = R[i]->snapshot();
+            if (!R[i]->integ.plainStepOk(rel))
+            {
+                general(sv, vGen[i], vGenWhat[i]);
+                continue;
+            }
+            auto expect = sa;
+            if (!vs[i].zeroNb)  // the water fNb rows keep this step's forces
             {
                 for (int k = 0; k < 3; ++k)
                 {
@@ -442,8 +784,11 @@ int main()
     {
         recEq = std::memcmp(&ra[k], &rb[k], sizeof(AaEnergyRecord)) == 0;
     }
-    std::vector<int> vRecEq(vs.size(), 0);
-    bool             vOk = true;
+    std::map<std::string, double> recBy;
+    const TypedCmp                recB     = recordsCompare(ra, rb, &recBy);
+    const bool                    recClose = recB.ok;
+    std::vector<int>              vRecEq(vs.size(), 0), vRecClose(vs.size(), 0);
+    bool                          vOk = true;
     for (size_t i = 0; i < vs.size(); ++i)
     {
         const auto rv = R[i]->integ.drainEnergy(st);
@@ -452,8 +797,9 @@ int main()
         {
             eq = std::memcmp(&ra[k], &rv[k], sizeof(AaEnergyRecord)) == 0;
         }
-        vRecEq[i] = eq ? 1 : 0;
-        vOk       = vOk && eq && vMis[i] < 0 && (vs[i].zeroNb || vKeptNb[i] > 0);
+        vRecEq[i]    = eq ? 1 : 0;
+        vRecClose[i] = recordsCompare(ra, rv, &recBy).ok ? 1 : 0;
+        vOk = vOk && vRecClose[i] && vMis[i] < 0 && vGen[i] < 0 && (vs[i].zeroNb || vKeptNb[i] > 0);
     }
     // enqueueStepPlain refuses bad options before it launches anything (on a run that is not compared afterwards)
     int refusals = 0;
@@ -506,26 +852,44 @@ int main()
             maskOr |= (((m >> k) & 1U) != (B.integ.plainStepOk(base + k) ? 1U : 0U)) ? 1U : 0U;
         }
     }
-    const bool pass = b0 && mismatchStep < 0 && recEq && finite && refuses65 && maskOr == 0 && plain >= 100
-                      && negDiff > 0 && naivePlain > plain && vOk && refusalsOk;
+    const bool pass = startClose && mismatchStep < 0 && genStep < 0 && recClose && finite && refuses65 && maskOr == 0
+                      && plain >= 100 && negDiff > 0 && naivePlain > plain && vOk && refusalsOk;
+    auto tf = [](bool b) { return std::string(b ? "true" : "false"); };
+    auto g3 = [](double x) {
+        char buf[32];
+        std::snprintf(buf, sizeof(buf), "%.3g", x);
+        return std::string(buf);
+    };
     std::string vj = "[";
     for (size_t i = 0; i < vs.size(); ++i)
     {
         vj += std::string(i ? ", " : "") + "{\"name\": \"" + vs[i].name + "\", \"block\": " + std::to_string(vs[i].block)
-              + ", \"zero_water_nb\": " + (vs[i].zeroNb ? "true" : "false") + ", \"concurrent\": "
-              + (vs[i].conc ? "true" : "false") + ", \"graph\": " + (vs[i].graph ? "true" : "false")
-              + ", \"first_mismatch_step\": " + std::to_string(vMis[i]) + ", \"first_mismatch\": \"" + vWhat[i]
-              + "\", \"records_equal\": " + (vRecEq[i] ? "true" : "false") + ", \"kept_nb_steps\": "
-              + std::to_string(vKeptNb[i]) + "}";
+              + ", \"zero_water_nb\": " + tf(vs[i].zeroNb) + ", \"concurrent\": " + tf(vs[i].conc) + ", \"graph\": "
+              + tf(vs[i].graph) + ", \"first_mismatch_step\": " + std::to_string(vMis[i]) + ", \"first_mismatch\": \""
+              + vWhat[i] + "\", \"first_general_violation_step\": " + std::to_string(vGen[i])
+              + ", \"first_general_violation\": \"" + vGenWhat[i] + "\", \"records_equal\": " + tf(vRecEq[i] != 0)
+              + ", \"records_close\": " + tf(vRecClose[i] != 0) + ", \"kept_nb_steps\": " + std::to_string(vKeptNb[i]) + "}";
     }
     vj += "]";
-    std::printf("{\"waters\": %d, \"solute\": %d, \"steps\": %lld, \"plain_steps\": %d, \"naive_plain_steps\": %d, "
-                "\"first_mismatch_step\": %lld, \"first_mismatch\": \"%s\", \"records\": %zu, \"records_equal\": %s, "
-                "\"neg_control_differing_steps\": %d, \"mask_ok\": %s, \"refuses_len_65\": %s, \"finite\": %s, "
-                "\"start_equal\": %s, \"m5_variants\": %s, \"refusals_ok\": %s, \"pass\": %s}\n",
-                c_nw, c_ns, (long long)(cfg.nsteps + 1), plain, naivePlain, mismatchStep, mismatchWhat.c_str(),
-                ra.size(), recEq ? "true" : "false", negDiff, maskOr == 0 ? "true" : "false",
-                refuses65 ? "true" : "false", finite ? "true" : "false", b0 ? "true" : "false", vj.c_str(),
-                refusalsOk ? "true" : "false", pass ? "true" : "false");
+    std::string j = "{\"waters\": " + std::to_string(c_nw) + ", \"solute\": " + std::to_string(c_ns)
+                    + ", \"steps\": " + std::to_string(cfg.nsteps + 1) + ", \"plain_steps\": " + std::to_string(plain)
+                    + ", \"naive_plain_steps\": " + std::to_string(naivePlain)
+                    + ", \"first_mismatch_step\": " + std::to_string(mismatchStep) + ", \"first_mismatch\": \"" + mismatchWhat
+                    + "\", \"general_compares\": " + std::to_string(genCompares)
+                    + ", \"general_bitwise_differing\": " + std::to_string(genBitDiff)
+                    + ", \"first_general_violation_step\": " + std::to_string(genStep) + ", \"first_general_violation\": \""
+                    + genWhat + "\", \"general_max_rel\": " + g3(genMaxRel) + ", \"general_max_float_ulp\": "
+                    + std::to_string(genMaxUlp) + ", \"general_max_by_field\": " + jsonMap(genBy)
+                    + ", \"records\": " + std::to_string(ra.size()) + ", \"records_equal\": " + tf(recEq)
+                    + ", \"records_close\": " + tf(recClose) + ", \"records_first_violation\": \"" + recB.what
+                    + "\", \"records_max_by_field\": " + jsonMap(recBy)
+                    + ", \"neg_control_steps\": " + std::to_string(negSteps)
+                    + ", \"neg_control_differing_steps\": " + std::to_string(negDiff) + ", \"mask_ok\": " + tf(maskOr == 0)
+                    + ", \"refuses_len_65\": " + tf(refuses65) + ", \"finite\": " + tf(finite)
+                    + ", \"start_equal\": " + tf(b0) + ", \"start_first_mismatch\": \"" + startWhere
+                    + "\", \"start_close\": " + tf(startClose) + ", \"start_max_rel\": " + g3(startMaxRel)
+                    + ", \"start_max_by_field\": " + jsonMap(startBy) + ", \"m5_variants\": " + vj
+                    + ", \"refusals_ok\": " + tf(refusalsOk) + ", \"pass\": " + tf(pass) + "}";
+    std::printf("%s\n", j.c_str());
     return pass ? 0 : 1;
 }

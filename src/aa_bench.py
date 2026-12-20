@@ -1620,7 +1620,8 @@ SUITE_ENTRIES = ("src/aa_md_cli.cu", "src/aa_standalone_bench.cu")
 SUITE_SCRIPT = "src/aa_run_m1_suite.sh"
 INCLUDE_RE = re.compile(r'(?m)^\s*#\s*include\s+"([^"]+)"')
 SUITE_ENV_RE = re.compile(r"^AA_[A-Z0-9_]{1,40}$")
-SUITE_TAG_RE = re.compile(r"m[1-5][b-z]?|g2[a-z]")  # g2<x>: a G2-only run of a shipped gated ELF (LYRA 0808); m5<x>: AA-M5 (NEON 0938)
+SUITE_SCRIPT_RE = re.compile(r"src/aa_run_(m[1-5]_(suite|w7018|ddao)|v[1-9]_(probe|w7018|ddao)|g[1-9]_(w7018|ddao))\.sh")
+SUITE_TAG_RE = re.compile(r"m[1-5][b-z]?|g2[a-z]")  # g2<x>: a G2-only run of a shipped gated ELF (LYRA 0808); m5<x>: AA-M5
 SUITE_RESERVED_ENV = ("AA_NVCC_ARCH", "AA_MD_BIN")
 EXTRA_NAME_RE = re.compile(r"[A-Za-z0-9_.-]{1,80}")
 ALREADY_COMPRESSED = (".gz", ".xtc", ".zst", ".png", ".nsys-rep")
@@ -1677,8 +1678,8 @@ def cmd_plan_suite(a):
         start = m0_cpt_start(read_json(res_path), rows, a.start_cpt)
     sysk = a.start_cpt or "w7018"
     script = a.script or SUITE_SCRIPT
-    need(re.fullmatch(r"src/aa_run_(m[1-4]_(suite|w7018|ddao)|v[1-9]_(probe|w7018|ddao)|g[1-9]_(w7018|ddao))\.sh", script)
-         and (ROOT / script).is_file(), f"suite script {script!r} is not an existing src/aa_run_m<k>_<suite|w7018|ddao>.sh"
+    need(SUITE_SCRIPT_RE.fullmatch(script)
+         and (ROOT / script).is_file(), f"suite script {script!r} is not an existing src/aa_run_m<1-5>_<suite|w7018|ddao>.sh"
                                         ", src/aa_run_v<k>_<probe|w7018|ddao>.sh or src/aa_run_g<k>_<w7018|ddao>.sh")
     need(not a.gated or script.startswith("src/aa_run_g"), "a gated run takes a src/aa_run_g<k>_<sys>.sh script")
     extra = tuple(a.extra or ())
@@ -2113,7 +2114,7 @@ class Step0Worker(Worker):
 
 # =============================================================================================== M4: paired timing
 PAIRED_SCHEMA = "vera.aa.paired/1"
-PAIRED_TAG_RE = re.compile(r"m4[b-z]?")
+PAIRED_TAG_RE = re.compile(r"m[45][b-z]?")  # m5<x>: AA-M5-3 (the M5 gated ELF vs M0 nt)
 PAIRED_CONFIG_RE = re.compile(r"(w7018|ddao)/(nvt|npt)")
 ARM_SPEC_SCHEMA = "nova.aa.m4_arms/1"
 PLACEHOLDER_RE = re.compile(r"\{([A-Z]+)\}")
@@ -2383,7 +2384,7 @@ def cmd_plan_paired(a):
     """plan_<tag>.json for M4 (NEON ruling (b), 2026-12-20): one interleaved same-boot paired timing. Per configuration
     the stock arm replays the M0 baseline nt leg (argv + env; only -nsteps/-resetstep shortened) and the engine arm runs
     NOVA's pinned bench argv; arms alternate ABBA by rep; the worker holds a hard stock-seconds budget."""
-    need(PAIRED_TAG_RE.fullmatch(a.tag), "tag must be m4 (a re-run: m4b..m4z)")
+    need(PAIRED_TAG_RE.fullmatch(a.tag), "tag must be m4 or m5 (a re-run: m4b..m5z)")
     m0 = read_json(PLAN_PATH)
     man_path, res_path = LOCAL_RUN / "m0" / "MANIFEST.tsv", LOCAL_RUN / "m0" / "results" / "m0_results.json"
     need(man_path.is_file() and res_path.is_file(), "no local M0 manifest/results (pull M0 first)")
@@ -2393,8 +2394,8 @@ def cmd_plan_paired(a):
         if len(parts) == 3:
             rows[parts[0]] = (int(parts[1]), parts[2])
     m0res = read_json(res_path)
-    need(re.fullmatch(r"src/aa_m4_[a-z0-9_]+\.json", a.engine_spec or "") and (ROOT / a.engine_spec).is_file(),
-         f"--engine-spec {a.engine_spec!r} is not an existing src/aa_m4_<name>.json")
+    need(re.fullmatch(r"src/aa_m[45]_[a-z0-9_]+\.json", a.engine_spec or "") and (ROOT / a.engine_spec).is_file(),
+         f"--engine-spec {a.engine_spec!r} is not an existing src/aa_m4_<name>.json or src/aa_m5_<name>.json")
     spec = read_json(ROOT / a.engine_spec)
     need(spec.get("schema") == ARM_SPEC_SCHEMA, f"the engine spec schema is not {ARM_SPEC_SCHEMA}")
     need("build" not in spec, "the arm spec takes no build: M4 times the gated ELFs themselves (a rebuild embeds a"
