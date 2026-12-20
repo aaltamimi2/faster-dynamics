@@ -15,8 +15,10 @@ OPENBLAS_NUM_THREADS=1 python3 -B docs/validation/tools/render.py --check
 
 The first command runs 23 tests. The second checks 69 files across ten manifests and compares regenerated pixels, dimensions and resolution tags for all 18 figures. The page selects the narrow version at 660 px and below. Font and library versions can change edge pixels.
 
+[Input checks](#verify-the-inputs) · [Figure sources](#files-behind-each-figure) · [GROMACS checks](#independent-checks-with-gromacs) · [Missing inputs](#public-input-gap)
+
 <details>
-<summary>Reference environment and evidence revision</summary>
+<summary>Software and data versions</summary>
 
 Rebuild the [validation figures](README.md) and the [solubilization pilot](SOLUBILIZATION.md) on a CPU with the evidence deposited through [21cfffa](https://github.com/aaltamimi2/faster-dynamics/commit/21cfffab591a0c3b6508ed69698e610e252921a0). Use a checkout that contains these scripts as well as the deposited evidence. The build runs no MD and needs no network or cloud account after installing its dependencies. Use an isolated checkout for regeneration.
 
@@ -28,8 +30,10 @@ Use Python 3.10 or newer with NumPy, SciPy, Pillow, CairoSVG, the system Cairo l
 
 The [reader](tools/evidence.py) pins each manifest digest before checking its members. The [three-system bundle](../../results/public_samples_abc/SHA256SUMS.txt) supplies saved frames and energies. Some historical profiles use additional files listed below.
 
+The separate [VAL-S6 manifest](../../results/public_val_s6_20261219/SHA256SUMS.txt) covers 12 files for the newer 2×2 study. The figure suite checks 69 inputs across ten manifests. The [study’s archive audit](../../results/public_val_s6_20261219/README.md) reports 1,328 checksum checks on its archive. These three counts describe different collections.
+
 <details>
-<summary>All ten manifests and the 69-file checksum command</summary>
+<summary>Verify 69 files in 10 manifests</summary>
 
 From the repository root on Linux, verify the ten input manifests. In order, they cover 27, 12, 2, 1, 1, 1, 8, 4, 2 and 11 files, **69 in total**.
 
@@ -55,7 +59,7 @@ The [evidence reader](tools/evidence.py) pins each manifest digest and verifies 
 For regeneration, use a fresh working directory or an isolated checkout. The default command can write missing CSVs and replace images. The separate export below keeps the artwork outside the published directory.
 
 <details>
-<summary>Export editorial and white-background print masters into separate directories</summary>
+<summary>Export screen and print figures</summary>
 
 By default, PNGs and vector chart SVGs go to `docs/validation/figures/`. The checked-in pictures are PNGs. To keep all outputs separate, including PDF and SVG masters, use fresh output directories.
 
@@ -77,7 +81,7 @@ The default editorial background is `#FAF9F5`. With `--mode print` the backgroun
 </details>
 
 <details>
-<summary>Regenerate in place, select fixtures or change a stock overlay</summary>
+<summary>In-place rebuild and overlays</summary>
 
 To regenerate the two layouts of all 18 figures (36 PNGs) in place, run the following command.
 
@@ -100,7 +104,7 @@ The [benchmark chart](README.md#throughput-against-stock-gromacs) uses nine pair
 The [1 µs bilayer checks](../../results/public_val_s2_a_20261219/score_long_A.json) failed at P4 and P8. The [neutral micelle result](../../results/public_val_s2_a_20261219/rows_B_PRELIMINARY.tsv) is provisional, with six inconclusive screens and no static stock control. The surfactant audit retains a numerical `BLOCK`. Neither binary stock control stabilized.
 
 <details>
-<summary>Benchmark chart, full survey and historical timings</summary>
+<summary>Speed and survey sources</summary>
 
 | Output | Source and method | Expected result |
 |---|---|---|
@@ -114,7 +118,7 @@ The additional [VAL-S2-A verdicts](../../results/public_val_s2_a_20261219/score_
 </details>
 
 <details>
-<summary>Step profiles, GPU loop, sorting and electrostatics</summary>
+<summary>Step and solver sources</summary>
 
 | Output | Source and method | Expected result |
 |---|---|---|
@@ -127,7 +131,7 @@ The additional [VAL-S2-A verdicts](../../results/public_val_s2_a_20261219/score_
 </details>
 
 <details>
-<summary>Periodic cells, timepoints, selected molecules and starting fixtures</summary>
+<summary>Systems and trajectory sources</summary>
 
 | Output | Source and method | Expected result |
 |---|---|---|
@@ -138,7 +142,7 @@ The additional [VAL-S2-A verdicts](../../results/public_val_s2_a_20261219/score_
 </details>
 
 <details>
-<summary>Energy traces, micelles and the bilayer control</summary>
+<summary>Drift and control sources</summary>
 
 | Output | Source and method | Expected result |
 |---|---|---|
@@ -151,7 +155,7 @@ The additional [VAL-S2-A verdicts](../../results/public_val_s2_a_20261219/score_
 </details>
 
 <details>
-<summary>Surfactant screen, aggregate structure, rates and early energies</summary>
+<summary>Surfactant pilot sources</summary>
 
 | Output | Source and method | Expected result |
 |---|---|---|
@@ -169,7 +173,7 @@ The additional [VAL-S2-A verdicts](../../results/public_val_s2_a_20261219/score_
 Draw the points and intervals at full precision. Round each speedup once for its label. Drift estimates use the full site count. The shorter B records supply flags without numeric limits.
 
 <details>
-<summary>Timing estimators, sampling windows and stock comparisons</summary>
+<summary>Timing methods and windows</summary>
 
 The [comparison reader](tools/comparisons.py) verifies the release against the ledger and [stock summary](../../results/public_4arch_stock_20261219/stock_vs_patched_4arch_comparison.json). The [pilot reader](tools/pilot_data.py) validates identities, windows, terms and cutoff sensitivity. The [readback checks](tools/check_comparisons.py) bind each label and plotted position to its system. The [negative tests](tools/test_figures.py) cover broken hashes, invalid block identities, swapped rates, marker positions and incorrect build labels.
 
@@ -184,7 +188,7 @@ The [comparison reader](tools/comparisons.py) verifies the release against the l
 </details>
 
 <details>
-<summary>EDR and XTC readers, normalized drift and comparison fields</summary>
+<summary>Reading energies and trajectories</summary>
 
 - `micelle-criteria.csv` records temperature in K and conserved drift in kJ mol⁻¹ bead⁻¹ ns⁻¹. Blank fields mean no applicable or available value. The original shorter B records contain flags without numeric limits. Use `reference_fit` and `candidate_fit` only to compare the fitted C03 slopes. The ionic tests use the increments in `reference` and `candidate`.
 
@@ -199,7 +203,7 @@ The [comparison reader](tools/comparisons.py) verifies the release against the l
 You can inspect the headers and sampled values with GROMACS. The figure checks above use the Python reader. GROMACS summaries can use accumulated statistics or report the change across a fitted interval.
 
 <details>
-<summary>Inspect headers and export the saved energy series</summary>
+<summary>Inspect and export energy data</summary>
 
 When a GROMACS installation is available, inspect the original headers with `gmx check` and export individual time series. These commands are an additional check. The deposited figures use the Python reader above.
 
@@ -224,7 +228,7 @@ Confirm the selected term names against the menu for the installed version. Use 
 These readers verify the archived decisions, including their failures. They cannot reconstruct the six 64 ns trajectories from the published V71.3 sample. V72D-slim failed its temperature and drift comparisons with dynamic stock.
 
 <details>
-<summary>Original bilayer commands for V72D and V72D-slim</summary>
+<summary>Replay V72D bilayer checks</summary>
 
 ~~~bash
 p=results/astra_s2/public/v72d_a_20261218
@@ -239,7 +243,7 @@ The three checkers read compact evidence. They do not re-extract those six 64 ns
 </details>
 
 <details>
-<summary>Independent RF and charged benchmark checks</summary>
+<summary>RF and charged cross-checks</summary>
 
 To check the timing and physics summaries independently of the figure renderer, run the public readers. A successful exit confirms consistency of the record, including its reported failures.
 
@@ -263,7 +267,7 @@ The scoped review passed 10/10 analysis tests and 69/70 source tests. `test_prep
 Restore verified originals or supply a redistribution-compatible retrieval procedure with matching hashes. If a different start must be used, assign a new input identity. Keep checks enabled. The uploaded final frames and the original reference coordinates are different stages in the simulation.
 
 <details>
-<summary>Reviewed modules and commands that reproduce the input failure</summary>
+<summary>Reproduce the input failure</summary>
 
 The offline review used a source subset checked against the public Git tree. It covered `analysis/tests/test_analysis_pipeline.py`, the four `src/tests/test_nova_*.py` modules, `test_neon_v72d.py`, `test_astra_c04d_checks.py` and the three `test_astra_*receipt.py` modules for S3 A, its static control and V72D-slim. That subset gave 10/10 analysis tests and 69/70 source tests on the final run. No blanket CI result is implied. A brief signal-handling test was timing-sensitive during setup and passed on the final run.
 
@@ -277,8 +281,8 @@ PYTHONPATH=src/tests:src python3 -B -m unittest \
   test_astra_s3_a_static_receipt test_astra_v72d_slim_receipt
 ~~~
 
-`test_prepare_ab_starts_dry_run_and_wsl_guard` failed at the source checksum check. The manifests expect the following files, absent at the audited commit.
+`test_prepare_ab_starts_dry_run_and_wsl_guard` failed at the source checksum check. The manifests expect the missing files listed above.
 
 </details>
 
-[Return to the audit](AUDIT.md) · [Landing-page design](REDESIGN.md)
+[2×2 drift study](DRIFT.md#22-bilayers) · [System trajectories](SYSTEMS.md#what-changes-over-a-trajectory) · [Return to the audit](AUDIT.md)

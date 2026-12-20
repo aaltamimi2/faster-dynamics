@@ -2,7 +2,19 @@
 
 # What the benchmarks establish
 
-Eight complete comparisons measure V71.3 throughput against tuned GROMACS 2026.4. The [1 µs checks](#long-run-throughput) test whether the systems also behave the same way.
+The RTX 4090 runs on the larger bilayer give descriptive rates for V71.4-SC13. Eight earlier comparisons measure V71.3 throughput against tuned GROMACS 2026.4. Separate [1 µs checks](#long-run-throughput) tested physical agreement.
+
+[Pairs](#same-board-and-input) · [Long runs](#long-run-throughput) · [Surfactants](#twenty-surfactant-systems) · [Charged](#charged-systems-and-exploratory-mixtures) · [History](#historical-comparisons-with-stock)
+
+<a name="2×2-bilayer-timings"></a>
+
+## 2×2 bilayer timings
+
+**A2 on RTX 4090.** V71.4-SC13 P4 recorded **51.2–52.5 µs/day** in 20 ns runs. GROMACS 2026.4 recorded **11.8–12.0 µs/day** in 5 ns runs, pooling dynamic stock S and single-list stock L. Each arm had three run IDs. These are descriptive segment ranges without a paired interval.
+
+In the [55-run table](../../results/public_val_s6_20261219/legs_all_55.tsv), select `module=M2` and `system=A2`. Split `ns_day_log` at each semicolon and divide by 1,000. Take the extrema for S and L together and for P4 separately. Segments from the same run share a trajectory and do not count as independent repeats.
+
+The separate [1 µs study](DRIFT.md#22-bilayers) used SC13 P10 for one Water_v4 run (50.16 µs/day) and one SURF1319 run (46.46 µs/day). Those M1R rates stand alone. The M2 controls cannot supply a speedup for M1R.
 
 ## Single-GPU throughput
 
@@ -13,15 +25,17 @@ On the RTX 4090 and 5090, each comparison used the **same board** for both engin
   <img src="figures/throughput.png" alt="Twenty workloads across four GPUs. The RTX 4090 and 5090 used same-host stock controls. The RTX 3090 and H100 NVL used fallback hosts. The 3.68-fold H100 bilayer ratio is a lower bound because stock used a faster CPU for updates.">
 </picture>
 
-The upper bar shows stock. Blue fill marks the same host and an outline marks a different host. The lower bar shows the V71.3 median and six-trial range. Two lighter DMSO bars show supplemental runs without scheduled repeats. On phones stock comes first. A used P4 and the other systems used P10. [Absolute patch rates](data/rates.csv) · [All 20 stock comparisons](../../results/public_4arch_stock_20261219/stock_vs_patched_4arch_comparison.json)
+The lower bars show the V71.3 median and six-trial range. Two lighter DMSO bars are supplemental runs without scheduled repeats. On phones stock comes first. A used P4 and the other systems used P10.
+
+### Survey sources and timing policy
 
 **19 December 2026** · [Four-GPU ledger](../../release/ledger.csv) · [Stock controls](../../results/public_4arch_stock_20261219/) · [1 µs results](../../results/public_val_s2_a_20261219/) · [Solubilization pilot](SOLUBILIZATION.md)
 
-[Trial counts](#how-much-sampling-is-public) · [Long runs](#long-run-throughput) · [Surfactant controls](#twenty-surfactant-systems) · [Historical timings](#historical-comparisons-with-stock) · [Charged systems](#charged-systems-and-exploratory-mixtures)
+[Absolute patch rates](data/rates.csv) · [All 20 stock comparisons](../../results/public_4arch_stock_20261219/stock_vs_patched_4arch_comparison.json) · [Trial counts and timing windows](#how-much-sampling-is-public)
 
 ### Same board and input
 
-The eight complete cells span **8.207–11.366×**. Each uses six matched blocks with the same board, release, timestep and TPR. All eight carry `TIMING ONLY` and `science = SCREEN`.
+The eight complete cells span **8.207–11.366×**. Each uses six [matched blocks](#how-much-sampling-is-public) with the same board, release, timestep and TPR. All eight carry `TIMING ONLY` and `science = SCREEN`.
 
 | Workload | RTX 4090 · R1 | RTX 5090 · K1 |
 |---|---:|---:|
@@ -31,12 +45,12 @@ The eight complete cells span **8.207–11.366×**. Each uses six matched blocks
 | M · DMSO | 10.076× [9.437, 10.759] | Supplemental only |
 | Y · Branched amphiphile | Five pairs only | 11.366× [11.273, 11.459] |
 
-The ratio is the geometric mean of patched throughput divided by stock within each block. The 95% Student *t* interval uses log ratios. The bars show separate medians, so dividing them can give a different answer.
+The paired estimate is the geometric mean of patch throughput divided by stock throughput within each block. The 95% Student *t* interval uses log ratios. For RTX 4090 neutral micelles, the separate [medians](../../release/tables/table2_performance.csv) were 9.42 and 79.05 µs/day. The [paired estimate](../../release/figures/measured.csv) was **8.255×**, shown as **8.3×**. Dividing those two medians gives a different result.
 
-**RTX 4090 Y is provisional.** Five pairs give 8.324× [7.842, 8.835]. The [official table](../../release/tables/table2_performance.csv) leaves that result incomplete. RTX 5090 DMSO has one supplemental run per engine and no interval.
+**The RTX 4090 branched result (Y) is provisional.** Five pairs give 8.324× [7.842, 8.835]. The [official table](../../release/tables/table2_performance.csv) leaves that result incomplete. RTX 5090 DMSO has one supplemental run per engine and no interval.
 
 <details>
-<summary>Branched and DMSO trial counts, missing pairs and unscheduled cells</summary>
+<summary>Missing branched and DMSO trials</summary>
 
 **R1 Y** has five paired blocks and six patched trials. Its provisional estimate is **8.324× [7.842, 8.835]**. The sixth stock leg was deferred at the cap. The [official table](../../release/tables/table2_performance.csv) leaves the result incomplete. The rate columns therefore show the median of five stock rates alongside the median of all six patched rates. **K1 M** used one additional 100 ns patched run and one 10 ns same-host stock run. Its **11.985×** ratio is descriptive. It has no paired interval.
 
@@ -49,7 +63,7 @@ The [official plot input](../../release/figures/measured.csv) contains 20 schedu
 The [execution report](https://github.com/aaltamimi2/faster-dynamics/commit/13c2a66c2cbf88afc7ef811c71b8cbc93dd601d0) and [stock comparison](../../results/public_4arch_stock_20261219/README.md) identify H100 NVL. The plan and generated table say SXM. The H100 bilayer used a faster stock CPU for its updates. The other H100 controls updated on the GPU.
 
 <details>
-<summary>RTX 3090 and H100 ratios, host differences and the model discrepancy</summary>
+<summary>RTX 3090 and H100 host differences</summary>
 
 The original G1 and H1 hosts were unavailable for stock testing. Stock used unshared boards of the same GPU models on other hosts. These **descriptive ratios** divide separate medians, except for the supplemental G1 M comparison of 100 ns patched to 10 ns stock.
 
@@ -67,7 +81,7 @@ The original G1 and H1 hosts were unavailable for stock testing. Stock used unsh
 Stock means cover 2 ns through the stock endpoint at 10–45 ns. Patched means cover 20–100 ns. Only water and G1 DMSO met every stock check. Bond, angle, temperature or potential-energy checks failed elsewhere. This survey used a 0.20% half-window limit on bonded terms. The [20 pure surfactants](#twenty-surfactant-systems) used 0.25%.
 
 <details>
-<summary>Stabilization counts and differences in density and potential energy</summary>
+<summary>Density and stabilization checks</summary>
 
 Stock means span **2 ns to the stock endpoint** (10–45 ns). Patched means span **20–100 ns**. These windows differ. The [comparison record](../../results/public_4arch_stock_20261219/stock_vs_patched_4arch_comparison.json) reports one to three patched starts per cell. The percentages below are the largest absolute differences of the means in each group, relative to the magnitude of the stock mean.
 
@@ -89,7 +103,7 @@ Only water and G1 DMSO met all stock checks. Bond and angle terms frequently exc
 For neutral micelles the RTX 5090 host delivered about 17% more simulated time per day than the 4090 while recording about 67% more GPU joules per simulated nanosecond. These provisional estimates exclude CPU and facility costs. The public totals cannot verify the sampling alignment or whole-machine consumption.
 
 <details>
-<summary>Provisional GPU joules per simulated nanosecond by host</summary>
+<summary>Provisional GPU energy in J/ns</summary>
 
 The ledger also includes sampled GPU joules. Dividing each row’s GPU joules by its measured simulated nanoseconds, then taking the median, gives the following **provisional GPU J/ns**.
 
@@ -109,7 +123,7 @@ On B the 5090 host delivered about 17% more simulated time per day than the 4090
 The [ledger](../../release/ledger.csv) contains 179 valid rows out of 510 planned units. These include 108 V71.3 timings across 18 configurations. The six transfer runs recorded 100 ns each, twice the planned duration. The larger campaign totals remain author-reported. Timing repeats share starting conditions.
 
 <details>
-<summary>Valid runs, measured windows, reset steps and differences from the plan</summary>
+<summary>Trial counts and timing windows</summary>
 
 | Track | Valid rows | Recorded duration | What can be checked |
 |---|---:|---:|---|
@@ -135,7 +149,7 @@ The original campaign reported 333 valid runs, 6.6 µs of ensembles and a maximu
 **A separate 1 µs bilayer check failed for both V71.3 variants.** The [VAL-S2-A comparison](../../results/public_val_s2_a_20261219/score_long_A.json) used tuned and static-list GROMACS 2026.4 controls. P4 failed on BoxX, BoxZ and Lennard-Jones energy. P8 failed on angle energy, chain order and Lennard-Jones energy. The [observable table](../../results/public_val_s2_a_20261219/rows_A.tsv) distinguishes failed, inconclusive and stock-algorithm-sensitive quantities. This comparison is separate from the 100 ns trace and the 64 ns V72D-slim timing pairs.
 
 <details>
-<summary>Tuned and static stock rates alongside V71.3 P4, P8 and P10</summary>
+<summary>Stock and V71.3 rates at 1 µs</summary>
 
 The [1 µs runs](../../results/public_val_s2_a_20261219/throughput.json) on an RTX 4070 Ti SUPER used one start per system and **one execution per configuration**. These values use 86,400 seconds divided by complete wall time, including both segments for A P8 and B P10. The available [integrity checks](../../results/public_val_s2_a_20261219/integrity.json) identify the GPU and input checks for each record. Reusing A’s tuned control does not create a second stock repeat.
 
@@ -165,7 +179,7 @@ The [solubilization pilot](SOLUBILIZATION.md) compares early energies and later 
 The denominator measures 9.8 ns of the first 10 ns stock segment after a 10,000-step reset. Patched logs cover 350–750 ns. Appended segments printed negative rates and contribute no timing. [All 20 comparisons](../../results/public_val_s5_stock_compare_20261219/paired_20.tsv)
 
 <details>
-<summary>Stock command selection, cross-host ratios and build-specific ranges</summary>
+<summary>Stock commands and pilot rates</summary>
 
 **P / S is a cross-host RTX 4090 ratio (descriptive).** Each `rep_prod.tpr` matched byte for byte. All 20 rows record `same_host = no`. Stock ran on one RTX 4090. V71.3 and V71.4 O1 each ran on another board. The numerator uses the patched production log over 350–750 ns. The denominator uses the first 10 ns stock segment after a 10,000-step timer reset, leaving 490,000 measured steps or 9.8 ns. Later appended segments printed negative rates and contribute no timings.
 
@@ -185,7 +199,7 @@ The full range was 8.56×–9.69× with a 9.14× median across these 20 inputs. 
 The energy comparison uses 2 ns through the stock endpoint in both arms. Temperature averaged 0.073 K higher with the patch. SURF1208 showed the largest relative potential-energy difference. One trajectory per arm limits interpretation.
 
 <details>
-<summary>Range of differences and block-based uncertainty across the 20 controls</summary>
+<summary>Uncertainty and audit findings</summary>
 
 For each system the energy comparison used the same interval on both trajectories, from 2 ns through the stock endpoint. The differences below are patched minus stock over that window. The descriptive z scores use standard errors from 0.5 ns blocks. The 20 rows span different inputs, each with one run per arm. The counts indicate which differences merit inspection and do not establish equivalence.
 
@@ -199,13 +213,15 @@ For each system the energy comparison used the same interval on both trajectorie
 
 Temperature averaged 0.073 K higher in the patched runs, with a positive difference in 12 of 20 systems. The largest relative potential-energy difference occurred in SURF1208. [All 280 term comparisons](../../results/public_val_s5_stock_compare_20261219/paired_20_terms.tsv).
 
-</details>
-
-**The reproduction audit returned `BLOCK`.** All 846 acceptance flags and 20 stock verdicts reproduced. No integrity check blocked the result. The three numerical findings under the prespecified 10⁻⁹ value rule remain on record, along with one privacy note. [Criterion-level results](../../results/public_val_s5_stock_compare_20261219/gate_recompute.tsv) · [Findings and recorded verdict](../../results/public_val_s5_stock_compare_20261219/summary.json) · [Four-file manifest](../../results/public_val_s5_stock_compare_20261219/SHA256SUMS.txt).
+**Reproduction findings**
 
 - **R-1.** Restarting with `mdrun -cpi -append` rewrote the energy frame at all 27 checkpoint boundaries. Replaying the final EDR therefore changed 75 intermediate criterion values. The original evaluation-time snapshots reproduced 74 of those 75 values and 647 of 648 intermediate half-window averages.
 - **R-2.** Three averages fell within roughly 9 × 10⁻⁹ to 4 × 10⁻⁸ relative distance of a six-significant-digit `gmx energy` rounding boundary. Two final criterion values differed beyond the numerical reproduction rule.
 - **N-1.** Private container logs retain a hostname. The public comparison files omit that identifier.
+
+</details>
+
+**The reproduction audit returned `BLOCK`.** All 846 acceptance flags and 20 stock verdicts reproduced. No integrity check blocked the result. The three numerical findings under the prespecified 10⁻⁹ value rule remain on record, along with one privacy note. [Criterion-level results](../../results/public_val_s5_stock_compare_20261219/gate_recompute.tsv) · [Findings and recorded verdict](../../results/public_val_s5_stock_compare_20261219/summary.json) · [Four-file manifest](../../results/public_val_s5_stock_compare_20261219/SHA256SUMS.txt).
 
 ### Which systems reached the end
 
@@ -216,7 +232,7 @@ SURF1363, SURF1553 and SURF1307 have matching production inputs. SURF2138 failed
 All 20 fitted drift rates were positive. SURF1474 and SURF2194 had the largest values. The public bundle has summaries for these runs and omits the 20 source energy files.
 
 <details>
-<summary>Four earlier failures and the three verified input matches</summary>
+<summary>Overflows and input matches</summary>
 
 | Earlier V71.3 abort | Step reported | Completed with V71.4 | Public identity evidence |
 |---|---:|---:|---|
@@ -230,7 +246,7 @@ The last failure came about 356.8 ns into the run. Short smoke tests alone would
 </details>
 
 <details>
-<summary>Run lengths, drift by build and the range of state averages</summary>
+<summary>Run lengths and drift by build</summary>
 
 | Build | Completed systems | Total time | Median signed drift | Range |
 |---|---:|---:|---:|---:|
@@ -256,7 +272,7 @@ V72D-slim reached 10.892× on the bilayer but failed temperature and drift again
 [Historical rates, estimators and step times](data/paired-timing.csv) · [CPU and GPU profiles](ENGINE.md#where-each-step-goes)
 
 <details>
-<summary>Historical stock commands, rates and estimators by build</summary>
+<summary>Earlier commands and rates</summary>
 
 **Stock configuration.** For the 4070 Ti SUPER neutral tests, stock A used six OpenMP threads, GPU nonbonded and bonded forces, and CPU update because of its virtual sites and triangles. Stock B used 16 threads, GPU forces and GPU update. In the [stock screen](../../notes/neon_phase1_closeout_audit.md) the winning B release configuration used no graph. The [trial audit](../../notes/neon_phase4_timing_audit_20261217.md) records each selected command. For C, the [confirmed defaults](../../notes/astra_sysC_results.md) outperformed the manually tuned alternatives. PME load balancing selected 128³ and 1.575 nm. The [4080 SUPER bilayer protocol](../../notes/astra_v72d_slim_formal.md) used six stock threads and eight patched threads. These are the measured controls for their respective inputs. No global optimum is implied.
 
@@ -289,7 +305,7 @@ The last row’s median rates would give 10.930× if divided directly. Its regis
 No all-atom, million-particle, multi-GPU or independent pure-water accuracy result follows from this evidence.
 
 <details>
-<summary>What the timing, capacity and long-run tests establish</summary>
+<summary>Limits of the evidence</summary>
 
 | Question | Answer supported today | Evidence boundary |
 |---|---|---|
@@ -305,10 +321,10 @@ No all-atom, million-particle, multi-GPU or independent pure-water accuracy resu
 
 ## Changes since the original plan
 
-The [original plan](GROMACS-validation.md) includes proposed trials. The ledger records which trials actually ran. The later 2×2 bilayer target differs from the 2×1 design in the [drift study](drift-study/README.md).
+The [original plan](GROMACS-validation.md) describes the proposed trials. The ledger records which ran. The [19 December 2026 proposal](drift-study/README.md) specified a 2×1 bilayer. The [completed study](../../results/public_val_s6_20261219/README.md) used 2×2 bilayers and retained the original failures alongside the replacement runs.
 
 <details>
-<summary>Evidence history through 19 December 2026</summary>
+<summary>History through 19 December 2026</summary>
 
 | Commit | What changed | How to interpret the evidence |
 |---|---|---|
@@ -321,7 +337,8 @@ The [original plan](GROMACS-validation.md) includes proposed trials. The ledger 
 | [51cbdb5](https://github.com/aaltamimi2/faster-dynamics/commit/51cbdb5a131fd139296e54d01f6d9b038e3a8994) | Promoted the redesigned page and added 1 µs results. | Retain the two failed A settings and preliminary B verdict. |
 | [80c2393](https://github.com/aaltamimi2/faster-dynamics/commit/80c239337eaf8dc6e3218e6551677729bf49dc01) | Added stock results for 20 surfactants. | Distinguish time-matched energy comparisons from rates measured on different hosts. |
 | [21cfffa](https://github.com/aaltamimi2/faster-dynamics/commit/21cfffab591a0c3b6508ed69698e610e252921a0) | Added the four-GPU stock comparison and two stock mixture controls. | Keep same-board timings, fallback hosts and exploratory mixture rates separate. |
+| [95a7755](https://github.com/aaltamimi2/faster-dynamics/commit/95a7755d571c1d9b3cf5ad76b61c76e55db80027) | Added the SC13 patch and VAL-S6 evidence. | Separate the short timings from the two 1 µs bilayer trajectories. |
 
 </details>
 
-[Inspect the numerical data](data/) · [Reproduce the analysis](REPRODUCE.md) · [Landing-page design](REDESIGN.md)
+[Numerical data](data/) · [Reproduce the analysis](REPRODUCE.md) · [Energy drift](DRIFT.md) · [Surfactant pilot](SOLUBILIZATION.md)

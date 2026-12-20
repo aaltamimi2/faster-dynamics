@@ -4,21 +4,25 @@
 
 Mean box lengths for all 20 pure surfactants agreed with prior references within **0.0153%**. In the neutral mixture, both box lengths rounded to 22.032 nm, yet aggregates averaged **74 molecules versus 157** in the reference and were still growing.
 
+Each system had just **one completed patched trajectory**. The pure runs cover 350–750 ns. Each mixture comparison uses 26 frames from the final 100 ns of a 350 ns pilot.
+
+[Aggregation](#box-length-and-aggregation) · [Timing](#timing-and-retries) · [Early energies](#early-energy-comparisons) · [Audit](#what-reproduced)
+
 <picture>
   <source media="(max-width: 660px)" srcset="figures/solubilization-structure-narrow.png">
   <img src="figures/solubilization-structure.png" alt="All 20 pure mean box lengths agreed with prior references within 0.0153 percent. Neutral aggregate size grew from 63.95 to 84.35 versus 156.88 in the reference. The charged mean stayed at 123.01 versus 135.05.">
 </picture>
 
-Each system had just one completed patched trajectory. The pure runs cover 350–750 ns. The mixture comparison uses 26 frames from the final 100 ns of each 350 ns pilot. Short stock runs answer a separate question about [early energies](#early-energy-comparisons).
+The prior reference and the pilot may use different aggregation definitions. Short stock controls address [early energies](#early-energy-comparisons).
 
 ## Box length and aggregation
 
 The size-weighted mean in the neutral mixture rose from **63.95 to 84.35** between halves of the 250–350 ns window. The charged mixture retained the same three clusters, with a mean of 123.01 against 135.05 in the reference. One persistent arrangement gives little evidence about rearrangement rates.
 
-Reference summaries may use different aggregation definitions. The 20 pure systems still lack a full-trajectory comparison of aggregate sizes. Their fitted drift rates were all positive, from +0.061338 to +0.104728 kJ mol⁻¹ bead⁻¹ ns⁻¹.
+The 20 pure systems still lack a full-trajectory comparison of aggregate sizes. Their fitted drift rates were all positive, from +0.061338 to +0.104728 kJ mol⁻¹ bead⁻¹ ns⁻¹.
 
 <details>
-<summary>Contact definition, structural measurements and cutoff sensitivity</summary>
+<summary>Contacts and cutoff sensitivity</summary>
 
 For each mixture we sampled every 4 ns from **250 through 350 ns**. Tail contacts closer than 0.60 nm across periodic boundaries connect molecules. Components of at least five molecules count as aggregates. The size-weighted mean is Σn² / Σn over those components. The monomer fraction includes every molecule outside them. Each half contains 13 frames. The prior summaries may use different definitions.
 
@@ -42,21 +46,21 @@ For each mixture we sampled every 4 ns from **250 through 350 ns**. Tail contact
 
 <a name="throughput-and-reliability"></a>Stock GROMACS 2026.4 and the patches ran on different RTX 4090 hosts for the 20 pure systems. Each binary mixture used one RTX 4080 SUPER for both engines. All ratios compare unequal durations, with one completed patched run per input.
 
+The pure systems reached a **9.14× median**. This descriptive ratio uses the first 9.8 measured ns of stock after the reset. All TPRs matched byte for byte. Hardware, workloads and windows differ, so the group medians cannot isolate the effect of the capacity change.
+
+**Pure surfactants.** A neighbor-list row can fill up in a dense region. V71.4 O1 raised its capacity from 144 to 192 entries per bead. V71.4 O1 completed all 16 pure systems assigned to it. V71.3 completed the other four. The 20 retained runs had zero row overflows and zero nonfinite observations. Three earlier aborts have matching production inputs (SURF1307, SURF1363 and SURF1553). SURF2138 failed in a short smoke test. Its later 350 ns completion has no public input-identity comparison to that abort. [Attempt history and step-zero checks](AUDIT.md#which-systems-reached-the-end)
+
+The neutral mixture reached 6.89× with V71.3 RF. DTAB / SDS reached 9.15× with **C04-C sparse Ewald against tuned PME**. That result includes a solver change. The first charged stock attempt aborted during PME tuning. Both valid stock controls ran for 20 ns against 350 ns patched pilots. Only the first 10 ns stock segment supplied timing data. The supplied TPR and original MDP also specify different step counts.
+
+<details>
+<summary>Rates, builds and timing windows</summary>
+
 <picture>
   <source media="(max-width: 660px)" srcset="figures/solubilization-speed-narrow.png">
   <img src="figures/solubilization-speed.png" alt="Twenty pure systems reached 8.56 to 9.69 times stock throughput on separate RTX 4090 hosts. Four prior overflows cleared. Two single-run mixtures on the same RTX 4080 SUPER as stock reached 6.89 and 9.15 times the stock rate.">
 </picture>
 
 Squares show stock rates and circles show patched rates in simulated µs/day. Durations refer to the patch. The pilots cover 12.35 µs for pure systems and another 700 ns for mixtures.
-
-The pure systems reached a **9.14× median**. This descriptive ratio uses the first 9.8 measured ns of stock after the reset. All TPRs matched byte for byte. Hardware, workloads and windows differ, so the group medians cannot isolate the effect of the capacity change.
-
-**Pure surfactants.** A neighbor-list row can fill up in a dense region. V71.4 O1 raised its capacity from 144 to 192 entries per bead. All 16 attempts with the larger limit finished. The 20 retained runs had zero row overflows and zero nonfinite observations. Three earlier aborts have matching production inputs (SURF1307, SURF1363 and SURF1553). SURF2138 failed in a short smoke test. Its later 350 ns completion has no public input-identity comparison to that abort. [Attempt history and step-zero checks](AUDIT.md#which-systems-reached-the-end)
-
-The neutral mixture reached 6.89× with V71.3 RF. DTAB / SDS reached 9.15× with **C04-C sparse Ewald against tuned PME**. That result includes a solver change. The first charged stock attempt aborted during PME tuning. Both valid controls used shorter lengths than the pilots. The supplied TPR and original MDP also specify different step counts.
-
-<details>
-<summary>Build assignments, timing windows and stock configuration</summary>
 
 | Production log | Runs | Patched time | Stock time | Patched / stock throughput |
 |---|---:|---:|---:|---:|
@@ -70,7 +74,7 @@ The neutral mixture reached 6.89× with V71.3 RF. DTAB / SDS reached 9.15× with
 </details>
 
 <details>
-<summary>Binary input lengths, step counts and PME tuning</summary>
+<summary>Mixture inputs and PME tuning</summary>
 
 **Binary mixtures.** Each box began with 144 molecules of each surfactant. Stock and patch used the same MDP and TPR hashes on one RTX 4080 SUPER. Both pilots started at step zero. The supplied TPR specified 17.5 million steps at 20 fs, while the original MDP listed 5 million steps. The stock controls used shorter command-line lengths. Their first 10 ns supplied the following rates.
 
@@ -87,6 +91,13 @@ The charged stock control kept **PME tuning enabled**. The first attempt reset c
 
 <a name="early-energies-against-stock"></a>For each of the 22 inputs the comparison covers 2 ns through the stock endpoint, at most 20 ns. Eleven pure controls stabilized. Nine missed the bond or angle criterion. **Neither mixture stabilized.** These short windows do not establish equilibrium.
 
+All 20 pure controls passed temperature, pressure, box, potential and Lennard-Jones checks. The nine misses concern the 0.25% split criterion. The mean temperature difference across the 20 pure systems was **+0.073 K**. The largest absolute box-edge difference was **0.00698%**. SURF1208 had the largest potential-energy difference, **+0.0411052%**. Small percentages can still be measurable relative to the fluctuations in a short trajectory. [Per-term results and uncertainty](AUDIT.md#what-the-new-controls-add)
+
+Both mixtures ended at **14/16 checks** (`stabilized=false`). Bond and angle differences exceeded the split limit in both stock and patched windows. The [step-zero comparison](../../results/public_binary2_stock_20261219/step0.tsv) covers energy-file terms only.
+
+<details>
+<summary>Energy plots and matched windows</summary>
+
 <picture>
   <source media="(max-width: 660px)" srcset="figures/solubilization-energies-narrow.png">
   <img src="figures/solubilization-energies.png" alt="Matched patch minus stock means for 22 systems. The largest absolute density difference was 0.02093 percent and the largest potential-energy difference was 0.04111 percent. Eleven pure controls and neither mixture met the within-stock split rule.">
@@ -94,14 +105,7 @@ The charged stock control kept **PME tuning enabled**. The first attempt reset c
 
 Each difference is the patched mean minus the stock mean over matched times. Percentages use the absolute stock mean. The split check compares halves of the same stock run.
 
-All 20 pure controls passed temperature, pressure, box, potential and Lennard-Jones checks. The nine misses concern the 0.25% split criterion. The mean temperature difference across the 20 pure systems was **+0.073 K**. The largest absolute box-edge difference was **0.00698%**. SURF1208 had the largest potential-energy difference, **+0.0411052%**. Small percentages can still be measurable relative to the fluctuations in a short trajectory. [Per-term results and uncertainty](AUDIT.md#what-the-new-controls-add)
-
-Both mixtures ended at **14/16 checks** (`stabilized=false`). Bond and angle differences exceeded the split limit in both stock and patched windows. The [step-zero comparison](../../results/public_binary2_stock_20261219/step0.tsv) covers energy-file terms only.
-
-<details>
-<summary>Matched-window differences, extension rule and electrostatic terms</summary>
-
-The first stock check came at 10 ns. Runs that missed a criterion continued in 5 ns segments up to 20 ns. **Eleven pure controls stabilized.** The other nine missed only the **0.25%** split criterion on bond or angle energy. Temperature, pressure, box, potential and LJ checks passed for all 20 at their endpoints.
+The first stock check came at 10 ns. Runs that missed a criterion continued in 5 ns segments up to 20 ns. All 20 eventually passed the bulk checks. The remaining nine misses involved only the **0.25%** split criterion on bond or angle energy.
 
 | Patched minus stock | Pure systems, range | SURF1345 / SURF1369 | DTAB / SDS |
 |---|---:|---:|---:|

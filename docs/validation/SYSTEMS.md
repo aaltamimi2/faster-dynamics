@@ -4,15 +4,17 @@
 
 Each cell includes every solvent bead and counterion. Use the printed box lengths to compare sizes because the three views have different scales.
 
+[A · Skin lipids](#a--skin-lipid-bilayer) · [B · Neutral micelles](#b--neutral-micelles) · [C · Ionic micelles](#c--ionic-micelles)
+
 <picture>
   <source media="(max-width: 660px)" srcset="figures/systems-narrow.png">
   <img src="figures/systems.png" alt="At 100 ns the bilayer has 5,259 sites and the neutral surfactant box has 67,566. The ionic box at 20 ns includes 90,483 sites, with 578 chloride counterions. Each cell includes all water beads.">
 </picture>
 
-The [deposited frames](../../results/public_samples_abc/) show V71.3 at 100 ns for the bilayer and neutral micelles, and C04-D at 20 ns for ionic micelles. C04-D failed its synthetic drift and restart tests. These snapshots show individual trajectories.
+These [deposited frames](../../results/public_samples_abc/) show individual trajectories. A is the earlier 1×1 bilayer. The 2×2 study did not deposit coordinates.
 
 <details>
-<summary>Cell contents, site counts and final box lengths</summary>
+<summary>Composition and box lengths</summary>
 
 | System | Contents of one box | Total sites | Final box lengths, nm | Recorded interval |
 |---|---|---:|---|---:|
@@ -26,19 +28,23 @@ Counts include virtual sites. Pale blue dots show water. Solid edges face the vi
 
 ## What changes over a trajectory
 
+A and B show V71.3 through 100 ns. C shows C04-D through 20 ns. Water is hidden. C04-D failed synthetic drift and restart checks.
+
+[A · Skin lipids](#a--skin-lipid-bilayer) · [B · Neutral micelles](#b--neutral-micelles) · [C · Ionic micelles](#c--ionic-micelles)
+
 <picture>
   <source media="(max-width: 660px)" srcset="figures/timepoints-narrow.png">
   <img src="figures/timepoints.png" alt="First, midpoint and final saved frames for each full cell, with water hidden. The neutral series cover 0, 50 and 100 ns. The ionic series covers 0, 10 and 20 ns. Camera angles stay fixed within each series.">
 </picture>
 
-Only water is hidden. Each series keeps the camera and fractional origin fixed as its box evolves. The first saved frames of B and C already contain aggregates. Overlap in a projection cannot establish a merger, equilibration or a rate.
+Each series keeps the camera and fractional origin fixed as its box evolves. The first saved frames of B and C already contain aggregates. Overlap in a projection cannot establish a merger, equilibration or a rate.
 
 ### A · Skin lipid bilayer
 
 The membrane contains 96 ceramides, 96 cholesterol molecules and 96 fatty acids. Pressure coupling lets the membrane plane and the normal respond separately. Check area per lipid, thickness, chain order and cholesterol tilt. An average temperature can hide uneven heating between lipids and water.
 
 <details>
-<summary>Lipid sites, virtual sites and temperature groups</summary>
+<summary>Lipids and temperature groups</summary>
 
 Each XCER ceramide has 13 sites, each cholesterol nine and each protonated lignoceric acid seven. The 2,784 lipid sites form the membrane. **Warm gray** marks the hydrocarbon regions. **Slate blue** marks ceramide and acid head sites COH, OH1, AM2 and COOH. **Gold** marks all cholesterol sites, including virtual sites. The long axis is normal to the membrane.
 
@@ -53,7 +59,7 @@ Two temperature groups separate lipids from water. Semi-isotropic pressure coupl
 Water accounts for 96.47% of the sites. All 11 sites on each SURF1268 molecule have zero charge. A single fusion can change the largest aggregate and the free-monomer fraction even when local radial distributions look similar. A rate estimate needs full trajectories and independent starts.
 
 <details>
-<summary>Head and tail sites of SURF1268</summary>
+<summary>SURF1268 head and tail</summary>
 
 Each SURF1268 molecule has four hydrocarbon sites C01–C04 in **warm gray**, six E05–E10 sites in **slate blue** and a terminal P11 in **pale green**. All 11 sites carry zero charge. Solvent occupies 96.47% of the bead count. This makes the water-dominated pair calculation a large part of each step.
 
@@ -66,7 +72,7 @@ Each SURF1268 molecule has four hydrocarbon sites C01–C04 in **warm gray**, si
 Two positive sites per SURF762 molecule and 578 chloride ions give zero net charge. The input requests PME. The recorded C04-D trajectory used [sparse Ewald](ENGINE.md#how-c03-computes-electrostatics). Check counterion association, headgroup correlations, forces, virial and both parts of the electrostatic energy alongside aggregation.
 
 <details>
-<summary>SURF762 charge, linker and tail sites</summary>
+<summary>SURF762 charges and tails</summary>
 
 Each SURF762 molecule contains 15 sites. The two **terracotta** sites Q05 and Q10 each carry +1 elementary charge. **Slate blue** identifies the linker sites R07, R08, R15, C06 and C09. **Warm gray** marks the tails. The **navy** chloride ions balance the +578 total charge on the surfactants.
 
@@ -86,7 +92,7 @@ These are [generated starting coordinates](../../validation/inputs/build_cg_fixt
 The initial water density of 997 kg/m³ was an input choice. The [mixture densities](DRIFT.md#temperature-pressure-and-density) cannot establish equilibrated bulk-water density.
 
 <details>
-<summary>Composition, packing and initial density of each control</summary>
+<summary>Control mixtures and density</summary>
 
 *The renderings show full initial periodic cells.* **w** *Water sites appear in pale blue.* **m** *Gold marks both sites of each DMSO molecule.* **y** *Slate blue marks the polar sites and warm gray the tails of Y8.*
 
@@ -107,7 +113,7 @@ The full GRO files include water. The B and C trajectories store only `NONWATER`
 The [sample description](../../results/public_samples_abc/README.md) reports 21 ns for C. The final saved energy and trajectory frames are at step 1,000,000, or **20.000 ns**. The plots end there.
 
 <details>
-<summary>Run identifiers, sampling intervals and matching files</summary>
+<summary>Run IDs and matching files</summary>
 
 | Sample and run identifier | Energy samples | Coordinate frames | Matched structure for the trajectory |
 |---|---|---|---|
@@ -126,7 +132,7 @@ All three inputs use a 20 fs step, 1.1 nm real-space cutoffs, V-rescale and C-re
 Each box uses an orthographic projection. The endpoint view retains solvent. The optional close-ups below select a single component for each micelle system and hide water and ions.
 
 <details>
-<summary>Camera positions, periodic translations and box edges</summary>
+<summary>Cameras and box boundaries</summary>
 
 For B and C the whole-box renderer takes the largest projected gap in the endpoint surfactant coordinates along each axis and places the periodic boundary at its midpoint. It applies that one fractional translation to **every** site, including all water and ions, before wrapping the coordinates into the primary cell. A keeps its original origin. Each trajectory series uses the same fractional shift for all three times. An orthographic camera projects the eight measured box corners. Three dashed edges meet at the farthest vertex. The other nine edges are solid. Solutes occlude one another by their front depth. At the endpoints, opaque water dots sit behind the solutes. A fixed upper-left light direction selects flat tones. Display radii and water dot sizes serve only to make the sites legible.
 
@@ -135,7 +141,7 @@ For B and C the whole-box renderer takes the largest projected gap in the endpoi
 </details>
 
 <details>
-<summary>Optional molecular detail and the exact subset used</summary>
+<summary>Optional molecular close-ups</summary>
 
 <picture>
   <source media="(max-width: 660px)" srcset="figures/closeups-narrow.png">
