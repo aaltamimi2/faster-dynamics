@@ -64,6 +64,21 @@ STOCK_TEARDOWN_USD = 0.02  # reserved from the stock sub-cap for pull + stop
 CREDIT_POLL_S = 300.0
 WORKER_GRACE_MIN = 12.0
 SUITE_SLACK_S = 900.0  # suite legs: verify + gunzip + collect around the script's own timeout
+# VM clock (live g4 2026-12-20: the VM clock read ~1115 s behind ours; VERA 1406, LYRA 1408, NEON): the worker and the
+# deadman compare --deadline-utc / --horizon-utc with the VM clock, so launch passes both on the VM's clock
+VM_CLOCK_CMD = "date +%s.%N"  # the VM's CLOCK_REALTIME as epoch seconds (zone-free)
+VM_CLOCK_SAMPLES = 3
+VM_CLOCK_MAX_RTT_S = 10.0  # a slower round trip cannot place the VM clock well enough to convert the deadline
+VM_CLOCK_STEP_S = 5.0  # watch: an offset change beyond this (plus both measurements' uncertainty) is a clock step
+VM_CLOCK_NOTE_S = 60.0  # launch: an offset beyond this is printed (converted, never refused)
+# LYRA 1408 sec 2.1: one nvidia-smi stamp in the telemetry sampler's own environment (aa_bench nvsmi_env: TZ=UTC,
+# LC_ALL=C) between two VM epochs, then the VM's own zone
+VM_TZ_CMD = ("date +%s.%N && TZ=UTC LC_ALL=C nvidia-smi --query-gpu=timestamp --format=csv,noheader -i 0 && "
+             "date +%s.%N && env -u TZ date +%z")
+VM_TZ_TOL_S = 2.0  # NEON 2026-12-20: refuse a launch whose nvidia-smi stamp reads > 2 s off the VM's UTC clock
+NVSMI_STAMP_RE = re.compile(r"\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2}\.\d+")
+VM_CLOCK_RULE = ("NEON-ratified LYRA 1408 sec 2.2: a timed leg whose window contains a recorded > 5 s VM clock step "
+                 "(forward or backward) is not scored of record and is re-run")
 SAFE_REL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_./@+-]{0,220}$")
 PRIVATE_RE = re.compile(r"\b\d{1,3}(?:\.\d{1,3}){3}\b|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.I)
 GATE_DIRS = (ROOT / "inbox", ROOT / "docs", Path("/home/aaltamimi2/gmx5x-lab/inbox/neon"))
@@ -990,6 +1005,156 @@ DEADMAN_PROBES = 4
 DEADMAN_PROBE_S = 10.0
 
 
+def vm_clock_offset(rem, *, samples=VM_CLOCK_SAMPLES, wall=time.time):
+    """VM clock minus local clock (s), from the round trip with the narrowest local bracket."""
+    best = None
+    for _ in range(samples):
+        t_a = wall()
+        out = rem.text(VM_CLOCK_CMD, timeout=30)
+        t_b = wall()
+        try:
+            vm = float(out.strip().splitlines()[-1])
+        except (ValueError, IndexError):
+            raise AaError(f"unreadable VM clock reply {redact(out)[:60]!r}") from None
+        need(math.isfinite(vm) and vm > 1.6e9, f"implausible VM clock {vm!r}")
+        if best is None or t_b - t_a < best[2]:
+            best = (vm, (t_a + t_b) / 2.0, t_b - t_a)
+    vm, mid, rtt = best
+    need(rtt <= VM_CLOCK_MAX_RTT_S, f"VM clock round trip {rtt:.1f} s > {VM_CLOCK_MAX_RTT_S:g} s: the offset is not "
+                                    f"measurable")
+    return {"offset_s": round(vm - mid, 3), "rtt_s": round(rtt, 3), "vm_epoch": round(vm, 3),
+            "local_epoch": round(mid, 3), "measured_utc": fmt_utc(mid)}
+
+
+def nvsmi_stamp_epoch(text):
+    """An nvidia-smi --query-gpu=timestamp value read as UTC, the way aa_m4_score reads gpu.csv."""
+    return datetime.strptime(text.strip(), "%Y/%m/%d %H:%M:%S.%f").replace(tzinfo=timezone.utc).timestamp()
+
+
+def vm_tz_check(rem):
+    """LYRA 1408 sec 2.1 (NEON 2026-12-20): an nvidia-smi stamp taken in the telemetry sampler's own environment must
+    read, as UTC, within VM_TZ_TOL_S of the VM's [before, after] epochs. Otherwise every telemetry window is shifted by
+    the zone offset, and a suite longer than that offset could pass V4 on another leg's samples. Records date +%z."""
+    out = rem.text(VM_TZ_CMD, timeout=90)
+    lines = [ln.strip() for ln in out.strip().splitlines() if ln.strip()]
+    try:  # date, nvidia-smi (a driver may print a warning line before its stamp), date, zone
+        stamp = next(x for x in lines[1:-2] if NVSMI_STAMP_RE.fullmatch(x))
+        e1, nv, e2, tz = float(lines[0]), nvsmi_stamp_epoch(stamp), float(lines[-2]), lines[-1]
+    except (ValueError, IndexError, StopIteration):
+        raise AaError(f"unreadable VM time-zone check reply {redact(out)[:120]!r}") from None
+    need(re.fullmatch(r"[+-]\d{4}", tz), f"unreadable VM zone {redact(tz)[:20]!r}")
+    off = nv - min(max(nv, e1), e2)  # 0 inside the VM's own bracket
+    rec = {"nvsmi_minus_vm_utc_s": round(off, 3), "bracket_s": round(e2 - e1, 3), "vm_tz": tz, "nvsmi_stamp": stamp}
+    need(abs(off) <= VM_TZ_TOL_S, f"LYRA 1408 sec 2.1: nvidia-smi under TZ=UTC stamps {off:+.1f} s off the VM's UTC "
+                                  f"clock (VM zone {tz}): telemetry windows would not line up with the legs")
+    return rec
+
+
+def vm_clock_at_launch(rem):
+    """Clock offset + time-zone check before anything starts; a refusal leaves the VM untouched."""
+    clk, tzr = vm_clock_offset(rem), vm_tz_check(rem)
+    if abs(clk["offset_s"]) > VM_CLOCK_NOTE_S:
+        print(f"NOTE: the VM clock is {clk['offset_s']:+.1f} s off the local clock: the worker and the deadman get the "
+              f"deadline and the horizon on the VM's clock", file=sys.stderr)
+    return clk, tzr
+
+
+class VmClockTrack:
+    """VM-minus-local offsets seen by the watch's probes (a whole-second VM utc against the local bracket), and the
+    steps among them. A step rebases, so a later step is measured from the new level."""
+
+    def __init__(self, launch_clock=None):
+        lc = launch_clock or {}
+        self.samples, self.steps = [], []
+        self.base = lc.get("offset_s")
+        self.base_unc = float(lc.get("rtt_s") or 0.0) / 2.0
+        self.base_source = "launch" if self.base is not None else None
+        self.prev = (lc.get("vm_epoch"), lc.get("local_epoch")) if self.base is not None else None
+        self.first = self.base
+
+    def probe(self, vm_utc, t_a, t_b, tag):
+        try:
+            vm = parse_utc(vm_utc) + 0.5  # a whole-second stamp: the VM read lies in [s, s + 1)
+        except (TypeError, ValueError):
+            return None
+        mid, unc = (t_a + t_b) / 2.0, 0.5 + (t_b - t_a) / 2.0
+        off = vm - mid
+        self.samples.append({"local_utc": fmt_utc(mid), "vm_utc": vm_utc, "offset_s": round(off, 2),
+                             "unc_s": round(unc, 2)})
+        if self.base is None:
+            self.base, self.base_unc, self.base_source, self.first = off, unc, "first probe", off
+        elif abs(off - self.base) > VM_CLOCK_STEP_S + unc + self.base_unc:
+            dev = off - self.base
+            pv = self.prev[0] if self.prev and self.prev[0] is not None else vm
+            lo, hi = min(pv, vm) - abs(dev) - 1.0, max(pv, vm) + abs(dev) + 1.0
+            st = {"dev_s": round(dev, 1), "from_offset_s": round(self.base, 1), "to_offset_s": round(off, 1),
+                  "local_from_utc": fmt_utc(self.prev[1]) if self.prev and self.prev[1] is not None else None,
+                  "local_to_utc": fmt_utc(mid), "vm_window_utc": [fmt_utc(math.floor(lo)), fmt_utc(math.ceil(hi))]}
+            self.steps.append(st)
+            event(event="vm_clock_step", tag=tag, **st)
+            print(f"WARNING: VM clock step {dev:+.1f} s (offset {self.base:+.1f} -> {off:+.1f} s): timed legs in "
+                  f"{st['vm_window_utc'][0]}..{st['vm_window_utc'][1]} (VM clock) are re-run, not scored",
+                  file=sys.stderr)
+            self.base, self.base_unc = off, unc
+        self.prev = (vm, mid)
+        return off
+
+    def summary(self):
+        offs = [s["offset_s"] for s in self.samples]
+        dev = max((o - self.first for o in offs), key=abs, default=0.0) if self.first is not None else None
+        return {"base_source": self.base_source, "base_offset_s": None if self.first is None else round(self.first, 2),
+                "last_offset_s": offs[-1] if offs else None, "max_dev_s": None if dev is None else round(dev, 2),
+                "samples": len(offs), "steps": len(self.steps)}
+
+
+def legs_in_step_windows(tag, steps):
+    """Timed legs (results legs with t0_utc / t1_utc, VM clock) whose window meets a step's VM-clock window; None when
+    the pulled results cannot be read (the rule is then applied on the R: copy)."""
+    if not steps:
+        return []
+    try:
+        legs = read_json(R_DEST / tag / "results" / f"{tag}_results.json").get("legs") or []
+    except (OSError, ValueError, AttributeError):
+        return None
+    wins = [(parse_utc(s["vm_window_utc"][0]), parse_utc(s["vm_window_utc"][1])) for s in steps]
+    out = []
+    for leg in legs:
+        try:
+            t0, t1 = (datetime.fromisoformat(str(leg[k]).replace("Z", "+00:00")).timestamp()
+                      for k in ("t0_utc", "t1_utc"))
+        except (KeyError, TypeError, ValueError):
+            continue
+        if any(t0 <= hi and t1 >= lo for lo, hi in wins):
+            out.append(leg.get("id"))
+    return out
+
+
+def vm_clock_record(tag, launch, track, pulled):
+    """RUN/vm_clock_<tag>.json and, after a pull, R: vm_clock/<tag>_vm_clock.json (indexed, read back with the run)."""
+    rec = {"schema": "vera.aa.vm_clock/1", "tag": tag, "rule": VM_CLOCK_RULE, "step_threshold_s": VM_CLOCK_STEP_S,
+           "launch_vm_clock": launch.get("vm_clock"), "launch_vm_tz": launch.get("vm_tz"),
+           "deadline_utc": launch.get("deadline_utc"), "deadline_vm_utc": launch.get("deadline_vm_utc"),
+           "horizon_utc": launch.get("horizon_utc"), "horizon_vm_utc": launch.get("horizon_vm_utc"),
+           **track.summary(), "steps": track.steps,
+           "legs_in_step_windows": legs_in_step_windows(tag, track.steps) if pulled else None,
+           "probes": track.samples}
+    path = RUN / f"vm_clock_{tag}.json"
+    write_json(path, rec)
+    rel = f"vm_clock/{tag}_vm_clock.json"
+    if pulled and r_ready():
+        try:
+            data = path.read_bytes()
+            stream_to_r(["cat", str(path)], rel, hashlib.sha256(data).hexdigest(), len(data))
+        except (AaError, OSError) as e:
+            event(event="vm_clock_record_failed", tag=tag, why=redact(str(e))[:160])
+            rel = None
+    else:
+        rel = None
+    out = {k: rec[k] for k in ("base_source", "base_offset_s", "last_offset_s", "max_dev_s", "samples",
+                               "legs_in_step_windows")}
+    return dict(out, steps=len(track.steps), r_rel=rel)
+
+
 def launch_suite(tag, fresh=False):
     rem = Remote().mux()
     lease = rem.lease
@@ -1027,11 +1192,13 @@ def launch_suite(tag, fresh=False):
     else:
         deadline = suite_deadline(lease, plan["timeout_s"] if paired else plan["suite"]["timeout_s"])
     horizon = deadline + 15 * 60
+    clk, tzr = vm_clock_at_launch(rem)
+    off = clk["offset_s"]
     vcpu = max(1, int(math.floor(float(act.get("vcpu") or 8))))
     w = (f"setsid nohup python3 -B aa_bench.py worker --root {root} --plan-name plan_{tag}.json --deadline-utc "
-         f"{fmt_utc(deadline)} --vcpu {vcpu} > state/worker.out 2>&1 < /dev/null &")
+         f"{fmt_utc(deadline + off)} --vcpu {vcpu} > state/worker.out 2>&1 < /dev/null &")
     dm = (f"setsid nohup python3 -B aa_bench.py deadman --root {root} --grace-min "
-          f"{WORKER_GRACE_MIN} --horizon-utc {fmt_utc(horizon)} > state/deadman.out 2>&1 < /dev/null &")
+          f"{WORKER_GRACE_MIN} --horizon-utc {fmt_utc(horizon + off)} > state/deadman.out 2>&1 < /dev/null &")
     rem.run(f"cd {root} || exit 1; touch state/.local_heartbeat; {dm} sleep 2; {w} sleep 1; echo launched", timeout=60)
     time.sleep(5)
     probe = json.loads(rem.text(f"cd {root} && python3 -B aa_bench.py probe --root {root}", timeout=60))
@@ -1049,10 +1216,13 @@ def launch_suite(tag, fresh=False):
                 {"tag": tag, "reserved_s": float(plan["stock_budget_s"]), "dph": float(act["dph_total"]),
                  "launched_utc": utc_now(), "seconds": None})
         update_lease(reserve)
-    event(event="launched", tag=tag, deadline=fmt_utc(deadline), deadman_alive=probe.get("deadman_alive"))
+    event(event="launched", tag=tag, deadline=fmt_utc(deadline), deadman_alive=probe.get("deadman_alive"),
+          vm_clock_offset_s=off, vm_clock_rtt_s=clk["rtt_s"], vm_tz=tzr["vm_tz"])
     write_json(launch_path(tag), {"tag": tag, "deadline_utc": fmt_utc(deadline), "horizon_utc": fmt_utc(horizon),
-                                  "vcpu": vcpu, "launched_utc": utc_now()})
-    print(json.dumps({"launched": True, "tag": tag, "deadline_utc": fmt_utc(deadline), "probe": probe}))
+                                  "deadline_vm_utc": fmt_utc(deadline + off), "horizon_vm_utc": fmt_utc(horizon + off),
+                                  "vm_clock": clk, "vm_tz": tzr, "vcpu": vcpu, "launched_utc": utc_now()})
+    print(json.dumps({"launched": True, "tag": tag, "deadline_utc": fmt_utc(deadline), "vm_clock_offset_s": off,
+                      "vm_tz": tzr["vm_tz"], "probe": probe}))
     return 0
 
 
@@ -1085,21 +1255,26 @@ def cmd_launch(a):
                 f"[ -e $d ] && mv $d $d.old-{tag}; done; true", timeout=120)
     deadline = worker_deadline(lease)
     horizon = deadline + 15 * 60
+    clk, tzr = vm_clock_at_launch(rem)
+    off = clk["offset_s"]
     vcpu = max(1, int(math.floor(float(act.get("vcpu") or 8))))
     # each background job is a simple command with its own redirections, and cd runs in the foreground shell: bash
     # runs a backgrounded `cd X && cmd &` list in a subshell that keeps ssh's stdout open until cmd exits (live
     # 2026-12-20: launch ssh timed out after 60 s although the worker and deadman had both started)
     w = (f"setsid nohup python3 -B aa_bench.py worker --root {REMOTE_ROOT} --deadline-utc "
-         f"{fmt_utc(deadline)} --vcpu {vcpu} > state/worker.out 2>&1 < /dev/null &")
+         f"{fmt_utc(deadline + off)} --vcpu {vcpu} > state/worker.out 2>&1 < /dev/null &")
     dm = (f"setsid nohup python3 -B aa_bench.py deadman --root {REMOTE_ROOT} --grace-min "
-          f"{WORKER_GRACE_MIN} --horizon-utc {fmt_utc(horizon)} > state/deadman.out 2>&1 < /dev/null &")
+          f"{WORKER_GRACE_MIN} --horizon-utc {fmt_utc(horizon + off)} > state/deadman.out 2>&1 < /dev/null &")
     rem.run(f"cd {REMOTE_ROOT} || exit 1; touch state/.local_heartbeat; {dm} sleep 2; {w} sleep 1; echo launched",
             timeout=60)
     time.sleep(5)
     probe = json.loads(rem.text(f"cd {REMOTE_ROOT} && python3 -B aa_bench.py probe --root {REMOTE_ROOT}", timeout=60))
     need(probe["alive"] or probe["state"] in ("done", "error"), f"worker did not start: {probe}")
-    event(event="launched", deadline=fmt_utc(deadline), deadman_alive=probe.get("deadman_alive"))
+    event(event="launched", deadline=fmt_utc(deadline), deadman_alive=probe.get("deadman_alive"),
+          vm_clock_offset_s=off, vm_clock_rtt_s=clk["rtt_s"], vm_tz=tzr["vm_tz"])
     write_json(RUN / "launch.json", {"deadline_utc": fmt_utc(deadline), "horizon_utc": fmt_utc(horizon),
+                                     "deadline_vm_utc": fmt_utc(deadline + off),
+                                     "horizon_vm_utc": fmt_utc(horizon + off), "vm_clock": clk, "vm_tz": tzr,
                                      "vcpu": vcpu, "launched_utc": utc_now()})
     print(json.dumps({"launched": True, "deadline_utc": fmt_utc(deadline), "probe": probe}))
     return 0
@@ -1448,11 +1623,14 @@ def cmd_readback(a):
 
 
 # =============================================================================================== watch
-def watch(poll_s=60.0, *, tag="m0", sleep=time.sleep, clock=time.time):
-    """Heartbeat probes, credit/cap/stock guards; at worker end (or deadline + grace): pull -> readback -> stop."""
+def watch(poll_s=60.0, *, tag="m0", sleep=time.sleep, clock=time.time, wall=time.time):
+    """Heartbeat probes, credit/cap/stock guards; at worker end (or deadline + grace): pull -> readback -> stop.
+    Each probe also places the VM clock; a step beyond VM_CLOCK_STEP_S is recorded with its VM-clock window, and the
+    record (vm_clock/<tag>_vm_clock.json on R:) lists the timed legs it touches (VM_CLOCK_RULE)."""
     launch = read_json(launch_path(tag))
     hard_end = parse_utc(launch["horizon_utc"])
     root = root_for(tag)
+    track = VmClockTrack(launch.get("vm_clock"))
     last_credit = 0.0
     reason = None
     fails = absent = 0
@@ -1475,7 +1653,9 @@ def watch(poll_s=60.0, *, tag="m0", sleep=time.sleep, clock=time.time):
             break
         try:
             rem = Remote()
+            t_a = wall()
             probe = json.loads(rem.text(f"cd {root} && python3 -B aa_bench.py probe --root {root}", timeout=90))
+            t_b = wall()
         except (AaError, subprocess.TimeoutExpired, json.JSONDecodeError) as e:
             event(event="probe_failed", why=redact(str(e))[:160])
             probe = None
@@ -1487,6 +1667,7 @@ def watch(poll_s=60.0, *, tag="m0", sleep=time.sleep, clock=time.time):
                     break
         if probe:
             fails = 0
+            track.probe(probe.get("utc"), t_a, t_b, tag)
             write_json(RUN / ("probe.json" if tag == "m0" else f"probe_{tag}.json"), probe)
             absent = absent + 1 if probe["state"] == "absent" and not probe["alive"] else 0
             if probe["state"] in ("done", "error") or (not probe["alive"] and probe["state"] != "absent") \
@@ -1497,16 +1678,18 @@ def watch(poll_s=60.0, *, tag="m0", sleep=time.sleep, clock=time.time):
             reason = "watch horizon passed"
             break
         sleep(poll_s)
-    event(event="watch_end", reason=reason)
+    event(event="watch_end", reason=reason, vm_clock_steps=len(track.steps))
     pulled = None
     try:
         if "credit" not in (reason or "") and "not running" not in (reason or ""):
             pulled = pull_outbox(Remote(), tag)
     finally:
         stop_instance(f"watch: {reason}")
+    vmc = vm_clock_record(tag, launch, track, pulled)  # before the readback, which then covers it
     rb = readback_all() if pulled else None
     paired_s = reconcile_paired_stock(tag) if pulled and not (rb or {}).get("bad") else None
-    return {"reason": reason, "pulled": pulled, "readback_bad": (rb or {}).get("bad"), "paired_stock_s": paired_s}
+    return {"reason": reason, "pulled": pulled, "readback_bad": (rb or {}).get("bad"), "paired_stock_s": paired_s,
+            "vm_clock": vmc}
 
 
 def cmd_watch(a):

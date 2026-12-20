@@ -3,6 +3,8 @@ foreign rows present), and fake ssh/scp that map /root/aa onto a sandbox. Run: p
 """
 import itertools
 import json
+import math
+import re
 import threading
 import signal
 import os
@@ -10,6 +12,7 @@ import shutil
 import subprocess
 import sys
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
@@ -130,6 +133,19 @@ shutil.copyfile(src, dst)
 '''
 
 
+FAKE_NVSMI = r'''#!/usr/bin/env python3
+import os, sys, time
+from datetime import datetime, timezone
+# the launch's time-zone check only (never a GPU query: no GPU binary runs on this machine)
+if not any(a == "--query-gpu=timestamp" for a in sys.argv[1:]):
+    print("fake nvidia-smi: --query-gpu=timestamp only", file=sys.stderr); sys.exit(9)
+if os.environ.get("FAKE_NVSMI_WARN"):  # some drivers print warnings on stdout before the values
+    print("WARNING: infoROM is corrupted at gpu 0000:01:00.0")
+t = time.time() + float(os.environ.get("FAKE_NVSMI_SHIFT_S", "0"))  # a driver stamping another zone
+print(datetime.fromtimestamp(t, timezone.utc).strftime("%Y/%m/%d %H:%M:%S.%f")[:-3])
+'''
+
+
 def offer(i, gpu="RTX 4090", dph=0.33, **kw):
     o = {"id": i, "gpu_name": gpu, "compute_cap": 890, "num_gpus": 1, "gpu_frac": 1.0, "verification": "verified",
          "rentable": True, "rented": False, "is_bid": False, "public_ipaddr": f"198.51.100.{i % 200}",
@@ -147,6 +163,12 @@ def env(tmp_path, monkeypatch):
     for name, body in (("vastai", FAKE_VAST), ("ssh", FAKE_SSH), ("scp", FAKE_SCP)):
         (bins / name).write_text(body)
         (bins / name).chmod(0o755)
+    vmbin = tmp_path / "vmbin"  # first on PATH for the fake VM's shell: the host's real nvidia-smi never runs
+    vmbin.mkdir()
+    (vmbin / "nvidia-smi").write_text(FAKE_NVSMI)
+    (vmbin / "nvidia-smi").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{vmbin}{os.pathsep}{os.environ.get('PATH', '')}")
+    assert shutil.which("nvidia-smi") == str(vmbin / "nvidia-smi")
     state = {"credit": 14.24, "instances": [dict(r) for r in FOREIGN],
              "offers": [offer(101, dph=0.36), offer(102, gpu="RTX 4080S", dph=0.25), offer(103, dph=0.45)]}
     (tmp_path / "vast.json").write_text(json.dumps(state))
@@ -346,6 +368,8 @@ def test_launch_returns_while_worker_runs_after_stock_reopen(env):
         assert all(p.exists() for p in pids)
         launch = json.loads((ar.RUN / "launch.json").read_text())
         assert ar.parse_utc(launch["deadline_utc"]) > time.time()
+        assert abs(launch["vm_clock"]["offset_s"]) < 2.0 and re.fullmatch(r"[+-]\d{4}", launch["vm_tz"]["vm_tz"])
+        assert abs(ar.parse_utc(launch["deadline_vm_utc"]) - ar.parse_utc(launch["deadline_utc"])) <= 2.0
     finally:
         for p in pids:
             if p.exists():
@@ -1320,3 +1344,204 @@ def test_paired_stock_allowance_is_per_milestone():
         ar.paired_stock_check(dict(lease, stock_m5_allowance_usd=None), {"tag": "m5", "stock_budget_s": 10.0})
     with pytest.raises(ar.AaError, match="no paired stock allowance"):
         ar.paired_stock_check(lease, {"tag": "m3", "stock_budget_s": 10.0})
+
+
+# ------------------------------------------------------------------------------------------------ VM clock
+STUB_BENCH_ARGV = r"""import json, os, sys, time
+from pathlib import Path
+cmd = sys.argv[1]
+root = Path(sys.argv[sys.argv.index("--root") + 1])
+if cmd in ("worker", "deadman"):  # record the argv the VM got, then stay alive the way the real jobs do
+    (root / "state" / (cmd + ".argv.json")).write_text(json.dumps(sys.argv[1:]))
+    (root / "state" / (cmd + ".stubpid")).write_text(str(os.getpid()))
+    time.sleep(30)
+    sys.exit(0)
+if cmd == "probe":
+    print(json.dumps({"state": "running", "phase": "stub", "alive": True, "deadman_alive": True}))
+    sys.exit(0)
+sys.exit(3)
+"""
+
+STUB_BENCH_CLOCK = r"""import json, sys
+from datetime import datetime, timezone
+from pathlib import Path
+st = Path(sys.argv[sys.argv.index("--root") + 1]) / "state"
+s = json.loads((st / "status.json").read_text()).get("state")
+(st / ".local_heartbeat").touch()
+print(json.dumps({"state": s, "phase": "stub", "alive": s == "running", "deadman_alive": True,
+                  "utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}))
+"""
+
+
+def _vm_clock_cmd(skew):
+    return f"python3 -c 'import time; print(repr(time.time() + {skew!r}))'"
+
+
+def _suite_launch_ready(env):
+    assert create(env) == 0
+    remote = suite_vm(env)
+    assert ar.main(["stage", "--tag", "m1"]) == 0
+    assert ar.main(["stop", "--reason", "M0 done"]) == 0
+    assert ar.main(["start", "--reason", "M1 engine suite"]) == 0
+    m1 = remote / "m1"
+    (m1 / "aa_bench.py").write_text(STUB_BENCH_ARGV)
+    return m1
+
+
+def _kill_stubs(m1):
+    for p in (m1 / "state").glob("*.stubpid"):
+        try:
+            os.kill(int(p.read_text()), signal.SIGTERM)
+        except (ProcessLookupError, ValueError):
+            pass
+
+
+def _wait_for(paths, s=10.0):
+    end = time.monotonic() + s
+    while not all(p.exists() for p in paths) and time.monotonic() < end:
+        threading.Event().wait(0.1)
+    return all(p.exists() for p in paths)
+
+
+@pytest.mark.parametrize("skew", [-1116.0, 3600.0])
+def test_launch_passes_the_deadline_and_horizon_on_the_vm_clock(env, monkeypatch, skew):
+    """Live g4 2026-12-20: the VM clock read ~1115 s behind ours, so the worker would have started legs up to ~18.6 min
+    past the deadline the watch keeps (its horizon is only 15 min later); a VM clock T + 30 min ahead fires the deadman
+    at launch. Launch now measures the offset and passes both times on the VM's clock (VERA 1406, NEON GO)."""
+    m1 = _suite_launch_ready(env)
+    monkeypatch.setattr(ar, "VM_CLOCK_CMD", _vm_clock_cmd(skew))
+    try:
+        t0 = time.time()
+        assert ar.main(["launch", "--tag", "m1"]) == 0
+        argv = {c: m1 / "state" / f"{c}.argv.json" for c in ("worker", "deadman")}
+        assert _wait_for(argv.values())
+        rec, P = json.loads((ar.RUN / "launch_m1.json").read_text()), ar.parse_utc
+        assert abs(rec["vm_clock"]["offset_s"] - skew) < 2.0 and 0.0 <= rec["vm_clock"]["rtt_s"] <= ar.VM_CLOCK_MAX_RTT_S
+        # the watch keeps the local times: suite timeout 1800 s + 900 s slack, horizon 15 min later
+        assert abs(P(rec["deadline_utc"]) - (t0 + 1800.0 + ar.SUITE_SLACK_S)) < 30.0
+        assert P(rec["horizon_utc"]) - P(rec["deadline_utc"]) == 900.0
+        # the worker and the deadman get them on the VM's clock
+        assert abs(P(rec["deadline_vm_utc"]) - P(rec["deadline_utc"]) - skew) < 2.0
+        assert abs(P(rec["horizon_vm_utc"]) - P(rec["horizon_utc"]) - skew) < 2.0
+        w, d = (json.loads(argv[c].read_text()) for c in ("worker", "deadman"))
+        assert w[w.index("--deadline-utc") + 1] == rec["deadline_vm_utc"]
+        assert d[d.index("--horizon-utc") + 1] == rec["horizon_vm_utc"]
+        tz = rec["vm_tz"]
+        assert abs(tz["nvsmi_minus_vm_utc_s"]) <= ar.VM_TZ_TOL_S and re.fullmatch(r"[+-]\d{4}", tz["vm_tz"])
+        ev = [json.loads(x) for x in (ar.RUN / "events.jsonl").read_text().splitlines()]
+        assert any(e["event"] == "launched" and abs(e["vm_clock_offset_s"] - skew) < 2.0 for e in ev)
+    finally:
+        _kill_stubs(m1)
+
+
+def test_launch_refuses_a_non_utc_telemetry_clock_or_an_unmeasurable_vm_clock(env, monkeypatch, capsys):
+    """LYRA 1408 sec 2.1 / NEON: one nvidia-smi stamp, taken as the telemetry sampler takes it (TZ=UTC), must read
+    within 2 s of the VM's UTC epoch, or nothing starts; an unreadable or too slow VM clock reply refuses too."""
+    m1 = _suite_launch_ready(env)
+    try:
+        for shift in ("-21600", "2.5"):  # a driver stamping CST despite TZ=UTC; a stamp 2.5 s off
+            monkeypatch.setenv("FAKE_NVSMI_SHIFT_S", shift)
+            assert ar.main(["launch", "--tag", "m1"]) == 2
+            assert "LYRA 1408 sec 2.1" in capsys.readouterr().err
+        monkeypatch.delenv("FAKE_NVSMI_SHIFT_S")
+        monkeypatch.setattr(ar, "VM_CLOCK_CMD", "echo not-a-clock")
+        assert ar.main(["launch", "--tag", "m1"]) == 2
+        assert "unreadable VM clock" in capsys.readouterr().err
+        monkeypatch.setattr(ar, "VM_CLOCK_CMD", "date +%s.%N")
+        monkeypatch.setattr(ar, "VM_CLOCK_MAX_RTT_S", -1.0)  # every round trip too slow to place the clock
+        assert ar.main(["launch", "--tag", "m1"]) == 2
+        assert "not measurable" in capsys.readouterr().err
+        assert not list((m1 / "state").glob("*.argv.json"))
+        assert not (ar.RUN / "launch_m1.json").exists()  # nothing started, nothing recorded
+        monkeypatch.setattr(ar, "VM_CLOCK_MAX_RTT_S", 10.0)
+        monkeypatch.setenv("FAKE_NVSMI_SHIFT_S", "1.0")  # inside the 2 s tolerance: it launches, and a driver
+        monkeypatch.setenv("FAKE_NVSMI_WARN", "1")  # warning line ahead of the stamp is skipped, not a refusal
+        assert ar.main(["launch", "--tag", "m1"]) == 0
+        assert _wait_for([m1 / "state" / "worker.argv.json", m1 / "state" / "deadman.argv.json"])
+        tz = json.loads((ar.RUN / "launch_m1.json").read_text())["vm_tz"]
+        assert 0.5 < tz["nvsmi_minus_vm_utc_s"] <= 1.0 and ar.NVSMI_STAMP_RE.fullmatch(tz["nvsmi_stamp"])
+    finally:
+        _kill_stubs(m1)
+
+
+@pytest.mark.parametrize("shift,steps", [(0.0, 0), (3.0, 0), (20.0, 1), (-20.0, 1)])
+def test_watch_records_vm_clock_steps_and_the_legs_they_touch(env, shift, steps):
+    """NEON-ratified LYRA 1408 sec 2.2: a > 5 s clock step during a run (forward or backward) is recorded with its
+    VM-clock window, and the timed legs whose windows meet it are listed (re-run, not scored); 3 s is not a step. The
+    record goes to R: (indexed, read back) beside, not inside, the run's tree."""
+    assert create(env) == 0
+    m1 = env["remote"] / "m1"
+    (m1 / "state").mkdir(parents=True)
+    (m1 / "aa_bench.py").write_text(STUB_BENCH_CLOCK)
+    (m1 / "state" / "status.json").write_text(json.dumps({"state": "running"}))
+    now = time.time()
+    iso = lambda x: datetime.fromtimestamp(x, timezone.utc).isoformat(timespec="microseconds")  # noqa: E731
+    legs = [{"id": "near", "t0_utc": iso(now - 30), "t1_utc": iso(now + 600)},
+            {"id": "far", "t0_utc": iso(now - 7200), "t1_utc": iso(now - 7000)},
+            {"id": "skipped", "verdict": "NOT_RUN_BUDGET"}]
+    put_outbox(m1, {"results/m1_results.json": json.dumps({"state": "done", "tag": "m1", "legs": legs}).encode()})
+    ar.write_json(ar.RUN / "launch_m1.json", {"horizon_utc": ar.fmt_utc(now + 3600), "vm_clock": {
+        "offset_s": 0.0, "rtt_s": 0.01, "vm_epoch": now, "local_epoch": now}})
+    n = [0]
+
+    def nap(_):
+        n[0] += 1
+        if n[0] == 4:
+            (m1 / "state" / "status.json").write_text(json.dumps({"state": "done"}))
+
+    out = ar.watch(0.0, tag="m1", sleep=nap, wall=lambda: time.time() + (shift if n[0] >= 2 else 0.0))
+    vmc = out["vm_clock"]
+    assert out["reason"].startswith("worker done") and out["readback_bad"] == [] and out["pulled"]["files"] == 1
+    assert vmc["samples"] == 5 and vmc["steps"] == steps and vmc["base_source"] == "launch"
+    assert abs(vmc["max_dev_s"] + shift) < 1.0  # the local clock moved by shift: the VM reads shift s behind it
+    st = [json.loads(x) for x in (ar.RUN / "events.jsonl").read_text().splitlines()]
+    st = [e for e in st if e["event"] == "vm_clock_step"]
+    assert len(st) == steps
+    rec = json.loads((ar.R_DEST / "vm_clock" / "m1_vm_clock.json").read_text())
+    assert vmc["r_rel"] == "vm_clock/m1_vm_clock.json" and vmc["r_rel"] in ar.r_index()
+    assert ar._r_stale("m1", {"results/m1_results.json": 0}) == []  # beside m1/, so a re-pull never flags it
+    assert rec["rule"] == ar.VM_CLOCK_RULE and len(rec["probes"]) == 5 and rec["steps"] == [
+        {k: v for k, v in e.items() if k not in ("event", "tag", "utc")} for e in st]
+    if steps:
+        assert abs(st[0]["dev_s"] + shift) < 1.0
+        lo, hi = (ar.parse_utc(x) for x in st[0]["vm_window_utc"])
+        assert lo <= now - 10.0 and hi >= now + 20.0 and hi - lo >= 2 * abs(shift)
+        assert rec["legs_in_step_windows"] == vmc["legs_in_step_windows"] == ["near"]
+    else:
+        assert rec["legs_in_step_windows"] == vmc["legs_in_step_windows"] == []
+
+
+def test_vm_clock_track_threshold_rebase_and_windows(tmp_path, monkeypatch):
+    """Exact arithmetic: whole-second VM stamps (+0.5 s centre), the step threshold (5 s + both uncertainties), the
+    rebase after a step, and each step's VM-clock window (previous to current probe, widened by |dev| + 1 s)."""
+    monkeypatch.setattr(ar, "RUN", tmp_path / "run")
+    monkeypatch.setattr(ar, "R_DEST", tmp_path / "rdest")
+    t0 = 1_800_000_000.0
+    tr = ar.VmClockTrack({"offset_s": -1115.0, "rtt_s": 0.2, "vm_epoch": t0 - 1115.0, "local_epoch": t0})
+
+    def probe(k, off):  # a 0.2 s local bracket centred on t0 + 60 k; the VM stamp truncated to its second
+        mid = t0 + 60.0 * k
+        return tr.probe(ar.fmt_utc(math.floor(mid + off)), mid - 0.1, mid + 0.1, "m5")
+
+    assert probe(1, -1115.0) == pytest.approx(-1114.5)
+    assert tr.probe(None, t0, t0, "m5") is None and len(tr.samples) == 1  # a probe without utc is no sample
+    probe(2, -1110.2)  # 4.5 s from the base: below 5 + 0.6 + 0.1 s
+    assert tr.steps == []
+    probe(3, -1100.0)  # +15.5 s: a forward step, then the base moves there
+    probe(4, -1099.0)  # 1 s from the new base
+    probe(5, -1130.0)  # -30 s from the new base: a backward step
+    assert [s["dev_s"] for s in tr.steps] == [15.5, -30.0]
+    assert [s["from_offset_s"] for s in tr.steps] == [-1115.0, -1099.5]
+    assert tr.steps[0]["vm_window_utc"] == [ar.fmt_utc(t0 - 1007.0), ar.fmt_utc(t0 - 903.0)]
+    assert tr.steps[1]["vm_window_utc"] == [ar.fmt_utc(t0 - 890.0), ar.fmt_utc(t0 - 798.0)]
+    assert tr.summary() == {"base_source": "launch", "base_offset_s": -1115.0, "last_offset_s": -1129.5,
+                            "max_dev_s": 16.5, "samples": 5, "steps": 2}
+    iso = lambda x: datetime.fromtimestamp(x, timezone.utc).isoformat(timespec="microseconds")  # noqa: E731
+    legs = [{"id": "a", "t0_utc": iso(t0 - 1100.0), "t1_utc": iso(t0 - 1008.0)},  # ends 1 s before window 1
+            {"id": "b", "t0_utc": iso(t0 - 1100.0), "t1_utc": iso(t0 - 1006.0)},  # reaches into window 1
+            {"id": "c", "t0_utc": iso(t0 - 850.0), "t1_utc": iso(t0 - 840.0)},  # inside window 2
+            {"id": "d", "verdict": "NOT_RUN"}]
+    assert ar.legs_in_step_windows("m5", tr.steps) is None  # no pulled results: the rule is applied on R:
+    ar.write_json(ar.R_DEST / "m5" / "results" / "m5_results.json", {"legs": legs})
+    assert ar.legs_in_step_windows("m5", tr.steps) == ["b", "c"]
+    assert ar.legs_in_step_windows("m5", []) == []
