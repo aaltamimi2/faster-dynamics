@@ -56,6 +56,12 @@ Conventions (fixed before any engine or AA-M0 result exists; recorded in every r
   D15 (Addendum 1 A1.4, 2026-12-20) g2-start writes its x-only .gro through aa_gate_score.write_gro_checked:
       10 decimals, then 12, 13, 14 and 15 when a float32 coordinate does not round-trip (|x| < 1e-3 nm). The receipt
       records the precision used, or that no .gro was written; the exact trr and raw x/v/box dumps are unaffected.
+  D16 (2026-12-20, v1.2; written after v1.1 BLOCKED the AA-M1 W7018 G1-NVE and G1-NVT legs on protocol identity,
+      before any engine G1 drift or temperature row was computed) G1 protocol identity: spans are counted in steps
+      from the Step column (NVE exactly 50,000; NVT/NPT >= 260,000), with Time as the fallback to 1e-6 relative; dt
+      must equal 0.002 at float32 (float32(dt) == float32(0.002)), the precision in which stock's update paths and
+      the engine integrate. v1.1 compared a float32 dt with the double 0.002 to 1e-12 and the time span to 1e-6 ps.
+      No physics row, limit or reference changes.
 """
 from __future__ import annotations
 
@@ -95,7 +101,7 @@ G = importlib.util.module_from_spec(_gspec)
 _gspec.loader.exec_module(G)
 O = G.O
 
-SCORER_VERSION = "aa_dyn_score/1.1"
+SCORER_VERSION = "aa_dyn_score/1.2"
 TMP_DIR = G.TMP_DIR
 AMU_KG = 1.66053906660e-27
 KB_J = 1.380649e-23
@@ -378,6 +384,10 @@ def series_window(cols, t_from):
     return t >= t[0] + t_from - 1e-9
 
 
+G1_NVE_STEPS = 50000        # 6.2: 100 ps at dt 0.002
+G1_NVT_MIN_STEPS = 260000   # 6.3/6.4: 20 ps discard + 500 ps
+
+
 def g1_protocol(cols, ens, summary):
     blocked = []
     _, t = scol(cols, "Time")
@@ -390,13 +400,22 @@ def g1_protocol(cols, ens, summary):
             blocked.append(f"energy series cadence is not 100 steps (6.1): {sorted(set(ds.tolist()))[:5]}")
     elif np.any(np.abs(np.diff(t) - 0.2) > 1e-6):
         blocked.append("energy series cadence is not 0.2 ps = 100 steps (6.1)")
-    span = float(t[-1] - t[0])
-    if ens == "nve" and abs(span - 100.0) > 1e-6:
-        blocked.append(f"G1-NVE must span 50,000 steps = 100 ps (6.2): {span:.6f} ps")
-    if ens in ("nvt", "npt") and span < 520.0 - 1e-6:
-        blocked.append(f"G1-{ens.upper()} must run >= 500 ps after a 20 ps discard (6.3/6.4): {span:.3f} ps")
-    if summary and summary.get("dt") is not None and abs(float(summary["dt"]) - 0.002) > 1e-12:
-        blocked.append(f"dt {summary['dt']} != 0.002")
+    # D16: spans are counted in steps (the Step column); Time is the fallback, to 1e-6 relative
+    if st is not None:
+        nst = int(round(float(st[-1] - st[0])))
+        if ens == "nve" and nst != G1_NVE_STEPS:
+            blocked.append(f"G1-NVE must span 50,000 steps = 100 ps (6.2): {nst} steps")
+        if ens in ("nvt", "npt") and nst < G1_NVT_MIN_STEPS:
+            blocked.append(f"G1-{ens.upper()} must run >= 500 ps after a 20 ps discard (6.3/6.4): {nst} steps")
+    else:
+        span = float(t[-1] - t[0])
+        if ens == "nve" and abs(span - 100.0) > 1e-6 * 100.0:
+            blocked.append(f"G1-NVE must span 50,000 steps = 100 ps (6.2): {span:.6f} ps")
+        if ens in ("nvt", "npt") and span < 520.0 * (1.0 - 1e-6):
+            blocked.append(f"G1-{ens.upper()} must run >= 500 ps after a 20 ps discard (6.3/6.4): {span:.3f} ps")
+    # D16: dt identity at float32, the precision in which the engine and stock's update paths integrate
+    if summary and summary.get("dt") is not None and np.float32(float(summary["dt"])) != np.float32(0.002):
+        blocked.append(f"dt {summary['dt']} is not 0.002 at float32 (D16)")
     return blocked
 
 
@@ -1247,6 +1266,35 @@ def cmd_selftest(a):
     summ(out_dir / "e_nve_cad.json")
     _, r = run_g1("nve_cadence", "nve", str(out_dir / "e_nve_cad.csv"), str(out_dir / "e_nve_cad.json"), legs=[leg_nve])
     rec("S3g_g1_cadence_BLOCKED", r["verdict"] == "BLOCKED")
+    # S3h-S3l (D16): an engine that integrates with float32 dt and writes Time = step * float32(0.002)
+    f32dt = float(np.float32(0.002))
+    t_f32 = np.arange(0, 50001, 100) * f32dt
+    series(out_dir / "e_nve_f32.csv", t_f32, {"Total Energy": -226000.0 + 3e-5 * natoms * t_f32
+                                              + rng.standard_normal(len(t_f32)),
+                                              "Temperature": 300.0 + 2.0 * rng.standard_normal(len(t_f32))})
+    summ(out_dir / "e_nve_f32.json", dt=f32dt)
+    _, r = run_g1("nve_f32dt", "nve", str(out_dir / "e_nve_f32.csv"), str(out_dir / "e_nve_f32.json"), legs=[leg_nve])
+    rec("S3h_g1_float32_dt_positive", r["verdict"] == "PASS" and not r["blocked"], blocked=r["blocked"])
+    summ(out_dir / "e_nve_dt25.json", dt=float(np.float32(0.0025)))
+    _, r = run_g1("nve_dt25", "nve", str(out_dir / "e_nve_f32.csv"), str(out_dir / "e_nve_dt25.json"), legs=[leg_nve])
+    rec("S3i_g1_dt_mismatch_BLOCKED", r["verdict"] == "BLOCKED" and any("float32 (D16)" in b for b in r["blocked"]),
+        blocked=r["blocked"])
+    summ(out_dir / "e_nve_dtulp.json", dt=float(np.nextafter(np.float32(0.002), np.float32(1.0))))
+    _, r = run_g1("nve_dtulp", "nve", str(out_dir / "e_nve_f32.csv"), str(out_dir / "e_nve_dtulp.json"),
+                  legs=[leg_nve])
+    rec("S3j_g1_dt_one_float32_ulp_BLOCKED", r["verdict"] == "BLOCKED" and any("float32 (D16)" in b
+                                                                              for b in r["blocked"]))
+    t_sh = np.arange(0, 49901, 100) * f32dt
+    series(out_dir / "e_nve_short.csv", t_sh, {"Total Energy": -226000.0 + 0 * t_sh, "Temperature": 300 + 0 * t_sh})
+    _, r = run_g1("nve_short", "nve", str(out_dir / "e_nve_short.csv"), str(out_dir / "e_nve_f32.json"),
+                  legs=[leg_nve])
+    rec("S3k_g1_nve_49900_steps_BLOCKED", r["verdict"] == "BLOCKED" and any("49900 steps" in b for b in r["blocked"]),
+        blocked=r["blocked"])
+    t_lg = np.arange(0, 50101, 100) * f32dt
+    series(out_dir / "e_nve_long.csv", t_lg, {"Total Energy": -226000.0 + 0 * t_lg, "Temperature": 300 + 0 * t_lg})
+    _, r = run_g1("nve_long", "nve", str(out_dir / "e_nve_long.csv"), str(out_dir / "e_nve_f32.json"), legs=[leg_nve])
+    rec("S3l_g1_nve_50100_steps_BLOCKED", r["verdict"] == "BLOCKED" and any("50100 steps" in b for b in r["blocked"]),
+        blocked=r["blocked"])
     # S4: G1-NVT (T1-T5) with real SETTLE geometry for T5
     x, H, _, _ = O.read_gro(str(inp / "pre_em.gro"))
     xp = O.settle_project(S, x, H)
@@ -1290,6 +1338,14 @@ def cmd_selftest(a):
     st = {k: v["status"] for k, v in r["rows"].items()}
     rec("S4b_g1_nvt_negatives", st["T1_meanT"] == "FAIL" and st["T2_sigmaT"] == "FAIL" and st["T4_lincs"] == "FAIL"
         and st["T5_settle"] == "FAIL", rows=st)
+    t_ns = np.arange(0, 259901, 100) * f32dt
+    series(out_dir / "e_nvt_short.csv", t_ns, {"Conserved En.": -211600.0 + 0 * t_ns, "Temperature": 300 + 0 * t_ns,
+                                               "Constr. rmsd": 4e-6 + 0 * t_ns})
+    summ(out_dir / "e_nvt_short.json", dt=f32dt)
+    _, r = run_g1("nvt_short", "nvt", str(out_dir / "e_nvt_short.csv"), str(out_dir / "e_nvt_short.json"),
+                  legs=[leg_nvt])
+    rec("S4c_g1_nvt_259900_steps_BLOCKED", r["verdict"] == "BLOCKED"
+        and any("259900 steps" in b for b in r["blocked"]), blocked=r["blocked"])
     # S5: G1-NPT
     t_npt = t_nvt
 
