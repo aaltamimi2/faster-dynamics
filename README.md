@@ -8,11 +8,11 @@
 
 ## Architecture walkthrough (2:54, silent)
 
-https://github.com/user-attachments/assets/5afe7955-0165-4b40-bdfc-6c34858cd57f
+https://github.com/user-attachments/assets/6f374b40-165e-4bde-9a77-7ea4742c349a
 
-[Download MP4 (2:54, silent)](https://github.com/aaltamimi2/faster-dynamics/raw/main/docs/validation/media/gmx5x_architecture_v6.mp4) · [Beat-timed transcript](docs/validation/media/transcript_v6.md) · [26-beat contact sheet](docs/validation/media/contact_sheet_v6.png) · [Virtual-site GPU detail](docs/validation/media/virtual_sites_v6.png) · [Director's brief](docs/validation/ARCHITECTURE-VIDEO-V6.md)
+[Download MP4 (2:54, silent)](https://github.com/aaltamimi2/faster-dynamics/raw/main/docs/validation/media/gmx5x_architecture_v7.mp4) · [Beat-timed transcript](docs/validation/media/transcript_v7.md) · [26-beat contact sheet](docs/validation/media/contact_sheet_v7.png) · [Virtual-site GPU detail](docs/validation/media/virtual_sites_v6.png) · [Director's brief](docs/validation/ARCHITECTURE-VIDEO-V7.md)
 
-Stock GROMACS already runs forces on the GPU, and often the update too. In one example schedule the CPU launches all 50 steps, pressure control needs it on 20, and the neighbor search on 1. Faster Dynamics moves search, coupling, and cholesterol virtual-site updates onto the GPU and submits each eligible block with one launch. Diagram motion is schematic and measures nothing; the mixture pilot and four-GPU survey used earlier build V71.3, and only the RTX 4090 and RTX 5090 rows used the same board for both engines.
+Stock GROMACS already runs forces on the GPU, and often the update too. In one example schedule the CPU launches all 50 steps, pressure control needs it on 20, and the neighbor search on 1. Faster Dynamics moves search, coupling, and cholesterol virtual-site updates onto the GPU and submits each eligible block with one launch. Diagram motion is schematic and measures nothing; the 20-surfactant throughput comparison uses separate RTX 4090 hosts (V71.3/V71.4), the four-GPU survey used earlier build V71.3, and only the RTX 4090 and RTX 5090 survey rows used the same board for both engines.
 
 <picture>
   <source media="(max-width: 660px)" srcset="docs/validation/figures/systems-narrow.png">
