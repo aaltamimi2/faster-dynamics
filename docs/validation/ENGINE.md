@@ -4,7 +4,15 @@
 
 In the bilayer, stock GROMACS waited for the CPU to update constrained cholesterol. In the neutral micelles, the GPU already updated positions and spent much of each step computing pair forces. These profiles show how the earlier V70 and C03 builds worked.
 
-[One step](#what-runs-where) · [Bilayer](#optimizing-the-bilayer) · [Neutral](#building-the-neutral-neighbor-list) · [Ionic](#how-c03-computes-electrostatics) · [Inputs](#which-build-applies)
+## Sections
+
+1. **[Where each step goes](#where-each-step-goes)** — Elapsed time, GPU kernels, and CPU wait breakdowns.
+2. **[What runs where](#what-runs-where)** — Step-by-step comparison of stock GROMACS vs. Faster Dynamics GPU-only loop.
+3. **[A · Skin-lipid membrane & virtual sites](#a--why-cholesterol-matters-in-a-small-membrane)** — Moving cholesterol triangle constraints and `VS3OUT` virtual sites to the GPU.
+4. **[B · Neutral surfactant neighbor lists](#b--why-a-mostly-water-box-behaves-differently)** — Compact GPU neighbor search, dual-list pruning, and failure modes.
+5. **[C · Sparse electrostatics](#c--what-changes-when-128-of-the-sites-carry-charge)** — How sparse Ewald handles low-charge-density Martini systems.
+6. **[Supported inputs & versioned patches](#which-build-applies)** — Topology requirements, eligibility guards, and patch table.
+7. **[Walkthrough media & validation reports](#walkthrough-media-and-validation-reports)** — Video download, beat-timed transcript, contact sheet, benchmarks, drift study, and reproduction guide.
 
 ## Where each step goes
 
@@ -408,4 +416,7 @@ Historical references include the [RF study](../../FINAL_REPORT.md), [charged st
 
 </details>
 
-[Review the systems](SYSTEMS.md) · [Inspect energy drift](DRIFT.md) · [Audit the evidence](AUDIT.md)
+## Walkthrough media and validation reports
+
+- **Architecture walkthrough (V7):** [Download MP4 (2:54, silent)](https://github.com/aaltamimi2/faster-dynamics/raw/main/docs/validation/media/gmx5x_architecture_v7.mp4) · [Beat-timed transcript](media/transcript_v7.md) · [26-beat contact sheet](media/contact_sheet_v7.png) · [Virtual-site GPU detail](media/virtual_sites_v6.png) · [Director's brief](ARCHITECTURE-VIDEO-V7.md)
+- **Validation & reproducibility:** [Benchmarks overview](README.md) · [Surfactant pilot](SOLUBILIZATION.md) · [1 µs membrane drift study](DRIFT.md) · [Earlier trajectories](SYSTEMS.md#what-changes-over-a-trajectory) · [Audit](AUDIT.md) · [Reproduce the figures](REPRODUCE.md)
