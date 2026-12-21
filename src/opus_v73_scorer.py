@@ -2,9 +2,11 @@
 """OPUS V73 automated G-0..G-4 scorer (independent of the engine; uses the sealed FP64 oracle read-only).
 
 Gates: notes/opus_v73_validation_spec.md (sealed on main at 5d0bcd6) with its pre-data addendum section 8 (NEON 1845 and
-1916 rulings, ASTRA 1921 G-1 radii; v1.1 sealed at 4b208a8), plus scorer conventions C1..C19 below. v1.2 changes G-0
-only in the C15 same-start guard (exact lattice images) and G-3 (C18 = the NEON-ratified P1, C19 = the section 8.4
-census and fail-closed rows); G-1, G-2 and G-4 code is unchanged.
+1916 rulings, ASTRA 1921 G-1 radii; v1.1 sealed at 4b208a8), plus scorer conventions C1..C20 below. v1.2 (c8bed21)
+changed G-0 only in the C15 same-start guard (exact lattice images) and G-3 (C18 = the NEON-ratified P1, C19 = the
+section 8.4 census and fail-closed rows). v1.3 changes G-3 only (C20 = the NEON-ratified section 8.8: calibrated SE for
+slow observables, G-3.6 thermo blocks and P1-T, G-3.6 same-x lattice identity); every G-0, G-1, G-2 and G-4 function
+is byte-identical to v1.2.
 Locked inputs, sha256:
   src/opus_v73_oracle.py           2032080a853bce9a922b6634c6ba00e0e21d1bf5c861f0e58f8777e57738eb69 (v1.1, sealed)
   src/opus_vals6_drift_decomp.py   333f1a67cbf266e324925c74c65d1ad55079490ce0b01483229bd48c772fdf32 (S3-6, G-3.2)
@@ -145,6 +147,25 @@ SCORER CONVENTIONS (pre-registered with this file's sha256)
      of both legs (identical box and barostat, so equal bookkeeping); V73_neutral_counterpart rows use the full G-3.1/2
      metric on both legs (same ensemble, same N, counterpart telemetry required); SELF_NEUTRAL and
      N/A_UNSUPPORTED_BY_FROZEN rows are recorded, not gated; geometry-class anchors are reported only.
+  C20 section 8.8 (NEON 2104, ratified pre-data; calibration receipt 224c902c from the archived SC13 stock 1 us):
+     (a) G-3.5 archived_stock rows: the native SE is sigma_W, the SD of the non-overlapping 10 ns window means of the
+     archived stock series itself (no 1/sqrt(n_rep) reduction; >= 30 windows), the stock SE is its 10-block SE, and
+     z <= 3; native replicas must span >= 10 ns; observables named in "report_only" are reported. The census row
+     (MEM_NEUT_SC13) gates exactly APL, Box-Z and d_HH_CER, its stock series must be the pinned EDR XVG and structural
+     CSV, and its bands must reproduce the receipt pins. The sealed 10-block z and the stock first-window mean are
+     reported. Series specs may be {"csv": path, "columns": {observable: column}, "time_col", "time_scale_ps"}.
+     (b) G-3.3 membrane rows (id MEM_*, not archived_stock): every 10-block SE is multiplied by F (G33_MEM_F; RDF* 1.0);
+     a gated observable without a pre-registered F is refused. (c) Nagg_mean and N_micelles are reported (z and the
+     per-replica count of frames differing from frame 0), never gated; they stay census-required. (d) G-3.6 thermo:
+     Temperature, Pressure, Volume and Potential are gated and required; other observables are reported (mean and
+     Theil-Sen slope per leg). Blocks are the EDR frame intervals: "edr_frames" uses the instantaneous frames after
+     frame 0, "edr_interval_mean" the gmx energy -aver interval means at the same times; a short final interval (an
+     unscheduled last frame) is dropped and any other irregular interval is refused. Per engine the blockwise mean over
+     >= 2 legs with identical block times gives SE = SD/sqrt(n_blocks) (>= 5 blocks); k = |dmean| / hypot(F SE_v73,
+     F SE_frozen) <= 2 with G36_F. P1-T: a failing gated observable may be re-measured once with fresh legs (new files,
+     >= 2 per engine, same block mode); the result is final for that observable (PASS_P1T / FAIL_FINAL_P1T) and the
+     original is kept verbatim; a re-measurement when nothing failed is ignored. (e) G-3.6 same-x guard: box bitwise
+     and every atom bitwise or an exact lattice image (the C15 rule, vsites included).
 """
 from __future__ import annotations
 
@@ -167,7 +188,7 @@ from typing import Dict, List, Optional, Tuple
 
 import numpy as np
 
-VERSION = "opus_v73_scorer 1.2 (2026-12-20)"
+VERSION = "opus_v73_scorer 1.3 (2026-12-20)"
 SCHEMA = "opus_v73_scorer_manifest/1"
 ORACLE_SHA_SEALED = "2032080a853bce9a922b6634c6ba00e0e21d1bf5c861f0e58f8777e57738eb69"
 DRIFT_TOOL_SHA = "333f1a67cbf266e324925c74c65d1ad55079490ce0b01483229bd48c772fdf32"
@@ -1350,6 +1371,19 @@ OBS_STRUCT_SURF = ("Nagg_mean", "N_micelles", "RDF1_height", "RDF1_pos")
 OBS_STRUCT_MEM = ("APL", "Thickness_PP", "CHOL_tilt")
 OBS_CHARGED_RDF = ("RDF1_height", "RDF1_pos")
 P1_SPAN_PS = 3998.0
+# C20 (validation spec section 8.8, NEON 2104 ratified pre-data; receipt 224c902c from the archived SC13 stock 1 us)
+G35_WINDOW_PS = 10000.0
+G35_MIN_WINDOWS = 30
+G35_STOCK_SHA = ("852e92319683c00bed1b6261256f5da95f04706594d25edcd6be09bcb8195ddb",   # reference_1us/prod_energy.xvg
+                 "446833fb39182691ea9be411244cdbd7387775a667774f54c006e7d75e722b44")   # reference_1us/timeseries_Water.csv
+G35_BAND_PINS = {"APL": 0.002707221845554812, "Box-Z": 0.08709004786476467, "d_HH_CER": 0.03710738172539628}
+G35_BAND_RTOL = 1e-9
+G33_MEM_F = {"Temperature": 1.0, "Pressure": 1.1, "P_xy": 1.1, "P_zz": 1.1, "Potential": 2.2, "Volume": 1.6, "Density": 1.6,
+             "APL": 4.5, "Box-X": 4.5, "Box-Y": 4.5, "Box-Z": 4.7, "Thickness_PP": 4.7, "d_HH_CER": 4.7, "CHOL_tilt": 4.7}
+OBS_REPORT_ONLY = ("Nagg_mean", "N_micelles")
+G36_GATED = ("Temperature", "Pressure", "Volume", "Potential")
+G36_F = {"Temperature": 1.1, "Pressure": 1.1, "Volume": 1.2, "Potential": 1.6}
+G36_MIN_BLOCKS = 5
 
 
 def g3_ref_kinds(idd: str, ens: str) -> Tuple[str, ...]:
@@ -1690,6 +1724,90 @@ def observable(s: Dict[str, np.ndarray], nm: str, n_lipids) -> np.ndarray:
     return s[nm]
 
 
+def read_csv_series(path: Path, columns: Dict[str, str], time_col: str,
+                    time_scale_ps: float) -> Tuple[Dict[str, np.ndarray], Dict[str, np.ndarray]]:
+    """C20: a structural CSV -> ({observable: values}, {observable: time ps}); empty cells drop that column's row only."""
+    import csv as csv_
+    with open(path, newline="") as fh:
+        rows = list(csv_.DictReader(fh))
+    need(bool(rows), f"{Path(path).name}: empty CSV")
+    need(time_col in rows[0], f"{Path(path).name}: no time column {time_col!r}")
+    t = np.array([float(r[time_col]) for r in rows], dtype=np.float64) * float(time_scale_ps)
+    ser: Dict[str, np.ndarray] = {}
+    tim: Dict[str, np.ndarray] = {}
+    for obs, col in columns.items():
+        need(col in rows[0], f"{Path(path).name}: no column {col!r}")
+        keep = np.array([(r[col] or "").strip() != "" for r in rows])
+        need(int(keep.sum()) >= 2, f"{Path(path).name}: column {col!r} has fewer than 2 values")
+        ser[obs] = np.array([float(r[col]) for r, k in zip(rows, keep) if k], dtype=np.float64)
+        tim[obs] = t[keep]
+    return ser, tim
+
+
+def load_series_t(o, spec, ctx: dict) -> Tuple[Dict[str, np.ndarray], Dict[str, np.ndarray], dict]:
+    """C20: load_series with a per-observable time axis (ps); also takes {"csv": path, "columns", "time_col",
+    "time_scale_ps"}. File specs report their sha256."""
+    res = ctx["res"]
+    if isinstance(spec, dict) and "csv" in spec:
+        p = res(spec["csv"])
+        need(isinstance(spec.get("columns"), dict) and spec["columns"], "csv spec needs a non-empty columns map")
+        ser, tim = read_csv_series(p, dict(spec["columns"]), spec.get("time_col", "time"), float(spec.get("time_scale_ps", 1.0)))
+        return ser, tim, {"source": "csv", "sha256": sha256(p), "rows": {k: int(len(v)) for k, v in ser.items()}}
+    s, info = load_series(o, spec, ctx)
+    t = np.asarray(s["time"], dtype=np.float64)
+    ser = {k: v for k, v in s.items() if k != "time"}
+    info = dict(info)
+    if isinstance(spec, str):
+        info["sha256"] = sha256(res(spec))
+    return ser, {k: t for k in ser}, info
+
+
+def load_series_multi_t(o, spec, ctx: dict) -> Tuple[Dict[str, np.ndarray], Dict[str, np.ndarray], List[dict]]:
+    """C20: one replica from one spec or a list of specs, columns merged, each observable keeps its own time axis."""
+    specs = spec if isinstance(spec, list) else [spec]
+    need(bool(specs), "empty series list")
+    ser: Dict[str, np.ndarray] = {}
+    tim: Dict[str, np.ndarray] = {}
+    infos = []
+    for sp in specs:
+        s, t, info = load_series_t(o, sp, ctx)
+        infos.append(info)
+        for k, v in s.items():
+            need(k not in ser, f"observable {k!r} is supplied by more than one series file")
+            ser[k], tim[k] = v, t[k]
+    return ser, tim, infos
+
+
+def obs_t(ser: Dict[str, np.ndarray], tim: Dict[str, np.ndarray], nm: str, n_lipids) -> Tuple[np.ndarray, np.ndarray]:
+    """(time ps, values) of one observable; APL takes the Box-X axis (Box-X and Box-Y must share it)."""
+    if nm == "APL":
+        need("Box-X" in tim and "Box-Y" in tim and np.array_equal(tim["Box-X"], tim["Box-Y"]),
+             "APL needs Box-X and Box-Y on one time axis")
+        return tim["Box-X"], observable(ser, nm, n_lipids)
+    y = observable(ser, nm, n_lipids)
+    return tim[nm], y
+
+
+def window_null(t: np.ndarray, y: np.ndarray, W: float) -> dict:
+    """C20(a): SD of the non-overlapping W-ps window means (from the first sample; complete windows only)."""
+    t = np.asarray(t, dtype=np.float64)
+    y = np.asarray(y, dtype=np.float64)
+    starts = np.arange(t[0], t[-1] - W + 1e-6, W)
+    wins = [y[(t >= s - 1e-6) & (t < s + W - 1e-6)] for s in starts]
+    need(len(wins) >= G35_MIN_WINDOWS, f"window null needs >= {G35_MIN_WINDOWS} complete {W:g} ps windows (got {len(wins)})")
+    need(all(len(w) >= 2 * NBLOCKS for w in wins), f"every {W:g} ps null window needs >= {2 * NBLOCKS} samples")
+    means = np.array([w.mean() for w in wins])
+    ses = np.array([block_se(w)[1] for w in wins])
+    sd = float(means.std(ddof=1))
+    return {"sigma_W": sd, "n_windows": len(wins), "window_ps": W, "first_window_mean": float(means[0]),
+            "f_vs_10block": float(sd / max(float(ses.mean()), 1e-300))}
+
+
+def frames_differ(y: np.ndarray) -> int:
+    y = np.asarray(y)
+    return int(np.sum(y != y[0])) if len(y) else 0
+
+
 def score_cross(o, c: dict, ctx: dict) -> dict:
     gate = c.get("gate", "G-3.3")
     need(gate in ("G-3.3", "G-3.5"), f"{c['id']}: gate must be G-3.3 or G-3.5")
@@ -1705,12 +1823,37 @@ def score_cross(o, c: dict, ctx: dict) -> dict:
         need(not req_any or bool(set(req_any) & set(c["observables"])), f"{c['id']} {pair}: needs one of {list(req_any)}")
         need(len(c["A"]) >= 3 and len(c["B"]) >= (1 if pair == "archived_stock" else 3),
              f"{c['id']} {pair}: census rows need the 3 production replicas per side")
+        ro_ = set(c.get("report_only", []))
+        bad_ro = sorted((set(req_all) - set(OBS_REPORT_ONLY)) & ro_)
+        need(not bad_ro, f"{c['id']} {pair}: census-required observables cannot be report_only {bad_ro}")
+        need(not req_any or bool((set(req_any) & set(c["observables"])) - ro_ - set(OBS_REPORT_ONLY)),
+             f"{c['id']} {pair}: one of {list(req_any)} must stay gated (not report_only)")
     if pair == "rf_vs_rf_nvt":
         bad = sorted(set(c["observables"]) & set(NVT_NO_PRESSURE))
         need(not bad, f"{c['id']}: rf vs rf_nvt cannot compare box-dependent observables {bad} (NVT box is fixed)")
-    loaded = {k: [load_series_multi(o, p, ctx) for p in c[k]] for k in ("A", "B")}
-    src = all(sources_ok(inf) for k in ("A", "B") for _, inf in loaded[k])
-    side = {k: [{nm: block_se(observable(sr, nm, c.get("n_lipids"))) for nm in c["observables"]} for sr, _ in loaded[k]]
+    stock = pair == "archived_stock"
+    membrane = str(c["id"]).startswith("MEM_") and not stock
+    declared_ro = list(c.get("report_only", []))
+    need(set(declared_ro) <= set(c["observables"]), f"{c['id']}: report_only names observables the row does not list")
+    report_only = set(declared_ro) | set(OBS_REPORT_ONLY)
+    gated_names = [nm for nm in c["observables"] if nm not in report_only]
+    need(bool(gated_names), f"{c['id']}: no gated observable left (section 8.8c)")
+    if stock:
+        need(len(c["B"]) == 1, f"{c['id']}: archived_stock rows take exactly one stock series")
+        if census:
+            need(set(gated_names) == set(G35_BAND_PINS),
+                 f"{c['id']}: the G-3.5 census row gates exactly {sorted(G35_BAND_PINS)} (section 8.8a); report the rest")
+    if membrane:
+        unk = sorted(nm for nm in gated_names if nm not in G33_MEM_F and not nm.startswith("RDF"))
+        need(not unk, f"{c['id']}: no pre-registered section 8.8b SE factor for {unk}")
+    loaded = {k: [load_series_multi_t(o, p, ctx) for p in c[k]] for k in ("A", "B")}
+    src = all(sources_ok(inf) for k in ("A", "B") for _, _, inf in loaded[k])
+    if stock and census:
+        shas = sorted(str(inf.get("sha256")) for inf in loaded["B"][0][2])
+        need(shas == sorted(G35_STOCK_SHA),
+             f"{c['id']}: the G-3.5 census stock series must be exactly the pinned archived files "
+             f"{[s_[:8] for s_ in G35_STOCK_SHA]} (got {[s_[:8] for s_ in shas]})")
+    side = {k: [{nm: block_se(observable(sr, nm, c.get("n_lipids"))) for nm in c["observables"]} for sr, _, _ in loaded[k]]
             for k in ("A", "B")}
     obs, ok = {}, src
     for nm in c["observables"]:
@@ -1723,11 +1866,45 @@ def score_cross(o, c: dict, ctx: dict) -> dict:
             se_rep = float(np.std(means, ddof=1) / math.sqrt(n)) if n > 1 else None
             st[k] = {"mean": float(means.mean()), "se": se, "se_between_replicas": se_rep,
                      "flag_replica_scatter": bool(se_rep is not None and se_rep > 2.0 * se)}
-        z = abs(st["A"]["mean"] - st["B"]["mean"]) / max(math.hypot(st["A"]["se"], st["B"]["se"]), 1e-300)
-        obs[nm] = {"A": st["A"], "B": st["B"], "z": z, "pass": z <= Z_MAX}
-        ok &= z <= Z_MAX
+        gated = nm not in report_only
+        z_raw = abs(st["A"]["mean"] - st["B"]["mean"]) / max(math.hypot(st["A"]["se"], st["B"]["se"]), 1e-300)
+        row = {"A": st["A"], "B": st["B"], "gated": gated}
+        if stock:
+            sr_b, tim_b, _ = loaded["B"][0]
+            tb, yb = obs_t(sr_b, tim_b, nm, c.get("n_lipids"))
+            wn = window_null(tb, yb, G35_WINDOW_PS)
+            spans = [float(obs_t(sr_a, tim_a, nm, c.get("n_lipids"))[0][-1] - obs_t(sr_a, tim_a, nm, c.get("n_lipids"))[0][0])
+                     for sr_a, tim_a, _ in loaded["A"]]
+            need(min(spans) >= G35_WINDOW_PS - 1e-6,
+                 f"{c['id']}: native replicas of {nm} must span >= {G35_WINDOW_PS:g} ps (shortest {min(spans):g})")
+            scale = math.hypot(wn["sigma_W"], st["B"]["se"])
+            z = abs(st["A"]["mean"] - st["B"]["mean"]) / max(scale, 1e-300)
+            row.update({"z": z, "z_10block_descriptive": z_raw, "null": wn, "band_abs": Z_MAX * scale, "native_spans_ps": spans})
+            if census and nm in G35_BAND_PINS:
+                pin = G35_BAND_PINS[nm]
+                need(abs(row["band_abs"] - pin) <= G35_BAND_RTOL * pin,
+                     f"{c['id']}: {nm} band {row['band_abs']:.12g} does not reproduce the section 8.8a pin {pin:.12g}")
+                row["band_pin"] = pin
+        elif membrane:
+            F = 1.0 if nm.startswith("RDF") else float(G33_MEM_F.get(nm, 1.0))
+            z = z_raw / F
+            row.update({"z": z, "z_10block_raw": z_raw, "F": F})
+        else:
+            z = z_raw
+            row["z"] = z
+        if nm in OBS_REPORT_ONLY:
+            row["frames_differing_from_first"] = {k: [frames_differ(observable(sr, nm, c.get("n_lipids"))) for sr, _, _ in loaded[k]]
+                                                  for k in ("A", "B")}
+        row["pass"] = z <= Z_MAX
+        obs[nm] = row
+        if gated:
+            ok &= z <= Z_MAX
+    rule = ("section 8.8a: native SE = sigma_10ns of the archived stock series, stock SE = its 10-block SE" if stock else
+            "section 8.8b: 10-block SE x F (membrane)" if membrane else "10-block SE (sealed section 5.3)")
     return {"tag": f"cross-{c['id']}-{pair}", "id": c["id"], "gate": gate, "pair": pair, "census_row": census, "pass": bool(ok),
-            "observables": obs, "sources_edr_overlap_ok": src, "note": "descriptive z-scores (shared starts)"}
+            "observables": obs, "sources_edr_overlap_ok": src, "c20_rule": rule,
+            "reported_not_gated": sorted(nm for nm in c["observables"] if nm in report_only),
+            "note": "descriptive z-scores (shared starts)"}
 
 
 def score_sanity(o, s_: dict, ctx: dict) -> dict:
@@ -1837,22 +2014,148 @@ def forces_from(o, path: Path, step: int) -> Tuple[np.ndarray, np.ndarray, np.nd
     return fr.x.astype(np.float64), fr.f.astype(np.float64), fr.box.astype(np.float64)
 
 
+def read_aver_xvg(path: Path) -> Tuple[np.ndarray, np.ndarray]:
+    """gmx energy -aver table for one term: time, instantaneous value, interval mean (esum/nsum), interval rmsd."""
+    rows = []
+    for ln in Path(path).read_text(errors="replace").splitlines():
+        s = ln.strip()
+        if not s or s[0] in "#@":
+            continue
+        v = [float(x) for x in s.split()]
+        need(len(v) >= 3, f"{Path(path).name}: not a gmx energy -aver table (time, value, interval mean)")
+        rows.append(v[:3])
+    need(len(rows) >= 2, f"{Path(path).name}: fewer than 2 -aver rows")
+    a = np.array(rows, dtype=np.float64)
+    return a[:, 0], a[:, 2]
+
+
+def g36_leg_blocks(o, frames, aver, nm: str, mode: str, ctx: dict) -> Tuple[np.ndarray, np.ndarray, bool]:
+    """C20(d): one 50k leg -> (block times ps, block values, short final interval dropped)."""
+    s, _ = load_series(o, frames, ctx)
+    need(nm in s, f"G-3.6 thermo: observable {nm!r} missing from a leg")
+    t = np.asarray(s["time"], dtype=np.float64)
+    y = np.asarray(s[nm], dtype=np.float64)
+    need(len(t) >= 3, "G-3.6 thermo: a leg needs >= 3 EDR frames")
+    d = np.diff(t)
+    nominal = float(np.median(d))
+    regular = np.abs(d - nominal) <= 1e-6 * max(nominal, 1.0)
+    dropped, t_drop = False, None
+    if not regular[-1] and d[-1] < nominal:
+        dropped, t_drop = True, float(t[-1])
+        t, y, regular = t[:-1], y[:-1], regular[:-1]
+    need(bool(np.all(regular)), f"G-3.6 thermo {nm}: irregular EDR frame interval (only a short final interval may be dropped)")
+    bt, bv = t[1:], y[1:]
+    if mode == "edr_interval_mean":
+        ta, va = read_aver_xvg(ctx["res"](aver))
+        if dropped:
+            keep = np.abs(ta - t_drop) > 1e-6
+            ta, va = ta[keep], va[keep]
+        need(len(ta) == len(bt) and bool(np.allclose(ta, bt, rtol=0.0, atol=1e-6)),
+             f"G-3.6 thermo {nm}: -aver rows do not match the EDR frame intervals")
+        bv = va
+    return bt, bv, dropped
+
+
+def g36_side(o, legs: list, avers, nm: str, mode: str, ctx: dict) -> Tuple[dict, np.ndarray]:
+    need(len(legs) >= 2, f"G-3.6 thermo {nm}: >= 2 legs per engine")
+    if mode == "edr_interval_mean":
+        need(isinstance(avers, list) and len(avers) == len(legs), f"G-3.6 thermo {nm}: one -aver file per leg")
+    bl = [g36_leg_blocks(o, legs[i], avers[i] if mode == "edr_interval_mean" else None, nm, mode, ctx) for i in range(len(legs))]
+    t0 = bl[0][0]
+    need(all(len(b[0]) == len(t0) and bool(np.allclose(b[0], t0, rtol=0.0, atol=1e-6)) for b in bl),
+         f"G-3.6 thermo {nm}: legs have different block times")
+    B = np.mean(np.array([b[1] for b in bl]), axis=0)
+    need(len(B) >= G36_MIN_BLOCKS, f"G-3.6 thermo {nm}: needs >= {G36_MIN_BLOCKS} blocks (got {len(B)})")
+    return ({"mean": float(B.mean()), "se": float(B.std(ddof=1) / math.sqrt(len(B))), "n_blocks": int(len(B)), "legs": len(legs),
+             "first_last_block_ps": [float(t0[0]), float(t0[-1])], "dropped_short_final": [bool(b[2]) for b in bl]}, t0)
+
+
+def g36_compare(o, T: dict, names: List[str], ctx: dict) -> Dict[str, dict]:
+    mode = T.get("blocks")
+    need(mode in ("edr_frames", "edr_interval_mean"), "G-3.6 thermo needs blocks = edr_frames | edr_interval_mean (section 8.8d)")
+    out = {}
+    for nm in names:
+        av_v = (T.get("v73_aver") or {}).get(nm) if mode == "edr_interval_mean" else None
+        av_f = (T.get("frozen_aver") or {}).get(nm) if mode == "edr_interval_mean" else None
+        sv, tv = g36_side(o, list(T["v73"]), av_v, nm, mode, ctx)
+        sf, tf = g36_side(o, list(T["frozen"]), av_f, nm, mode, ctx)
+        need(len(tv) == len(tf) and bool(np.allclose(tv, tf, rtol=0.0, atol=1e-6)), f"G-3.6 thermo {nm}: V73 and frozen block times differ")
+        F = float(G36_F[nm])
+        k = abs(sv["mean"] - sf["mean"]) / max(math.hypot(F * sv["se"], F * sf["se"]), 1e-300)
+        out[nm] = {"v73": sv, "frozen": sf, "F": F, "k_se": k, "pass": k <= REGRESSION_SE}
+    return out
+
+
+def g36_files(T: dict) -> set:
+    fs = {str(p) for p in list(T.get("v73", [])) + list(T.get("frozen", []))}
+    for key in ("v73_aver", "frozen_aver"):
+        for v in (T.get(key) or {}).values():
+            fs |= {str(p) for p in v}
+    return fs
+
+
+def thermo_c20(o, z: dict, ctx: dict) -> Tuple[dict, bool]:
+    """C20(d) G-3.6 50k thermo (section 8.8d) with P1-T."""
+    T = z["thermo"]
+    res = ctx["res"]
+    names = list(T.get("observables", []))
+    miss = [nm for nm in G36_GATED if nm not in names]
+    need(not miss, f"{z['id']}: G-3.6 thermo must gate {list(G36_GATED)} (section 8.8d); missing {miss}")
+    gated = g36_compare(o, T, list(G36_GATED), ctx)
+    reported = {}
+    for nm in [n for n in names if n not in G36_GATED]:
+        legs = []
+        for key in ("v73", "frozen"):
+            for p in T[key]:
+                s, _ = load_series(o, p, ctx)
+                need(nm in s, f"{z['id']}: reported thermo observable {nm!r} missing from a leg")
+                tt, yy = np.asarray(s["time"], dtype=np.float64), np.asarray(s[nm], dtype=np.float64)
+                legs.append({"engine": key, "mean": float(yy.mean()),
+                             "theil_sen_per_ns": theil_sen_per_ns(tt, yy) if len(tt) >= 10 else None})
+        reported[nm] = {"gated": False, "legs": legs}
+    failing = [nm for nm, r in gated.items() if not r["pass"]]
+    out = {"rule": "section 8.8d: EDR-interval blocks, blockwise mean over legs, k = |dmean| / hypot(F SE_v73, F SE_frozen) <= 2",
+           "blocks": T.get("blocks"), "gated": gated, "reported": reported}
+    R = T.get("remeasure")
+    if R and not failing:
+        out["p1t_note"] = "remeasure ignored: no gated observable failed"
+    elif R:
+        need(R.get("blocks", T.get("blocks")) == T.get("blocks"), f"{z['id']}: P1-T re-measurement must keep the block mode")
+        need(len(R.get("v73", [])) >= 2 and len(R.get("frozen", [])) >= 2, f"{z['id']}: P1-T re-measurement needs >= 2 fresh legs per engine")
+        old = {sha256(res(p)) for p in g36_files(T)}
+        new = {sha256(res(p)) for p in g36_files(R)}
+        need(not (old & new), f"{z['id']}: P1-T re-measurement must use fresh legs (new files)")
+        rm = g36_compare(o, dict(R, blocks=T.get("blocks")), failing, ctx)
+        for nm in failing:
+            gated[nm] = {"status": "PASS_P1T" if rm[nm]["pass"] else "FAIL_FINAL_P1T", "pass": rm[nm]["pass"],
+                         "original_verbatim": gated[nm], "remeasure": rm[nm]}
+        out["p1t"] = {"failing_original": failing}
+    for nm in gated:
+        gated[nm].setdefault("status", ("PASS" if gated[nm]["pass"] else "FAIL"))
+    return out, all(r["pass"] for r in gated.values())
+
+
 def score_zero_regression(o, z: dict, ctx: dict) -> dict:
     res = ctx["res"]
     step = int(z.get("step", 0))
     xv, Fv, bv = forces_from(o, res(z["v73"][0]), step)
     frz = [forces_from(o, res(p), step) for p in z["frozen"]]
     need(len(frz) >= 2, f"{z['id']}: frozen self-vs-self envelope needs >= 2 runs")
+    from types import SimpleNamespace
+    images = 0
     for xf, _, bf in frz:
-        need(np.array_equal(np.float32(xf), np.float32(xv)) and np.array_equal(np.float32(bf), np.float32(bv)),
-             f"{z['id']}: V73 and frozen step-{step} forces are not at the same x/box")
+        ss = same_start_images(SimpleNamespace(x=xf, box=bf), SimpleNamespace(x=xv, box=bv), np.zeros(len(xv), dtype=bool))
+        need(np.array_equal(np.float32(bf), np.float32(bv)) and ss["ok"],
+             f"{z['id']}: V73 and frozen step-{step} forces are not at the same x/box (bitwise or exact lattice image, C20e)")
+        images = max(images, ss["n_images"])
     Ff = [f_ for _, f_, _ in frz]
     env = max(float(np.linalg.norm(Ff[a] - Ff[b], axis=1).max()) for a in range(len(Ff)) for b in range(a + 1, len(Ff)))
     floor = ENV_ULP * U32F * float(np.linalg.norm(Ff[0], axis=1).max()) + 1e-5
     dev = float(np.linalg.norm(Fv - Ff[0], axis=1).max())
     out = {"tag": f"zero-{z['id']}", "id": z["id"], "gate": "G-3.6", "frozen_engine": z.get("frozen_engine"),
            "forces": {"pass": dev <= ENV_K * max(env, floor), "max_dev": dev, "envelope": env, "floor": floor,
-                      "frozen_source": [Path(p).suffix for p in z["frozen"]]}}
+                      "frozen_source": [Path(p).suffix for p in z["frozen"]],
+                      "same_x": {"x_bitwise": images == 0, "lattice_images": images}}}
     ok = out["forces"]["pass"]
     if z.get("pforce"):
         need(len(z["pforce"]) == len(z["frozen"]), f"{z['id']}: one pforce text per frozen force sidecar")
@@ -1881,17 +2184,9 @@ def score_zero_regression(o, z: dict, ctx: dict) -> dict:
     elif any(Path(p).suffix == ".npz" for p in z["frozen"]):
         raise ScoreError(f"{z['id']}: frozen force sidecars need EDR parity against >= 2 unmodified frozen runs (NEON 1916 ruling 4)")
     if z.get("thermo"):
-        T = z["thermo"]
-        th = {}
-        for nm in T["observables"]:
-            vm = [block_se(observable(load_series(o, p, ctx)[0], nm, None)) for p in T["v73"]]
-            fm = [block_se(observable(load_series(o, p, ctx)[0], nm, None)) for p in T["frozen"]]
-            mv, sv = float(np.mean([a for a, _ in vm])), float(math.sqrt(sum(b * b for _, b in vm)) / len(vm))
-            mf, sf = float(np.mean([a for a, _ in fm])), float(math.sqrt(sum(b * b for _, b in fm)) / len(fm))
-            k = abs(mv - mf) / max(math.hypot(sv, sf), 1e-300)
-            th[nm] = {"v73": [mv, sv], "frozen": [mf, sf], "k_se": k, "pass": k <= REGRESSION_SE}
-            ok &= k <= REGRESSION_SE
+        th, tok = thermo_c20(o, z, ctx)
         out["thermo"] = th
+        ok &= tok
     if z.get("bitwise"):
         b = z["bitwise"]
         need(b.get("declared") in ("bitwise", "deviation"), f"{z['id']}: declared must be bitwise|deviation")
@@ -3078,6 +3373,278 @@ def selftest(a) -> Tuple[bool, list]:
         raises("g36_frozen_forces_at_a_different_x_refused",
                lambda: score_zero_regression(o, {"id": "zr9", "v73": [str(base / "traj.trr")], "frozen": [str(tmp / "frozen_shifted.npz")] * 2,
                                                  "pforce": [str(pft[0])] * 2}, ctx))
+        # ---------- C20 section 8.8 (NEON 2104 ratified pre-data) ----------
+        def c20_selftests():
+            # nested scope: no v1.2 selftest variable is rebound; own RNG so later v1.2 inputs are unchanged
+            rng = np.random.default_rng(20261220)
+            from scipy.signal import lfilter as lfilter_
+            from types import SimpleNamespace as NS_
+
+            def ou_(n, dt, tau, sd, seed):
+                r_ = np.random.default_rng(seed)
+                a_ = math.exp(-dt / tau)
+                e_ = r_.standard_normal(n) * sd * math.sqrt(1.0 - a_ * a_)
+                e_[0] = r_.standard_normal() * sd
+                return lfilter_([1.0], [1.0, -a_], e_)
+
+            def wcsv_(path, t_ns, cols):
+                keys = list(cols)
+                lines = ["times_ns," + ",".join(keys)]
+                for i in range(len(t_ns)):
+                    lines.append("%.5f," % t_ns[i] + ",".join("" if (cols[k][i] is None) else "%.5f" % cols[k][i] for k in keys))
+                path.write_text("\n".join(lines) + "\n")
+
+            def csvspec_(p):
+                return {"csv": str(p), "columns": {"d_HH_CER": "d_hh_cer_nm"}, "time_col": "times_ns", "time_scale_ps": 1000.0}
+
+            # (a) G-3.5 empirical null on a slow OU "bilayer" (tau 12.6-16.7 ns, like the archived SC13 stock)
+            tB = np.arange(0.0, 1000000.0 + 1.0, 100.0)
+            bx = 13.83 + ou_(tB.size, 100.0, 12600.0, 0.0075, 11)
+            bz = 10.978 + ou_(tB.size, 100.0, 14200.0, 0.034, 12)
+            tBc = np.arange(0.0, 1000000.0 + 1.0, 500.0)
+            dh = 4.6808 + ou_(tBc.size, 500.0, 16700.0, 0.018, 13)
+            sB, sBc = tmp / "c20_stockB.xvg", tmp / "c20_stockB.csv"
+            write_xvg(sB, tB, {"Box-X": bx, "Box-Y": bx, "Box-Z": bz, "Temperature": 303.0 + rng.normal(size=tB.size)})
+            wcsv_(sBc, tBc / 1000.0, {"d_hh_cer_nm": dh, "other": dh * 0.0 + 1.0})
+            tA = np.arange(0.0, 10000.0 + 1.0, 100.0)
+            tAc = np.arange(0.0, 10000.0 + 1.0, 500.0)
+
+            def nat_(tag, seed, dz=0.0, dT=0.0, tmax=10000.0):
+                ta_, tac_ = tA[tA <= tmax], tAc[tAc <= tmax]
+                xa_ = 13.83 + ou_(ta_.size, 100.0, 12600.0, 0.0075, seed)
+                p_, q_ = tmp / f"c20_nat_{tag}.xvg", tmp / f"c20_nat_{tag}.csv"
+                write_xvg(p_, ta_, {"Box-X": xa_, "Box-Y": xa_, "Box-Z": 10.978 + dz + ou_(ta_.size, 100.0, 14200.0, 0.034, seed + 1),
+                                    "Temperature": 303.0 + dT + rng.normal(size=ta_.size)})
+                wcsv_(q_, tac_ / 1000.0, {"d_hh_cer_nm": 4.6808 + ou_(tac_.size, 500.0, 16700.0, 0.018, seed + 2), "other": np.ones(tac_.size)})
+                return [str(p_), csvspec_(q_)]
+
+            nat = [nat_(f"ok{k}", 100 + 10 * k) for k in range(3)]
+            g35row = {"id": "MEM_SYNTH_SC", "gate": "G-3.5", "pair": "archived_stock", "observables": ["APL", "Box-Z", "d_HH_CER"],
+                      "n_lipids": 1152, "A": nat, "B": [[str(sB), csvspec_(sBc)]]}
+            cr = score_cross(o, g35row, ctx)
+            expect("g35_c20_correct_engine_passes_with_empirical_null", cr["pass"], True,
+                   {k: {"z": round(v["z"], 3), "z_10block": round(v["z_10block_descriptive"], 3), "f": round(v["null"]["f_vs_10block"], 2)}
+                    for k, v in cr["observables"].items()})
+            expect("g35_c20_null_detects_slow_series_10block_understatement",
+                   all(cr["observables"][k]["null"]["f_vs_10block"] > 2.0 for k in ("APL", "Box-Z")), True,
+                   {k: round(cr["observables"][k]["null"]["f_vs_10block"], 2) for k in ("APL", "Box-Z", "d_HH_CER")})
+            shift_z = 4.0 * cr["observables"]["Box-Z"]["band_abs"] / Z_MAX
+            nat_bad = [nat_(f"bad{k}", 100 + 10 * k, dz=shift_z) for k in range(3)]
+            cr2 = score_cross(o, dict(g35row, A=nat_bad), ctx)
+            expect("g35_c20_engine_shifted_by_4_sigma_fails", cr2["pass"], False, round(cr2["observables"]["Box-Z"]["z"], 2))
+            ro = dict(g35row, observables=g35row["observables"] + ["Temperature"], report_only=["Temperature"],
+                      A=[nat_(f"hotT{k}", 100 + 10 * k, dT=50.0) for k in range(3)])
+            cr3 = score_cross(o, ro, ctx)
+            expect("g35_c20_report_only_observable_is_not_gated", cr3["pass"] and not cr3["observables"]["Temperature"]["gated"]
+                   and cr3["observables"]["Temperature"]["z"] > 3.0, True, round(cr3["observables"]["Temperature"]["z"], 1))
+            raises("g35_c20_census_row_requires_the_pinned_stock_files",
+                   lambda: score_cross(o, dict(g35row, id="MEM_NEUT_SC13"), ctx))
+            raises("g35_c20_census_row_must_gate_exactly_APL_BoxZ_dHH",
+                   lambda: score_cross(o, dict(g35row, id="MEM_NEUT_SC13", observables=["APL", "Box-Z"]), ctx))
+            raises("g35_c20_native_replica_shorter_than_10ns_refused",
+                   lambda: score_cross(o, dict(g35row, A=[nat_(f"short{k}", 300 + k, tmax=9000.0) for k in range(3)]), ctx))
+            ecsv = tmp / "c20_empty.csv"
+            wcsv_(ecsv, tAc / 1000.0, {"d_hh_cer_nm": [None if i == 3 else 4.68 for i in range(tAc.size)], "other": [1.0] * tAc.size})
+            s_, t_, i_ = load_series_t(o, {"csv": str(ecsv), "columns": {"d_HH_CER": "d_hh_cer_nm", "O": "other"},
+                                           "time_col": "times_ns", "time_scale_ps": 1000.0}, ctx)
+            expect("g35_c20_csv_empty_cell_drops_only_that_column_row", len(s_["d_HH_CER"]) == tAc.size - 1 and len(s_["O"]) == tAc.size
+                   and t_["d_HH_CER"][3] == tAc[4], True, i_["rows"])
+
+            # (b) G-3.3 membrane SE factor F, (c) report-only micelle counts
+            tm = np.arange(0.0, 10000.0 + 1.0, 10.0)
+            base_n = [rng.normal(size=tm.size) * 0.002 for _ in range(3)]
+            se_side = math.sqrt(sum(block_se(4.0 + b)[1] ** 2 for b in base_n)) / 3.0
+
+            def memrep_(tag, delta, col="Thickness_PP"):
+                ps_ = []
+                for k, b in enumerate(base_n):
+                    p_ = tmp / f"c20_mem_{tag}{k}.xvg"
+                    write_xvg(p_, tm, {col: 4.0 + delta + b})
+                    ps_.append(str(p_))
+                return ps_
+
+            d1 = 3.5 * math.sqrt(2.0) * se_side
+            Bm = memrep_("B", 0.0)
+            cm = score_cross(o, {"id": "MEM_POPC_Q2", "pair": "cross_tier", "observables": ["Thickness_PP"], "A": memrep_("A1", d1), "B": Bm}, ctx)
+            expect("g33_c20_membrane_thickness_shift_3p5_raw_se_passes_with_F_4p7", cm["pass"] and abs(cm["observables"]["Thickness_PP"]["z_10block_raw"] - 3.5) < 1e-6,
+                   True, {k: round(cm["observables"]["Thickness_PP"][k], 4) for k in ("z", "z_10block_raw", "F")})
+            cm2 = score_cross(o, {"id": "MEM_POPC_Q2", "pair": "cross_tier", "observables": ["Thickness_PP"], "A": memrep_("A2", d1 * 4.7), "B": Bm}, ctx)
+            expect("g33_c20_membrane_shift_3p5_F_scaled_se_fails", cm2["pass"], False, round(cm2["observables"]["Thickness_PP"]["z"], 4))
+            raises("g33_c20_membrane_observable_without_preregistered_F_refused",
+                   lambda: score_cross(o, {"id": "MEM_POPC_Q2", "pair": "cross_tier", "observables": ["Foo"], "A": memrep_("F1", 0.0, "Foo"),
+                                           "B": memrep_("F2", 0.0, "Foo")}, ctx))
+            cn = score_cross(o, {"id": "Q1_BINARY_P0", "pair": "cross_tier", "observables": ["Thickness_PP"], "A": memrep_("A1", d1), "B": Bm}, ctx)
+            expect("g33_c20_non_membrane_row_keeps_the_sealed_10block_se", cn["pass"], False, round(cn["observables"]["Thickness_PP"]["z"], 4))
+            mic = {}
+            for side_, nmic, nagg in (("A", 9.0, 60.0), ("B", 10.0, 63.0)):
+                mic[side_] = []
+                for k in range(3):
+                    p_ = tmp / f"c20_mic_{side_}{k}.xvg"
+                    write_xvg(p_, tm, {"Temperature": 310.0 + rng.normal(size=tm.size) * 2.0, "N_micelles": np.full(tm.size, nmic),
+                                       "Nagg_mean": nagg + rng.normal(size=tm.size) * 0.1})
+                    mic[side_].append(str(p_))
+            cmi = score_cross(o, {"id": "GEMINI_Q2_PURE", "pair": "cross_tier", "observables": ["Temperature", "N_micelles", "Nagg_mean"],
+                                  "A": mic["A"], "B": mic["B"]}, ctx)
+            expect("g33_c20_micelle_counts_reported_not_gated", cmi["pass"] and not cmi["observables"]["N_micelles"]["gated"]
+                   and cmi["observables"]["N_micelles"]["z"] > 1e100 and cmi["observables"]["N_micelles"]["frames_differing_from_first"]["A"] == [0, 0, 0],
+                   True, {k: v["gated"] for k, v in cmi["observables"].items()})
+
+            # (d) G-3.6 50k thermo: EDR-interval blocks, blockwise mean, F, P1-T
+            def leg_(tag, t, dT=0.0, dcons=0.0, seed=None, drop=None):
+                r_ = np.random.default_rng(seed)
+                p_ = tmp / f"c20_leg_{tag}.xvg"
+                tt = t if drop is None else np.delete(t, drop)
+                write_xvg(p_, tt, {"Temperature": 303.0 + dT + r_.normal(size=tt.size) * 2.0, "Pressure": 1.0 + r_.normal(size=tt.size) * 20.0,
+                                   "Volume": 2100.0 + r_.normal(size=tt.size), "Potential": -5e5 + r_.normal(size=tt.size) * 300.0,
+                                   "Conserved En.": -4e5 + dcons + 0.01 * tt + r_.normal(size=tt.size)})
+                return str(p_)
+
+            t11 = np.arange(0.0, 1000.0 + 1.0, 100.0)
+            gz = ["Temperature", "Pressure", "Volume", "Potential", "Conserved En."]
+            zbase = {"id": "zr_th", "v73": [str(base / "traj.trr")], "frozen": frozen, "bitwise": {"declared": "deviation"}}
+            TH = {"blocks": "edr_frames", "observables": gz, "v73": [leg_("v1", t11, seed=1), leg_("v2", t11, seed=2)],
+                  "frozen": [leg_("f1", t11, seed=3), leg_("f2", t11, seed=4)]}
+            zt = score_zero_regression(o, dict(zbase, thermo=TH), ctx)
+            g_ = zt["thermo"]["gated"]
+            expect("g36_c20_eleven_frame_legs_are_scored_with_10_interval_blocks", zt["pass"] and all(v["v73"]["n_blocks"] == 10 for v in g_.values()),
+                   True, {k: round(v["k_se"], 3) for k, v in g_.items()})
+            same_leg = leg_("same", t11, seed=5)
+            zi = score_zero_regression(o, dict(zbase, thermo=dict(TH, v73=[same_leg, same_leg])), ctx)
+            y_ = read_xvg(o, same_leg)["Temperature"][1:]
+            expect("g36_c20_identical_repeat_legs_do_not_shrink_the_se", abs(zi["thermo"]["gated"]["Temperature"]["v73"]["se"]
+                                                                          - float(y_.std(ddof=1) / math.sqrt(len(y_)))) < 1e-12, True,
+                   zi["thermo"]["gated"]["Temperature"]["v73"]["se"])
+            t17 = np.append(np.arange(16) * 66.66, 1000.0)
+            TS = {"blocks": "edr_frames", "observables": gz, "v73": [leg_("sv1", t17, seed=6), leg_("sv2", t17, seed=7)],
+                  "frozen": [leg_("sf1", t17, seed=8), leg_("sf2", t17, seed=9)]}
+            zs = score_zero_regression(o, dict(zbase, thermo=TS), ctx)
+            gs_ = zs["thermo"]["gated"]["Temperature"]
+            expect("g36_c20_unscheduled_short_final_frame_is_dropped", gs_["v73"]["n_blocks"] == 15 and all(gs_["v73"]["dropped_short_final"])
+                   and all(gs_["frozen"]["dropped_short_final"]), True, {"n_blocks": gs_["v73"]["n_blocks"]})
+            raises("g36_c20_irregular_interior_interval_refused",
+                   lambda: score_zero_regression(o, dict(zbase, thermo=dict(TH, v73=[leg_("gap1", t11, seed=10, drop=4), leg_("gap2", t11, seed=11, drop=4)],
+                                                                            frozen=[leg_("gap3", t11, seed=12, drop=4), leg_("gap4", t11, seed=13, drop=4)])), ctx))
+            hot = [leg_("h1", t11, dT=5.0, seed=14), leg_("h2", t11, dT=5.0, seed=15)]
+            zh = score_zero_regression(o, dict(zbase, thermo=dict(TH, v73=hot)), ctx)
+            expect("g36_c20_temperature_shift_fails", zh["pass"], False, round(zh["thermo"]["gated"]["Temperature"]["k_se"], 2))
+            zc = score_zero_regression(o, dict(zbase, thermo=dict(TH, v73=[leg_("c1", t11, dcons=1e4, seed=16), leg_("c2", t11, dcons=1e4, seed=17)])), ctx)
+            expect("g36_c20_conserved_energy_reported_not_gated", zc["pass"] and "Conserved En." in zc["thermo"]["reported"], True,
+                   [round(x["mean"], 1) for x in zc["thermo"]["reported"]["Conserved En."]["legs"]])
+            raises("g36_c20_missing_gated_volume_refused",
+                   lambda: score_zero_regression(o, dict(zbase, thermo=dict(TH, observables=["Temperature", "Pressure", "Potential"])), ctx))
+            raises("g36_c20_unknown_block_mode_refused", lambda: score_zero_regression(o, dict(zbase, thermo=dict(TH, blocks="frames")), ctx))
+
+            def aver_(tag, t, mean, seed, shift=0.0):
+                r_ = np.random.default_rng(seed)
+                p_ = tmp / f"c20_aver_{tag}.xvg"
+                v_ = mean + r_.normal(size=t.size - 1) * 0.3
+                p_.write_text("@ title \"gmx energy -aver\"\n" + "".join("%12.4f %14.6f %14.6f %12.6f\n" % (tt + shift, vv + 1.0, vv, 0.5)
+                                                                          for tt, vv in zip(t[1:], v_)))
+                return str(p_), v_
+
+            av = {}
+            for side_, seeds in (("v73", (21, 22)), ("frozen", (23, 24))):
+                av[side_] = {}
+                for nm, mu in (("Temperature", 303.0), ("Pressure", 1.0), ("Volume", 2100.0), ("Potential", -5e5)):
+                    av[side_][nm] = [aver_(f"{side_}{nm}{j}", t11, mu, s + 7 * j) for j, s in enumerate(seeds)]
+            TA = dict(TH, blocks="edr_interval_mean", v73_aver={k: [p for p, _ in v] for k, v in av["v73"].items()},
+                      frozen_aver={k: [p for p, _ in v] for k, v in av["frozen"].items()})
+            za = score_zero_regression(o, dict(zbase, thermo=TA), ctx)
+            want_ = float(np.mean(np.mean([v for _, v in av["v73"]["Potential"]], axis=0)))
+            expect("g36_c20_interval_mean_mode_uses_the_aver_interval_means", za["pass"] and abs(za["thermo"]["gated"]["Potential"]["v73"]["mean"] - want_) < 1e-6,
+                   True, round(za["thermo"]["gated"]["Potential"]["v73"]["mean"], 3))
+            bad_av = dict(TA, v73_aver=dict(TA["v73_aver"], Temperature=[aver_("shifted0", t11, 303.0, 31, shift=50.0)[0],
+                                                                         aver_("shifted1", t11, 303.0, 32, shift=50.0)[0]]))
+            raises("g36_c20_aver_rows_off_the_frame_intervals_refused", lambda: score_zero_regression(o, dict(zbase, thermo=bad_av), ctx))
+            fresh = {"v73": [leg_("r1", t11, seed=41), leg_("r2", t11, seed=42)], "frozen": [leg_("r3", t11, seed=43), leg_("r4", t11, seed=44)]}
+            zp = score_zero_regression(o, dict(zbase, thermo=dict(TH, v73=hot, remeasure=fresh)), ctx)
+            tp_ = zp["thermo"]["gated"]["Temperature"]
+            expect("g36_c20_p1t_fresh_remeasure_pass_is_final", zp["pass"] and tp_["status"] == "PASS_P1T" and "original_verbatim" in tp_, True,
+                   tp_["status"])
+            hot2 = {"v73": [leg_("r5", t11, dT=5.0, seed=45), leg_("r6", t11, dT=5.0, seed=46)], "frozen": [leg_("r7", t11, seed=47), leg_("r8", t11, seed=48)]}
+            zq = score_zero_regression(o, dict(zbase, thermo=dict(TH, v73=hot, remeasure=hot2)), ctx)
+            expect("g36_c20_p1t_failing_remeasure_is_final", zq["pass"], False, zq["thermo"]["gated"]["Temperature"]["status"])
+            raises("g36_c20_p1t_remeasure_reusing_files_refused",
+                   lambda: score_zero_regression(o, dict(zbase, thermo=dict(TH, v73=hot, remeasure={"v73": hot, "frozen": TH["frozen"]})), ctx))
+            zn = score_zero_regression(o, dict(zbase, thermo=dict(TH, remeasure=fresh)), ctx)
+            expect("g36_c20_p1t_remeasure_ignored_when_nothing_failed", zn["pass"] and "p1t_note" in zn["thermo"], True, zn["thermo"].get("p1t_note"))
+
+            # (e) G-3.6 same-x guard: exact lattice image accepted, anything else refused
+            box32 = np.asarray(fr.box, dtype=np.float32)
+            Lz = np.float32(box32[2] if box32.ndim == 1 else box32[2, 2])
+            x32 = np.asarray(fr.x, dtype=np.float32)
+            j_ = int(np.argmax(x32[:, 2]))
+            img_ok = x32.copy()
+            img_ok[j_, 2] = np.float32(x32[j_, 2] - Lz)
+            img_bad = x32.copy()
+            img_bad[j_, 2] = np.float32(x32[j_, 2] - Lz + np.float32(1e-3))
+            imgz = {}
+            for tag_, xx in (("ok", img_ok), ("bad", img_bad)):
+                imgz[tag_] = ([], [])
+                for k in range(2):
+                    pz = tmp / f"c20_img_{tag_}{k}.npz"
+                    np.savez(pz, x=xx, f=f32, box=box32, step=np.int64(0))
+                    pt = tmp / f"c20_img_{tag_}{k}.txt"
+                    pt.write_text("".join("step 0 atom %6d  x %8.3f %8.3f %8.3f  force %12.5e\n" % (i + 1, *xx[i], fn32[i]) for i in range(len(f32))))
+                    imgz[tag_][0].append(str(pz))
+                    imgz[tag_][1].append(str(pt))
+            zl = score_zero_regression(o, {"id": "zr_img", "v73": [str(base / "traj.trr")], "frozen": imgz["ok"][0], "pforce": imgz["ok"][1],
+                                           "edr_parity": edr_ok}, ctx)
+            expect("g36_c20_exact_lattice_image_accepted_and_reported", zl["pass"] and zl["forces"]["same_x"]["lattice_images"] == 1
+                   and float(x32[j_, 2]) >= 0.5 * float(Lz), True, zl["forces"]["same_x"])
+            raises("g36_c20_non_exact_image_refused",
+                   lambda: score_zero_regression(o, {"id": "zr_img2", "v73": [str(base / "traj.trr")], "frozen": imgz["bad"][0],
+                                                     "pforce": imgz["bad"][1], "edr_parity": edr_ok}, ctx))
+
+            # receipt 224c902c reproduction on the archived SC13 stock (optional --sc13-ref)
+            if getattr(a, "sc13_ref", None):
+                rd = Path(a.sc13_ref).resolve()
+                rx, rc = rd / "prod_energy.xvg", rd / "timeseries_Water.csv"
+                E = read_xvg(o, rx)
+                te_ = E["time"]
+                cs_, ct_ = read_csv_series(rc, {"d_HH_CER": "d_hh_cer_nm"}, "times_ns", 1000.0)
+                natr = []
+                for k, s0 in enumerate((100000.0, 400000.0, 700000.0)):
+                    m_ = (te_ >= s0 - 1e-6) & (te_ <= s0 + G35_WINDOW_PS + 1e-6)
+                    mc_ = (ct_["d_HH_CER"] >= s0 - 1e-6) & (ct_["d_HH_CER"] <= s0 + G35_WINDOW_PS + 1e-6)
+                    p_, q_ = tmp / f"c20_ref_nat{k}.xvg", tmp / f"c20_ref_nat{k}.csv"
+                    write_xvg(p_, te_[m_] - s0, {"Box-X": E["Box-X"][m_], "Box-Y": E["Box-Y"][m_], "Box-Z": E["Box-Z"][m_]})
+                    wcsv_(q_, (ct_["d_HH_CER"][mc_] - s0) / 1000.0, {"d_hh_cer_nm": cs_["d_HH_CER"][mc_], "other": np.ones(int(mc_.sum()))})
+                    natr.append([str(p_), csvspec_(q_)])
+                cen35 = {"id": "MEM_NEUT_SC13", "gate": "G-3.5", "pair": "archived_stock", "observables": ["APL", "Box-Z", "d_HH_CER"],
+                         "n_lipids": 1152, "A": natr, "B": [[str(rx), csvspec_(rc)]]}
+                c35 = score_cross(o, cen35, ctx)
+                expect("g35_c20_census_bands_reproduce_receipt_224c902c_and_stock_windows_pass", c35["pass"], True,
+                       {k: {"band": round(v["band_abs"], 9), "pin": v.get("band_pin"), "z": round(v["z"], 3)} for k, v in c35["observables"].items()})
+                ceil10 = lambda f: math.ceil(f * 10.0 - 1e-9) / 10.0
+                vol = E["Box-X"] * E["Box-Y"] * E["Box-Z"]
+                apl = E["Box-X"] * E["Box-Y"] / (0.5 * 1152)
+                f33 = {nm: window_null(te_, y, G35_WINDOW_PS)["f_vs_10block"] for nm, y in
+                       (("Temperature", E["Temperature"]), ("Pressure", E["Pressure"]), ("Potential", E["Potential"]), ("Volume", vol),
+                        ("APL", apl), ("Box-X", E["Box-X"]), ("Box-Z", E["Box-Z"]))}
+                f33["d_HH_CER"] = window_null(ct_["d_HH_CER"], cs_["d_HH_CER"], G35_WINDOW_PS)["f_vs_10block"]
+                ok33 = all(ceil10(f33[nm]) == G33_MEM_F[nm] for nm in ("Temperature", "Pressure", "Potential", "Volume", "APL", "Box-X", "Box-Z")) \
+                    and ceil10(f33["d_HH_CER"]) <= G33_MEM_F["d_HH_CER"]
+                f36 = {}
+                for nm, y in (("Temperature", E["Temperature"]), ("Pressure", E["Pressure"]), ("Volume", vol), ("Potential", E["Potential"])):
+                    n_ = (len(y) - 1) // 10
+                    W_ = y[1:1 + 10 * n_].reshape(n_, 10)
+                    f36[nm] = float(W_.mean(1).std(ddof=1) / (W_.std(1, ddof=1) / math.sqrt(10)).mean())
+                ok36 = all(ceil10(f36[nm]) == G36_F[nm] for nm in G36_F)
+                expect("c20_F_tables_reproduce_receipt_224c902c", ok33 and ok36, True,
+                       {"g33": {k: round(v, 4) for k, v in f33.items()}, "g36": {k: round(v, 4) for k, v in f36.items()}})
+            # census rows: a census-required observable cannot be declared report_only (fail-closed)
+            for tag_, ro_l in (("required_rdf", ["RDF1_height"]), ("last_density_volume_box", ["Density"])):
+                try:
+                    score_cross(o, dict(ccen, report_only=ro_l), ctx)
+                    msg_ = None
+                except ScoreError as ex:
+                    msg_ = str(ex)
+                expect(f"g33_c20_census_{tag_}_declared_report_only_refused", msg_ is not None and ("report_only" in msg_), True, msg_)
+            crp = score_cross(o, dict(ccen, report_only=["Nagg_mean"]), ctx)
+            expect("g33_c20_census_row_report_only_nagg_redundant_declaration_accepted", crp["pass"] and not crp["observables"]["Nagg_mean"]["gated"]
+                   and crp["observables"]["RDF1_height"]["gated"], True, crp["reported_not_gated"])
+        c20_selftests()
         # ---------- C19 G-3 census coverage ----------
         def census_items():
             its = [{"gate": "G-3 5.1 start", "id": a_, "model": b_, "pass": True} for a_, b_ in G3_START_REQUIRED + G2_ONLY_STARTS]
@@ -3177,6 +3744,8 @@ def main(argv=None) -> int:
     st.add_argument("--fixtures", help="fixtures root")
     st.add_argument("--n11", help="N11 stretched-gemini stock probe root (rf/xvf, pme/xvf); optional")
     st.add_argument("--out", help="selftest receipt JSON")
+    st.add_argument("--sc13-ref", dest="sc13_ref", help="archived SC13 reference_1us dir (timeseries_Water.csv, prod_energy.xvg): "
+                    "reproduces the section 8.8 receipt (optional)")
     a = ap.parse_args(argv)
     try:
         if a.cmd == "selftest":
