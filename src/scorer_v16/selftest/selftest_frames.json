@@ -1,0 +1,619 @@
+{
+ "summary": {
+  "part": "frames",
+  "tests": 60,
+  "passed": 60,
+  "all_pass": true,
+  "scorer": "opus_v73_scorer 1.6 (2026-12-21)",
+  "scorer_sha256": "0ecd0d473d91ba10b2e8781a871cca4b8901fc188e775e73b2627b6b2c993a69",
+  "selftest_sha256": "ab4c1c8d61201bd78d0744af762400bbda6a5f68eed8f3626341e0a1c43840bd",
+  "pins": {
+   "opus_v73_scorer.py": "38cc4d3efecc6bc5124cda61a9f00d2c02966226c4320f23e6836e909f7c2469",
+   "constr_fp64.py": "1a88cf98ebca9e1a6f0bdf37e1b97e4e778c4e2894c32f8567dcd14f451203b2",
+   "plf_flow.py": "6b94ba922b9dee88f0f6c7b3929a46e78d47ee18bd0a397c7ff7b71a2d572ac8",
+   "cresc_event.cpp": "f72349ce5fcbd7d0a861e56f039513cacb4328a6ca120c9dfaa5dcdf4aa04e72",
+   "neon_coupling_kernels.cuh": "dbe29b4ca36e7f438cba9a31b04efdcedd611c30637a7b9232913483e3717edb"
+  }
+ },
+ "tests": [
+  {
+   "name": "frame_iso_SystemC_25000_passes",
+   "pass": true,
+   "detail": {
+    "dP": -0.00022293936302619777,
+    "without": -0.00022293936302619777,
+    "worst_term": [
+     0.003705993430287301,
+     "Coulomb (SR)"
+    ],
+    "terms": [
+     "Angle",
+     "Bond",
+     "Coul. recip.",
+     "Coulomb (SR)",
+     "LJ (SR)",
+     "Potential"
+    ],
+    "constraints": 0
+   }
+  },
+  {
+   "name": "frame_iso_SystemC_25000_offered_as_the_next_segment_is_refused",
+   "pass": true,
+   "detail": "iso_SystemC: the frame at step 50000 has another box than the printed row"
+  },
+  {
+   "name": "frame_iso_SystemC_50000_passes",
+   "pass": true,
+   "detail": {
+    "dP": -0.00024914159499189736,
+    "without": -0.00024914159499189736,
+    "worst_term": [
+     0.0008515379054493064,
+     "Coul. recip."
+    ],
+    "terms": [
+     "Angle",
+     "Bond",
+     "Coul. recip.",
+     "Coulomb (SR)",
+     "LJ (SR)",
+     "Potential"
+    ],
+    "constraints": 0
+   }
+  },
+  {
+   "name": "frame_semiiso_POPC_POPG_Q4_25000_passes",
+   "pass": true,
+   "detail": {
+    "dP": 0.004173904133441653,
+    "without": 42.83834189927451,
+    "worst_term": [
+     0.0015268456356840134,
+     "Coul. recip."
+    ],
+    "terms": [
+     "Angle",
+     "Bond",
+     "Coul. recip.",
+     "Coulomb (SR)",
+     "G96Angle",
+     "Improper Dih.",
+     "LJ (SR)",
+     "Potential"
+    ],
+    "constraints": 216
+   }
+  },
+  {
+   "name": "frame_semiiso_POPC_POPG_Q4_25000_no_constraint_virial_fails",
+   "pass": true,
+   "detail": 42.83834189927451
+  },
+  {
+   "name": "frame_semiiso_POPC_POPG_Q4_25000_constraint_virial_x1.01_fails",
+   "pass": true,
+   "detail": -0.4241677758179705
+  },
+  {
+   "name": "frame_semiiso_POPC_POPG_Q4_25000_one_constrained_group_missing_fails",
+   "pass": true,
+   "detail": 0.21291690393296747
+  },
+  {
+   "name": "frame_semiiso_POPC_POPG_Q4_25000_offered_as_the_next_segment_is_refused",
+   "pass": true,
+   "detail": "semiiso_POPC_POPG_Q4: the frame at step 50000 has another box than the printed row"
+  },
+  {
+   "name": "frame_semiiso_POPC_POPG_Q4_50000_passes",
+   "pass": true,
+   "detail": {
+    "dP": -0.0024487435355524667,
+    "without": 41.289457069271904,
+    "worst_term": [
+     0.0015503752426232725,
+     "Coul. recip."
+    ],
+    "terms": [
+     "Angle",
+     "Bond",
+     "Coul. recip.",
+     "Coulomb (SR)",
+     "G96Angle",
+     "Improper Dih.",
+     "LJ (SR)",
+     "Potential"
+    ],
+    "constraints": 216
+   }
+  },
+  {
+   "name": "frame_semiiso_POPC_POPG_Q4_50000_no_constraint_virial_fails",
+   "pass": true,
+   "detail": 41.289457069271904
+  },
+  {
+   "name": "frame_semiiso_POPC_POPG_Q4_50000_constraint_virial_x1.01_fails",
+   "pass": true,
+   "detail": -0.41536780166362774
+  },
+  {
+   "name": "frame_semiiso_POPC_POPG_Q4_50000_one_constrained_group_missing_fails",
+   "pass": true,
+   "detail": 0.5457332699047868
+  },
+  {
+   "name": "frame_iso_B_25000_passes",
+   "pass": true,
+   "detail": {
+    "dP": 0.00013276954316931988,
+    "without": 0.00013276954316931988,
+    "worst_term": [
+     0.0006638365318662202,
+     "Potential"
+    ],
+    "terms": [
+     "Angle",
+     "Bond",
+     "Coulomb (SR)",
+     "LJ (SR)",
+     "Potential"
+    ],
+    "constraints": 0
+   }
+  },
+  {
+   "name": "frame_iso_B_25000_offered_as_the_next_segment_is_refused",
+   "pass": true,
+   "detail": "iso_B: the frame at step 50000 has another box than the printed row"
+  },
+  {
+   "name": "frame_iso_B_50000_passes",
+   "pass": true,
+   "detail": {
+    "dP": -0.0003166792601483337,
+    "without": -0.0003166792601483337,
+    "worst_term": [
+     0.0006078656154130953,
+     "LJ (SR)"
+    ],
+    "terms": [
+     "Angle",
+     "Bond",
+     "Coulomb (SR)",
+     "LJ (SR)",
+     "Potential"
+    ],
+    "constraints": 0
+   }
+  },
+  {
+   "name": "frame_semiiso_SC13_25000_passes",
+   "pass": true,
+   "detail": {
+    "dP": -0.0014142344149523645,
+    "without": 102.57940648287224,
+    "worst_term": [
+     0.000497264161838346,
+     "LJ (SR)"
+    ],
+    "terms": [
+     "Angle",
+     "Bond",
+     "Coulomb (SR)",
+     "Improper Dih.",
+     "LJ (SR)",
+     "Potential"
+    ],
+    "constraints": 1152
+   }
+  },
+  {
+   "name": "frame_semiiso_SC13_25000_no_constraint_virial_fails",
+   "pass": true,
+   "detail": 102.57940648287224
+  },
+  {
+   "name": "frame_semiiso_SC13_25000_constraint_virial_x1.01_fails",
+   "pass": true,
+   "detail": -1.0272224415878242
+  },
+  {
+   "name": "frame_semiiso_SC13_25000_one_constrained_group_missing_fails",
+   "pass": true,
+   "detail": 0.09163749172490387
+  },
+  {
+   "name": "frame_semiiso_SC13_25000_offered_as_the_next_segment_is_refused",
+   "pass": true,
+   "detail": "semiiso_SC13: the frame at step 50000 has another box than the printed row"
+  },
+  {
+   "name": "frame_semiiso_SC13_50000_passes",
+   "pass": true,
+   "detail": {
+    "dP": -0.0007740048222757423,
+    "without": 99.22937731674779,
+    "worst_term": [
+     0.0005566713392994798,
+     "LJ (SR)"
+    ],
+    "terms": [
+     "Angle",
+     "Bond",
+     "Coulomb (SR)",
+     "Improper Dih.",
+     "LJ (SR)",
+     "Potential"
+    ],
+    "constraints": 1152
+   }
+  },
+  {
+   "name": "frame_semiiso_SC13_50000_no_constraint_virial_fails",
+   "pass": true,
+   "detail": 99.22937731674779
+  },
+  {
+   "name": "frame_semiiso_SC13_50000_constraint_virial_x1.01_fails",
+   "pass": true,
+   "detail": -0.9930755180379833
+  },
+  {
+   "name": "frame_semiiso_SC13_50000_one_constrained_group_missing_fails",
+   "pass": true,
+   "detail": 0.06530486348511388
+  },
+  {
+   "name": "frame_primary/GEMINI_Q4_PURE/rf/npt/candidate_100000_passes",
+   "pass": true,
+   "detail": {
+    "dP": -0.0008424418711747705,
+    "without": -0.0008424418711747705,
+    "worst_term": [
+     0.0007234061682502542,
+     "Potential"
+    ],
+    "terms": [
+     "Bond",
+     "Coulomb (SR)",
+     "G96Angle",
+     "LJ (SR)",
+     "Potential"
+    ],
+    "constraints": 0
+   }
+  },
+  {
+   "name": "frame_primary/GEMINI_Q4_PURE/spme/npt/candidate_100000_passes",
+   "pass": true,
+   "detail": {
+    "dP": -0.0008906041952982946,
+    "without": -0.0008906041952982946,
+    "worst_term": [
+     0.004366613156515904,
+     "Coulomb (SR)"
+    ],
+    "terms": [
+     "Bond",
+     "Coul. recip.",
+     "Coulomb (SR)",
+     "G96Angle",
+     "LJ (SR)",
+     "Potential"
+    ],
+    "constraints": 0
+   }
+  },
+  {
+   "name": "frame_primary/MEM_POPC_POPG_Q4/rf/npt/candidate_100000_passes",
+   "pass": true,
+   "detail": {
+    "dP": -0.0022882862623561095,
+    "without": 39.932461591827185,
+    "worst_term": [
+     0.0006619823522328155,
+     "Coulomb (SR)"
+    ],
+    "terms": [
+     "Angle",
+     "Bond",
+     "Coulomb (SR)",
+     "G96Angle",
+     "Improper Dih.",
+     "LJ (SR)",
+     "Potential"
+    ],
+    "constraints": 216
+   }
+  },
+  {
+   "name": "frame_primary/MEM_POPC_POPG_Q4/rf/npt/candidate_100000_no_constraint_virial_fails",
+   "pass": true,
+   "detail": 39.932461591827185
+  },
+  {
+   "name": "frame_primary/MEM_POPC_POPG_Q4/rf/npt/candidate_100000_constraint_virial_x1.01_fails",
+   "pass": true,
+   "detail": -0.40163578504325415
+  },
+  {
+   "name": "frame_primary/MEM_POPC_POPG_Q4/rf/npt/candidate_100000_one_constrained_group_missing_fails",
+   "pass": true,
+   "detail": 1.236750865934301
+  },
+  {
+   "name": "frame_primary/MEM_POPC_POPG_Q4/rf/nvt/candidate_100000_passes",
+   "pass": true,
+   "detail": {
+    "dP": -0.0035372616020730163,
+    "without": 41.93387267998767,
+    "worst_term": [
+     0.0007728627686882737,
+     "Potential"
+    ],
+    "terms": [
+     "Angle",
+     "Bond",
+     "Coulomb (SR)",
+     "G96Angle",
+     "Improper Dih.",
+     "LJ (SR)",
+     "Potential"
+    ],
+    "constraints": 216
+   }
+  },
+  {
+   "name": "frame_primary/MEM_POPC_POPG_Q4/rf/nvt/candidate_100000_no_constraint_virial_fails",
+   "pass": true,
+   "detail": 41.93387267998767
+  },
+  {
+   "name": "frame_primary/MEM_POPC_POPG_Q4/rf/nvt/candidate_100000_constraint_virial_x1.01_fails",
+   "pass": true,
+   "detail": -0.4229113610179702
+  },
+  {
+   "name": "frame_primary/MEM_POPC_POPG_Q4/rf/nvt/candidate_100000_one_constrained_group_missing_fails",
+   "pass": true,
+   "detail": 2.2437831255210448
+  },
+  {
+   "name": "frame_primary/MEM_POPC_POPG_Q4/direct/npt/candidate_100000_passes",
+   "pass": true,
+   "detail": {
+    "dP": -0.0010607904742769847,
+    "without": 38.107678270598505,
+    "worst_term": [
+     0.00482069367306452,
+     "Coul. recip."
+    ],
+    "terms": [
+     "Angle",
+     "Bond",
+     "Coul. recip.",
+     "Coulomb (SR)",
+     "G96Angle",
+     "Improper Dih.",
+     "LJ (SR)",
+     "Potential"
+    ],
+    "constraints": 216
+   }
+  },
+  {
+   "name": "frame_primary/MEM_POPC_POPG_Q4/direct/npt/candidate_100000_no_constraint_virial_fails",
+   "pass": true,
+   "detail": 38.107678270598505
+  },
+  {
+   "name": "frame_primary/MEM_POPC_POPG_Q4/direct/npt/candidate_100000_constraint_virial_x1.01_fails",
+   "pass": true,
+   "detail": -0.38214818108500737
+  },
+  {
+   "name": "frame_primary/MEM_POPC_POPG_Q4/direct/npt/candidate_100000_one_constrained_group_missing_fails",
+   "pass": true,
+   "detail": 0.417743410694591
+  },
+  {
+   "name": "frame_primary/MEM_POPC_POPG_Q4/direct/nvt/candidate_100000_passes",
+   "pass": true,
+   "detail": {
+    "dP": -0.00047294788161544865,
+    "without": 30.205223438162342,
+    "worst_term": [
+     0.007463698894809674,
+     "Coul. recip."
+    ],
+    "terms": [
+     "Angle",
+     "Bond",
+     "Coul. recip.",
+     "Coulomb (SR)",
+     "G96Angle",
+     "Improper Dih.",
+     "LJ (SR)",
+     "Potential"
+    ],
+    "constraints": 216
+   }
+  },
+  {
+   "name": "frame_primary/MEM_POPC_POPG_Q4/direct/nvt/candidate_100000_no_constraint_virial_fails",
+   "pass": true,
+   "detail": 30.205223438162342
+  },
+  {
+   "name": "frame_primary/MEM_POPC_POPG_Q4/direct/nvt/candidate_100000_constraint_virial_x1.01_fails",
+   "pass": true,
+   "detail": -0.3025299117420559
+  },
+  {
+   "name": "frame_primary/MEM_POPC_POPG_Q4/direct/nvt/candidate_100000_one_constrained_group_missing_fails",
+   "pass": true,
+   "detail": 0.8245346688304691
+  },
+  {
+   "name": "frame_primary/MEM_POPC_POPG_Q4/spme/npt/candidate_100000_passes",
+   "pass": true,
+   "detail": {
+    "dP": -0.000514880007390417,
+    "without": 53.75455303497753,
+    "worst_term": [
+     0.0016850366829257962,
+     "Coulomb (SR)"
+    ],
+    "terms": [
+     "Angle",
+     "Bond",
+     "Coul. recip.",
+     "Coulomb (SR)",
+     "G96Angle",
+     "Improper Dih.",
+     "LJ (SR)",
+     "Potential"
+    ],
+    "constraints": 216
+   }
+  },
+  {
+   "name": "frame_primary/MEM_POPC_POPG_Q4/spme/npt/candidate_100000_no_constraint_virial_fails",
+   "pass": true,
+   "detail": 53.75455303497753
+  },
+  {
+   "name": "frame_primary/MEM_POPC_POPG_Q4/spme/npt/candidate_100000_constraint_virial_x1.01_fails",
+   "pass": true,
+   "detail": -0.5380655591572427
+  },
+  {
+   "name": "frame_primary/MEM_POPC_POPG_Q4/spme/npt/candidate_100000_one_constrained_group_missing_fails",
+   "pass": true,
+   "detail": 0.34277337213755743
+  },
+  {
+   "name": "frame_primary/MEM_POPC_POPG_Q4/spme/nvt/candidate_100000_passes",
+   "pass": true,
+   "detail": {
+    "dP": 0.0013944671731653813,
+    "without": 29.943305173942363,
+    "worst_term": [
+     0.0015034395789467081,
+     "Coulomb (SR)"
+    ],
+    "terms": [
+     "Angle",
+     "Bond",
+     "Coul. recip.",
+     "Coulomb (SR)",
+     "G96Angle",
+     "Improper Dih.",
+     "LJ (SR)",
+     "Potential"
+    ],
+    "constraints": 216
+   }
+  },
+  {
+   "name": "frame_primary/MEM_POPC_POPG_Q4/spme/nvt/candidate_100000_no_constraint_virial_fails",
+   "pass": true,
+   "detail": 29.943305173942363
+  },
+  {
+   "name": "frame_primary/MEM_POPC_POPG_Q4/spme/nvt/candidate_100000_constraint_virial_x1.01_fails",
+   "pass": true,
+   "detail": -0.2980246398945283
+  },
+  {
+   "name": "frame_primary/MEM_POPC_POPG_Q4/spme/nvt/candidate_100000_one_constrained_group_missing_fails",
+   "pass": true,
+   "detail": -0.27838915259156316
+  },
+  {
+   "name": "frame_primary/MEM_NEUT_SC13/none/npt/candidate_100000_passes",
+   "pass": true,
+   "detail": {
+    "dP": -0.0008424579675256894,
+    "without": 114.73077730334192,
+    "worst_term": [
+     0.00047650475017176216,
+     "Angle"
+    ],
+    "terms": [
+     "Angle",
+     "Bond",
+     "Coulomb (SR)",
+     "Improper Dih.",
+     "LJ (SR)",
+     "Potential"
+    ],
+    "constraints": 1152
+   }
+  },
+  {
+   "name": "frame_primary/MEM_NEUT_SC13/none/npt/candidate_100000_no_constraint_virial_fails",
+   "pass": true,
+   "detail": 114.73077730334192
+  },
+  {
+   "name": "frame_primary/MEM_NEUT_SC13/none/npt/candidate_100000_constraint_virial_x1.01_fails",
+   "pass": true,
+   "detail": -1.148158655580616
+  },
+  {
+   "name": "frame_primary/MEM_NEUT_SC13/none/npt/candidate_100000_one_constrained_group_missing_fails",
+   "pass": true,
+   "detail": 0.4365035429572721
+  },
+  {
+   "name": "frame_primary/MEM_NEUT_SC13/none/nvt/candidate_100000_passes",
+   "pass": true,
+   "detail": {
+    "dP": -0.006089478018637351,
+    "without": 123.362266598006,
+    "worst_term": [
+     0.0007926484257347399,
+     "LJ (SR)"
+    ],
+    "terms": [
+     "Angle",
+     "Bond",
+     "Coulomb (SR)",
+     "Improper Dih.",
+     "LJ (SR)",
+     "Potential"
+    ],
+    "constraints": 1152
+   }
+  },
+  {
+   "name": "frame_primary/MEM_NEUT_SC13/none/nvt/candidate_100000_no_constraint_virial_fails",
+   "pass": true,
+   "detail": 123.362266598006
+  },
+  {
+   "name": "frame_primary/MEM_NEUT_SC13/none/nvt/candidate_100000_constraint_virial_x1.01_fails",
+   "pass": true,
+   "detail": -1.2397730387788783
+  },
+  {
+   "name": "frame_primary/MEM_NEUT_SC13/none/nvt/candidate_100000_one_constrained_group_missing_fails",
+   "pass": true,
+   "detail": 0.21150518370068028
+  },
+  {
+   "name": "frames_cover_all_kinds",
+   "pass": true,
+   "detail": 18
+  },
+  {
+   "name": "frames_worst_pressure_difference",
+   "pass": true,
+   "detail": 0.006089478018637351
+  }
+ ]
+}

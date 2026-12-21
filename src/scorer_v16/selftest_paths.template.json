@@ -1,0 +1,45 @@
+{
+ "g0": "$A/g0",
+ "no_dd": "$A/no-dd",
+ "fixtures": "$LAB/.work/astra/v73_charged_mem/fixtures",
+ "n11": "$A/neg/N11",
+ "sc13_ref": "$A/stockdata",
+ "scope2_root": "$A/readback2",
+ "pforce_ref": "$A/readback2b/runs/zero/SC13/observer-0",
+ "pforce_libs": [
+  "$A/scope2b-writer/bin/observer/lib/libgromacs.so.13.0.0",
+  "$A/scope2b-writer/bin/v714/lib/libgromacs.so.13.0.0"
+ ],
+ "fingerprint_libs": [
+  "$A/scope2b-writer/bin/observer/lib/libgromacs.so.13.0.0",
+  "$A/scope2b-writer/bin/v714/lib/libgromacs.so.13.0.0",
+  "$A/w0/kit/observer/lib/libgromacs.so.13.0.0",
+  "$A/w0/kit/v714/lib/libgromacs.so.13.0.0",
+  "$A/w0/kit/guard/lib/libgromacs.so.13.0.0",
+  "$A/w0/kit/v715/lib/libgromacs.so.13.0.0"
+ ],
+ "scope2b": {
+  "g2_manifest": "$A/readback2b/g2-manifest.json",
+  "roots": [
+   "$S/b2/x",
+   "$A/prior-seams"
+  ]
+ },
+ "scope2c": {
+  "g2_manifest": "$A/readback2c/g2-manifest.json",
+  "roots": [
+   "$A/readback2c",
+   "$A/prior-seams"
+  ]
+ },
+ "g22_calibration": "$LAB/.work/opus/v73_charged_mem/s811_calib/out/out_g22v2g_calib.json",
+ "two_segment_runs": "$LAB/.work/sif_build/w0_2seg_append_probe_20261221",
+ "derived": "$S/tmp/v16/seg",
+ "end_states": "$S/tmp/v16",
+ "tops": {
+  "iso_B": "$A/w0/fixtures/NEUT_BULK_B/system.top",
+  "semiiso_POPC_POPG_Q4": "$LAB/.work/astra/v73_charged_mem/fixtures/MEM_POPC_POPG_Q4/system.top"
+ },
+ "step0_repeats": "$A/readback1b/runs/g0",
+ "same_engine_seams": "$A/prior-seams/runs/restart/Q1_BINARY_PM"
+}

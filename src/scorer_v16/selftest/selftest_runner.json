@@ -1,0 +1,290 @@
+{
+ "summary": {
+  "part": "runner",
+  "tests": 34,
+  "passed": 34,
+  "all_pass": true,
+  "scorer": "opus_v73_scorer 1.6 (2026-12-21)",
+  "scorer_sha256": "0ecd0d473d91ba10b2e8781a871cca4b8901fc188e775e73b2627b6b2c993a69",
+  "selftest_sha256": "ab4c1c8d61201bd78d0744af762400bbda6a5f68eed8f3626341e0a1c43840bd",
+  "pins": {
+   "opus_v73_scorer.py": "38cc4d3efecc6bc5124cda61a9f00d2c02966226c4320f23e6836e909f7c2469",
+   "constr_fp64.py": "1a88cf98ebca9e1a6f0bdf37e1b97e4e778c4e2894c32f8567dcd14f451203b2",
+   "plf_flow.py": "6b94ba922b9dee88f0f6c7b3929a46e78d47ee18bd0a397c7ff7b71a2d572ac8",
+   "cresc_event.cpp": "f72349ce5fcbd7d0a861e56f039513cacb4328a6ca120c9dfaa5dcdf4aa04e72",
+   "neon_coupling_kernels.cuh": "dbe29b4ca36e7f438cba9a31b04efdcedd611c30637a7b9232913483e3717edb"
+  }
+ },
+ "tests": [
+  {
+   "name": "manifest_v16_loads",
+   "pass": true,
+   "detail": null
+  },
+  {
+   "name": "manifest_v16_refuses_schema_1",
+   "pass": true,
+   "detail": {
+    "refused": "manifest schema must be 'opus_v73_scorer_manifest/2' (data collected under section 8.11), not 'opus_v73_scorer_manifest/1'"
+   }
+  },
+  {
+   "name": "manifest_v15_refuses_schema_2",
+   "pass": true,
+   "detail": {
+    "refused": "manifest schema must be 'opus_v73_scorer_manifest/1'"
+   }
+  },
+  {
+   "name": "manifest_refuses_a_missing_phase",
+   "pass": true,
+   "detail": {
+    "refused": "manifest phase must be one of ['0A', '0B']"
+   }
+  },
+  {
+   "name": "manifest_refuses_a_missing_gpus",
+   "pass": true,
+   "detail": {
+    "refused": "manifest needs gpus"
+   }
+  },
+  {
+   "name": "manifest_refuses_a_missing_engine",
+   "pass": true,
+   "detail": {
+    "refused": "manifest needs engine.library_sha256 (the certified library)"
+   }
+  },
+  {
+   "name": "manifest_refuses_an_unknown_phase",
+   "pass": true,
+   "detail": {
+    "refused": "manifest phase must be one of ['0A', '0B']"
+   }
+  },
+  {
+   "name": "coverage_0A_G0_is_122_rows",
+   "pass": true,
+   "detail": []
+  },
+  {
+   "name": "coverage_0A_G0_names_each_missing_row",
+   "pass": true,
+   "detail": []
+  },
+  {
+   "name": "coverage_0A_G0_counts_only_passing_rows",
+   "pass": true,
+   "detail": null
+  },
+  {
+   "name": "coverage_0A_G0_needs_every_gpu",
+   "pass": true,
+   "detail": null
+  },
+  {
+   "name": "coverage_refuses_an_incomplete_stock_tree",
+   "pass": true,
+   "detail": {
+    "refused": "stock.g0 gives 9 arms and 0 refusals; the sealed census has 114 and 6"
+   }
+  },
+  {
+   "name": "the_two_mesh_runs_of_N11_are_not_a_duplicate",
+   "pass": true,
+   "detail": [
+    "control-N1-rf-sm_89",
+    "control-N10-rf-sm_89",
+    "control-N11-pme-sm_89",
+    "control-N11-pme-sm_89",
+    "control-N11-rf-sm_89",
+    "control-N2-rf-sm_89",
+    "control-N3-rf-sm_89",
+    "control-N4-rf-sm_89",
+    "control-N5-rf-sm_89",
+    "control-N6-rf-sm_89",
+    "control-N7-rf-sm_89",
+    "control-N8-rf-sm_89",
+    "control-N9-rf-sm_89"
+   ]
+  },
+  {
+   "name": "control_rows_carry_their_tier",
+   "pass": true,
+   "detail": [
+    {
+     "tag": "control-N11-pme-direct-sm_89",
+     "name": "N11",
+     "mode": "pme",
+     "gpu": "sm_89",
+     "kind": "control",
+     "pass": true,
+     "tier": "direct"
+    },
+    {
+     "tag": "control-N11-pme-spme-sm_89",
+     "name": "N11",
+     "mode": "pme",
+     "gpu": "sm_89",
+     "kind": "control",
+     "pass": true,
+     "tier": "spme"
+    },
+    {
+     "tag": "control-N11-rf-rf-sm_89",
+     "name": "N11",
+     "mode": "rf",
+     "gpu": "sm_89",
+     "kind": "control",
+     "pass": true,
+     "tier": "rf"
+    }
+   ]
+  },
+  {
+   "name": "a_repeated_control_is_a_duplicate",
+   "pass": true,
+   "detail": null
+  },
+  {
+   "name": "coverage_0A_G1_is_128_rows",
+   "pass": true,
+   "detail": {
+    "arms": 115,
+    "controls": 13,
+    "missing": []
+   }
+  },
+  {
+   "name": "coverage_0A_G1_names_each_missing_row",
+   "pass": true,
+   "detail": []
+  },
+  {
+   "name": "coverage_0B_G0_and_G1_are_the_9_added_arms",
+   "pass": true,
+   "detail": null
+  },
+  {
+   "name": "coverage_0A_binding",
+   "pass": true,
+   "detail": null
+  },
+  {
+   "name": "coverage_0A_G2_needs_the_two_neutral_bulk_arms",
+   "pass": true,
+   "detail": null
+  },
+  {
+   "name": "coverage_0A_G3",
+   "pass": true,
+   "detail": []
+  },
+  {
+   "name": "coverage_0B_drift_v2_is_34_rows",
+   "pass": true,
+   "detail": {
+    "rows": 34,
+    "missing": []
+   }
+  },
+  {
+   "name": "coverage_0B_drift_v2_names_each_missing_row",
+   "pass": true,
+   "detail": []
+  },
+  {
+   "name": "coverage_0B_keeps_only_the_sc13_drift_rows_of_v15",
+   "pass": true,
+   "detail": {
+    "v15": 24,
+    "v16": [
+     "drift MEM_NEUT_SC13/rf/nvt",
+     "drift MEM_NEUT_SC13/rf/npt"
+    ]
+   }
+  },
+  {
+   "name": "pool_keeps_order_and_isolates_a_crash",
+   "pass": true,
+   "detail": null
+  },
+  {
+   "name": "cli_g0_rows_equal_v15",
+   "pass": true,
+   "detail": {
+    "rc": 1,
+    "err": "",
+    "missing": 118
+   }
+  },
+  {
+   "name": "cli_g0_missing_rows_are_named",
+   "pass": true,
+   "detail": 118
+  },
+  {
+   "name": "cli_one_arm_listed_twice_fails",
+   "pass": true,
+   "detail": [
+    "Q1_BINARY_PM-pme-direct-sm_89"
+   ]
+  },
+  {
+   "name": "cli_refuses_a_v15_manifest_with_exit_2",
+   "pass": true,
+   "detail": "ERROR: manifest schema must be 'opus_v73_scorer_manifest/2' (data collected under section 8.11), not 'opus_v73_scorer_manifest/1'"
+  },
+  {
+   "name": "cli_a_complete_passing_gate_gives_exit_0",
+   "pass": true,
+   "detail": true
+  },
+  {
+   "name": "cli_g3_production_shaped_drift_set_passes",
+   "pass": true,
+   "detail": {
+    "rc": 1,
+    "err": "",
+    "R31": 4.993646489178772,
+    "dR": 75.00720881628848,
+    "errors": [
+     null,
+     null,
+     null,
+     null
+    ]
+   }
+  },
+  {
+   "name": "cli_g3_drops_only_the_delivered_rows_from_the_missing_list",
+   "pass": true,
+   "detail": [
+    "drift v2 Q1_PURE_PLUS/rf/nvt",
+    "drift v2 Q1_PURE_PLUS/rf/npt"
+   ]
+  },
+  {
+   "name": "cli_g3_the_2C_parity_rows_pass_with_the_new_fingerprint",
+   "pass": true,
+   "detail": [
+    [
+     "zero-SC13",
+     true,
+     null
+    ],
+    [
+     "zero-SwarmCG",
+     true,
+     null
+    ]
+   ]
+  },
+  {
+   "name": "cli_g3_refuses_a_retired_drift_row",
+   "pass": true,
+   "detail": "ERROR: section 8.11.2 retired the v1.5 drift rows of ('Q1_PURE_PLUS', 'MEM_POPC_POPG_Q4', 'GEMINI_Q4_PURE', 'GEMINI_M16384'); use g3.drift_v2"
+  }
+ ]
+}
