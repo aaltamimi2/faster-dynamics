@@ -9,10 +9,10 @@ In the bilayer, stock GROMACS waited for the CPU to update constrained cholester
 1. **[Where each step goes](#where-each-step-goes)** — Elapsed time, GPU kernels, and CPU wait breakdowns.
 2. **[What runs where](#what-runs-where)** — Step-by-step comparison of stock GROMACS vs. Faster Dynamics GPU-only loop.
 3. **[A · Skin-lipid membrane & virtual sites](#a--why-cholesterol-matters-in-a-small-membrane)** — Moving cholesterol triangle constraints and `VS3OUT` virtual sites to the GPU.
-4. **[B · Neutral surfactant neighbor lists](#b--why-a-mostly-water-box-behaves-differently)** — Compact GPU neighbor search, dual-list pruning, and failure modes.
+4. **[B · Neutral surfactant neighbor lists](#b--why-a-mostly-water-box-behaves-differently)** — Compact GPU neighbor search, dual-list pruning, pairlist-buffer ablation, and failure modes.
 5. **[C · Sparse electrostatics](#c--what-changes-when-128-of-the-sites-carry-charge)** — How sparse Ewald handles low-charge-density Martini systems.
-6. **[Supported inputs & versioned patches](#which-build-applies)** — Topology requirements, eligibility guards, and patch table.
-7. **[Walkthrough media & validation reports](#walkthrough-media-and-validation-reports)** — Video download, beat-timed transcript, contact sheet, benchmarks, drift study, and reproduction guide.
+6. **[Unified engine (`V73`), supported inputs & versioned patches](#which-build-applies)** — Single unified CG patch, topology guards, and qualification scope.
+7. **[Walkthrough media, validation reports & all-atom branch](#walkthrough-media-and-validation-reports)** — Video download, beat-timed transcript, pairlist ablation, unified `V73` audit, and standalone `aa-gpu-kernel` branch.
 
 ## Where each step goes
 
@@ -269,6 +269,21 @@ The list missed 15,520 contacts nine steps after pruning and none in the first s
 
 A brief cutoff crossing late in a list’s lifetime can give a small force error. A wrong-cell assignment at rebuild can remove many pairs at once. Capacity overflow is a third problem, detected by an explicit abort. Those mechanisms require different tests.
 
+#### Separating GPU residency from two-tier list pruning (same-board RTX 4090 ablation)
+
+In the walkthrough video (`~1:00`), the inner pairlist is shown feeding pair forces (`r_c = 1.10 nm` unchanged). A controlled same-board RTX 4090 ablation ([**full Pairlist Buffer Ablation report**](PAIRLIST-ABLATION.md)) disables two-tier pruning completely (`GMX5X_PRUNE=50`) and evaluates forces at stock GROMACS's full `1×1` outer Verlet radius (`1.841–1.843 nm`), proving that **88.7%–93.4% of per-step wall-time saved comes from GPU residency, CUDA graphs, and fused updates — not from shortening the list**:
+
+<img src="figures/pairlist_ablation_fig1.png" alt="Same-board RTX 4090 speedup decomposition showing 3.37x to 4.63x pure architectural speedup with zero list shortening and 4.05x to 6.91x with two-tier P=10 pruning.">
+
+| Configuration (`r_c = 1.10 nm` unchanged) | Surfactant (`68k`) | SC13 Bilayer (`23k`) | Bulk Water (`32k`) | NVT Conserved-Energy Drift (Surfactant) |
+|---|---:|---:|---:|---:|
+| Stock `v2026.4` (`8×4` dual-list GPU, default) | `1.00×` (`12.2 µs/d`) | `1.00×` (`11.4 µs/d`) | `1.00×` (`21.1 µs/d`) | `−2.102 kJ/mol/ns/atom` *(0.007 nm buf)* |
+| **Patched `V71.4` `@ Stock 1×1 r_outer` (`1.84 nm`, single-tier, ZERO shortening)** | **`4.15×`** (`50.8 µs/d`) | **`3.37×`** (`38.5 µs/d`) | **`4.63×`** (`97.8 µs/d`) | `+5.55 × 10⁻³` |
+| Patched `V71.4` `@ Stock .tpr rlist` (`1.68–1.69 nm`, single-tier) | `5.03×` (`61.6 µs/d`) | `3.72×` (`42.5 µs/d`) | `5.30×` (`112.1 µs/d`) | — |
+| **Patched `V71.4` `P=10` (`r_inner = 1.26–1.27 nm`, `calcVerletBufferSize <= 0.50 bar`)** | **`6.91×`** (`84.6 µs/d`) | **`4.05×`** (`46.2 µs/d`) | **`6.43×`** (`135.9 µs/d`) | **`+1.98 × 10⁻⁴`** (**`10,600×` cleaner**) |
+
+Across `1,000` consecutive steps (`3.06 billion` unordered interactions), the outer list recorded **`0` missed pairs**, `V71.4 P=10` held inner misses to **`0.15–0.59 ppm`** (reaching literal `0.0000 ppm` at `1.35 nm` while retaining `3.94×–6.32×` speedup), and `100 ns` NPT runs matched `r_stock 1×1` within `< 0.3%` on SC13 `APL`, `Box-Z`, `d_HH_CER`, and Bulk Water RDF.
+
 ### Two ways neighbor lists can fail
 
 **Wrong periodic cell.** In a 32,768-bead water fixture, a coordinate one representable float below the box edge produced a rounded fraction of 1. The old index wrapped it to cell 0 while the stored position still belonged in cell 16. At step 4,100 the error removed 219 neighbors in both directions and shifted the Lennard-Jones energy by about +52.84 kJ/mol. V71.3 uses the stored position to distinguish in-box coordinates and clamps the in-box index. The [replayed frame](../../notes/astra_v713_seam.md) recovered all 438 directed entries. This is a targeted regression result.
@@ -368,25 +383,26 @@ The [dual-reference analysis](../../notes/astra_sysC_method.md) retains both for
 
 ## Which build applies
 
-**Experimental.** V71.4-SC13 is the current neutral reaction-field patch for selected Martini 3 systems. General production use remains unverified. The [four-GPU comparison](AUDIT.md#single-gpu-throughput) timed V71.3.
+**Unified coarse-grained engine (`V73`, experimental):** [`patches/gromacs-05a553da8a-gmx5x-v73.patch`](../../patches/gromacs-05a553da8a-gmx5x-v73.patch) (`b89ec619`) consolidates neutral RF (`V71.4-SC13` / `V71.4 O1` / `V71.5` Swarm-CG), charged RF (`|q| = 1..4` gemini & zwitterions), neutral & charged membranes (`SC13`, `POPC`, `POPC:POPG`), and Two-Tier Sparse-Ewald PME (`direct` + `SPME`, `M <= 16,384`, `nTypes <= 32`) into **one GROMACS `05a553da8a` patch**. See **[V73 Unified Engine Build & Audit](V73-UNIFIED.md)** and [`patches/README.md`](../../patches/README.md). Earlier neutral RF production benchmarks and throughput claims remain scoped to their named frozen releases (`V71.4-SC13`, `V71.4 O1`, `V71.3`). General production use remains unverified.
 
 > **Use a fresh working directory.** Apply exactly one patch to unmodified GROMACS [`05a553da8ab70cec2657bb669adbc3927ba42d64`](https://github.com/gromacs/gromacs/commit/05a553da8ab70cec2657bb669adbc3927ba42d64). Never stack patches. Older builds can touch existing outputs before rejecting input. V70 and C03 have a periodic-boundary defect and restart hazards. C04-D failed synthetic drift tests and all 12 restart comparisons.
 
 ### Before trying a new topology
 
-- **Hardware and box.** Use the opt-in path on one NVIDIA GPU, one rank and an orthorhombic periodic box. The packed layout supports at most 131,072 sites and 16 Lennard-Jones types. Check the compile target and list geometry.
-- **Forces and integration.** The tested inputs use 20 fs MD, potential-shifted cutoff Lennard-Jones and reaction field at 1.1 nm, V-rescale temperature coupling and C-rescale pressure coupling. In `scheduleFor` the isotropic path requires one temperature group. The semi-isotropic path accepts two groups, or three (`ngtc=3`) only with `nstlist=50`. Bonded forms, membrane LINCS settings, coupling intervals and output cadence must also match.
+- **Hardware and box.** Use the opt-in path on one NVIDIA GPU, one rank and an orthorhombic periodic box. `V71.4-SC13` supports up to 131,072 sites and 16 LJ types; unified `V73` extends this to 32 LJ types and up to `M = 16,384` charged sites (`RF`, `direct`, or `SPME`). Check the compile target and list geometry.
+- **Forces and integration.** The tested inputs use 20 fs MD, potential-shifted cutoff Lennard-Jones and reaction field or sparse Ewald/PME at 1.1 nm, V-rescale temperature coupling and C-rescale pressure coupling. In `scheduleFor` the isotropic path requires one temperature group. The semi-isotropic path accepts two groups, or three (`ngtc=3`) only with `nstlist=50`. Bonded forms, membrane LINCS settings, coupling intervals and output cadence must also match.
 - **Exclusions.** Free-energy perturbation, pulling, general constraints, domain decomposition, triclinic cells and arbitrary schedules fall outside this evidence. A matching bead count alone cannot establish eligibility.
 
 V70 refuses checkpoint input. Keep the execution log, test a short interruption in isolation and compare restarted observables. A readable checkpoint alone cannot establish safe continuation.
 
 ### Versioned patches and evidence
 
-[V71.4-SC13 neutral patch](../../patches/gromacs-05a553da8a-gmx5x-v71.4-sc13-rf.patch)
+**[V73 unified CG patch (`b89ec619`)](../../patches/gromacs-05a553da8a-gmx5x-v73.patch)** · [V71.4-SC13 neutral patch](../../patches/gromacs-05a553da8a-gmx5x-v71.4-sc13-rf.patch) · [Patch directory index](../../patches/README.md)
 
 | Build | Scope of the evidence | Limit on interpretation |
 |---|---|---|
-| V71.4-SC13 | [Water_v4 and SURF1319](DRIFT.md#22-bilayers) each reached 1 µs in a 2×2 bilayer with P10. [Short P4 timings](AUDIT.md#2×2-bilayer-timings) used separate runs. | Full-window SURF1319 drift had opposite signs. Penetration, chain order and other structural checks remain open. |
+| **V73 (Unified CG)** | **[V73 Unified Audit](V73-UNIFIED.md):** Dual-arch `sm_89` + `sm_86` `G-0` (`120/120`) & `G-1` (`127/127`) PASS; `G-3.6` neutral zero-regression `2/2` PASS (`SC13` exact-FMA `23,210/23,210` & `SwarmCG` bitwise); `G-2.3 v2` family PASS (`p=0.621`); `9/9` charged NVT & `3/3` charged membrane NPT drift PASS; `26/26` `2–4 ns` terminal endpoints `max \|ΔP\| = 0.000891 bar`. | **Experimental / not yet full-trajectory certified:** fixed-gate `G-2` `24/25` (`1-ULP dv→x` on arm 11), `G-3` `13/19` drift (6 isotropic NPT rows & `M16384` neutral counterpart shock), and `42` production + `6` cross-tier + `14` sanity rows remain open. |
+| V71.4-SC13 | [Water_v4 and SURF1319](DRIFT.md#22-bilayers) each reached 1 µs in a 2×2 bilayer with P10; [same-board RTX 4090 pairlist ablation](PAIRLIST-ABLATION.md) (`3.37×–4.63×` zero-shortening, `4.05×–6.91×` `P=10`, `0/3.06B` outer misses, `<0.3%` 100 ns NPT match). | Neutral RF only; full-window SURF1319 1 µs drift had opposite signs. |
 | V70 | Historical neutral timing and kernel profiles | Periodic-boundary defect, thermostat output issue and restart hazards. Keep historical results labeled. |
 | V71.3 | Four-GPU survey, A/B samples, 1 µs validation and the neutral mixture | Eight formal timing results. Dense rows overflowed on four pure systems. Both A settings failed at 1 µs. B passed 15 required checks provisionally. |
 | V71.4 O1 | [Capacity rose from 144 to 192 entries per bead](AUDIT.md#what-v714-changed). Sixteen completed [stress runs](SOLUBILIZATION.md) and one timing pair. | Bitwise force equality failed. |
@@ -419,4 +435,6 @@ Historical references include the [RF study](../../FINAL_REPORT.md), [charged st
 ## Walkthrough media and validation reports
 
 - **Architecture walkthrough (V7):** [Download MP4 (2:54, silent)](https://github.com/aaltamimi2/faster-dynamics/raw/main/docs/validation/media/gmx5x_architecture_v7.mp4) · [Beat-timed transcript](media/transcript_v7.md) · [26-beat contact sheet](media/contact_sheet_v7.png) · [Virtual-site GPU detail](media/virtual_sites_v6.png) · [Director's brief](ARCHITECTURE-VIDEO-V7.md)
+- **Unified engine & pairlist ablation:** [Unified `V73` build & dual-arch audit](V73-UNIFIED.md) · [Pairlist buffer ablation & exactness proof](PAIRLIST-ABLATION.md) · [Patch index](../../patches/README.md)
 - **Validation & reproducibility:** [Benchmarks overview](README.md) · [Surfactant pilot](SOLUBILIZATION.md) · [1 µs membrane drift study](DRIFT.md) · [Earlier trajectories](SYSTEMS.md#what-changes-over-a-trajectory) · [Audit](AUDIT.md) · [Reproduce the figures](REPRODUCE.md)
+- **Standalone all-atom CUDA solver:** Kept cleanly separate from GROMACS patches on the [`aa-gpu-kernel`](https://github.com/aaltamimi2/faster-dynamics/tree/aa-gpu-kernel) branch (`CHARMM36`/`TIP3P`, `1.445×` W7018 / `1.343×` DDAO on `sm_89`, `M4+M5` empirical roofline analysis).
