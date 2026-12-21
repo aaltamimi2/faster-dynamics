@@ -2,19 +2,23 @@
 """OPUS V73 automated G-0..G-4 scorer (independent of the engine; uses the sealed FP64 oracle read-only).
 
 Gates: notes/opus_v73_validation_spec.md (sealed on main at 5d0bcd6) with its pre-data addendum section 8 (NEON 1845 and
-1916 rulings, ASTRA 1921 G-1 radii; v1.1 sealed at 4b208a8), plus scorer conventions C1..C21 below. v1.2 (c8bed21)
+1916 rulings, ASTRA 1921 G-1 radii; v1.1 sealed at 4b208a8), plus scorer conventions C1..C22 below. v1.2 (c8bed21)
 changed G-0 only in the C15 same-start guard (exact lattice images) and G-3 (C18 = the NEON-ratified P1, C19 = the
 section 8.4 census and fail-closed rows). v1.3 changes G-3 only (C20 = the NEON-ratified section 8.8: calibrated SE for
 slow observables, G-3.6 thermo blocks and P1-T, G-3.6 same-x lattice identity); every G-0, G-1, G-2 and G-4 function
 is byte-identical to v1.2. v1.4 changes only the G-3 section 5.1 start entry point (C21 = the NEON-ratified section 8.9):
 score_start is section 5.1 v2, the v1.3 score_start is kept verbatim as score_start_v1 beside the unchanged
-stationarity(); every other function is byte-identical to v1.3.
+stationarity(); every other function is byte-identical to v1.3. v1.5 changes only G-2.3 and the G-3.6 -pforce 0 parity
+(C22 = the NEON-ratified section 8.10): G-2.3 v2 (one Fisher decision per scope with a no-R1 power requirement; the v1
+per-branch horizon test is reported, not gated) and the exact FMA observer contract (bit-exact |F|, exact block, objdump
+fingerprint of the printing library); every other function is byte-identical to v1.4.
 Locked inputs, sha256:
   src/opus_v73_oracle.py           2032080a853bce9a922b6634c6ba00e0e21d1bf5c861f0e58f8777e57738eb69 (v1.1, sealed)
   src/opus_vals6_drift_decomp.py   333f1a67cbf266e324925c74c65d1ad55079490ce0b01483229bd48c772fdf32 (S3-6, G-3.2)
 Exit codes: 0 gate PASS (every item passes and coverage is complete), 1 gate FAIL, 2 input or contract error.
   opus_v73_scorer.py {g0|g1|g2|g3|g4} --manifest M.json --out RECEIPT_DIR [--cache DIR]
   opus_v73_scorer.py selftest --g0 <sealed stock g0 root> --no-dd <no-dd root> --fixtures <fixtures root> [--n11 <root>]
+      [--sc13-ref <dir>] [--scope2-root <dir>] [--pforce-ref <observer dir>] [--pforce-lib <library> ...]
 
 ENGINE OUTPUT CONTRACT (ASTRA 1825/1839 layout, NEON 1845 telemetry and 1916 sidecar rulings)
 ---------------------------------------------------------------------------------------------
@@ -66,6 +70,9 @@ Manifest "opus_v73_scorer_manifest/1": {"schema", "engine": {"binary_sha256", "l
            "horizons": [100, 1000, 5000], "dt", "strides": {"trr","xtc","edr"}, "final_step"}
     labels r1: append_import_vs_canon, noappend_import_vs_canon, cpt_xvbox_vs_canon_export;
     labels no-R1 (N = 50): append_import_vs_noappend_import, cpt_xvbox_vs_captured, import_vs_fresh_import.
+    G-2.3 v2 (C22a): an arm with a null has exactly 20 null TRRs; with the append and noappend TRRs they are 22 distinct
+    files with x/box at N+5000 (N+100 and N+1000 reported) and the step N+1 frame (census); no-R1 arms carry the
+    paired R1 null for the power requirement.
   series spec: a legend xvg path, or {"thermo": [mdrun.out...], "dt", "edr_xvg"?} (GMX5X_THERMO rows; EDR overlap check)
   G-3 {"starts": [{"id","model","series","params": {"pcoupltype","ref_p"},"attempts"?}],
        "drift": [{"id","model" (rf | pme-direct | pme-spme),"natoms","npt","series","mdrun_out": [...],"dt"?,"params"? (NPT:
@@ -80,7 +87,8 @@ Manifest "opus_v73_scorer_manifest/1": {"schema", "engine": {"binary_sha256", "l
                    replica],"rupture_series"?: [one per replica],"logs": [one mdrun.out per replica at least]}],
        "zero_regression": [{"id","frozen_engine": "V71.4-sc13" | "V71.5-swarmcg","v73": [trr],
                             "frozen": [>= 2 trr or force-sidecar npz {x,f,box,step}],
-                            "pforce"?: [-pforce 0 texts, one per npz],"edr_parity"?: {"sidecar": [step-0 energies of
+                            "pforce"?: [-pforce 0 texts, one per npz],"pforce_binary": [the library that printed
+                            each text] (C22b, required with pforce),"edr_parity"?: {"sidecar": [step-0 energies of
                             the sidecar dumps],"unmodified": [>= 2 unmodified frozen -nsteps 0 runs]} (both required with
                             npz sidecars),"thermo"?,"bitwise"?: {"declared","v73_trr","frozen_trr"}}]}
   G-4 {"pairs": [{"arm","ns_day": [[ref, v73] x >= 5],"cap_w": {"before","after"},"kernel_us"?,"tier_switch"?}],
@@ -179,6 +187,30 @@ SCORER CONVENTIONS (pre-registered with this file's sha256)
      (every shared term within the EDR-overlap tolerance) is refused; score_start_v1 (the v1.3 score_start, verbatim)
      with the unchanged stationarity() re-verifies the held receipts. Stock pins (six-row geometry, 9996 windows):
      48 / 48 / 73 fail L_z / L_xy / either, a +2 % per 500 ps L_z ramp fails 9959, SC13 start null 0.0778 %.
+  C22 section 8.10 (NEON 0046, ratified pre-data; the Scope 2B records stay verbatim: G-2 FAIL under v1, SC13 G-3 HOLD):
+     (a) G-2.3 v2, one decision per scope. A seam (an arm with a null) has 22 runs: exactly 20 in-memory CANON nulls,
+     append and noappend (22 distinct TRRs). md_i = mean rmsd_min_image (box of null-00) to the other 21 runs at
+     N+5000; R_s = rank_from_top(append) + rank_from_top(noappend), ties counted against the restarts; p_s = #{2-subsets
+     of 1..22 with rank sum <= R_s}/231 (exact). Family: Fisher X = -2 sum ln p_s over every gated R1 seam; its exact
+     discrete null is the k-fold convolution of the per-seam law of -2 ln p_s with every value rounded up to a 1e-4 grid
+     (conservative decision value; the rounded-down p is reported). G-2.3 PASS iff p_family >= 0.01. Power: the same
+     statistic over the no-R1 seams, each with its paired R1 null, must give p_family < 0.01, else G-2.3 =
+     INCONCLUSIVE; an R1 arm without the statistic makes it INCOMPLETE; a seam listed twice is a contract error. The
+     decision is a gate item (tag G-2.3-v2-family, receipt body "G-2.3"). Reported, not gated: the v1 per-branch
+     horizon test (C1; label REPORTED_V1_NOT_GATED), v2 at N+100 and N+1000, and the N+1 bitwise census (atoms whose
+     bits differ in x, v, f: null-null, restart-null, append-noappend). A branch passes on G-2.4 and, for R1, G-2.2;
+     an arm passes on G-2.1 and both branches.
+     (b) Exact FMA observer contract. pforce_parity regenerates the -pforce 0 block of the step from the float32 sidecar,
+     PFORCE_FMT % (step, i + 1, x_i, |F_i|) for every atom in order with |F| = sqrtf(fmaf(fz, fz, fmaf(fx, fx,
+     round32(fy*fy)))) computed bit-exactly (exact float64 product, TwoSum, round-to-odd, one rounding to float32), and
+     the force lines of that step in the text must equal it line for line, byte for byte (no tolerance; einsum
+     removed). Each pforce text names its library in pforce_binary; the scorer records the library sha256 and
+     fingerprints print_large_forces with objdump (main and .cold parts; no objdump is a refusal): exactly one chain
+     vmovss Y,[B+0x4]; vmovss X,[B]; vmovss Z,[B+0x8] -> vmulss T,Y,Y -> vfmadd132ss X,T,X -> vfmadd132ss Z,X,Z in
+     straight-line code without intervening writes; every sqrt-family instruction is vsqrtss S,Z,Z with Z holding that
+     force2 on every path from the entry (no call, no write in between); each S reaches xmm3 of a printf call through
+     vcvtss2sd and register or stack moves, with rdx pointing at exactly PLF_FORMAT; every printf call is such a call;
+     indirect jumps or calls are refused. Any difference is a refusal, never a wider tolerance.
 """
 from __future__ import annotations
 
@@ -193,6 +225,7 @@ import math
 import re
 import shutil
 import struct
+import subprocess
 import sys
 import tempfile
 import time
@@ -201,7 +234,7 @@ from typing import Dict, List, Optional, Tuple
 
 import numpy as np
 
-VERSION = "opus_v73_scorer 1.4 (2026-12-20)"
+VERSION = "opus_v73_scorer 1.5 (2026-12-21)"
 SCHEMA = "opus_v73_scorer_manifest/1"
 ORACLE_SHA_SEALED = "2032080a853bce9a922b6634c6ba00e0e21d1bf5c861f0e58f8777e57738eb69"
 DRIFT_TOOL_SHA = "333f1a67cbf266e324925c74c65d1ad55079490ce0b01483229bd48c772fdf32"
@@ -1252,6 +1285,149 @@ def horizon_test(X: List[Dict[int, np.ndarray]], boxes: Dict[int, np.ndarray], r
             "statistic": "mean over horizons of log(mean rms dx to the other runs)"}
 
 
+# C22(a) section 8.10(a) G-2.3 v2 (NEON 0046, ratified pre-data)
+G23_V2_RULE = "section 8.10(a) G-2.3 v2 (NEON 0046)"
+G23_V2_NULLS = 20
+G23_V2_RUNS = 22
+G23_V2_HORIZON = 5000
+G23_V2_ALPHA = 0.01
+G23_V2_POWER_ALPHA = 0.01
+G23_V2_GRID = 1e-4
+G23_V1_LABEL = "REPORTED_V1_NOT_GATED (section 8.10(a))"
+_G23_NULL_CACHE: Dict[tuple, np.ndarray] = {}
+
+
+def g23_pairsum_counts(m: int = G23_V2_RUNS) -> List[int]:
+    """cnt[t] = number of 2-subsets of {1..m} whose ranks sum to t: the exact null law of the two restarts' rank sum when
+    all m runs are exchangeable."""
+    cnt = [0] * (2 * m + 1)
+    for i in range(1, m + 1):
+        for j in range(i + 1, m + 1):
+            cnt[i + j] += 1
+    return cnt
+
+
+def g23_ranks(md: np.ndarray, restarts: Tuple[int, int]) -> Tuple[int, int]:
+    """Ranks from the top (1 = largest mean distance) of the two restarts among all runs; ties count against the
+    restarts (a restart is ordered before every run with an equal mean distance)."""
+    md = np.asarray(md, dtype=np.float64)
+    need(bool(np.all(np.isfinite(md))), "G-2.3 v2: non-finite mean distance")
+    late = np.ones(len(md), dtype=np.int64)
+    late[list(restarts)] = 0
+    order = np.lexsort((late, -md))
+    pos = np.empty(len(md), dtype=np.int64)
+    pos[order] = np.arange(1, len(md) + 1)
+    return int(pos[restarts[0]]), int(pos[restarts[1]])
+
+
+def g23_seam_p(R: int, m: int = G23_V2_RUNS) -> Tuple[int, float]:
+    """p_s = #{2-subsets of {1..m} with rank sum <= R} / C(m, 2): exact, minimum 1/C(m, 2)."""
+    num = int(sum(g23_pairsum_counts(m)[:R + 1]))
+    return num, num / (m * (m - 1) // 2)
+
+
+def g23_fisher_null(k: int, up: bool, m: int = G23_V2_RUNS, grid: float = G23_V2_GRID) -> np.ndarray:
+    """Exact null law of Fisher's X = -2 sum ln p_s over k exchangeable seams: the k-fold convolution of the per-seam law
+    of -2 ln p_s with every value rounded up (conservative) or down to the grid; array index = X / grid."""
+    key = (k, up, m, grid)
+    if key not in _G23_NULL_CACHE:
+        cnt = g23_pairsum_counts(m)
+        tot = m * (m - 1) // 2
+        cum = np.cumsum(cnt)
+        rnd = math.ceil if up else math.floor
+        vals = {t: int(rnd(-2.0 * math.log(cum[t] / tot) / grid)) for t in range(len(cnt)) if cnt[t]}
+        dist = np.ones(1)
+        for _ in range(k):
+            new = np.zeros(len(dist) + max(vals.values()))
+            for t, v in vals.items():
+                new[v:v + len(dist)] += (cnt[t] / tot) * dist
+            dist = new
+        _G23_NULL_CACHE[key] = dist
+    return _G23_NULL_CACHE[key]
+
+
+def g23_fisher(ps: List[float], m: int = G23_V2_RUNS, grid: float = G23_V2_GRID) -> dict:
+    """Fisher combination of exact seam p-values: X = -2 sum ln p_s; p_family = P(X' >= X) under the exact discrete null
+    with the values rounded up to the grid (the conservative decision value); p_family_lower rounds them down."""
+    need(len(ps) >= 1, "G-2.3 v2: a family needs at least one seam")
+    X = float(-2.0 * sum(math.log(p) for p in ps))
+    idx = int(math.ceil(X / grid - 1e-9))
+    out = {"seams": len(ps), "fisher_X": X}
+    for name, up in (("p_family", True), ("p_family_lower", False)):
+        dist = g23_fisher_null(len(ps), up, m, grid)
+        out[name] = float(dist[idx:].sum()) if idx < len(dist) else 0.0
+    return out
+
+
+def g2_first_step_census(frames: list) -> dict:
+    """N+1 bitwise census (reported, section 8.10(a)): per field present in every run, the number of atoms whose bits
+    differ between two runs; runs 0..19 are the nulls, 20 append and 21 noappend."""
+    out = {}
+    for fld in ("x", "v", "f"):
+        arrs = [None if fr is None else getattr(fr, fld, None) for fr in frames]
+        if any(v is None for v in arrs):
+            out[fld] = "absent"
+            continue
+        need(len({np.shape(v) for v in arrs}) == 1, f"G-2.3 v2 census: step N+1 {fld} arrays differ in shape")
+        bits = []
+        for v in arrs:
+            v = np.ascontiguousarray(v)
+            bits.append(v.view(np.uint32 if v.dtype == np.float32 else np.uint64).reshape(len(v), -1))
+
+        def nd(i, j):
+            return int(np.any(bits[i] != bits[j], axis=1).sum())
+        nn = [nd(i, j) for i in range(G23_V2_NULLS) for j in range(i + 1, G23_V2_NULLS)]
+        rn = {w: [nd(k, i) for i in range(G23_V2_NULLS)] for w, k in (("append", G23_V2_NULLS), ("noappend", G23_V2_NULLS + 1))}
+        out[fld] = {"null_null": {"pairs": len(nn), "min": min(nn), "median": float(np.median(nn)), "max": max(nn)},
+                    "restart_null": {w: {"median": float(np.median(v)), "min": min(v), "max": max(v), "per_null": v}
+                                     for w, v in rn.items()},
+                    "append_noappend": nd(G23_V2_NULLS, G23_V2_NULLS + 1)}
+    return out
+
+
+def g23_v2_seam(o, a: dict, null: dict, rss: dict, ctx: dict, gated: bool) -> dict:
+    """Section 8.10(a) seam statistic: 22 runs (20 nulls, append, noappend); md_i = mean rmsd_min_image (box of null-00)
+    to the other 21 runs; R = the restarts' rank sum from the top; p_s exact; gated at N+5000 only (others reported)."""
+    res = ctx["res"]
+    N = int(a["N"])
+    hs = sorted(int(h) for h in a.get("horizons", [100, 1000, 5000]))
+    need(G23_V2_HORIZON in hs, f"G-2.3 v2 needs x at N+{G23_V2_HORIZON} (section 8.10(a))")
+    trrs = list(null.get("trrs", []))
+    need(len(trrs) == G23_V2_NULLS, f"G-2.3 v2 needs exactly {G23_V2_NULLS} in-memory CANON nulls (22 runs per seam, "
+                                    f"section 8.10(a)); got {len(trrs)}")
+    paths = [res(p) for p in trrs] + [res(rss[w]["trr"]) for w in ("append", "noappend")]
+    need(len({str(Path(p).resolve()) for p in paths}) == G23_V2_RUNS, "G-2.3 v2: the 22 runs must be 22 distinct TRR files")
+    X, boxes, first = [], {}, []
+    for p in paths:
+        frs = {f.step: f for f in o.read_trr(p)}
+        need(all((N + h) in frs and frs[N + h].x is not None and frs[N + h].box is not None for h in hs),
+             f"{Path(p).name} lacks x/box at steps N+{hs}")
+        X.append({h: frs[N + h].x.astype(np.float64) for h in hs})
+        for h in hs:
+            boxes.setdefault(h, frs[N + h].box.astype(np.float64))
+        first.append(frs.get(N + 1))
+    iu = np.triu_indices(G23_V2_NULLS, 1)
+    tot = G23_V2_RUNS * (G23_V2_RUNS - 1) // 2
+    per = {}
+    for h in hs:
+        D = np.zeros((G23_V2_RUNS, G23_V2_RUNS))
+        for i in range(G23_V2_RUNS):
+            for j in range(i + 1, G23_V2_RUNS):
+                D[i, j] = D[j, i] = rmsd_min_image(X[i][h], X[j][h], boxes[h])
+        md = D.sum(1) / (G23_V2_RUNS - 1)
+        ra, rn = g23_ranks(md, (G23_V2_NULLS, G23_V2_NULLS + 1))
+        num, p = g23_seam_p(ra + rn)
+        per[str(h)] = {"rank_append": ra, "rank_noappend": rn, "R": ra + rn, "p": p, "p_count": f"{num}/{tot}",
+                       "gated": bool(gated and h == G23_V2_HORIZON), "md_append": float(md[G23_V2_NULLS]),
+                       "md_noappend": float(md[G23_V2_NULLS + 1]), "md_null_median": float(np.median(md[:G23_V2_NULLS])),
+                       "d_append_noappend": float(D[G23_V2_NULLS, G23_V2_NULLS + 1]),
+                       "d_null_pair_median": float(np.median(D[:G23_V2_NULLS, :G23_V2_NULLS][iu]))}
+    g = per[str(G23_V2_HORIZON)]
+    return {"rule": G23_V2_RULE, "gated": bool(gated), "label": "R1_FAMILY_MEMBER" if gated else "NO_R1_POWER_CONTROL",
+            "runs": G23_V2_RUNS, "horizon": G23_V2_HORIZON, "R": g["R"], "p": g["p"], "per_horizon": per,
+            "first_step_census": g2_first_step_census(first)}
+
+
 def score_restart(o, a: dict, which: str, rs: dict, null: Optional[dict], ctx: dict, gated: bool) -> dict:
     res = ctx["res"]
     N = int(a["N"])
@@ -1282,7 +1458,7 @@ def score_restart(o, a: dict, which: str, rs: dict, null: Optional[dict], ctx: d
             X.append({h: frs[N + h].x.astype(np.float64) for h in hs})
             for h in hs:
                 boxes.setdefault(h, frs[N + h].box.astype(np.float64))
-        out["G-2.3"] = dict(horizon_test(X, boxes, len(X) - 1), gated=gated)
+        out["G-2.3"] = dict(horizon_test(X, boxes, len(X) - 1), gated=False, label=G23_V1_LABEL)   # C22a: reported only
     else:
         need(not gated, f"{which}: R1 arms need the K = 20 in-memory CANON null")
     outs, cont = rs.get("outputs", {}), {}
@@ -1307,7 +1483,7 @@ def score_restart(o, a: dict, which: str, rs: dict, null: Optional[dict], ctx: d
         for k in ("G-2.2", "G-2.3"):
             if k in out:
                 out[k]["label"] = "UNPAIRED_DIAGNOSTIC"
-    keys = ["G-2.4"] + (["G-2.2", "G-2.3"] if gated else [])
+    keys = ["G-2.4"] + (["G-2.2"] if gated else [])
     out["pass"] = all(out[k]["pass"] for k in keys)
     return out
 
@@ -1339,6 +1515,8 @@ def score_g2_arm(o, a: dict, ctx: dict) -> dict:
     need(set(rss) == {"append", "noappend"}, f"{tag}: restarts must be append and noappend")
     for which in ("append", "noappend"):
         out[which] = score_restart(o, a, f"{tag}-{which}", rss[which], null, ctx, gated=r1)
+    if null:
+        out["G-2.3_v2"] = g23_v2_seam(o, a, null, rss, ctx, gated=r1)
     out["pass"] = bool(out["G-2.1"]["pass"] and out["append"]["pass"] and out["noappend"]["pass"])
     return out
 
@@ -1351,6 +1529,46 @@ def g2_coverage(items: List[dict]) -> dict:
                        and i.get("N") == N and i.get("r1") == r1 for i in items):
                 miss.append(f"{pat}-{mode}-N{N}-{'r1' if r1 else 'noR1'}")
     return {"complete": not miss, "missing": miss}
+
+
+def g23_family(arms: List[dict], items: List[dict]) -> dict:
+    """Section 8.10(a): the one G-2.3 decision of a scope (a gate item). Fisher over every gated R1 seam: PASS iff
+    p_family >= G23_V2_ALPHA at N+5000; the same statistic over the no-R1 seams (each with its paired R1 null) must give
+    p_family < G23_V2_POWER_ALPHA, else INCONCLUSIVE; an R1 arm without the statistic makes it INCOMPLETE. The family p
+    at the other horizons is reported, not gated."""
+    need(len(items) >= len(arms), "G-2.3 v2: one scored item per arm is required")
+    seen, rows, missing = set(), {"R1": [], "noR1": []}, {"R1": [], "noR1": []}
+    for arm, it in zip(arms, items):
+        r1 = bool(arm.get("r1"))
+        key = (str(arm.get("id")), str(arm.get("mode")), str(arm.get("N")), r1)
+        need(key not in seen, f"G-2.3 v2: seam {key[0]}-{key[1]}-N{key[2]}-{'r1' if r1 else 'noR1'} is listed twice "
+                              "(each seam enters the family once)")
+        seen.add(key)
+        grp = "R1" if r1 else "noR1"
+        v2 = it.get("G-2.3_v2")
+        if isinstance(v2, dict):
+            rows[grp].append((str(it.get("tag")), v2))
+        else:
+            missing[grp].append(str(it.get("tag")))
+    H = str(G23_V2_HORIZON)
+    fam = {}
+    for grp, lst_ in rows.items():
+        per = {}
+        for h in sorted({h for _, v in lst_ for h in v["per_horizon"]}, key=int):
+            ps = [v["per_horizon"][h]["p"] for _, v in lst_ if h in v["per_horizon"]]
+            if len(ps) == len(lst_):
+                per[h] = dict(g23_fisher(ps), gated=bool(h == H and grp == "R1"), power_check=bool(h == H and grp == "noR1"))
+        fam[grp] = {"seams": [t for t, _ in lst_], "missing_statistic": missing[grp], "per_horizon": per,
+                    "seam_p": {t: v["per_horizon"][H]["p"] for t, v in lst_ if H in v["per_horizon"]}}
+    r1h, pwh = fam["R1"]["per_horizon"].get(H), fam["noR1"]["per_horizon"].get(H)
+    decision = None if r1h is None else ("PASS" if r1h["p_family"] >= G23_V2_ALPHA else "FAIL")
+    power = bool(rows["noR1"]) and not missing["noR1"] and pwh is not None and pwh["p_family"] < G23_V2_POWER_ALPHA
+    verdict = "INCOMPLETE" if (missing["R1"] or decision is None) else (decision if power else "INCONCLUSIVE")
+    return {"tag": "G-2.3-v2-family", "kind": "family", "rule": G23_V2_RULE, "verdict": verdict, "pass": verdict == "PASS",
+            "r1_decision": decision, "power_established": bool(power), "alpha": G23_V2_ALPHA,
+            "power_alpha": G23_V2_POWER_ALPHA, "horizon": G23_V2_HORIZON,
+            "p_family": None if r1h is None else r1h["p_family"], "p_power": None if pwh is None else pwh["p_family"],
+            "families": fam}
 
 
 # =================================================================================================
@@ -2111,31 +2329,397 @@ def score_sanity(o, s_: dict, ctx: dict) -> dict:
 _PFORCE = re.compile(r"^step\s+(-?\d+)\s+atom\s+(\d+)\s+x\s+(\S+)\s+(\S+)\s+(\S+)\s+force\s+(\S+)\s*$")
 
 
+# C22(b) section 8.10(b): exact print_large_forces observer contract (NEON 0046, ratified pre-data)
+PFORCE_RULE = "section 8.10(b) exact FMA observer contract (NEON 0046)"
+PFORCE_FMT = "step %d atom %6d  x %8.3f %8.3f %8.3f  force %12.5e"
+PLF_SYMBOL = ("_ZN3gmx18print_large_forcesEP8_IO_FILERKNS_7MDAtomsEPK12gmx_domdec_tlfNS_8ArrayRefIKNS_11BasicVectorIf"
+              "EEEESC_")
+PLF_FORMAT = b"step %ld atom %6d  x %8.3f %8.3f %8.3f  force %12.5e\n"
+
+
+def fmaf32(a, b, c) -> np.ndarray:
+    """Bit-exact float32 fmaf(a, b, c) on float32 arrays: the float64 product of two float32 values is exact; the float64
+    sum with c is made round-to-odd from its exact TwoSum error and then rounded once to float32, which equals the
+    single rounding of the exact a*b + c because 53 >= 24 + 2 (Boldo-Melquiond)."""
+    p = np.atleast_1d(np.asarray(a, dtype=np.float32)).astype(np.float64) * np.atleast_1d(np.asarray(b, dtype=np.float32)).astype(np.float64)
+    q = np.atleast_1d(np.asarray(c, dtype=np.float32)).astype(np.float64)
+    s = np.array(p + q, dtype=np.float64)
+    bb = s - p
+    e = (p - (s - bb)) + (q - bb)
+    fix = (e != 0) & ((s.view(np.int64) & 1) == 0)
+    s[fix] = np.nextafter(s[fix], np.where(e[fix] > 0, np.inf, -np.inf))
+    return s.astype(np.float32)
+
+
+def pforce_norm32(f) -> np.ndarray:
+    """|F| exactly as the frozen print_large_forces computes it (section 8.10(b)):
+    sqrtf(fmaf(fz, fz, fmaf(fx, fx, round32(fy * fy)))); the float32 square root is correctly rounded."""
+    f = np.asarray(f, dtype=np.float32).reshape(-1, 3)
+    fx, fy, fz = f[:, 0], f[:, 1], f[:, 2]
+    yy = (fy.astype(np.float64) * fy.astype(np.float64)).astype(np.float32)
+    return np.sqrt(fmaf32(fz, fz, fmaf32(fx, fx, yy)), dtype=np.float32)
+
+
 def pforce_parity(path: Path, x: np.ndarray, f: np.ndarray, step: int) -> dict:
-    """Frozen-engine force sidecar vs its own print_large_forces (-pforce 0) text: every atom exactly once,
-    x to the printed 3 decimals and |F| (float32 norm) to the printed 6 significant digits."""
-    n = len(f)
+    """C22(b) C-a: the force lines of `step` in the frozen engine's -pforce 0 text, in file order, must equal byte for byte
+    the block regenerated from the float32 sidecar: PFORCE_FMT % (step, i + 1, x_i, |F_i|) for i = 0..n-1 in order with
+    |F| = pforce_norm32(f). No tolerance. Mismatches are classified for the report; the v1.4 keys are kept."""
+    x64, f64 = np.asarray(x, dtype=np.float64), np.asarray(f, dtype=np.float64)
+    x32, f32 = x64.astype(np.float32), f64.astype(np.float32)
+    need(x32.shape == f32.shape and x32.ndim == 2 and x32.shape[1] == 3, "pforce parity needs (n, 3) x and f")
+    need(bool(np.isfinite(x64).all() and np.isfinite(f64).all()), "pforce parity: non-finite x or f in the sidecar")
+    need(np.array_equal(x32.astype(np.float64), x64) and np.array_equal(f32.astype(np.float64), f64),
+         "pforce parity needs the float32 sidecar values (x or f is not exactly float32)")
+    n = len(f32)
+    fn = pforce_norm32(f32)
+    want = [PFORCE_FMT % (step, i + 1, float(x32[i, 0]), float(x32[i, 1]), float(x32[i, 2]), float(fn[i])) for i in range(n)]
+    got, order, first_bad = [], [], []
     seen = np.zeros(n, np.int64)
-    bad_x = bad_f = 0
-    f32 = np.asarray(f, np.float32)
-    fn = np.sqrt(np.einsum("ij,ij->i", f32, f32, dtype=np.float32), dtype=np.float32).astype(np.float64)
+    bad_x = bad_f = bad_fmt = 0
     for line in Path(path).read_text(errors="replace").splitlines():
         m = _PFORCE.match(line.strip())
         if not m or int(m.group(1)) != step:
             continue
         k = int(m.group(2)) - 1
         need(0 <= k < n, f"pforce atom {k + 1} out of range")
+        got.append(line)
+        order.append(k)
         seen[k] += 1
-        xs = np.array([float(m.group(i)) for i in (3, 4, 5)])
-        if np.any(np.abs(xs - x[k]) > 0.0005 + 1e-6):
-            bad_x += 1
-        fp = float(m.group(6))
-        half = 0.5 * 10.0 ** (math.floor(math.log10(abs(fp))) - 5) if fp != 0.0 else 5e-6
-        if abs(fn[k] - fp) > half * (1 + 1e-6) + 1e-12:
-            bad_f += 1
-    ok = bool(np.all(seen == 1)) and bad_x == 0 and bad_f == 0
-    return {"pass": ok, "atoms_once": int(np.sum(seen == 1)), "natoms": n, "missing": int(np.sum(seen == 0)),
-            "repeated": int(np.sum(seen > 1)), "x_mismatch": bad_x, "force_mismatch": bad_f}
+        if line != want[k]:
+            fg, fw = [m.group(i) for i in range(3, 7)], list(_PFORCE.match(want[k]).groups()[2:])
+            bad_x += int(fg[:3] != fw[:3])
+            bad_f += int(fg[3] != fw[3])
+            bad_fmt += int(fg == fw)
+            if len(first_bad) < 8:
+                first_bad.append(k + 1)
+    blk = "".join(s + "\n" for s in got)
+    exp = "".join(s + "\n" for s in want)
+    return {"pass": got == want, "rule": PFORCE_RULE, "atoms_once": int(np.sum(seen == 1)), "natoms": n,
+            "missing": int(np.sum(seen == 0)), "repeated": int(np.sum(seen > 1)), "in_order": order == sorted(order),
+            "x_mismatch": bad_x, "force_mismatch": bad_f, "format_mismatch": bad_fmt, "lines": len(got),
+            "first_mismatch_atoms": first_bad, "block_sha256": hashlib.sha256(blk.encode()).hexdigest(),
+            "expected_sha256": hashlib.sha256(exp.encode()).hexdigest()}
+
+
+_PLF_HDR = re.compile(r"^([0-9a-f]+) <([^>]+)>:\s*$")
+_PLF_INS = re.compile(r"^\s*([0-9a-f]+):\s+(\S.*?)\s*$")
+_PLF_JT = re.compile(r"([0-9a-f]+)\s+<([^>]*)>")
+_PLF_LOAD = re.compile(r"DWORD PTR \[([a-z0-9]+)(?:\+0x([0-9a-f]+))?\]")
+_PLF_SQRT = re.compile(r"^(v?r?sqrt|vrsqrt|fsqrt)")
+_PLF_PREFIX = frozenset({"notrack", "bnd", "rep", "repz", "repnz", "repe", "repne", "lock", "data16", "addr32", "cs", "ds",
+                         "es", "fs", "gs", "ss"})
+_PLF_NORETURN = ("__stack_chk_fail", "_Unwind_Resume", "gmx_fatal", "__cxa_throw", "__cxa_rethrow", "_ZSt9terminate",
+                 "abort", "exit@", "__throw_")
+_PLF_NOWRITE = frozenset({"cmp", "test", "bt", "comiss", "ucomiss", "vcomiss", "vucomiss", "comisd", "ucomisd", "vcomisd",
+                          "vucomisd", "ptest", "vptest", "vtestps", "vtestpd", "push", "nop", "endbr64", "ret", "ud2", "hlt",
+                          "int3", "pause", "lfence", "sfence", "mfence", "prefetcht0", "prefetcht1", "prefetcht2",
+                          "prefetchnta", "prefetchw"})
+_PLF_IMPLICIT = {"cdq": {"rdx"}, "cqo": {"rdx"}, "cwd": {"rdx"}, "cdqe": {"rax"}, "cwde": {"rax"}, "cbw": {"rax"},
+                 "cpuid": {"rax", "rbx", "rcx", "rdx"}, "rdtsc": {"rax", "rdx"}, "rdtscp": {"rax", "rcx", "rdx"},
+                 "syscall": {"rax", "rcx", "r11"}, "stos": {"rdi", "rcx"}, "movs": {"rsi", "rdi", "rcx"},
+                 "lods": {"rax", "rsi", "rcx"}, "scas": {"rdi", "rcx"}, "cmps": {"rsi", "rdi", "rcx"}, "loop": {"rcx"},
+                 "push": {"rsp"}, "pop": {"rsp"}, "leave": {"rsp", "rbp"}, "enter": {"rsp", "rbp"}}
+
+
+def _plf_gpr_map() -> Dict[str, str]:
+    g = {}
+    for b, ns in (("rax", "eax ax al ah"), ("rbx", "ebx bx bl bh"), ("rcx", "ecx cx cl ch"), ("rdx", "edx dx dl dh"),
+                  ("rsi", "esi si sil"), ("rdi", "edi di dil"), ("rbp", "ebp bp bpl"), ("rsp", "esp sp spl")):
+        for n_ in [b] + ns.split():
+            g[n_] = b
+    for k in range(8, 16):
+        for s in ("", "d", "w", "b"):
+            g[f"r{k}{s}"] = f"r{k}"
+    return g
+
+
+_PLF_GPR = _plf_gpr_map()
+_PLF_VREGS = frozenset(f"v{k}" for k in range(32))
+_PLF_CALL_CLOBBER = frozenset({"rax", "rcx", "rdx", "rsi", "rdi", "r8", "r9", "r10", "r11"}) | _PLF_VREGS
+
+
+def _plf_reg(op: str) -> Optional[str]:
+    """Canonical register name of a bare register operand (xmm/ymm/zmm N -> vN, GPR -> 64-bit name), else None."""
+    t = op.strip().lower()
+    m = re.fullmatch(r"[xyz]mm(\d+)", t)
+    return "v" + m.group(1) if m else _PLF_GPR.get(t)
+
+
+def _plf_mem(op: str) -> Optional[str]:
+    m = re.search(r"\[([^\]]*)\]", op)
+    return "[" + m.group(1) + "]" if m else None
+
+
+def _plf_ins(addr: int, text: str, part: str) -> dict:
+    body, _, cmt = text.partition("#")
+    toks = body.split(None, 1)
+    while len(toks) > 1 and toks[0] in _PLF_PREFIX:
+        toks = toks[1].split(None, 1)
+    mnem = toks[0] if toks else ""
+    rest = toks[1].strip() if len(toks) > 1 else ""
+    ins = {"addr": addr, "mnem": mnem, "text": text.strip(), "part": part, "ops": [], "target": None, "tsym": None,
+           "va": None}
+    cm = re.match(r"\s*([0-9a-f]+)\b", cmt)
+    if cm:
+        ins["va"] = int(cm.group(1), 16)
+    jm = _PLF_JT.fullmatch(rest)
+    if (mnem.startswith("j") or mnem.startswith("loop") or mnem == "call") and jm:
+        ins["target"], ins["tsym"] = int(jm.group(1), 16), jm.group(2)
+    elif rest:
+        ins["ops"] = [s.strip() for s in rest.split(",")]
+    return ins
+
+
+def _plf_parse(text: str, symbol: str, part: str) -> List[dict]:
+    """Instructions of one symbol in an `objdump -d -M intel --no-show-raw-insn --disassemble=SYMBOL` listing."""
+    lines = text.splitlines()
+    heads = [k for k, ln in enumerate(lines) if _PLF_HDR.match(ln) and _PLF_HDR.match(ln).group(2) == symbol]
+    if not heads:
+        return []
+    need(len(heads) == 1, f"C22b: symbol {symbol} appears {len(heads)} times in the disassembly; refusing")
+    out = []
+    for ln in lines[heads[0] + 1:]:
+        if _PLF_HDR.match(ln) or ln.startswith("Disassembly of section"):
+            break
+        m = _PLF_INS.match(ln)
+        if m:
+            out.append(_plf_ins(int(m.group(1), 16), m.group(2), part))
+    return out
+
+
+def _plf_writes(x: dict) -> set:
+    """Registers an instruction may write (canonical names); calls clobber every caller-saved register."""
+    m, ops = x["mnem"], x["ops"]
+    regs = [_plf_reg(o_) for o_ in ops]
+    if m == "call":
+        return set(_PLF_CALL_CLOBBER)
+    if m == "vzeroall":
+        return set(_PLF_VREGS)
+    w = set(_PLF_IMPLICIT.get(m, set()))
+    if m in ("xchg", "xadd", "cmpxchg") or m.startswith(("vgather", "vpgather")):
+        return w | {r for r in regs if r} | ({"rax"} if m == "cmpxchg" else set())
+    if m in ("mul", "imul", "div", "idiv") and len(ops) == 1:
+        w |= {"rax", "rdx"}
+    if not (m in _PLF_NOWRITE or m.startswith("j")) and regs and regs[0]:
+        w.add(regs[0])
+    return w
+
+
+def _plf_objdump(lib: Path, symbol: str, which=shutil.which) -> str:
+    exe = which("objdump")
+    need(bool(exe), "C22b: objdump (GNU binutils) is required to fingerprint print_large_forces; refusing")
+    r = subprocess.run([exe, "-d", "-M", "intel", "--no-show-raw-insn", f"--disassemble={symbol}", str(lib)],
+                       capture_output=True, text=True, timeout=600)
+    need(r.returncode == 0, f"C22b: objdump failed on {Path(lib).name} (rc {r.returncode})")
+    return r.stdout
+
+
+def elf_cstring(path: Path, va: int) -> Optional[bytes]:
+    """NUL-terminated string at virtual address va of a little-endian ELF64 file (from its section headers)."""
+    with open(path, "rb") as fh:
+        hdr = fh.read(64)
+        need(hdr[:4] == b"\x7fELF" and hdr[4] == 2 and hdr[5] == 1, f"{Path(path).name}: not a little-endian ELF64 file")
+        shoff = struct.unpack_from("<Q", hdr, 0x28)[0]
+        shentsize, shnum = struct.unpack_from("<HH", hdr, 0x3A)
+        fh.seek(shoff)
+        sh = fh.read(shentsize * shnum)
+        for k in range(shnum):
+            _, typ, _, addr, off, size = struct.unpack_from("<IIQQQQ", sh, k * shentsize)
+            if typ not in (0, 8) and addr and addr <= va < addr + size:
+                fh.seek(off + va - addr)
+                return fh.read(min(4096, addr + size - va)).split(b"\0", 1)[0]
+    return None
+
+
+def _plf_trace(main: List[dict], k: int, S: str, cstr1) -> int:
+    """Follow the float32 sqrt result S from main[k] in straight-line code: vcvtss2sd D,_,S, then register and stack moves
+    until a printf call that takes it in xmm3 with rdx = the address of PLF_FORMAT. Returns the call's index."""
+    at = f"{main[k]['addr']:x}"
+    D, locs, rdx_va = None, set(), None
+    for j in range(k + 1, len(main)):
+        x = main[j]
+        m, ops = x["mnem"], x["ops"]
+        need(not (m.startswith("j") or m.startswith("loop") or m in ("ret", "ud2", "hlt")),
+             f"C22b: the sqrt at {at} does not reach a printf call in straight-line code; refusing")
+        w = _plf_writes(x)
+        if D is None:
+            r = [_plf_reg(o_) for o_ in ops]
+            if m == "vcvtss2sd" and len(r) == 3 and r[2] == S and r[0] is not None:
+                D = r[0]
+                locs = {D}
+                continue
+            need(S not in w, f"C22b: the sqrt result at {at} is overwritten before vcvtss2sd; refusing")
+            continue
+        if m == "call":
+            if "printf" in (x["tsym"] or ""):
+                need("v3" in locs, f"C22b: xmm3 at the printf call {x['addr']:x} is not the sqrt at {at}; refusing")
+                need(rdx_va is not None, f"C22b: no rip-relative format pointer in rdx at the printf call {x['addr']:x}")
+                fmt = cstr1(rdx_va)
+                need(fmt == PLF_FORMAT, f"C22b: the printf format at {rdx_va:x} is {fmt!r}, not {PLF_FORMAT!r}; refusing")
+                return j
+            need(not any(s in (x["tsym"] or "") for s in _PLF_NORETURN), f"C22b: noreturn call after the sqrt at {at}")
+            locs = {l_ for l_ in locs if l_.startswith("[")}
+            rdx_va = None
+            continue
+        if m == "lea" and len(ops) == 2 and _plf_reg(ops[0]) == "rdx":
+            rdx_va = x["va"] if "[rip" in ops[1] else None
+            continue
+        if m in ("vmovsd", "movsd", "vmovq", "movq", "vmovapd", "movapd", "vmovaps", "movaps") and len(ops) == 2:
+            rd, rs = _plf_reg(ops[0]), _plf_reg(ops[1])
+            if "[" in ops[0] and rs in locs:
+                locs.add(_plf_mem(ops[0]))
+                continue
+            if rd is not None and (("[" in ops[1] and _plf_mem(ops[1]) in locs) or (rs is not None and rs in locs)):
+                locs.add(rd)
+                continue
+        locs -= w
+        if "rdx" in w:
+            rdx_va = None
+        if ops and "[" in ops[0]:
+            locs.discard(_plf_mem(ops[0]))
+        for l_ in [l_ for l_ in locs if l_.startswith("[")]:
+            if _PLF_GPR.get(re.match(r"\[([a-z0-9]*)", l_).group(1)) in w:
+                locs.discard(l_)
+    raise ScoreError(f"C22b: the sqrt at {at} reaches no printf call; refusing")
+
+
+def plf_fingerprint(lib: Path, disasm=None, cstr=None) -> dict:
+    """C22(b) C-b: bind the library that printed a -pforce 0 text (sha256) and refuse unless its print_large_forces
+    computes the printed |F| exactly as pforce_norm32 emulates it (rules: module docstring C22(b))."""
+    lib = Path(lib)
+    need(lib.is_file(), f"C22b: pforce_binary {lib.name} is missing")
+    dis, cs = disasm or _plf_objdump, cstr or elf_cstring
+    main = _plf_parse(dis(lib, PLF_SYMBOL), PLF_SYMBOL, "main")
+    need(bool(main), f"C22b: print_large_forces ({PLF_SYMBOL}) not found in {lib.name}; refusing")
+    cold = _plf_parse(dis(lib, PLF_SYMBOL + ".cold"), PLF_SYMBOL + ".cold", "cold")
+    allins = main + cold
+    need(not any(x["mnem"] in ("", "(bad)") for x in allins), f"C22b: undecodable instruction in {lib.name}; refusing")
+    lo, hi = main[0]["addr"], main[-1]["addr"]
+    at = {x["addr"]: k for k, x in enumerate(main)}
+    need(len(at) == len(main), "C22b: duplicate instruction addresses; refusing")
+
+    def is_jump(m):
+        return m.startswith("j") or m.startswith("loop")
+
+    def noreturn(x):
+        return x["mnem"] == "call" and any(s in (x["tsym"] or "") for s in _PLF_NORETURN)
+    for x in allins:
+        if (is_jump(x["mnem"]) or x["mnem"] == "call") and x["target"] is None:
+            raise ScoreError(f"C22b: indirect {x['mnem']} at {x['addr']:x} in {lib.name}; refusing")
+        if is_jump(x["mnem"]) and lo <= x["target"] <= hi:
+            need(x["part"] == "main", f"C22b: the .cold part jumps back into print_large_forces at {x['addr']:x}; refusing")
+            need(x["target"] in at, f"C22b: jump into the middle of an instruction at {x['target']:x}; refusing")
+    # basic blocks and edges of the main part (a jump out of it, to .cold or a tail call, leaves the function)
+    jt = {at[x["target"]] for x in main if is_jump(x["mnem"]) and x["target"] in at}
+    leaders = {0} | jt | {k + 1 for k, x in enumerate(main)
+                          if k + 1 < len(main) and (is_jump(x["mnem"]) or x["mnem"] in ("ret", "ud2", "hlt") or noreturn(x))}
+    starts = sorted(leaders)
+    blocks = [(s, starts[i + 1] if i + 1 < len(starts) else len(main)) for i, s in enumerate(starts)]
+    blk_of = {k: bi for bi, (s, e) in enumerate(blocks) for k in range(s, e)}
+    succ = [[] for _ in blocks]
+    for bi, (s, e) in enumerate(blocks):
+        x = main[e - 1]
+        if is_jump(x["mnem"]):
+            if x["target"] in at:
+                succ[bi].append(blk_of[at[x["target"]]])
+            if x["mnem"] != "jmp" and bi + 1 < len(blocks):
+                succ[bi].append(bi + 1)
+        elif not (x["mnem"] in ("ret", "ud2", "hlt") or noreturn(x)) and bi + 1 < len(blocks):
+            succ[bi].append(bi + 1)
+    preds = [[] for _ in blocks]
+    for bi, ss in enumerate(succ):
+        for t in ss:
+            preds[t].append(bi)
+    pad = {bi for bi in range(1, len(blocks)) if not preds[bi] and all(main[k]["mnem"] == "nop" for k in range(*blocks[bi]))}
+    preds = [[p for p in ps if p not in pad] for ps in preds]
+    W = [_plf_writes(x) for x in main]
+
+    def regs(x):
+        return [_plf_reg(o_) for o_ in x["ops"]]
+
+    def last_write(k, r):
+        return next((j for j in range(k - 1, -1, -1) if r in W[j]), None)
+
+    def load_base(j, r, off):
+        x = main[j]
+        mm = _PLF_LOAD.fullmatch(x["ops"][1]) if x["mnem"] == "vmovss" and len(x["ops"]) == 2 else None
+        if not mm or _plf_reg(x["ops"][0]) != r or (int(mm.group(2), 16) if mm.group(2) else 0) != off:
+            return None
+        return _plf_reg(mm.group(1))
+    chains = []
+    for k0, x0 in enumerate(main):
+        r0 = regs(x0)
+        if x0["mnem"] != "vmulss" or len(r0) != 3 or None in r0 or r0[1] != r0[2] or r0[0] == r0[1]:
+            continue
+        T, Y = r0[0], r0[1]
+        k1 = next((j for j in range(k0 + 1, len(main)) if main[j]["mnem"] == "vfmadd132ss" and T in regs(main[j])), None)
+        r1 = regs(main[k1]) if k1 is not None else []
+        if not (len(r1) == 3 and r1[1] == T and r1[0] == r1[2] and r1[0] not in (T, Y) and last_write(k1, T) == k0):
+            continue
+        Xr = r1[0]
+        k2 = next((j for j in range(k1 + 1, len(main)) if main[j]["mnem"] == "vfmadd132ss" and Xr in regs(main[j])), None)
+        r2 = regs(main[k2]) if k2 is not None else []
+        if not (len(r2) == 3 and r2[1] == Xr and r2[0] == r2[2] and r2[0] not in (T, Y, Xr) and last_write(k2, Xr) == k1):
+            continue
+        Z = r2[0]
+        jy, jx, jz = last_write(k0, Y), last_write(k1, Xr), last_write(k2, Z)
+        if None in (jy, jx, jz):
+            continue
+        B = {load_base(jy, Y, 4), load_base(jx, Xr, 0), load_base(jz, Z, 8)}
+        if len(B) != 1 or None in B:
+            continue
+        B = B.pop()
+        w0, wl = min(jy, jx, jz), max(jy, jx, jz)
+        straight = (not any(is_jump(main[j]["mnem"]) or main[j]["mnem"] in ("call", "ret", "ud2", "hlt") for j in range(w0, k2))
+                    and not any(j in jt for j in range(w0 + 1, k2 + 1)) and not any(B in W[j] for j in range(w0, wl)))
+        chains.append({"k": (jy, jx, jz, k0, k1, k2), "B": B, "Y": Y, "X": Xr, "Z": Z, "T": T, "straight": straight})
+    need(len(chains) == 1 and chains[0]["straight"],
+         f"C22b: {lib.name} needs exactly one straight-line force2 chain (vmovss [B+0x4], [B], [B+0x8] -> vmulss -> "
+         f"vfmadd132ss x2); found {len(chains)}, {sum(1 for c_ in chains if c_['straight'])} straight; refusing")
+    c = chains[0]
+    Z, k2 = c["Z"], c["k"][5]
+
+    def transfer(bi, fact, upto=None):
+        s, e = blocks[bi]
+        for k in range(s, e if upto is None else upto):
+            fact = True if k == k2 else (False if Z in W[k] else fact)
+        return fact
+
+    def fact_in(bi, OUT):
+        return False if (bi == 0 or not preds[bi]) else all(OUT[p] for p in preds[bi])
+    OUT = [True] * len(blocks)
+    changed = True
+    while changed:
+        changed = False
+        for bi in range(len(blocks)):
+            fo = transfer(bi, fact_in(bi, OUT))
+            if fo != OUT[bi]:
+                OUT[bi], changed = fo, True
+    sq = [x for x in allins if _PLF_SQRT.match(x["mnem"])]
+    need(bool(sq), f"C22b: no square root in print_large_forces of {lib.name}; refusing")
+    sites = []
+    for x in sq:
+        r = regs(x)
+        need(x["part"] == "main" and x["mnem"] == "vsqrtss" and len(r) == 3 and r[1] == Z and r[2] == Z and r[0] is not None,
+             f"C22b: {x['text']} at {x['addr']:x} is not vsqrtss S,Z,Z on the force2 register; refusing")
+        k = at[x["addr"]]
+        need(transfer(blk_of[k], fact_in(blk_of[k], OUT), upto=k),
+             f"C22b: the sqrt at {x['addr']:x} is reachable without the force2 chain (or after a call or write); refusing")
+        sites.append((k, r[0], _plf_trace(main, k, r[0], lambda va: cs(lib, va))))
+    pcalls = sorted(x["addr"] for x in allins if x["mnem"] == "call" and "printf" in (x["tsym"] or ""))
+    need(pcalls == sorted({main[j]["addr"] for _, _, j in sites}),
+         f"C22b: a printf call in print_large_forces of {lib.name} is not fed by a verified sqrt site; refusing")
+    xmm = lambda r: "xmm" + r[1:] if r.startswith("v") else r  # noqa: E731
+    shape = {"loads": "vmovss Y,[B+0x4]; vmovss X,[B]; vmovss Z,[B+0x8]",
+             "chain": "vmulss T,Y,Y; vfmadd132ss X,T,X; vfmadd132ss Z,X,Z",
+             "sqrt": "vsqrtss S,Z,Z; vcvtss2sd D,S,S -> xmm3 of printf", "sqrt_sites": len(sites),
+             "printf_calls": len(pcalls), "format": PLF_FORMAT.decode()}
+    return {"pass": True, "rule": PFORCE_RULE, "library": lib.name, "sha256": sha256(lib), "symbol": PLF_SYMBOL,
+            "instructions": {"main": len(main), "cold": len(cold)},
+            "chain": {"base": c["B"], "regs": {k_: xmm(c[k_]) for k_ in ("Y", "X", "Z", "T")},
+                      "at": [f"{main[k]['addr']:x}" for k in c["k"]]},
+            "sqrt_sites": [{"at": f"{main[k]['addr']:x}", "S": xmm(S), "printf_at": f"{main[j]['addr']:x}"} for k, S, j in sites],
+            "shape": shape, "fingerprint_sha256": hashlib.sha256(json.dumps(shape, sort_keys=True).encode()).hexdigest()}
 
 
 def forces_from(o, path: Path, step: int) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -2292,6 +2876,11 @@ def score_zero_regression(o, z: dict, ctx: dict) -> dict:
     ok = out["forces"]["pass"]
     if z.get("pforce"):
         need(len(z["pforce"]) == len(z["frozen"]), f"{z['id']}: one pforce text per frozen force sidecar")
+        libs = z.get("pforce_binary")
+        need(isinstance(libs, list) and len(libs) == len(z["pforce"]),
+             f"{z['id']}: pforce needs pforce_binary, the library that printed each text (C22b, section 8.10(b) C-b)")
+        tools = ctx.get("plf_tools") or (None, None)     # selftest-only seam: manifests cannot set ctx keys
+        out["pforce_binary"] = [plf_fingerprint(res(b), *tools) for b in libs]
         pp = [pforce_parity(res(t), xf, ff, step) for (xf, ff, _), t in zip(frz, z["pforce"])]
         out["pforce_parity"] = pp
         ok &= all(p["pass"] for p in pp)
@@ -2493,6 +3082,8 @@ def run_gate(gate: str, a) -> int:
                 note(safe(score_g2_arm, {"tag": f"{arm.get('id')}-{arm.get('mode')}-N{arm.get('N')}", "id": arm.get("id"),
                                          "mode": arm.get("mode")}, o, arm, ctx))
             body["coverage"] = g2_coverage(items)
+            body["G-2.3"] = g23_family(m["g2"], items)          # C22a: the scope's single G-2.3 decision, a gate item
+            note({k: body["G-2.3"][k] for k in ("tag", "kind", "rule", "verdict", "pass", "p_family", "p_power")})
             complete = body["coverage"]["complete"]
         elif gate == "g3":
             tool, tsha = load_module(HERE / "opus_vals6_drift_decomp.py", DRIFT_TOOL_SHA, "opus_vals6_drift_decomp")
@@ -3146,8 +3737,18 @@ def selftest(a) -> Tuple[bool, list]:
             if append_frames:
                 (dd / "leg2.trr").write_bytes(trr_bytes(pd / "traj.trr", append_frames))
             null = {"trrs": trrs[:20], "energies": ens[:20]} if r1 else None
+            # v1.5 (C22a): noappend is its own run (22 distinct runs per seam), drawn from its own RNG so the shared stream
+            # that later v1.4 tests read is unchanged
+            rng_na = np.random.default_rng([1105, sum(map(ord, tag_)), len(tag_)])
+            xs = [x + rng_na.normal(size=x.shape) * s * restart_scale for s in (1e-6, 1e-3, 1e-2, 3e-2)]
+            fs = [F0 + rng_na.normal(size=F0.shape) * 1e-4, None, None, None]
+            (dd / "run_noappend.trr").write_bytes(trr_bytes(pd / "traj.trr", steps_, xs=xs, fs=fs))
+            (dd / "e_noappend.json").write_text(json.dumps({"energies": {"Potential": -1.0e5 + rng_na.normal() * 1e-3,
+                                                                         "Vir-XX": 10.0 + rng_na.normal() * 1e-3,
+                                                                         "Pres-XX": 1.0 + rng_na.normal() * 1e-4}}))
+            rs_ = {"append": (trrs[20], ens[20]), "noappend": (str(dd / "run_noappend.trr"), str(dd / "e_noappend.json"))}
             return {"id": "GEMINI_Q4_PURE", "mode": "rf", "N": Nn, "r1": r1, "state_pairs": pairs, "null": null,
-                    "restarts": {w: {"trr": trrs[20], "energies": ens[20], "outputs": outs[w]} for w in ("append", "noappend")},
+                    "restarts": {w: {"trr": rs_[w][0], "energies": rs_[w][1], "outputs": outs[w]} for w in ("append", "noappend")},
                     "dt": 0.02, "strides": {"trr": 10}, "final_step": 40}
 
         g2 = score_g2_arm(o, g2_arm("ok"), ctx)
@@ -3466,7 +4067,45 @@ def selftest(a) -> Tuple[bool, list]:
         z = score_zero_regression(o, {"id": "zr5", "v73": [str(base / "traj.trr")], "frozen": frozen, "bitwise": {"declared": "deviation"}}, ctx)
         expect("g36_declared_deviation_accepted_ruling4", z["pass"], True, z["bitwise"])
         f32 = F0.astype(np.float32)
-        fn32 = np.sqrt(np.einsum("ij,ij->i", f32, f32, dtype=np.float32), dtype=np.float32)
+        fn32 = pforce_norm32(f32)   # v1.5 (C22b): the frozen FMA order, not einsum
+        # C22b stand-in library: an observer-shaped print_large_forces listing behind a stand-in file. Selftest-only seam:
+        # manifests cannot set ctx keys, so production scoring always runs objdump and reads the real ELF.
+        SYM_ = PLF_SYMBOL
+
+        def plf_listing(ins_, sym_, base_="0000000000001000"):
+            return (f"\nlibselftest.so:     file format elf64-x86-64\n\n\nDisassembly of section .text:\n\n{base_} <{sym_}>:\n"
+                    + "".join("%8x:\t%s\n" % (a_, t_) for a_, t_ in ins_) + "\n")
+
+        def plf_fake(main_, cold_=None):
+            def dis_(_lib, sym_):
+                if sym_ == SYM_:
+                    return plf_listing(main_, SYM_)
+                return plf_listing(cold_, SYM_ + ".cold", "0000000000002c00") if cold_ else "\nDisassembly of section .text:\n"
+            return dis_
+        PLF_OBS = [(0x1000, "endbr64"), (0x1004, "push   r15"), (0x1006, "mov    r14,QWORD PTR [rbp-0xa8]"),
+                   (0x100d, "mov    rbx,QWORD PTR [rbp-0xa0]"), (0x1014, "xor    r15d,r15d"), (0x1017, "vxorps xmm0,xmm0,xmm0"),
+                   (0x101b, "nop    WORD PTR cs:[rax+rax*1+0x0]"), (0x1020, "vmovss xmm7,DWORD PTR [r14+0x4]"),
+                   (0x1026, "vmovss xmm6,DWORD PTR [r14]"), (0x102b, "xor    edi,edi"), (0x102d, "mov    esi,r15d"),
+                   (0x1030, "vmovss xmm8,DWORD PTR [r14+0x8]"), (0x1036, "vcvtss2sd xmm12,xmm0,DWORD PTR [rbx+0x8]"),
+                   (0x103b, "vcvtss2sd xmm13,xmm0,DWORD PTR [rbx+0x4]"), (0x1040, "vcvtss2sd xmm14,xmm0,DWORD PTR [rbx]"),
+                   (0x1044, "vmulss xmm9,xmm7,xmm7"), (0x1048, "vmovsd QWORD PTR [rbp-0xa8],xmm12"),
+                   (0x1050, "vmovsd QWORD PTR [rbp-0xa0],xmm13"), (0x1058, "vmovsd QWORD PTR [rbp-0x98],xmm14"),
+                   (0x1060, "vfmadd132ss xmm6,xmm9,xmm6"), (0x1065, "vfmadd132ss xmm8,xmm6,xmm8"),
+                   (0x106a, "vsqrtss xmm10,xmm8,xmm8"), (0x106f, "vmovss DWORD PTR [rbp-0xb4],xmm8"),
+                   (0x1077, "vcvtss2sd xmm11,xmm10,xmm10"), (0x107c, "vmovsd QWORD PTR [rbp-0xb0],xmm11"),
+                   (0x1084, "call   2000 <_Z8ddglatnrPK12gmx_domdec_ti@plt>"), (0x1089, "vmovsd xmm1,QWORD PTR [rbp-0xa0]"),
+                   (0x1091, "xor    ecx,ecx"), (0x1093, "vmovsd xmm0,QWORD PTR [rbp-0x98]"),
+                   (0x109b, "vmovsd xmm3,QWORD PTR [rbp-0xb0]"), (0x10a3, "vmovsd xmm2,QWORD PTR [rbp-0xa8]"),
+                   (0x10ab, "mov    r8d,eax"), (0x10ae, "lea    rdx,[rip+0x3f4b]        # 5000 <fmt_selftest>"),
+                   (0x10b5, "mov    rdi,QWORD PTR [rbp-0xc0]"), (0x10bc, "mov    esi,0x2"), (0x10c1, "mov    eax,0x4"),
+                   (0x10c6, "call   2010 <__fprintf_chk@plt>"), (0x10cb, "vxorps xmm0,xmm0,xmm0"), (0x10cf, "add    r15d,0x1"),
+                   (0x10d3, "add    r14,0xc"), (0x10d7, "add    rbx,0xc"), (0x10db, "cmp    DWORD PTR [r12+0x30],r15d"),
+                   (0x10e0, f"jg     1020 <{SYM_}+0x20>"), (0x10e6, "pop    r15"), (0x10e8, "ret")]
+        plf_cstr = lambda _lib, va_: PLF_FORMAT if va_ == 0x5000 else b""  # noqa: E731
+        plf_lib = tmp / "libplf_selftest.so"
+        plf_lib.write_bytes(b"opus-v73-selftest stand-in for a print_large_forces library\n")
+        ctx["plf_tools"] = (plf_fake(PLF_OBS), plf_cstr)
+        pfb = [str(plf_lib)] * 2
         npzs, pft = [], []
         for k in range(2):
             npzs.append(tmp / f"frozen_{k}.npz")
@@ -3479,32 +4118,32 @@ def selftest(a) -> Tuple[bool, list]:
             efiles[nm_] = tmp / f"edr_{nm_}.json"
             efiles[nm_].write_text(json.dumps({"energies": {k: v + (delta if k == "LJ (SR)" else 0.0) for k, v in e0.items()}}))
         edr_ok = {"sidecar": [str(efiles["s1"]), str(efiles["s2"])], "unmodified": [str(efiles["u1"]), str(efiles["u2"])]}
-        z = score_zero_regression(o, {"id": "zr6", "v73": [str(base / "traj.trr")], "frozen": [str(p) for p in npzs],
+        z = score_zero_regression(o, {"id": "zr6", "pforce_binary": pfb, "v73": [str(base / "traj.trr")], "frozen": [str(p) for p in npzs],
                                       "pforce": [str(p) for p in pft], "edr_parity": edr_ok}, ctx)
         expect("g36_frozen_force_sidecar_with_pforce_parity_passes", z["pass"], True, {"forces": z["forces"], "parity": z.get("pforce_parity")})
         lines = pft[1].read_text().splitlines()
         lines[7] = lines[7][:-12] + "%12.5e" % (fn32[7] * 1.001)
         pft[1].write_text("\n".join(lines) + "\n")
-        z = score_zero_regression(o, {"id": "zr7", "v73": [str(base / "traj.trr")], "frozen": [str(p) for p in npzs],
+        z = score_zero_regression(o, {"id": "zr7", "pforce_binary": pfb, "v73": [str(base / "traj.trr")], "frozen": [str(p) for p in npzs],
                                       "pforce": [str(p) for p in pft], "edr_parity": edr_ok}, ctx)
         expect("g36_force_sidecar_disagreeing_with_pforce_text_fails", z["pass"], False, z.get("pforce_parity"))
-        z = score_zero_regression(o, {"id": "zr10", "v73": [str(base / "traj.trr")], "frozen": [str(p) for p in npzs],
+        z = score_zero_regression(o, {"id": "zr10", "pforce_binary": pfb, "v73": [str(base / "traj.trr")], "frozen": [str(p) for p in npzs],
                                       "pforce": [str(pft[0])] * 2,
                                       "edr_parity": {"sidecar": [str(efiles["s1"]), str(efiles["bad"])], "unmodified": edr_ok["unmodified"]}}, ctx)
         expect("g36_sidecar_step0_edr_off_by_0p5_kj_fails_edr_parity", (not z["pass"]) and not z["edr_parity"]["pass"]
                and z["forces"]["pass"], True, z["edr_parity"]["terms"].get("LJ (SR)"))
         raises("g36_force_sidecar_without_edr_parity_refused",
-               lambda: score_zero_regression(o, {"id": "zr11", "v73": [str(base / "traj.trr")], "frozen": [str(p) for p in npzs],
+               lambda: score_zero_regression(o, {"id": "zr11", "pforce_binary": pfb, "v73": [str(base / "traj.trr")], "frozen": [str(p) for p in npzs],
                                                  "pforce": [str(pft[0])] * 2}, ctx))
         raises("g36_edr_parity_with_one_unmodified_run_refused",
-               lambda: score_zero_regression(o, {"id": "zr12", "v73": [str(base / "traj.trr")], "frozen": [str(p) for p in npzs],
+               lambda: score_zero_regression(o, {"id": "zr12", "pforce_binary": pfb, "v73": [str(base / "traj.trr")], "frozen": [str(p) for p in npzs],
                                                  "pforce": [str(pft[0])] * 2,
                                                  "edr_parity": {"sidecar": edr_ok["sidecar"], "unmodified": [str(efiles["u1"])]}}, ctx))
         raises("g36_force_sidecar_without_pforce_text_refused",
                lambda: score_zero_regression(o, {"id": "zr8", "v73": [str(base / "traj.trr")], "frozen": [str(p) for p in npzs]}, ctx))
         np.savez(tmp / "frozen_shifted.npz", x=(fr.x + 0.01).astype(np.float32), f=f32, box=fr.box.astype(np.float32), step=np.int64(0))
         raises("g36_frozen_forces_at_a_different_x_refused",
-               lambda: score_zero_regression(o, {"id": "zr9", "v73": [str(base / "traj.trr")], "frozen": [str(tmp / "frozen_shifted.npz")] * 2,
+               lambda: score_zero_regression(o, {"id": "zr9", "pforce_binary": pfb, "v73": [str(base / "traj.trr")], "frozen": [str(tmp / "frozen_shifted.npz")] * 2,
                                                  "pforce": [str(pft[0])] * 2}, ctx))
         # ---------- C20 section 8.8 (NEON 2104 ratified pre-data) ----------
         def c20_selftests():
@@ -3721,12 +4360,12 @@ def selftest(a) -> Tuple[bool, list]:
                     pt.write_text("".join("step 0 atom %6d  x %8.3f %8.3f %8.3f  force %12.5e\n" % (i + 1, *xx[i], fn32[i]) for i in range(len(f32))))
                     imgz[tag_][0].append(str(pz))
                     imgz[tag_][1].append(str(pt))
-            zl = score_zero_regression(o, {"id": "zr_img", "v73": [str(base / "traj.trr")], "frozen": imgz["ok"][0], "pforce": imgz["ok"][1],
+            zl = score_zero_regression(o, {"id": "zr_img", "pforce_binary": pfb, "v73": [str(base / "traj.trr")], "frozen": imgz["ok"][0], "pforce": imgz["ok"][1],
                                            "edr_parity": edr_ok}, ctx)
             expect("g36_c20_exact_lattice_image_accepted_and_reported", zl["pass"] and zl["forces"]["same_x"]["lattice_images"] == 1
                    and float(x32[j_, 2]) >= 0.5 * float(Lz), True, zl["forces"]["same_x"])
             raises("g36_c20_non_exact_image_refused",
-                   lambda: score_zero_regression(o, {"id": "zr_img2", "v73": [str(base / "traj.trr")], "frozen": imgz["bad"][0],
+                   lambda: score_zero_regression(o, {"id": "zr_img2", "pforce_binary": pfb, "v73": [str(base / "traj.trr")], "frozen": imgz["bad"][0],
                                                      "pforce": imgz["bad"][1], "edr_parity": edr_ok}, ctx))
 
             # receipt 224c902c reproduction on the archived SC13 stock (optional --sc13-ref)
@@ -4031,6 +4670,485 @@ def selftest(a) -> Tuple[bool, list]:
                 expect(f"c21_Q1_BINARY_PM_{tier_}_v1_PASS_is_a_v2_PASS", q1_["pass"] and q2_["pass"]
                        and q1_["stationarity"]["dL"]["L"]["dL_over_L"] == q2_["stationarity"]["dL"]["L"]["dL_over_L"], True,
                        {"dL": q2_["stationarity"]["dL"]["L"]["dL_over_L"], "t": q2_["stationarity"]["pressure"]["P"]["t"]})
+
+        # ---------- C22 section 8.10 (NEON 0046 ratified pre-data): G-2.3 v2 and the exact FMA observer contract ----------
+        def c22_selftests():
+            # nested scope, own RNGs, run after every v1.4 test: no v1.4 selftest input changes
+            from fractions import Fraction
+            rng = np.random.default_rng(20261221)
+            TOT = G23_V2_RUNS * (G23_V2_RUNS - 1) // 2
+
+            def r32(v):
+                """exact round-half-even of a rational to float32 (normal and subnormal range)"""
+                if v == 0:
+                    return np.float32(0.0)
+                sgn, v = (-1, -v) if v < 0 else (1, v)
+                e = v.numerator.bit_length() - v.denominator.bit_length()
+                while Fraction(2) ** e > v:
+                    e -= 1
+                while Fraction(2) ** (e + 1) <= v:
+                    e += 1
+                q = max(e - 23, -149)
+                mq = v / Fraction(2) ** q
+                fl = mq.numerator // mq.denominator
+                rem = mq - fl
+                if rem > Fraction(1, 2) or (rem == Fraction(1, 2) and fl % 2 == 1):
+                    fl += 1
+                return np.float32(sgn * float(fl * Fraction(2) ** q))
+
+            # ===== (b) C-a arithmetic: fmaf32 and pforce_norm32 against exact rationals =====
+            n_ = 4000
+            sig = lambda k: (1.0 + rng.random(k)) * rng.choice([-1.0, 1.0], k)  # noqa: E731
+            kind = rng.integers(0, 5, n_)
+            A = (sig(n_) * 2.0 ** np.where(kind == 4, -70, rng.integers(-40, 40, n_))).astype(np.float32)
+            Bv = (sig(n_) * 2.0 ** np.where(kind == 4, -70, rng.integers(-40, 40, n_))).astype(np.float32)
+            P64 = A.astype(np.float64) * Bv.astype(np.float64)
+            Cv = np.select([kind == 0, kind == 1, kind == 2, kind == 3, kind == 4],
+                           [sig(n_) * 2.0 ** rng.integers(-60, 60, n_), -P64 * (1.0 + rng.normal(size=n_) * 2.0 ** -20),
+                            P64 * 2.0 ** -30 * sig(n_), sig(n_) * 2.0 ** rng.integers(-149, -126, n_),
+                            sig(n_) * 2.0 ** rng.integers(-149, -130, n_)]).astype(np.float32)
+            want_ = np.array([r32(Fraction(float(a_)) * Fraction(float(b_)) + Fraction(float(c_))) for a_, b_, c_ in zip(A, Bv, Cv)],
+                             dtype=np.float32)
+            got_ = fmaf32(A, Bv, Cv)
+            naive_ = (P64 + Cv.astype(np.float64)).astype(np.float32)
+            sub_ = int(np.sum((np.abs(want_) < np.float32(2.0 ** -126)) & (want_ != 0)))
+            expect("c22b_fmaf32_bit_exact_vs_exact_rationals_4000_mixed_cases", np.array_equal(got_.view(np.uint32), want_.view(np.uint32))
+                   and sub_ > 0, True, {"mismatch": int(np.sum(got_.view(np.uint32) != want_.view(np.uint32))), "subnormal_results": sub_,
+                                        "naive_float64_route_mismatch": int(np.sum(naive_.view(np.uint32) != want_.view(np.uint32)))})
+            ta, tb, tc = (np.array([v], np.float32) for v in (1 + 2.0 ** -23, 2.0 ** -24 * (1 - 2.0 ** -23), 1 + 2.0 ** -23))
+            ex_ = r32(Fraction(float(ta[0])) * Fraction(float(tb[0])) + Fraction(float(tc[0])))
+            nv_ = np.float32(np.float64(ta[0]) * np.float64(tb[0]) + np.float64(tc[0]))
+            expect("c22b_fmaf32_round_to_odd_beats_the_double_rounding_trap", fmaf32(ta, tb, tc)[0] == ex_ == np.float32(1 + 2.0 ** -23)
+                   and nv_ == np.float32(1 + 2.0 ** -22), True, {"exact": float(ex_), "fmaf32": float(fmaf32(ta, tb, tc)[0]), "naive": float(nv_)})
+            # 500 constructed traps: c has an odd 24-bit significand m and a*b = half-ulp32(c) * (1 - 2^-2j), j in [15, 23]. The exact
+            # sum sits 2^-2j half-ulps below the float32 midpoint (rounds to c); float64 lands on the midpoint, ties-to-even gives c + ulp
+            nt_ = 500
+            jj_ = rng.integers(15, 24, nt_)
+            ee_ = rng.integers(-100, 100, nt_)
+            sg_ = rng.choice([-1.0, 1.0], nt_)
+            mm_ = 2 * rng.integers(2 ** 22, 2 ** 23, nt_) + 1
+            ct_ = (sg_ * mm_ * 2.0 ** (ee_ - 23)).astype(np.float32)
+            at_ = (sg_ * (1.0 + 2.0 ** -jj_)).astype(np.float32)
+            bt_ = (2.0 ** (ee_ - 24) * (1.0 - 2.0 ** -jj_)).astype(np.float32)
+            wt_ = np.array([r32(Fraction(float(a_)) * Fraction(float(b_)) + Fraction(float(c_))) for a_, b_, c_ in zip(at_, bt_, ct_)], np.float32)
+            nvt_ = (at_.astype(np.float64) * bt_.astype(np.float64) + ct_.astype(np.float64)).astype(np.float32)
+            gt_ = fmaf32(at_, bt_, ct_)
+            expect("c22b_fmaf32_exact_on_500_constructed_double_rounding_traps_where_float64_fails_all", np.array_equal(gt_.view(np.uint32), wt_.view(np.uint32))
+                   and np.array_equal(wt_.view(np.uint32), ct_.view(np.uint32)) and bool(np.all(nvt_.view(np.uint32) != wt_.view(np.uint32))), True,
+                   {"fmaf32_mismatch": int(np.sum(gt_.view(np.uint32) != wt_.view(np.uint32))),
+                    "naive_float64_route_mismatch": int(np.sum(nvt_.view(np.uint32) != wt_.view(np.uint32)))})
+            Fv = (rng.normal(size=(2000, 3)) * 10.0 ** rng.uniform(-1.0, 4.0, (2000, 1))).astype(np.float32)
+            ref_ = []
+            for fx_, fy_, fz_ in Fv.astype(np.float64):
+                yy_ = r32(Fraction(fy_) ** 2)
+                t1_ = r32(Fraction(fx_) ** 2 + Fraction(float(yy_)))
+                t2_ = r32(Fraction(fz_) ** 2 + Fraction(float(t1_)))
+                ref_.append(np.float32(math.sqrt(float(t2_))))
+            ref_ = np.array(ref_, dtype=np.float32)
+            expect("c22b_pforce_norm32_equals_an_independent_exact_rational_path", np.array_equal(pforce_norm32(Fv).view(np.uint32), ref_.view(np.uint32)),
+                   True, {"vectors": len(Fv), "mismatch": int(np.sum(pforce_norm32(Fv).view(np.uint32) != ref_.view(np.uint32)))})
+
+            # ===== (b) C-a exact block on a synthetic sidecar =====
+            ns_ = 4000
+            xs_ = rng.uniform(0.0, 12.0, (ns_, 3)).astype(np.float32)
+            fs_ = (rng.normal(size=(ns_, 3)) * 300.0).astype(np.float32)
+            fma_ = pforce_norm32(fs_)
+            yy2 = (fs_[:, 1].astype(np.float64) ** 2).astype(np.float32)
+            unf_ = np.sqrt(((fs_[:, 0].astype(np.float64) ** 2).astype(np.float32) + yy2) + (fs_[:, 2].astype(np.float64) ** 2).astype(np.float32),
+                           dtype=np.float32)
+            ein_ = np.sqrt(np.einsum("ij,ij->i", fs_, fs_, dtype=np.float32), dtype=np.float32)
+
+            def blk(norm, xx=xs_, step_=0):
+                return [PFORCE_FMT % (step_, i + 1, float(xx[i, 0]), float(xx[i, 1]), float(xx[i, 2]), float(norm[i])) for i in range(len(norm))]
+
+            def wtxt(name, lines):
+                p_ = tmp / f"c22_{name}.out"
+                p_.write_text("header line of an mdrun log\n" + "\n".join(lines[:5]) + "\nGMX5X_SUMMARY steps=0 failure_flags=0x0\n"
+                              + "\n".join(lines[5:]) + "\nstep 1 atom      1  x    0.000    0.000    0.000  force  1.00000e+00\nend\n")
+                return p_
+            L0 = blk(fma_)
+            r_ = pforce_parity(wtxt("fma", L0), xs_, fs_, 0)
+            expect("c22b_synthetic_exact_block_passes", r_["pass"] and r_["natoms"] == ns_ and r_["block_sha256"] == r_["expected_sha256"],
+                   True, {k: r_[k] for k in ("lines", "x_mismatch", "force_mismatch", "format_mismatch", "in_order")})
+            Lu_, Le_ = blk(unf_), blk(ein_)
+            d_unf = [i + 1 for i in range(ns_) if Lu_[i] != L0[i]]
+            r_ = pforce_parity(wtxt("unf", Lu_), xs_, fs_, 0)
+            expect("c22b_synthetic_unfused_text_fails_on_exactly_its_differing_lines", (not r_["pass"]) and len(d_unf) >= 1
+                   and r_["force_mismatch"] == len(d_unf) and r_["x_mismatch"] == 0 and r_["format_mismatch"] == 0, True,
+                   {"differing": len(d_unf), "first": d_unf[:4], "force_mismatch": r_["force_mismatch"]})
+            d_ein = [i + 1 for i in range(ns_) if Le_[i] != L0[i]]
+            r_ = pforce_parity(wtxt("ein", Le_), xs_, fs_, 0)
+            expect("c22b_synthetic_einsum_text_counted_exactly", r_["pass"] == (not d_ein) and r_["force_mismatch"] == len(d_ein), True,
+                   {"differing": len(d_ein), "same_as_unfused": d_ein == d_unf, "numpy": np.__version__})
+            L1 = list(L0)
+            L1[10], L1[11] = L1[11], L1[10]
+            r_ = pforce_parity(wtxt("perm", L1), xs_, fs_, 0)
+            expect("c22b_two_lines_out_of_order_fail", (not r_["pass"]) and not r_["in_order"] and r_["missing"] == 0 and r_["repeated"] == 0
+                   and r_["x_mismatch"] == 0 and r_["force_mismatch"] == 0, True, {k: r_[k] for k in ("in_order", "missing", "repeated")})
+            L1 = list(L0)
+            L1[20] = PFORCE_FMT % (0, 21, float(xs_[21, 0]), float(xs_[21, 1]), float(xs_[21, 2]), float(fma_[21]))
+            L1[21] = PFORCE_FMT % (0, 22, float(xs_[20, 0]), float(xs_[20, 1]), float(xs_[20, 2]), float(fma_[20]))
+            r_ = pforce_parity(wtxt("swap", L1), xs_, fs_, 0)
+            expect("c22b_two_atoms_with_swapped_contents_fail", (not r_["pass"]) and r_["in_order"] and r_["x_mismatch"] == 2
+                   and r_["first_mismatch_atoms"] == [21, 22], True, {k: r_[k] for k in ("x_mismatch", "force_mismatch", "first_mismatch_atoms")})
+            r_ = pforce_parity(wtxt("miss", L0[:100] + L0[101:]), xs_, fs_, 0)
+            expect("c22b_missing_line_fails", (not r_["pass"]) and r_["missing"] == 1 and r_["repeated"] == 0, True, {k: r_[k] for k in ("missing", "lines")})
+            r_ = pforce_parity(wtxt("dup", L0[:201] + [L0[200]] + L0[201:]), xs_, fs_, 0)
+            expect("c22b_repeated_line_fails", (not r_["pass"]) and r_["repeated"] == 1 and r_["missing"] == 0, True, {k: r_[k] for k in ("repeated", "lines")})
+            L1 = list(L0)
+            L1[300] = L1[300].replace("  force", "   force")
+            r_ = pforce_parity(wtxt("fmt", L1), xs_, fs_, 0)
+            expect("c22b_one_extra_space_fails_as_a_format_mismatch", (not r_["pass"]) and r_["format_mismatch"] == 1 and r_["force_mismatch"] == 0,
+                   True, {k: r_[k] for k in ("format_mismatch", "first_mismatch_atoms")})
+
+            def flip_search(f_arr, base_n, want_flip):
+                for c_ in range(3):
+                    for d_ in (np.inf, -np.inf):
+                        g_ = f_arr.copy()
+                        g_[:, c_] = np.nextafter(g_[:, c_], np.float32(d_))
+                        n2 = pforce_norm32(g_)
+                        for j_ in range(len(f_arr)):
+                            flip = "%12.5e" % float(n2[j_]) != "%12.5e" % float(base_n[j_])
+                            if flip == want_flip and (want_flip or n2[j_] != base_n[j_]):
+                                return j_, g_[j_].copy()
+                raise ScoreError("no 1-ULP test atom found")
+            j_, g_ = flip_search(fs_, fma_, True)
+            f2 = fs_.copy()
+            f2[j_] = g_
+            r_ = pforce_parity(wtxt("fma", L0), xs_, f2, 0)
+            expect("c22b_1ulp_sidecar_change_on_a_boundary_atom_fails_exactly_that_atom", (not r_["pass"]) and r_["force_mismatch"] == 1
+                   and r_["first_mismatch_atoms"] == [j_ + 1], True, {"atom": j_ + 1, "force_mismatch": r_["force_mismatch"]})
+            j_, g_ = flip_search(fs_, fma_, False)
+            f2 = fs_.copy()
+            f2[j_] = g_
+            r_ = pforce_parity(wtxt("fma", L0), xs_, f2, 0)
+            expect("c22b_1ulp_change_that_moves_no_printed_digit_is_invisible_by_construction", r_["pass"], True, {"atom": j_ + 1})
+            raises("c22b_sidecar_not_float32_refused", lambda: pforce_parity(wtxt("fma", L0), xs_.astype(np.float64) + 1e-9, fs_, 0))
+            fnan = fs_.copy()
+            fnan[5, 1] = np.nan
+            raises("c22b_non_finite_sidecar_force_refused", lambda: pforce_parity(wtxt("fma", L0), xs_, fnan, 0))
+
+            # ===== (b) C-b fingerprint on synthetic listings (observer-shaped and v714-shaped) =====
+            V714 = [(0x1000, "endbr64"), (0x1004, "vmulss xmm6,xmm0,xmm0"), (0x1008, "vmovss DWORD PTR [rsp+0x38],xmm6"),
+                    (0x100e, f"jmp    1060 <{SYM_}+0x60>"), (0x1010, "nop    DWORD PTR [rax+0x0]"),
+                    (0x1018, "vmovss xmm7,DWORD PTR [rip+0x1000]        # 2018 <c_selftest>"), (0x1020, "vucomiss xmm7,xmm4"),
+                    (0x1024, f"jae    1050 <{SYM_}+0x50>"), (0x1026, "vsqrtss xmm3,xmm4,xmm4"), (0x102a, "vcvtss2sd xmm8,xmm3,xmm3"),
+                    (0x102e, "vmovsd QWORD PTR [rsp+0x30],xmm8"), (0x1034, "call   3000 <_Z8ddglatnrPK12gmx_domdec_ti@plt>"),
+                    (0x1039, "vmovsd xmm3,QWORD PTR [rsp+0x30]"), (0x103f, "lea    rdx,[rip+0x3fba]        # 5000 <fmt_selftest>"),
+                    (0x1046, "mov    eax,0x4"), (0x104b, "call   3010 <__fprintf_chk@plt>"), (0x1050, "add    r12d,0x1"),
+                    (0x1054, "add    rbx,0xc"), (0x1058, "cmp    r12d,eax"), (0x105b, f"jge    10c0 <{SYM_}+0xc0>"),
+                    (0x1060, "vmovss xmm1,DWORD PTR [rbx+0x4]"), (0x1065, "vmovss xmm0,DWORD PTR [rbx]"),
+                    (0x1069, "vmovss xmm4,DWORD PTR [rbx+0x8]"), (0x106e, "vmulss xmm2,xmm1,xmm1"),
+                    (0x1072, "vfmadd132ss xmm0,xmm2,xmm0"), (0x1077, "vfmadd132ss xmm4,xmm0,xmm4"),
+                    (0x107c, "vcomiss xmm4,DWORD PTR [rsp+0x38]"), (0x1082, f"jb     1018 <{SYM_}+0x18>"),
+                    (0x1088, "vsqrtss xmm11,xmm4,xmm4"), (0x108c, "vcvtss2sd xmm12,xmm11,xmm11"),
+                    (0x1091, "vmovsd QWORD PTR [rsp+0x30],xmm12"), (0x1097, "call   3000 <_Z8ddglatnrPK12gmx_domdec_ti@plt>"),
+                    (0x109c, "vmovsd xmm3,QWORD PTR [rsp+0x30]"), (0x10a2, "lea    rdx,[rip+0x3f57]        # 5000 <fmt_selftest>"),
+                    (0x10a9, "mov    eax,0x4"), (0x10ae, "call   3010 <__fprintf_chk@plt>"), (0x10b3, f"jmp    1050 <{SYM_}+0x50>"),
+                    (0x10c0, "ret")]
+            COLD = [(0x2c00, "mov    rdi,rbx"), (0x2c03, "call   4000 <_ZNSt10filesystem7__cxx114pathD1Ev@plt>"),
+                    (0x2c08, "mov    rdi,r12"), (0x2c0b, "call   4010 <_Unwind_Resume@plt>")]
+
+            def repl(ins_, at_, text_):
+                assert sum(1 for a_, _ in ins_ if a_ == at_) == 1
+                return [(a_, text_ if a_ == at_ else t_) for a_, t_ in ins_]
+
+            def after(ins_, at_, *new_):
+                out_ = []
+                for a_, t_ in ins_:
+                    out_.append((a_, t_))
+                    if a_ == at_:
+                        out_.extend(new_)
+                return out_
+            for nm_, main_, cold_, nsites in (("observer_shaped", PLF_OBS, None, 1), ("v714_shaped_two_sqrt_sites_and_nop_padding", V714, None, 2),
+                                              ("observer_shaped_with_a_cleanup_cold_part", PLF_OBS, COLD, 1)):
+                fp_ = plf_fingerprint(plf_lib, plf_fake(main_, cold_), plf_cstr)
+                expect(f"c22b_fingerprint_{nm_}_passes", fp_["pass"] and len(fp_["sqrt_sites"]) == nsites, True,
+                       {"sites": fp_["sqrt_sites"], "chain": fp_["chain"]["at"], "fingerprint": fp_["fingerprint_sha256"][:16]})
+            neg = (("unfused_order", after(after(repl(repl(PLF_OBS, 0x1060, "vmulss xmm6,xmm6,xmm6"), 0x1065, "vmulss xmm8,xmm8,xmm8"),
+                                                 0x1060, (0x1062, "vaddss xmm6,xmm6,xmm9")), 0x1065, (0x1068, "vaddss xmm8,xmm8,xmm6")), None, plf_cstr),
+                   ("fx_squared_first", repl(repl(PLF_OBS, 0x1020, "vmovss xmm7,DWORD PTR [r14]"), 0x1026, "vmovss xmm6,DWORD PTR [r14+0x4]"), None, plf_cstr),
+                   ("z_overwritten_between_fma_and_sqrt", after(PLF_OBS, 0x1065, (0x1068, "vmovss xmm8,DWORD PTR [rbp-0x10]")), None, plf_cstr),
+                   ("sqrt_of_another_register", repl(PLF_OBS, 0x106a, "vsqrtss xmm10,xmm9,xmm9"), None, plf_cstr),
+                   ("call_between_fma_and_sqrt", after(PLF_OBS, 0x1065, (0x1068, "call   2020 <_Z3foov@plt>")), None, plf_cstr),
+                   ("double_precision_sqrt_present", after(PLF_OBS, 0x10e6, (0x10e7, "vsqrtsd xmm1,xmm1,xmm1")), None, plf_cstr),
+                   ("printf_format_differs", PLF_OBS, None, lambda _l, va_: b"step %ld atom %6d  x %8.3f %8.3f %8.3f  force %12.6e\n"),
+                   ("xmm3_not_the_sqrt_value", repl(PLF_OBS, 0x109b, "vmovsd xmm3,QWORD PTR [rbp-0xa8]"), None, plf_cstr),
+                   ("untraced_extra_printf", after(PLF_OBS, 0x10e6, (0x10e7, "call   2010 <__fprintf_chk@plt>")), None, plf_cstr),
+                   ("jump_into_the_chain_window", repl(PLF_OBS, 0x1017, f"je     1060 <{SYM_}+0x60>"), None, plf_cstr),
+                   ("indirect_jump", after(PLF_OBS, 0x10e6, (0x10e7, "jmp    rax")), None, plf_cstr),
+                   ("y_rewritten_inside_the_window", after(PLF_OBS, 0x1040, (0x1042, "vxorps xmm7,xmm7,xmm7")), None, plf_cstr),
+                   ("base_register_moves_between_loads", after(PLF_OBS, 0x1026, (0x1029, "add    r14,0xc")), None, plf_cstr),
+                   ("second_force2_chain", after(PLF_OBS, 0x10e6, (0x10f0, "vmovss xmm1,DWORD PTR [rbx+0x4]"), (0x10f5, "vmovss xmm0,DWORD PTR [rbx]"),
+                                                 (0x10f9, "vmovss xmm4,DWORD PTR [rbx+0x8]"), (0x10fe, "vmulss xmm2,xmm1,xmm1"),
+                                                 (0x1102, "vfmadd132ss xmm0,xmm2,xmm0"), (0x1107, "vfmadd132ss xmm4,xmm0,xmm4")), None, plf_cstr),
+                   ("sqrt_reachable_without_the_chain", repl(V714, 0x100e, f"jmp    1088 <{SYM_}+0x88>"), None, plf_cstr),
+                   ("printf_in_the_cold_part", PLF_OBS, COLD + [(0x2c10, "call   4020 <__fprintf_chk@plt>")], plf_cstr),
+                   ("cold_part_jumps_back_into_main", PLF_OBS, COLD + [(0x2c10, f"jmp    1020 <{SYM_}+0x20>")], plf_cstr))
+            for nm_, main_, cold_, cs_ in neg:
+                raises(f"c22b_fingerprint_refuses_{nm_}", lambda m_=main_, c_=cold_, s_=cs_: plf_fingerprint(plf_lib, plf_fake(m_, c_), s_))
+            raises("c22b_fingerprint_refuses_a_missing_symbol", lambda: plf_fingerprint(plf_lib, lambda _l, s_: plf_listing(PLF_OBS, "_Z5otherv"), plf_cstr))
+            raises("c22b_missing_objdump_refused", lambda: _plf_objdump(plf_lib, SYM_, which=lambda _n: None))
+            zb_ = {"id": "zr_c22", "v73": [str(base / "traj.trr")], "frozen": [str(p) for p in npzs], "pforce": [str(p) for p in pft],
+                   "edr_parity": edr_ok}
+            raises("c22b_pforce_without_pforce_binary_refused", lambda: score_zero_regression(o, zb_, ctx))
+            raises("c22b_missing_pforce_binary_file_refused",
+                   lambda: score_zero_regression(o, dict(zb_, pforce_binary=[str(tmp / "no_such_lib.so")] * 2), ctx))
+            pft[1].write_text("".join(PFORCE_FMT % (0, i + 1, *fr.x[i], fn32[i]) + "\n" for i in range(len(f32))))
+            zc_ = score_zero_regression(o, dict(zb_, pforce_binary=pfb), ctx)
+            expect("c22b_zero_regression_records_the_library_binding", zc_["pass"] and len(zc_["pforce_binary"]) == 2
+                   and zc_["pforce_binary"][0]["sha256"] == sha256(plf_lib) and all(p_["pass"] for p_ in zc_["pforce_parity"]), True,
+                   {"binding": {k: zc_["pforce_binary"][0][k] for k in ("library", "sqrt_sites", "fingerprint_sha256")}})
+
+            # real libraries (optional --pforce-lib): objdump on the real file
+            for k_, lp_ in enumerate(getattr(a, "pforce_lib", None) or []):
+                try:
+                    fp_ = plf_fingerprint(Path(lp_).resolve())
+                    ws_ = {"9eb4821b": 1, "5accb0b2": 2}.get(fp_["sha256"][:8])
+                    expect(f"c22b_real_library_{k_}_fingerprint_passes", fp_["pass"] and (ws_ is None or len(fp_["sqrt_sites"]) == ws_), True,
+                           {"sha256": fp_["sha256"], "instructions": fp_["instructions"], "chain": fp_["chain"], "sites": fp_["sqrt_sites"],
+                            "fingerprint": fp_["fingerprint_sha256"]})
+                except ScoreError as ex:
+                    expect(f"c22b_real_library_{k_}_fingerprint_passes", False, True, str(ex)[:300])
+
+            # real data (optional --pforce-ref): the archived SC13 observer-0 pair
+            if getattr(a, "pforce_ref", None):
+                pr_ = Path(a.pforce_ref).resolve()
+                zz_ = np.load(pr_ / "frozen-step0.npz", allow_pickle=False)
+                xr_, fr_ = np.asarray(zz_["x"], np.float32), np.asarray(zz_["f"], np.float32)
+                st_ = int(zz_["step"])
+                r_ = pforce_parity(pr_ / "mdrun.out", xr_, fr_, st_)
+                expect("c22b_real_observer0_block_passes_byte_exact", r_["pass"] and r_["natoms"] == 23210 and r_["block_sha256"]
+                       == "9ec0e611306f22f481f2601301f49258fbabd0ca2753500d4c73016a3ee8ac39", True,
+                       {k: r_[k] for k in ("lines", "x_mismatch", "force_mismatch", "format_mismatch", "block_sha256")})
+                fnr_ = pforce_norm32(fr_)
+                yyr_ = (fr_[:, 1].astype(np.float64) ** 2).astype(np.float32)
+                unr_ = np.sqrt(((fr_[:, 0].astype(np.float64) ** 2).astype(np.float32) + yyr_) + (fr_[:, 2].astype(np.float64) ** 2).astype(np.float32),
+                               dtype=np.float32)
+                enr_ = np.sqrt(np.einsum("ij,ij->i", fr_, fr_, dtype=np.float32), dtype=np.float32)
+                sets_ = {}
+                for nm_, nv_ in (("unfused", unr_), ("einsum", enr_)):
+                    Lr_ = [PFORCE_FMT % (st_, i + 1, float(xr_[i, 0]), float(xr_[i, 1]), float(xr_[i, 2]), float(nv_[i])) for i in range(len(nv_))]
+                    pt_ = tmp / f"c22_real_{nm_}.out"
+                    pt_.write_text("\n".join(Lr_) + "\n")
+                    rr_ = pforce_parity(pt_, xr_, fr_, st_)
+                    sets_[nm_] = [i + 1 for i in range(len(nv_)) if "%12.5e" % float(nv_[i]) != "%12.5e" % float(fnr_[i])]
+                    expect(f"c22b_real_{nm_}_text_gives_exactly_64_force_mismatches", (not rr_["pass"]) and rr_["force_mismatch"] == 64
+                           and len(sets_[nm_]) == 64 and rr_["x_mismatch"] == 0 and rr_["missing"] == 0 and rr_["repeated"] == 0, True,
+                           {"force_mismatch": rr_["force_mismatch"], "first": sets_[nm_][:4], "numpy": np.__version__})
+                expect("c22b_real_unfused_and_einsum_miss_the_same_64_atoms", sets_["unfused"] == sets_["einsum"], True, sets_["unfused"][:4])
+                j_, g_ = flip_search(fr_, fnr_, True)
+                fr2_ = fr_.copy()
+                fr2_[j_] = g_
+                r_ = pforce_parity(pr_ / "mdrun.out", xr_, fr2_, st_)
+                expect("c22b_real_1ulp_change_on_a_boundary_atom_fails_exactly_that_atom", (not r_["pass"]) and r_["force_mismatch"] == 1
+                       and r_["first_mismatch_atoms"] == [j_ + 1], True, {"atom": j_ + 1})
+
+            # ===== (a) G-2.3 v2: exact per-seam null, Fisher convolution, size and power =====
+            cnt = g23_pairsum_counts()
+            cum = np.cumsum(cnt)
+            hist, rank_ok = [0] * len(cnt), True
+            mdv_ = np.linspace(2.0, 1.0, G23_V2_RUNS)
+            for i_ in range(G23_V2_RUNS):
+                for j_ in range(i_ + 1, G23_V2_RUNS):
+                    rest_ = [k for k in range(G23_V2_RUNS) if k not in (i_, j_)]
+                    md_ = np.empty(G23_V2_RUNS)
+                    md_[:G23_V2_NULLS] = mdv_[rest_]
+                    md_[G23_V2_NULLS], md_[G23_V2_NULLS + 1] = mdv_[i_], mdv_[j_]
+                    ra_, rn_ = g23_ranks(md_, (G23_V2_NULLS, G23_V2_NULLS + 1))
+                    rank_ok &= (ra_, rn_) == (i_ + 1, j_ + 1)
+                    hist[ra_ + rn_] += 1
+            expect("c22a_rank_sum_null_exact_over_all_231_restart_placements", hist == cnt and sum(cnt) == TOT == 231 and cnt[3] == 1
+                   and cnt[43] == 1 and rank_ok, True, {"cnt_3_to_8": cnt[3:9]})
+            pex = [g23_seam_p(t)[0] == cum[t] for t in range(3, 44)]
+            expect("c22a_seam_p_is_exact_with_minimum_1_over_231", all(pex) and g23_seam_p(3)[1] == 1 / 231 and g23_seam_p(43)[1] == 1.0
+                   and g23_seam_p(23)[0] == 121, True, {"p_3": g23_seam_p(3)[1], "p_23": g23_seam_p(23)[1]})
+            md_ = np.ones(G23_V2_RUNS)
+            r_all = g23_ranks(md_, (20, 21))
+            md_[0] = md_[20] = 5.0
+            r_tie = g23_ranks(md_, (20, 21))
+            expect("c22a_ties_count_against_the_restarts", r_all == (1, 2) and r_tie == (1, 3), True, {"all_equal": r_all, "null_tied_with_append": r_tie})
+            k1 = max(abs(g23_fisher([cum[t] / 231])["p_family"] - cum[t] / 231) for t in range(3, 44))
+            expect("c22a_fisher_one_seam_equals_its_exact_p", k1 <= 1e-12, True, k1)
+            ts_ = [t for t in range(len(cnt)) if cnt[t]]
+            pt_ = np.array([cum[t] / 231 for t in ts_])
+            wt_ = np.array([cnt[t] / 231 for t in ts_])
+            v_ = -2.0 * np.log(pt_)
+            vg_ = v_[:-1] / G23_V2_GRID
+            amb_ = float(np.min(np.abs(vg_ - np.round(vg_))))
+            expect("c22a_fisher_grid_rounding_is_unambiguous", amb_ > 1e-6 and v_[-1] == 0.0, True, amb_)
+            V2_, W2_ = v_[:, None] + v_[None, :], wt_[:, None] * wt_[None, :]
+            V3_, W3_ = V2_[:, :, None] + v_[None, None, :], W2_[:, :, None] * wt_[None, None, :]
+            okb, worst = True, 0.0
+            obs_ = [(a1, a2) for a1 in range(len(ts_)) for a2 in range(a1, len(ts_))] + [tuple(rng.integers(0, len(ts_), 3)) for _ in range(150)]
+            for ob in obs_:
+                Vk, Wk = (V2_, W2_) if len(ob) == 2 else (V3_, W3_)
+                X_ = float(sum(v_[i] for i in ob))
+                pe_ = float(Wk[Vk >= X_ - 1e-12].sum())
+                pk_ = float(Wk[Vk >= X_ - len(ob) * G23_V2_GRID - 1e-12].sum())
+                fr_k = g23_fisher([pt_[i] for i in ob])
+                okb &= fr_k["p_family_lower"] <= pe_ + 1e-12 and pe_ <= fr_k["p_family"] + 1e-12 and fr_k["p_family"] <= pk_ + 1e-12
+                worst = max(worst, fr_k["p_family"] - pe_)
+            expect("c22a_fisher_convolution_brackets_brute_force_k2_all_and_k3_sample", okb, True, {"cases": len(obs_), "max_upper_minus_exact": worst})
+            tail16 = np.cumsum(g23_fisher_null(16, True)[::-1])[::-1]
+
+            def pfam(Rs):
+                X_ = -2.0 * np.log(cum[Rs] / 231.0).sum(1)
+                idx_ = np.ceil(X_ / G23_V2_GRID - 1e-9).astype(np.int64)
+                return np.where(idx_ < len(tail16), tail16[np.minimum(idx_, len(tail16) - 1)], 0.0)
+            Rs_ = rng.choice(np.arange(len(cnt)), size=(200000, 16), p=np.array(cnt) / 231.0)
+            chk_ = max(abs(float(pfam(Rs_[i:i + 1])[0]) - g23_fisher([cum[t] / 231 for t in Rs_[i]])["p_family"]) for i in range(25))
+            sz_ = float(np.mean(pfam(Rs_) < G23_V2_ALPHA))
+            jst_ = int(np.argmax(tail16 < G23_V2_ALPHA))
+            expect("c22a_family_size_at_alpha_0p01_is_at_most_1pct_mc200000", sz_ <= 0.01 + 3 * math.sqrt(0.01 * 0.99 / 200000) and chk_ < 1e-9
+                   and tail16[jst_] < G23_V2_ALPHA, True,
+                   {"P(FAIL|H0)": sz_, "P(p<0.05|H0)": float(np.mean(pfam(Rs_) < 0.05)), "lookup_vs_g23_fisher": chk_,
+                    "largest_attainable_null_tail_below_alpha": float(tail16[jst_])})
+
+            def power(mu, reps=2000):
+                md3 = rng.normal(size=(reps, 16, G23_V2_RUNS))
+                md3[:, :, G23_V2_NULLS:] += mu
+                Rk = sum(1 + (md3 > md3[:, :, w:w + 1]).sum(2) for w in (G23_V2_NULLS, G23_V2_NULLS + 1))
+                return float(np.mean(pfam(Rk) < G23_V2_ALPHA)), Rk[0, :3], md3[0, :3]
+            p05, Rk_, md3_ = power(0.5)
+            vr_ = all(sum(g23_ranks(md3_[s], (20, 21))) == Rk_[s] for s in range(3))
+            p10, _, _ = power(1.0)
+            expect("c22a_power_reproduces_the_ratified_table_mu0p5_52pct_mu1_99pct", 0.45 <= p05 <= 0.59 and p10 >= 0.98 and vr_, True,
+                   {"mu_0.5": p05, "mu_1.0": p10, "vectorized_ranks_match": vr_})
+
+            # retrospective anchor: the Scope 2B seam ranks (information only; 2B stays FAIL under v1) reproduce the ratified p
+            r1_ranks = {"100": [(4, 9), (6, 10), (8, 5), (4, 6), (3, 6), (16, 7), (8, 10), (1, 2), (5, 10), (1, 7), (9, 12), (6, 2), (7, 2), (15, 18), (20, 1), (4, 5)],
+                        "1000": [(5, 7), (4, 14), (8, 1), (6, 11), (2, 13), (7, 13), (3, 7), (4, 7), (17, 7), (9, 19), (19, 20), (7, 2), (11, 1), (1, 15), (5, 19), (15, 16)],
+                        "5000": [(6, 15), (7, 14), (22, 3), (3, 18), (16, 21), (12, 3), (8, 17), (11, 10), (22, 5), (5, 12), (12, 9), (18, 11), (15, 7), (5, 2), (10, 9), (19, 11)]}
+            n1_ranks = {"100": [(2, 1), (1, 2), (2, 1), (1, 2), (1, 2), (1, 2), (2, 1), (1, 2)],
+                        "1000": [(1, 2), (1, 2), (2, 1), (1, 2), (2, 1), (2, 1), (1, 2), (2, 1)],
+                        "5000": [(1, 2), (1, 4), (3, 4), (3, 4), (13, 2), (1, 13), (1, 5), (3, 1)]}
+
+            def fam_items(r1r, n1r, n1=True):
+                arms_, its_ = [], []
+                for grp_, rr in (("r1", r1r), ("noR1", n1r if n1 else {})):
+                    for k in range(len(next(iter(rr.values()))) if rr else 0):
+                        arms_.append({"id": f"S{k}", "mode": "rf", "N": 50, "r1": grp_ == "r1"})
+                        its_.append({"tag": f"S{k}-rf-N50-{grp_}", "kind": "restart", "G-2.3_v2": {"per_horizon": {
+                            h: {"p": g23_seam_p(sum(rr[h][k]))[1]} for h in rr}}})
+                return arms_, its_
+            fam_ = g23_family(*fam_items(r1_ranks, n1_ranks))
+            ph_ = {h: fam_["families"]["R1"]["per_horizon"][h]["p_family"] for h in ("100", "1000", "5000")}
+            pn_ = {h: fam_["families"]["noR1"]["per_horizon"][h]["p_family"] for h in ("100", "5000")}
+            want_ = {"100": 1.0505676107025266e-04, "1000": 0.04054155611435853, "5000": 0.590123143639735}
+            expect("c22a_scope2b_retrospective_family_p_reproduced_information_only",
+                   all(abs(ph_[h] - want_[h]) <= 1e-12 * want_[h] for h in want_) and abs(pn_["5000"] - 5.0727107266231e-08) <= 1e-9 * 5.07e-8
+                   and abs(pn_["100"] - 1.2334006156360553e-19) <= 1e-9 * 1.23e-19 and fam_["verdict"] == "PASS"
+                   and not fam_["families"]["R1"]["per_horizon"]["100"]["gated"] and fam_["families"]["R1"]["per_horizon"]["5000"]["gated"], True,
+                   {"R1": ph_, "noR1": pn_, "verdict": fam_["verdict"]})
+            worst_ = {h: [(1, 2)] * 16 for h in ("100", "1000", "5000")}
+            fam_ = g23_family(*fam_items(worst_, n1_ranks))
+            expect("c22a_family_of_most_divergent_restarts_fails", fam_["verdict"] == "FAIL" and not fam_["pass"], True,
+                   {"p_family": fam_["p_family"], "verdict": fam_["verdict"]})
+            fam_ = g23_family(*fam_items(r1_ranks, {h: r1_ranks[h][:8] for h in r1_ranks}))
+            expect("c22a_exchangeable_no_R1_controls_make_it_INCONCLUSIVE", fam_["verdict"] == "INCONCLUSIVE" and not fam_["pass"]
+                   and fam_["r1_decision"] == "PASS", True, {"p_power": fam_["p_power"], "verdict": fam_["verdict"]})
+            fam_ = g23_family(*fam_items(worst_, {h: r1_ranks[h][:8] for h in r1_ranks}))
+            expect("c22a_R1_FAIL_without_power_is_INCONCLUSIVE_with_the_decision_reported", fam_["verdict"] == "INCONCLUSIVE"
+                   and fam_["r1_decision"] == "FAIL", True, {"verdict": fam_["verdict"], "r1_decision": fam_["r1_decision"]})
+            fam_ = g23_family(*fam_items(r1_ranks, n1_ranks, n1=False))
+            expect("c22a_no_no_R1_seams_make_it_INCONCLUSIVE", fam_["verdict"] == "INCONCLUSIVE", True, fam_["verdict"])
+            arms_, its_ = fam_items(r1_ranks, n1_ranks)
+            its_[-1] = {"tag": its_[-1]["tag"], "pass": False, "error": "selftest"}
+            fam_ = g23_family(arms_, its_)
+            expect("c22a_no_R1_seam_without_its_statistic_makes_it_INCONCLUSIVE", fam_["verdict"] == "INCONCLUSIVE"
+                   and fam_["families"]["noR1"]["missing_statistic"] == [its_[-1]["tag"]], True, fam_["families"]["noR1"]["missing_statistic"])
+            arms_, its_ = fam_items(r1_ranks, n1_ranks)
+            its_[0] = {"tag": its_[0]["tag"], "pass": False, "error": "selftest"}
+            fam_ = g23_family(arms_, its_)
+            expect("c22a_R1_seam_without_its_statistic_makes_it_INCOMPLETE", fam_["verdict"] == "INCOMPLETE" and not fam_["pass"], True, fam_["verdict"])
+            arms_, its_ = fam_items(r1_ranks, n1_ranks)
+            raises("c22a_seam_listed_twice_refused", lambda: g23_family(arms_ + arms_[:1], its_ + its_[:1]))
+
+            # ===== (a) seam statistic end to end on synthetic TRRs (small template) =====
+            d0 = (pd / "traj.trr").read_bytes()
+            Nt = struct.unpack_from(">i", d0, 64)[0]
+            nsm = 400
+            need(struct.unpack_from(">3i", d0, 52) == (12 * Nt, 12 * Nt, 12 * Nt), "selftest: unexpected TRR header layout")
+            hdr_ = bytearray(d0[:120])
+            struct.pack_into(">4i", hdr_, 52, 12 * nsm, 12 * nsm, 12 * nsm, nsm)
+            tpl_ = tmp / "c22_tpl.trr"
+            tpl_.write_bytes(bytes(hdr_) + d0[120:120 + 12 * nsm] + d0[120 + 12 * Nt:120 + 12 * Nt + 12 * nsm]
+                             + d0[120 + 24 * Nt:120 + 24 * Nt + 12 * nsm])
+            x0_ = frame_at(o, tpl_, 0, ("x",)).x.astype(np.float64)
+            rng2 = np.random.default_rng(20261222)
+
+            def seam(tag_, N_=7, r1=True, scale5000=1.0, k_nulls=20, same_restart=False, drop5000=False):
+                dd = tmp / f"c22_{tag_}"
+                dd.mkdir()
+                steps_ = [N_ + 1, N_ + 100, N_ + 1000, N_ + 5000]
+                trrs_, ens_ = [], []
+                for k in range(k_nulls + 2):
+                    rk = k >= k_nulls
+                    x1 = x0_.copy()
+                    for at_ in ([100, 101] if k == k_nulls else [100] if k == k_nulls + 1 else [k]):
+                        x1[at_, 0] += 1e-3
+                    xs = [x1] + [x0_ + rng2.normal(size=x0_.shape) * s_ * (scale5000 if (rk and h_ == 5000) else 1.0)
+                                 for s_, h_ in ((1e-3, 100), (1e-2, 1000), (3e-2, 5000))]
+                    st_ = steps_[:3] if (drop5000 and k == 0) else steps_
+                    (dd / f"run{k}.trr").write_bytes(trr_bytes(tpl_, st_, xs=xs[:len(st_)]))
+                    (dd / f"e{k}.json").write_text(json.dumps({"energies": {"Potential": -1.0e3, "Vir-XX": 10.0, "Pres-XX": 1.0}}))
+                    trrs_.append(str(dd / f"run{k}.trr"))
+                    ens_.append(str(dd / f"e{k}.json"))
+                pairs_ = []
+                for lb in G2_LABELS[r1]:
+                    (dd / f"{lb}.a").write_bytes(b"s-" + lb.encode())
+                    (dd / f"{lb}.b").write_bytes(b"s-" + lb.encode())
+                    pairs_.append({"what": lb, "a": str(dd / f"{lb}.a"), "b": str(dd / f"{lb}.b")})
+                (dd / "leg1.trr").write_bytes(trr_bytes(tpl_, [0]))
+                (dd / "leg2.trr").write_bytes(trr_bytes(tpl_, [10, 20, 30, 40, 50, 60]))
+                legs_ = {"trr": [str(dd / "leg1.trr"), str(dd / "leg2.trr")]}
+                ra_ = trrs_[k_nulls + (0 if same_restart else 1)]
+                return {"id": f"C22_{tag_}", "mode": "rf", "N": N_, "r1": r1, "state_pairs": pairs_,
+                        "null": {"trrs": trrs_[:k_nulls], "energies": ens_[:k_nulls]},
+                        "restarts": {"append": {"trr": trrs_[k_nulls], "energies": ens_[k_nulls], "outputs": legs_},
+                                     "noappend": {"trr": ra_, "energies": ens_[k_nulls + 1], "outputs": legs_}},
+                        "dt": 0.02, "strides": {"trr": 10}, "final_step": 60}
+            arm_ok = seam("ok")
+            s_ok = score_g2_arm(o, arm_ok, ctx)
+            v2_ = s_ok["G-2.3_v2"]
+            Xh = [frame_at(o, Path(p_), 7 + 5000, ("x", "box")) for p_ in arm_ok["null"]["trrs"] + [arm_ok["restarts"][w]["trr"] for w in ("append", "noappend")]]
+            Dh = np.array([[rmsd_min_image(Xh[i].x.astype(np.float64), Xh[j].x.astype(np.float64), Xh[0].box.astype(np.float64)) for j in range(22)] for i in range(22)])
+            mdh = Dh.sum(1) / 21
+            Rind = sum(1 + int(np.sum(mdh > mdh[w])) for w in (20, 21))
+            cen_ = v2_["first_step_census"]
+            expect("c22a_seam_statistic_matches_an_independent_recomputation", s_ok["pass"] and v2_["R"] == Rind
+                   and v2_["p"] == cum[Rind] / 231 and v2_["gated"] and v2_["per_horizon"]["5000"]["gated"]
+                   and not v2_["per_horizon"]["100"]["gated"], True, {"R": v2_["R"], "p": v2_["p"], "independent_R": Rind})
+            expect("c22a_first_step_bitwise_census_counts_exact", cen_["x"]["null_null"] == {"pairs": 190, "min": 2, "median": 2.0, "max": 2}
+                   and cen_["x"]["restart_null"]["append"]["per_null"] == [3] * 20 and cen_["x"]["restart_null"]["noappend"]["per_null"] == [2] * 20
+                   and cen_["x"]["append_noappend"] == 1 and cen_["v"]["null_null"]["max"] == 0 and cen_["f"]["append_noappend"] == 0, True,
+                   {"x": {k: cen_["x"][k] for k in ("null_null", "append_noappend")}})
+            s_div = score_g2_arm(o, seam("div", scale5000=30.0), ctx)
+            expect("c22a_divergent_restarts_rank_1_and_2_p_1_over_231", s_div["G-2.3_v2"]["R"] == 3 and s_div["G-2.3_v2"]["p"] == 1 / 231
+                   and s_div["pass"], True, {"R": s_div["G-2.3_v2"]["R"], "arm_pass": s_div["pass"]})
+            g2v = score_g2_arm(o, g2_arm("c22v1div", restart_scale=30.0), ctx)
+            expect("c22a_v1_horizon_test_is_reported_not_gated", g2v["pass"] and not g2v["append"]["G-2.3"]["pass"]
+                   and g2v["append"]["G-2.3"]["gated"] is False and g2v["append"]["G-2.3"]["label"] == G23_V1_LABEL
+                   and g2v["G-2.3_v2"]["R"] == 3, True, {"v1_p": g2v["append"]["G-2.3"]["p"], "v2_R": g2v["G-2.3_v2"]["R"]})
+            raises("c22a_21_nulls_refused_22_runs_exactly", lambda: score_g2_arm(o, seam("n21", k_nulls=21), ctx))
+            raises("c22a_append_and_noappend_the_same_file_refused", lambda: score_g2_arm(o, seam("same", same_restart=True), ctx))
+            raises("c22a_null_without_the_N_plus_5000_frame_refused", lambda: score_g2_arm(o, seam("no5k", drop5000=True), ctx))
+            # CLI: the family is a gate item; a partial census still fails closed
+            arm_n = seam("cli_n", N_=50, r1=False, scale5000=30.0)
+            rc_, rcp = cli("g2", {"g2": [arm_ok, arm_n]})
+            fi_ = [i for i in rcp["items"] if i.get("kind") == "family"]
+            want_v = "PASS" if v2_["p"] >= G23_V2_ALPHA else "FAIL"
+            expect("cli_g2_v2_family_is_a_gate_item_and_partial_census_fails_closed", rc_ == 1 and len(fi_) == 1
+                   and fi_[0]["verdict"] == want_v == rcp["body"]["G-2.3"]["verdict"] and rcp["summary"]["n"] == 3
+                   and not rcp["summary"]["complete"] and not rcp["summary"]["gate_pass"]
+                   and rcp["body"]["G-2.3"]["p_power"] == 1 / 231, True,
+                   {"rc": rc_, "verdict": fi_[0]["verdict"] if fi_ else None, "p_family": rcp["body"]["G-2.3"]["p_family"]})
+            rc_, rcp = cli("g2", {"g2": [seam("cli_div", scale5000=30.0), arm_n]})
+            expect("cli_g2_divergent_R1_seam_fails_the_family", rc_ == 1 and rcp["body"]["G-2.3"]["verdict"] == "FAIL", True,
+                   {"rc": rc_, "verdict": rcp["body"]["G-2.3"]["verdict"], "p_family": rcp["body"]["G-2.3"]["p_family"]})
+
+        c22_selftests()
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     return bool(st["ok"]), rep
@@ -4056,6 +5174,10 @@ def main(argv=None) -> int:
                     "reproduces the section 8.8 receipt and the section 8.9 stock pins (optional)")
     st.add_argument("--scope2-root", dest="scope2_root", help="extracted scope2_s89_g23 root (runs/starts/...): re-verifies the "
                     "held SC13 v1 FAIL, its refusal by the v2 entry point and the Q1_BINARY_PM v1 -> v2 nesting (optional)")
+    st.add_argument("--pforce-ref", dest="pforce_ref", help="archived SC13 observer-0 dir (mdrun.out, frozen-step0.npz): the "
+                    "section 8.10(b) C-c real-data controls (optional)")
+    st.add_argument("--pforce-lib", dest="pforce_lib", action="append", default=[],
+                    help="print_large_forces library to fingerprint with objdump (repeatable; optional)")
     a = ap.parse_args(argv)
     try:
         if a.cmd == "selftest":
