@@ -2,11 +2,13 @@
 """OPUS V73 automated G-0..G-4 scorer (independent of the engine; uses the sealed FP64 oracle read-only).
 
 Gates: notes/opus_v73_validation_spec.md (sealed on main at 5d0bcd6) with its pre-data addendum section 8 (NEON 1845 and
-1916 rulings, ASTRA 1921 G-1 radii; v1.1 sealed at 4b208a8), plus scorer conventions C1..C20 below. v1.2 (c8bed21)
+1916 rulings, ASTRA 1921 G-1 radii; v1.1 sealed at 4b208a8), plus scorer conventions C1..C21 below. v1.2 (c8bed21)
 changed G-0 only in the C15 same-start guard (exact lattice images) and G-3 (C18 = the NEON-ratified P1, C19 = the
 section 8.4 census and fail-closed rows). v1.3 changes G-3 only (C20 = the NEON-ratified section 8.8: calibrated SE for
 slow observables, G-3.6 thermo blocks and P1-T, G-3.6 same-x lattice identity); every G-0, G-1, G-2 and G-4 function
-is byte-identical to v1.2.
+is byte-identical to v1.2. v1.4 changes only the G-3 section 5.1 start entry point (C21 = the NEON-ratified section 8.9):
+score_start is section 5.1 v2, the v1.3 score_start is kept verbatim as score_start_v1 beside the unchanged
+stationarity(); every other function is byte-identical to v1.3.
 Locked inputs, sha256:
   src/opus_v73_oracle.py           2032080a853bce9a922b6634c6ba00e0e21d1bf5c861f0e58f8777e57738eb69 (v1.1, sealed)
   src/opus_vals6_drift_decomp.py   333f1a67cbf266e324925c74c65d1ad55079490ce0b01483229bd48c772fdf32 (S3-6, G-3.2)
@@ -166,6 +168,17 @@ SCORER CONVENTIONS (pre-registered with this file's sha256)
      >= 2 per engine, same block mode); the result is final for that observable (PASS_P1T / FAIL_FINAL_P1T) and the
      original is kept verbatim; a re-measurement when nothing failed is ignored. (e) G-3.6 same-x guard: box bitwise
      and every atom bitwise or an exact lattice image (the C15 rule, vsites included).
+  C21 section 8.9 (NEON 2323, ratified pre-data; calibration receipt 88c269da from the archived SC13 stock 1 us; the held
+     Scope 2 SC13 v1 FAIL, scope2_s89_g23 ed7862c2, stays verbatim): score_start is section 5.1 v2. Pressure, every start:
+     |mean P_d - P_ref| < 4.604094871349992 SE_5block per dimension (t(4) 0.995, alpha 1 %). Iso box unchanged
+     (|slope| 500 ps / mean < 0.002 over the window rows). Semi-iso box: the same expression on the six rows at
+     t_end - k 100 ps (k = 0..5, the stock EDR geometry; a missing row is refused) with per-fixture bounds: MEM_NEUT_SC13
+     L_z < 0.0103 and L_xy < 0.0054 (stock q99.5 each), MEM_POPC_POPG_Q4 0.05 (gross-instability screen; no stock null
+     exists); any other semi-iso fixture is refused; the full-resolution statistic is reported, not gated. Window,
+     length, extension and EDR-overlap rules are unchanged. A series that reproduces a pinned held Scope 2 SC13 row
+     (every shared term within the EDR-overlap tolerance) is refused; score_start_v1 (the v1.3 score_start, verbatim)
+     with the unchanged stationarity() re-verifies the held receipts. Stock pins (six-row geometry, 9996 windows):
+     48 / 48 / 73 fail L_z / L_xy / either, a +2 % per 500 ps L_z ramp fails 9959, SC13 start null 0.0778 %.
 """
 from __future__ import annotations
 
@@ -188,7 +201,7 @@ from typing import Dict, List, Optional, Tuple
 
 import numpy as np
 
-VERSION = "opus_v73_scorer 1.3 (2026-12-20)"
+VERSION = "opus_v73_scorer 1.4 (2026-12-20)"
 SCHEMA = "opus_v73_scorer_manifest/1"
 ORACLE_SHA_SEALED = "2032080a853bce9a922b6634c6ba00e0e21d1bf5c861f0e58f8777e57738eb69"
 DRIFT_TOOL_SHA = "333f1a67cbf266e324925c74c65d1ad55079490ce0b01483229bd48c772fdf32"
@@ -1350,6 +1363,38 @@ DRIFT_MIN_ROWS = 50
 STAT_WINDOW_PS = 500.0
 STAT_BLOCKS = 5
 EQUIL_MIN_PS, EQUIL_MAX_PS = 1998.0, 4002.0
+# C21 (validation spec section 8.9, NEON 2323 ratified pre-data; calibration receipt 88c269da from the SC13 stock 1 us)
+STAT_V2_RULE = "section 5.1 v2 (validation spec section 8.9, NEON 2323)"
+STAT_V2_T4 = 4.604094871349992          # t(4) 0.995 quantile: alpha = 1 % per pressure dimension
+STAT_V2_ROWS_PS = 100.0                 # semi-iso box rows at t_end - k * 100 ps, k = 0..5 (the stock EDR geometry)
+STAT_V2_NROWS = 6
+STAT_V2_ROW_TOL_PS = 1e-3
+STAT_V2_SEMI_BOUNDS = {"MEM_NEUT_SC13": ("semi_iso_SC13_calibrated", {"L_xy": 0.0054, "L_z": 0.0103}),   # stock q99.5 each
+                       "MEM_POPC_POPG_Q4": ("semi_iso_C3_gross_screen", {"L_xy": 0.05, "L_z": 0.05})}    # no stock null exists
+STAT_V2_STOCK_PINS = {"windows": 9996, "fail_L_z": 48, "fail_L_xy": 48, "fail_either": 73, "ramp_2pct_fail_L_z": 9959,
+                      "procedure_SC13": 0.0007783188595522564}
+# held Scope 2 SC13 rows (scope2_s89_g23 ed7862c2, MEM_NEUT_SC13/none merged GMX5X_THERMO at steps 50k/100k/150k/200k)
+STAT_V2_HELD_ROWS = {
+    1000.0: {'Conserved En.': -289493.59375, 'Total Energy': -300253.65625, 'Potential': -368750.90625, 'Kinetic En.': 68497.2265625,
+             'Temperature': 301.19085693359375, 'Pressure': -45.343509674072266, 'Pres-XX': -24.791362762451172,
+             'Pres-YY': -25.969192504882812, 'Pres-ZZ': -85.26998138427734, 'Vir-XX': 24493.884765625, 'Vir-YY': 24746.1953125,
+             'Vir-ZZ': 27865.71875, 'Box-X': 13.880825996398926, 'Box-Y': 13.880825996398926, 'Box-Z': 10.907949447631836,
+             'Volume': 2101.714599609375},
+    2000.0: {'Conserved En.': -276946.5625, 'Total Energy': -300366.46875, 'Potential': -369479.125, 'Kinetic En.': 69112.671875,
+             'Temperature': 303.89703369140625, 'Pressure': 14.61585521697998, 'Pres-XX': 21.5006046295166,
+             'Pres-YY': 34.57042694091797, 'Pres-ZZ': -12.223467826843262, 'Vir-XX': 21945.53125, 'Vir-YY': 21242.48828125,
+             'Vir-ZZ': 23155.0625, 'Box-X': 13.840951919555664, 'Box-Y': 13.840951919555664, 'Box-Z': 10.950087547302246,
+             'Volume': 2097.7294921875},
+    3000.0: {'Conserved En.': -264545.8125, 'Total Energy': -299276.09375, 'Potential': -368962.8125, 'Kinetic En.': 69686.703125,
+             'Temperature': 306.421142578125, 'Pressure': 15.867571830749512, 'Pres-XX': -15.115100860595703,
+             'Pres-YY': 44.3997688293457, 'Pres-ZZ': 18.31804656982422, 'Vir-XX': 24289.72265625, 'Vir-YY': 20626.580078125,
+             'Vir-ZZ': 21758.916015625, 'Box-X': 13.82394027709961, 'Box-Y': 13.82394027709961, 'Box-Z': 10.994229316711426,
+             'Volume': 2101.01171875},
+    4000.0: {'Conserved En.': -252017.375, 'Total Energy': -298881.125, 'Potential': -368750.3125, 'Kinetic En.': 69869.1640625,
+             'Temperature': 307.22344970703125, 'Pressure': 42.46134567260742, 'Pres-XX': 68.20143127441406,
+             'Pres-YY': 43.152862548828125, 'Pres-ZZ': 16.029741287231445, 'Vir-XX': 19076.392578125, 'Vir-YY': 20806.64453125,
+             'Vir-ZZ': 21939.107421875, 'Box-X': 13.856064796447754, 'Box-Y': 13.856064796447754, 'Box-Z': 10.927462577819824,
+             'Volume': 2097.96923828125}}
 NVT_NO_PRESSURE = ("Pressure", "Pres-XX", "Pres-YY", "Pres-ZZ", "Volume", "Box-X", "Box-Y", "Box-Z", "Density", "APL")
 # G-3 census pre-registered in validation spec section 8.4 (C19): every row below must be present and pass.
 G3_START_REQUIRED = (("Q1_PURE_PLUS", "rf"), ("Q1_PURE_PLUS", "pme"), ("MEM_NEUT_SC13", "rf"), ("MEM_POPC_POPG_Q4", "rf"),
@@ -1679,9 +1724,97 @@ def stationarity(s: Dict[str, np.ndarray], prm: dict) -> dict:
             "starts_at_step_zero": starts_at_zero, "window_rows": int(sel.sum()), "dL": dl, "pressure": pr}
 
 
-def score_start(o, st_: dict, ctx: dict) -> dict:
+def score_start_v1(o, st_: dict, ctx: dict) -> dict:
+    """Section 5.1 v1: the v1.3 score_start verbatim (C21), kept to re-verify the held Scope 2 receipts."""
     s, info = load_series(o, st_["series"], ctx)
     r = stationarity(s, st_["params"])
+    ok = r["pass"] and info.get("edr_overlap", {"pass": True})["pass"]
+    return {"tag": f"start-{st_['id']}-{st_.get('model', '')}", "id": st_["id"], "model": st_.get("model"),
+            "gate": "G-3 5.1 start", "pass": bool(ok), "stationarity": r, "source": info,
+            "attempts_reported": st_.get("attempts")}
+
+
+def held_v1_rows(s: Dict[str, np.ndarray]) -> List[float]:
+    """C21 guard: times of the pinned held Scope 2 SC13 rows that this series reproduces (every shared term, >= 3, within the
+    EDR-overlap tolerance). A fresh run diverges within ~1e3 steps; a match is held data or a bitwise replay of it."""
+    t = np.asarray(s["time"], dtype=np.float64)
+    hits = []
+    for th, row in STAT_V2_HELD_ROWS.items():
+        k = np.flatnonzero(np.abs(t - th) <= STAT_V2_ROW_TOL_PS)
+        terms = [nm for nm in row if nm in s]
+        if k.size != 1 or len(terms) < 3:
+            continue
+        if all(abs(float(s[nm][k[0]]) - row[nm]) <= 1e-6 * max(abs(float(s[nm][k[0]])), abs(row[nm])) + 1e-5 for nm in terms):
+            hits.append(float(th))
+    return hits
+
+
+def stat_rows6(t: np.ndarray) -> np.ndarray:
+    """C21: indices of the rows at t_end - k * 100 ps, k = 5..0 (the stock EDR geometry); a missing row is refused."""
+    idx = []
+    for k in range(STAT_V2_NROWS - 1, -1, -1):
+        target = float(t[-1]) - k * STAT_V2_ROWS_PS
+        j = np.flatnonzero(np.abs(t - target) <= STAT_V2_ROW_TOL_PS)
+        need(j.size == 1, f"section 8.9: the semi-iso box needs exactly one row at t_end - {k * STAT_V2_ROWS_PS:g} ps "
+             f"(t = {target:.3f} ps); found {j.size}")
+        idx.append(int(j[0]))
+    return np.array(idx, dtype=np.int64)
+
+
+def stationarity_v2(s: Dict[str, np.ndarray], prm: dict, fixture: str) -> dict:
+    """Section 5.1 v2 (validation spec section 8.9, NEON 2323; C21): final 0.5 ns; |mean P_d - P_ref| < t(4, 0.995) SE
+    (5 blocks); iso box unchanged; semi-iso box on the six 100 ps rows with the per-fixture STAT_V2_SEMI_BOUNDS."""
+    pc = str(prm.get("pcoupltype", "")).lower()
+    need(pc.startswith("iso") or pc.startswith("semi"), f"stationarity: pcoupltype {pc!r} unsupported (iso or semi-iso only)")
+    t = s["time"]
+    span = float(t[-1] - t[0])
+    sel = t >= t[-1] - STAT_WINDOW_PS - 1e-6
+    tw = t[sel]
+    if pc.startswith("semi"):
+        need(fixture in STAT_V2_SEMI_BOUNDS, f"section 8.9: no pre-registered semi-iso box class for fixture {fixture!r} "
+             f"(pre-registered: {sorted(STAT_V2_SEMI_BOUNDS)})")
+        box_class, bounds = STAT_V2_SEMI_BOUNDS[fixture]
+        L = {"L_xy": np.sqrt(s["Box-X"] * s["Box-Y"]), "L_z": s["Box-Z"]}
+        P = {"P_xy": 0.5 * (s["Pres-XX"] + s["Pres-YY"]), "P_zz": s["Pres-ZZ"]}
+        ref = {"P_xy": float(prm["ref_p"][0]), "P_zz": float(prm["ref_p"][-1])}
+        i6 = stat_rows6(t)
+    else:
+        box_class, bounds = "iso", {"L": STAT_DL}
+        L = {"L": s["Box-X"]}
+        P = {"P": s["Pressure"]}
+        ref = {"P": float(prm["ref_p"][0])}
+        i6 = None
+    dl, pr = {}, {}
+    for k, v in L.items():
+        b = np.polyfit(tw, v[sel], 1)[0]
+        full = float(abs(b) * STAT_WINDOW_PS / np.mean(v[sel]))
+        if i6 is None:
+            dl[k] = {"dL_over_L": full, "bound": bounds[k], "rows": int(sel.sum()), "pass": bool(full < bounds[k])}
+        else:
+            t6, v6 = t[i6], v[i6]
+            g = float(abs(np.polyfit(t6, v6, 1)[0]) * STAT_WINDOW_PS / np.mean(v6))
+            dl[k] = {"dL_over_L": g, "bound": bounds[k], "rows": STAT_V2_NROWS, "row_times": [float(x) for x in t6],
+                     "full_resolution_dL_over_L": full, "full_resolution_gated": False, "pass": bool(g < bounds[k])}
+    for k, v in P.items():
+        m_, se = block_se(v[sel], STAT_BLOCKS)
+        pr[k] = {"mean": m_, "se_5block": se, "ref": ref[k], "t": float((m_ - ref[k]) / se) if se > 0 else None,
+                 "crit": STAT_V2_T4, "pass": bool(abs(m_ - ref[k]) < STAT_V2_T4 * se)}
+    starts_at_zero = bool(len(t) > 1 and float(t[0]) == 0.0)
+    length_ok = starts_at_zero and EQUIL_MIN_PS <= span <= EQUIL_MAX_PS
+    ok = length_ok and all(v["pass"] for v in dl.values()) and all(v["pass"] for v in pr.values())
+    return {"pass": bool(ok), "rule": STAT_V2_RULE, "box_class": box_class, "length_ps": span, "extended": span > 2000.0 + 1.0,
+            "length_ok": bool(length_ok), "starts_at_step_zero": starts_at_zero, "window_rows": int(sel.sum()), "dL": dl,
+            "pressure": pr}
+
+
+def score_start(o, st_: dict, ctx: dict) -> dict:
+    """Section 5.1 v2 (C21): the automatic G-3 start entry point. A series that reproduces a pinned held Scope 2 SC13 row is
+    refused: that v1 FAIL stays verbatim and is re-verified with score_start_v1 only."""
+    s, info = load_series(o, st_["series"], ctx)
+    held = held_v1_rows(s)
+    need(not held, f"start {st_.get('id')}: the series reproduces held Scope 2 SC13 rows at t = {held} ps; section 8.9 keeps "
+         "that v1 FAIL verbatim (score_start_v1 only)")
+    r = stationarity_v2(s, st_["params"], str(st_["id"]))
     ok = r["pass"] and info.get("edr_overlap", {"pass": True})["pass"]
     return {"tag": f"start-{st_['id']}-{st_.get('model', '')}", "id": st_["id"], "model": st_.get("model"),
             "gate": "G-3 5.1 start", "pass": bool(ok), "stationarity": r, "source": info,
@@ -3217,7 +3350,7 @@ def selftest(a) -> Tuple[bool, list]:
         dres = score_drift(o, {"id": "sidecar_bad", "natoms": nat, "npt": True, "series": spec, "mdrun_out": [str(tmp / "thermo_charge.out")],
                                "params": prm, "ref": cref}, ctx, tool)
         expect("g3_sidecar_disagreeing_with_edr_fails", dres["pass"], False, dres["sources"][0].get("edr_overlap", {}).get("mismatches"))
-        # section 5.1 stationarity (NEON 1916 ruling 3)
+        # section 5.1 v1 stationarity (NEON 1916 ruling 3): since v1.4 through score_start_v1 (C21)
         def start_series(path, *, lz_slope=0.0, pzz_off=0.0, span=2000.0):
             tt = np.arange(0.0, span + 1e-9, 2.0)
             w_ = tt >= tt[-1] - 500.0 - 1e-6
@@ -3235,7 +3368,7 @@ def selftest(a) -> Tuple[bool, list]:
         for nm_, kw, want in (("stationary", {}, True), ("lz_drift_0p3pct", {"lz_slope": 0.0459 / 500.0}, False),
                               ("pzz_offset", {"pzz_off": 15.0}, False), ("extended_4ns_ok", {"span": 4000.0}, True),
                               ("over_4ns_cap", {"span": 6000.0}, False)):
-            r_ = score_start(o, {"id": nm_, "model": "rf", "series": start_series(tmp / f"st_{nm_}.xvg", **kw), "params": sprm}, ctx)
+            r_ = score_start_v1(o, {"id": nm_, "model": "rf", "series": start_series(tmp / f"st_{nm_}.xvg", **kw), "params": sprm}, ctx)
             expect(f"g3_start_stationarity_{nm_}", r_["pass"], want,
                    {"dL": {k: round(v["dL_over_L"], 5) for k, v in r_["stationarity"]["dL"].items()},
                     "P": {k: [round(v["mean"], 2), round(v["se_5block"], 2)] for k, v in r_["stationarity"]["pressure"].items()},
@@ -3248,7 +3381,7 @@ def selftest(a) -> Tuple[bool, list]:
                    and all(v["pass"] for v in r_["dL"].values()) and all(v["pass"] for v in r_["pressure"].values()), True,
                    {k: r_[k] for k in ("length_ps", "length_ok", "starts_at_step_zero", "window_rows")})
         raises("g3_start_anisotropic_refused",
-               lambda: score_start(o, {"id": "aniso", "series": start_series(tmp / "st_aniso.xvg"), "params": {"pcoupltype": "Anisotropic",
+               lambda: score_start_v1(o, {"id": "aniso", "series": start_series(tmp / "st_aniso.xvg"), "params": {"pcoupltype": "Anisotropic",
                                                                                                          "ref_p": [1.0] * 6}}, ctx))
         ta = np.arange(0.0, 10000.0, 10.0)
         A = [tmp / f"A{k}.xvg" for k in range(3)]
@@ -3723,6 +3856,181 @@ def selftest(a) -> Tuple[bool, list]:
         expect("g4_without_gate_receipts_fails_preconditions", g4["pass"], False, g4["preconditions"])
         g4 = score_g4({"pairs": [{"arm": "x", "ns_day": [[100, 150]] * 5, "cap_w": {"before": 285, "after": 220}}], "receipts": []}, {"res": Path})
         expect("g4_power_cap_change_invalidates_C8", g4["arms"][0]["pass"], False, g4["arms"][0]["cap_w"])
+        # ---------- C21: section 5.1 v2 (validation spec section 8.9, NEON 2323) ----------
+        r21 = np.random.default_rng(20261223)
+        W21 = STAT_WINDOW_PS
+        SEMI21 = {"pcoupltype": "Semiisotropic", "ref_p": [1.0, 1.0]}
+        ISO21 = {"pcoupltype": "Isotropic", "ref_p": [1.0]}
+
+        def v2_cols(tt, *, lz_ramp=0.0, lx_ramp=0.0, p_t=None, offgrid_lz=0.0):
+            """Noise-free box ramps (relative change per 500 ps, centred on the window: the six-row statistic equals the ramp)
+            and window pressures whose 5-block means give exactly t = p_t[term] (SE fixed by a [-2..2] block pattern)."""
+            p_t = p_t or {}
+            rel = (tt - (tt[-1] - 0.5 * W21)) / W21
+            w_ = np.flatnonzero(tt >= tt[-1] - W21 - 1e-6)
+            m5 = len(w_) // STAT_BLOCKS * STAT_BLOCKS
+            blk = np.repeat(np.arange(STAT_BLOCKS), m5 // STAT_BLOCKS)
+            pat = np.array([-2.0, -1.0, 0.0, 1.0, 2.0])
+            se0 = float(np.std(pat, ddof=1) / math.sqrt(STAT_BLOCKS))
+
+            def pres(term):
+                y = 1.0 + r21.normal(size=tt.size) * 5.0
+                y[w_[:m5]] = 1.0 + pat[blk] + p_t.get(term, 0.0) * se0
+                return y
+            off = np.abs(np.mod(tt + 1e-9, STAT_V2_ROWS_PS)) > 1e-6
+            bx = 13.8 * (1.0 + lx_ramp * rel)
+            pxy = pres("P_xy")
+            return {"Box-X": bx, "Box-Y": bx.copy(), "Box-Z": 11.0 * (1.0 + lz_ramp * rel) + offgrid_lz * 11.0 * rel * off,
+                    "Pres-XX": pxy, "Pres-YY": pxy.copy(), "Pres-ZZ": pres("P_zz"), "Pressure": pres("P")}
+
+        def v2_start(name, fixture, prm, *, span=2000.0, drop=None, **kw):
+            tt = np.arange(0.0, span + 1e-9, 2.0)
+            if drop is not None:
+                tt = tt[np.abs(tt - drop) > 1e-6]
+            p_ = tmp / f"c21_{name}.xvg"
+            write_xvg(p_, tt, v2_cols(tt, **kw))
+            return {"id": fixture, "model": "rf", "series": str(p_), "params": prm}
+
+        def v2_detail(r_):
+            s_ = r_["stationarity"]
+            return {"box_class": s_["box_class"], "dL": {k: round(v["dL_over_L"], 6) for k, v in s_["dL"].items()},
+                    "t": {k: (round(v["t"], 4) if v["t"] is not None else None) for k, v in s_["pressure"].items()},
+                    "len": s_["length_ps"]}
+
+        for nm_, fx_, prm_, kw, want in (
+                ("sc13_stationary", "MEM_NEUT_SC13", SEMI21, {}, True),
+                ("sc13_Pzz_t4p50_passes", "MEM_NEUT_SC13", SEMI21, {"p_t": {"P_zz": 4.50}}, True),
+                ("sc13_Pzz_t4p70_fails", "MEM_NEUT_SC13", SEMI21, {"p_t": {"P_zz": 4.70}}, False),
+                ("sc13_Pxy_minus10SE_fails", "MEM_NEUT_SC13", SEMI21, {"p_t": {"P_xy": -10.0}}, False),
+                ("sc13_Lz_0p0102_passes", "MEM_NEUT_SC13", SEMI21, {"lz_ramp": 0.0102}, True),
+                ("sc13_Lz_0p0104_fails", "MEM_NEUT_SC13", SEMI21, {"lz_ramp": 0.0104}, False),
+                ("sc13_Lz_minus0p0104_fails", "MEM_NEUT_SC13", SEMI21, {"lz_ramp": -0.0104}, False),
+                ("sc13_Lxy_0p0053_passes", "MEM_NEUT_SC13", SEMI21, {"lx_ramp": 0.0053}, True),
+                ("sc13_Lxy_0p0055_fails", "MEM_NEUT_SC13", SEMI21, {"lx_ramp": 0.0055}, False),
+                ("sc13_extended_4ns_ok", "MEM_NEUT_SC13", SEMI21, {"span": 4000.0}, True),
+                ("sc13_over_4ns_cap_fails", "MEM_NEUT_SC13", SEMI21, {"span": 6000.0}, False),
+                ("c3_Lz_0p049_passes", "MEM_POPC_POPG_Q4", SEMI21, {"lz_ramp": 0.049}, True),
+                ("c3_Lz_0p051_fails", "MEM_POPC_POPG_Q4", SEMI21, {"lz_ramp": 0.051}, False),
+                ("c3_Lxy_0p051_fails", "MEM_POPC_POPG_Q4", SEMI21, {"lx_ramp": 0.051}, False),
+                ("c3_Pzz_t4p70_fails", "MEM_POPC_POPG_Q4", SEMI21, {"p_t": {"P_zz": 4.70}}, False),
+                ("iso_box_0p0019_passes", "Q1_PURE_PLUS", ISO21, {"lx_ramp": 0.0019}, True),
+                ("iso_box_0p0021_fails", "Q1_PURE_PLUS", ISO21, {"lx_ramp": 0.0021}, False),
+                ("iso_P_t4p50_passes", "GEMINI_M16384", ISO21, {"p_t": {"P": 4.50}}, True),
+                ("iso_P_plus10SE_fails", "GEMINI_M16384", ISO21, {"p_t": {"P": 10.0}}, False)):
+            r_ = score_start(o, v2_start(nm_, fx_, prm_, **kw), ctx)
+            expect(f"c21_v2_{nm_}", r_["pass"], want, v2_detail(r_))
+        r_ = score_start(o, v2_start("sc13_offgrid", "MEM_NEUT_SC13", SEMI21, lz_ramp=0.005, offgrid_lz=0.02), ctx)
+        fr_ = r_["stationarity"]["dL"]["L_z"]
+        expect("c21_v2_sc13_gate_is_the_six_rows_full_resolution_reported_only",
+               r_["pass"] and fr_["full_resolution_dL_over_L"] > 0.0103 and abs(fr_["dL_over_L"] - 0.005) < 1e-9
+               and fr_["row_times"] == [1500.0, 1600.0, 1700.0, 1800.0, 1900.0, 2000.0] and fr_["full_resolution_gated"] is False,
+               True, {"six_row": fr_["dL_over_L"], "full_resolution": fr_["full_resolution_dL_over_L"]})
+        raises("c21_v2_missing_100ps_row_refused", lambda: score_start(o, v2_start("sc13_drop", "MEM_NEUT_SC13", SEMI21, drop=1700.0), ctx))
+        raises("c21_v2_semi_iso_fixture_without_preregistered_class_refused",
+               lambda: score_start(o, v2_start("popc_neut", "MEM_POPC_NEUT", SEMI21), ctx))
+        raises("c21_v2_anisotropic_refused",
+               lambda: score_start(o, v2_start("aniso21", "MEM_NEUT_SC13", {"pcoupltype": "Anisotropic", "ref_p": [1.0] * 6}), ctx))
+        row_ = v2_start("sc13_t2p5", "MEM_NEUT_SC13", SEMI21, p_t={"P_zz": 2.5})
+        r1_, r2_ = score_start_v1(o, row_, ctx), score_start(o, row_, ctx)
+        expect("c21_pressure_2p5SE_fails_v1_passes_v2", (not r1_["pass"]) and r2_["pass"], True,
+               {"v1_P_zz_pass": r1_["stationarity"]["pressure"]["P_zz"]["pass"], "v2_t": r2_["stationarity"]["pressure"]["P_zz"]["t"]})
+        expect("c21_score_start_top_level_keys_unchanged_rule_recorded",
+               set(r2_) == set(r1_) == {"tag", "id", "model", "gate", "pass", "stationarity", "source", "attempts_reported"}
+               and r2_["gate"] == r1_["gate"] and r2_["stationarity"]["rule"] == STAT_V2_RULE, True, sorted(r2_))
+        # iso nesting: identical box statistic and verdict; v1 acceptance implies v2 acceptance (400 random 20 ps series)
+        viol, n1, n2 = [], 0, 0
+        for k in range(400):
+            tt = np.arange(0.0, 2000.0 + 1e-9, 20.0)
+            s_ = {"time": tt, "Box-X": 13.8 * (1.0 + float(r21.uniform(-0.003, 0.003)) * (tt - 1750.0) / W21) + r21.normal(size=tt.size) * 0.002,
+                  "Pressure": 1.0 + float(r21.uniform(-15.0, 15.0)) + r21.normal(size=tt.size) * 20.0}
+            a1, a2 = stationarity(s_, ISO21), stationarity_v2(s_, ISO21, "Q1_PURE_PLUS")
+            n1, n2 = n1 + int(a1["pass"]), n2 + int(a2["pass"])
+            if (a1["pass"] and not a2["pass"]) or a1["dL"]["L"]["dL_over_L"] != a2["dL"]["L"]["dL_over_L"] \
+                    or a1["dL"]["L"]["pass"] != a2["dL"]["L"]["pass"]:
+                viol.append(k)
+        expect("c21_iso_v1_acceptance_nested_in_v2_400_random_series", not viol and n2 > n1 > 0, True,
+               {"v1_pass": n1, "v2_pass": n2, "violations": viol[:5]})
+
+        # held-row guard: a series reproducing a pinned held Scope 2 SC13 row is refused by the v2 entry point
+        def held_series(name, bump=0.0):
+            tt = np.arange(0.0, 2000.0 + 1e-9, 2.0)
+            c_ = v2_cols(tt)
+            for nm in THERMO_MAP.values():
+                c_.setdefault(nm, np.full(tt.size, 1.0))
+            j_ = int(np.flatnonzero(np.abs(tt - 1000.0) < 1e-6)[0])
+            for nm, w in STAT_V2_HELD_ROWS[1000.0].items():
+                c_[nm] = c_[nm].copy()
+                c_[nm][j_] = w
+            c_["Box-Z"][j_] += bump
+            p_ = tmp / f"c21_{name}.xvg"
+            write_xvg(p_, tt, c_)
+            return {"id": "MEM_NEUT_SC13", "model": "rf", "series": str(p_), "params": SEMI21}
+        raises("c21_series_reproducing_a_held_SC13_row_refused_by_v2", lambda: score_start(o, held_series("held_row"), ctx))
+        r_ = score_start(o, held_series("held_row_bumped", 1e-3), ctx)
+        expect("c21_held_row_off_by_1e-3_nm_is_not_held", r_["pass"], True, v2_detail(r_))
+
+        # stock pins (receipt 88c269da) through stationarity_v2 on every six-row window of the pinned SC13 stock XVG
+        if getattr(a, "sc13_ref", None):
+            rx21 = Path(a.sc13_ref).resolve() / "prod_energy.xvg"
+            need(sha256(rx21) == G35_STOCK_SHA[0], "C21 stock pins need the pinned SC13 stock EDR XVG")
+            E21 = read_xvg(o, rx21)
+            Lz_, Lxy_ = np.asarray(E21["Box-Z"], float), np.sqrt(np.asarray(E21["Box-X"], float) * np.asarray(E21["Box-Y"], float))
+            tt = np.arange(0.0, 2000.0 + 1e-9, 20.0)
+            grid = tt[np.abs(np.mod(tt + 1e-9, STAT_V2_ROWS_PS)) < 1e-6]
+            base_ = v2_cols(tt)
+            rel6 = (np.arange(6) * STAT_V2_ROWS_PS - 250.0) / W21
+            nwin = len(Lz_) - 5
+            fz, fxy, fz2 = np.zeros(nwin, bool), np.zeros(nwin, bool), np.zeros(nwin, bool)
+
+            def win(L, e, ramp=0.0):
+                g_ = np.full(grid.size, L[e - 5])
+                g_[-6:] = L[e - 5:e + 1] * (1.0 + ramp * rel6)
+                return np.interp(tt, grid, g_)
+            for e in range(5, len(Lz_)):
+                s_ = dict(base_, time=tt)
+                bx = win(Lxy_, e)
+                s_["Box-X"], s_["Box-Y"], s_["Box-Z"] = bx, bx, win(Lz_, e)
+                r_ = stationarity_v2(s_, SEMI21, "MEM_NEUT_SC13")
+                fz[e - 5], fxy[e - 5] = not r_["dL"]["L_z"]["pass"], not r_["dL"]["L_xy"]["pass"]
+                s_["Box-Z"] = win(Lz_, e, 0.02)
+                fz2[e - 5] = not stationarity_v2(s_, SEMI21, "MEM_NEUT_SC13")["dL"]["L_z"]["pass"]
+            fe = fz | fxy
+            i0 = np.arange(0, len(Lz_) - 40)
+            A_, B_ = (~fe[i0 + 15]).astype(float), (~fe[i0 + 35]).astype(float)
+            q_ = (1.0 - 0.01) ** 2
+            proc = float(np.mean(1.0 - A_ * q_ - B_ * q_ + A_ * B_ * q_ * q_))
+            got = {"windows": nwin, "fail_L_z": int(fz.sum()), "fail_L_xy": int(fxy.sum()), "fail_either": int(fe.sum()),
+                   "ramp_2pct_fail_L_z": int(fz2.sum()), "procedure_SC13": proc}
+            expect("c21_stock_six_row_null_and_ramp_pins_reproduced",
+                   all(got[k] == STAT_V2_STOCK_PINS[k] for k in ("windows", "fail_L_z", "fail_L_xy", "fail_either", "ramp_2pct_fail_L_z"))
+                   and abs(proc - STAT_V2_STOCK_PINS["procedure_SC13"]) < 1e-12, True, got)
+
+        # held Scope 2 receipts (optional --scope2-root): the v1 FAIL is reproduced, the v2 entry point refuses it, and the
+        # Q1_BINARY_PM v1 PASSes are v2 PASSes on the same data
+        if getattr(a, "scope2_root", None):
+            r2root = Path(a.scope2_root).resolve()
+            ctx2 = dict(ctx, res=lambda p: Path(p) if Path(p).is_absolute() else r2root / p)
+            arm_ = json.loads((r2root / "runs/starts/MEM_NEUT_SC13/none/arm.json").read_text())
+            want_fail = {100000: ["P_zz"], 200000: ["L_z"]}
+            for at in arm_["attempts"]:
+                vm_ = json.loads((r2root / at["path"]).read_text())
+                r1_ = score_start_v1(o, dict(arm_, series=at["series"]), ctx2)
+                s1_, sv_ = r1_["stationarity"], vm_["stationarity"]
+                failing = sorted([k for k, v in s1_["dL"].items() if not v["pass"]] + [k for k, v in s1_["pressure"].items() if not v["pass"]])
+                same = (s1_["pressure"] == sv_["pressure"] and all(s1_["dL"][k]["pass"] == sv_["dL"][k]["pass"] and
+                        abs(s1_["dL"][k]["dL_over_L"] - sv_["dL"][k]["dL_over_L"]) <= 1e-9 * abs(sv_["dL"][k]["dL_over_L"]) for k in sv_["dL"])
+                        and {k: s1_[k] for k in s1_ if k not in ("dL", "pressure")} == {k: sv_[k] for k in sv_ if k not in ("dL", "pressure")})
+                expect(f"c21_held_SC13_v1_FAIL_reproduced_end_step_{at['end']}",
+                       (not r1_["pass"]) and vm_["pass"] is False and failing == want_fail[at["end"]] and same
+                       and sha256(r2root / at["path"]) == at["sha"], True, {"failing": failing, "vm_sha_ok": sha256(r2root / at["path"]) == at["sha"]})
+                raises(f"c21_held_SC13_end_step_{at['end']}_refused_by_the_v2_entry_point",
+                       lambda at=at: score_start(o, dict(arm_, series=at["series"]), ctx2))
+            for tier_ in ("rf", "direct"):
+                armq = json.loads((r2root / f"runs/starts/Q1_BINARY_PM/{tier_}/arm.json").read_text())
+                q1_, q2_ = score_start_v1(o, armq, ctx2), score_start(o, armq, ctx2)
+                expect(f"c21_Q1_BINARY_PM_{tier_}_v1_PASS_is_a_v2_PASS", q1_["pass"] and q2_["pass"]
+                       and q1_["stationarity"]["dL"]["L"]["dL_over_L"] == q2_["stationarity"]["dL"]["L"]["dL_over_L"], True,
+                       {"dL": q2_["stationarity"]["dL"]["L"]["dL_over_L"], "t": q2_["stationarity"]["pressure"]["P"]["t"]})
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     return bool(st["ok"]), rep
@@ -3745,7 +4053,9 @@ def main(argv=None) -> int:
     st.add_argument("--n11", help="N11 stretched-gemini stock probe root (rf/xvf, pme/xvf); optional")
     st.add_argument("--out", help="selftest receipt JSON")
     st.add_argument("--sc13-ref", dest="sc13_ref", help="archived SC13 reference_1us dir (timeseries_Water.csv, prod_energy.xvg): "
-                    "reproduces the section 8.8 receipt (optional)")
+                    "reproduces the section 8.8 receipt and the section 8.9 stock pins (optional)")
+    st.add_argument("--scope2-root", dest="scope2_root", help="extracted scope2_s89_g23 root (runs/starts/...): re-verifies the "
+                    "held SC13 v1 FAIL, its refusal by the v2 entry point and the Q1_BINARY_PM v1 -> v2 nesting (optional)")
     a = ap.parse_args(argv)
     try:
         if a.cmd == "selftest":
