@@ -2,7 +2,9 @@
 """OPUS V73 automated G-0..G-4 scorer (independent of the engine; uses the sealed FP64 oracle read-only).
 
 Gates: notes/opus_v73_validation_spec.md (sealed on main at 5d0bcd6) with its pre-data addendum section 8 (NEON 1845 and
-1916 rulings, ASTRA 1921 G-1 radii), plus scorer conventions C1..C17 below, fixed before any engine output exists.
+1916 rulings, ASTRA 1921 G-1 radii; v1.1 sealed at 4b208a8), plus scorer conventions C1..C19 below. v1.2 changes G-0
+only in the C15 same-start guard (exact lattice images) and G-3 (C18 = the NEON-ratified P1, C19 = the section 8.4
+census and fail-closed rows); G-1, G-2 and G-4 code is unchanged.
 Locked inputs, sha256:
   src/opus_v73_oracle.py           2032080a853bce9a922b6634c6ba00e0e21d1bf5c861f0e58f8777e57738eb69 (v1.1, sealed)
   src/opus_vals6_drift_decomp.py   333f1a67cbf266e324925c74c65d1ad55079490ce0b01483229bd48c772fdf32 (S3-6, G-3.2)
@@ -62,14 +64,18 @@ Manifest "opus_v73_scorer_manifest/1": {"schema", "engine": {"binary_sha256", "l
     labels no-R1 (N = 50): append_import_vs_noappend_import, cpt_xvbox_vs_captured, import_vs_fresh_import.
   series spec: a legend xvg path, or {"thermo": [mdrun.out...], "dt", "edr_xvg"?} (GMX5X_THERMO rows; EDR overlap check)
   G-3 {"starts": [{"id","model","series","params": {"pcoupltype","ref_p"},"attempts"?}],
-       "drift": [{"id","model","natoms","npt","series","mdrun_out": [...],"dt"?,"params"? (NPT: pcoupltype, compress[3],
-                  tau-p, nstpcouple, dt, ref_t[], ref_p[]),"ref": {"kind": frozen_same_box | V73_neutral_counterpart |
-                  SELF_NEUTRAL | N/A_UNSUPPORTED_BY_FROZEN,"natoms","series","mdrun_out"? (counterpart),"params"?},
-                  "anchors"?: [{"label","natoms","series","params"?}]}],
-       "cross": [{"id","gate","pair": cross_tier | rf_vs_rf_nvt | archived_stock,"observables","n_lipids"?,"A","B"}],
-       "sanity": [{"id","series","ref_t","ref_p" (value or {P_xy, P_zz, P}),"p_names","apl_band"?,"n_lipids"?,
-                   "contact_series"?,"rupture_series"?,"logs": [mdrun.out...]}],
-       "zero_regression": [{"id","v73": [trr],"frozen": [>= 2 trr or force-sidecar npz {x,f,box,step}],
+       "drift": [{"id","model" (rf | pme-direct | pme-spme),"natoms","npt","series","mdrun_out": [...],"dt"?,"params"? (NPT:
+                  pcoupltype, compress[3], tau-p, nstpcouple, dt, ref_t[], ref_p[]),"ref": {"kind": frozen_same_box |
+                  V73_neutral_counterpart | SELF_NEUTRAL | N/A_UNSUPPORTED_BY_FROZEN,"natoms","series","mdrun_out"?
+                  (counterpart),"params"?},"anchors"?: [{"label","natoms","series","params" (pcoupltype names the class)}],
+                  "remeasure"?: {"series","mdrun_out","dt"?,"params"?,"ref": {"series","mdrun_out"?,"params"?}} (C18)}],
+       "cross": [{"id","gate","pair": cross_tier | rf_vs_rf_nvt | archived_stock (gate G-3.5),"observables","n_lipids"?,
+                  "A": [replicas],"B": [replicas]}]  (replica = series spec, or a list of specs merged by column)
+       "sanity": [{"id","model" (rf | rf_nvt | pme-direct | pme-spme),"series": [replicas],"ref_t","ref_p" (value or
+                   {P_xy, P_zz, P}),"p_names","apl_band"? (not on census rows),"n_lipids"?,"contact_series"?: [one per
+                   replica],"rupture_series"?: [one per replica],"logs": [one mdrun.out per replica at least]}],
+       "zero_regression": [{"id","frozen_engine": "V71.4-sc13" | "V71.5-swarmcg","v73": [trr],
+                            "frozen": [>= 2 trr or force-sidecar npz {x,f,box,step}],
                             "pforce"?: [-pforce 0 texts, one per npz],"edr_parity"?: {"sidecar": [step-0 energies of
                             the sidecar dumps],"unmodified": [>= 2 unmodified frozen -nsteps 0 runs]} (both required with
                             npz sidecars),"thermo"?,"bitwise"?: {"declared","v73_trr","frozen_trr"}}]}
@@ -92,7 +98,7 @@ SCORER CONVENTIONS (pre-registered with this file's sha256)
      rupture/poration = any non-zero frame of the supplied flag series.
   C8 G-4: protocol validity needs >= 5 ABAB pairs and the enforced cap before/after recorded and equal within 1 W.
   C9 G-2 no-R1 arms (N = 50 without CANON): G-2.1 identity labels and G-2.4 are gated; G-2.2/G-2.3 are reported
-     if a null is supplied (no CANON reference exists by construction).
+     if a null is supplied (no CANON reference exists by construction), labelled UNPAIRED_DIAGNOSTIC (NEON 2012).
   C10 G-1: every MULT row must be clean (m = x = d = 0, wrongType = excludedLJ = injected = 0, clean = 1), A = I + T,
      A = exported hits; I and E must match the scorer's FP64 counts with the row's eps within the number of pairs
      lying within the coordinate-rounding width of the window boundaries.
@@ -104,8 +110,11 @@ SCORER CONVENTIONS (pre-registered with this file's sha256)
   C13 G-3.1/G-3.2 decidability (reported): s = OLS slope SE with AR(1) correction; a row with 3 s > limit is
      undecidable, and a FAIL there is labelled FAIL_UNDECIDABLE_C13 (it remains a FAIL unless NEON rules otherwise).
   C14 drift legs need >= 50 rows over >= 1998 ps; with nstenergy 25000 the GMX5X_THERMO sidecar is the series.
-  C15 G-0.2: the stock reference must start from the engine's step-0 configuration (box and non-vsite x bitwise,
-     vsite x within 1e-4 nm); synthetic fixtures (N11) name their own stock probe.
+  C15 G-0.2: the stock reference must start from the engine's step-0 configuration (box bitwise; non-vsite x bitwise
+     or, per v1.2, an exact orthogonal lattice identity, x_s - x_e - kL == 0 in FP64 with |k| = 1 and an identical
+     orthogonal box, no tolerance, counted and reported with the raw bitwise flag; vsite
+     x within 1e-4 nm min-image); synthetic fixtures (N11) name their own stock probe. (Scope 1B: the stock
+     reference keeps a raw input coordinate z == L_z that the engine writes as its in-box image 0.)
   C17 G-1 radii (ASTRA 1921): LJ at rvdw (= rcoulomb) with the row's ljEps; correction at rcoulomb with ljEps;
      real at the row's rcElec with realEps. RF: rcElec = float32(rcoulomb) (1e-6 relative). PME: rcElec >=
      float32(rcoulomb) and equal to the same-step GMX5X_CHARGE rcElec when present; required real set = every charged
@@ -114,6 +123,24 @@ SCORER CONVENTIONS (pre-registered with this file's sha256)
      reaching half the shortest box edge is a contract error (min-image audit undefined). Bitset hits = popcount +
      len(duplicates) = MULT A; missing/extra are counted per directed bit. MULT and CHARGE rcElec must agree at every
      step where both lines exist (ASTRA 1935); charged G-1 runs must print GMX5X_CHARGE at step 0 and at the final step.
+  C18 P1 (NEON-ratified section 8.6): a drift row is FAIL_UNDECIDABLE_C13 only when the slope test is its sole failing
+     conjunct and 3 s > limit. Such a row may carry "remeasure": fresh 4 ns legs on both sides (each >= 3998 ps, new
+     files, same reference kind and N). The re-measured result is final (FAIL_FINAL_P1 otherwise) and the 2 ns row is
+     kept verbatim; "remeasure" on any other row is ignored; there is no second re-measurement.
+  C19 G-3 census (validation spec section 8.4), gated for completeness; only passing items count:
+     9 starts (id, rf | pme) plus the 3 G-2-only starts (NEON 2012: Q1_BINARY_PM rf and pme-direct, TYPES_32 rf);
+     24 drift rows (id x model x nvt/npt) whose reference kind is fixed: MEM_NEUT_SC13 NPT
+     frozen_same_box, MEM_NEUT_SC13 NVT SELF_NEUTRAL or N/A_UNSUPPORTED_BY_FROZEN, every other row
+     V73_neutral_counterpart, whose NPT rows must report a same-host frozen anchor of the same geometry class
+     (semi-iso for membranes, iso otherwise); 6 cross rows with >= 3 replicas a side (archived stock >= 1) and the
+     named observables: Temperature, Potential, plus Pressure, one of Density/Volume/Box-X, Nagg_mean, N_micelles,
+     RDF1_height, RDF1_pos (iso surfactant cross_tier); P_xy, P_zz, APL, Thickness_PP, CHOL_tilt, RDF1_height,
+     RDF1_pos (membrane cross_tier); Nagg_mean, N_micelles, RDF1_height, RDF1_pos (rf_vs_rf_nvt); one of APL,
+     Thickness_PP, CHOL_tilt (archived_stock); 14 sanity rows, one per production leg, 3 replicas pooled (mean of
+     means; SE = sqrt(sum SE_r^2)/n): T always, P_xy/P_zz (membranes) or P (iso) for NPT legs and none for rf_nvt,
+     collapse for charged fixtures, rupture for membranes, a log per replica, APL reported only; 2 zero-regression
+     rows (V71.4-sc13, V71.5-swarmcg), each with forces, 50k-step thermo and a declaration. A series whose GMX5X_THERMO
+     rows disagree with its EDR fails its sanity or cross row as it fails a drift row.
   C16 dual anchor (NEON 1916 ruling 1): frozen_same_box rows (NPT only) compare slope(Conserved - cutoff_jump_integral)
      of both legs (identical box and barostat, so equal bookkeeping); V73_neutral_counterpart rows use the full G-3.1/2
      metric on both legs (same ensemble, same N, counterpart telemetry required); SELF_NEUTRAL and
@@ -140,7 +167,7 @@ from typing import Dict, List, Optional, Tuple
 
 import numpy as np
 
-VERSION = "opus_v73_scorer 1.1 (2026-12-20)"
+VERSION = "opus_v73_scorer 1.2 (2026-12-20)"
 SCHEMA = "opus_v73_scorer_manifest/1"
 ORACLE_SHA_SEALED = "2032080a853bce9a922b6634c6ba00e0e21d1bf5c861f0e58f8777e57738eb69"
 DRIFT_TOOL_SHA = "333f1a67cbf266e324925c74c65d1ad55079490ce0b01483229bd48c772fdf32"
@@ -524,6 +551,28 @@ def tiers_for(dump: Path) -> Tuple[str, ...]:
     return _TIERS[key]
 
 
+def same_start_images(frs, fr, vm) -> dict:
+    """C15 (v1.2): every non-vsite atom is bitwise equal, or each differing component is an exact orthogonal lattice
+    identity one box length away: x_s - x_e - k L == 0 exactly in FP64 with |k| = 1, identical orthogonal box, no
+    tolerance (the in-box representation of the same position, e.g. a stock coordinate z == L_z written as 0)."""
+    xs, xe = np.asarray(frs.x, np.float32), np.asarray(fr.x, np.float32)
+    eq = np.all(xs == xe, axis=1)
+    img = np.zeros(len(xe), dtype=bool)
+    box = np.asarray(fr.box, np.float32)
+    L = box if box.ndim == 1 else np.diagonal(box)
+    rect = box.ndim == 1 or not np.any(box - np.diag(L))
+    if rect and np.array_equal(np.asarray(frs.box, np.float32), box) and not np.all(eq | vm):
+        L64 = L.astype(np.float64)
+        d = xs.astype(np.float64) - xe.astype(np.float64)
+        k = np.rint(d / L64)
+        comp = (xs == xe) | ((np.abs(k) == 1) & ((d - k * L64) == 0.0))
+        img = ~eq & np.all(comp, axis=1)
+    nv = ~np.asarray(vm, dtype=bool)
+    idx = np.flatnonzero(img & nv)
+    return {"ok": bool(np.all((eq | img)[nv])), "bitwise": bool(np.all(eq[nv])), "n_images": int(idx.size),
+            "atoms": idx[:20].tolist()}
+
+
 def stock_reference(a: dict, ctx: dict, dump: Path) -> Tuple[Optional[Path], str]:
     if a.get("stock_ref") == "none":
         return None, "declared not applicable (synthetic fixture)"
@@ -634,7 +683,8 @@ def score_g0_arm(o, osha, a: dict, ctx: dict) -> dict:
         vm = sysm.vsite_mask.astype(bool)
         dvs = (np.linalg.norm(o.min_image(frs.x[vm].astype(np.float64) - fr.x[vm].astype(np.float64), fr.box.astype(np.float64)),
                               axis=1).max() if vm.any() else 0.0)
-        need(np.array_equal(frs.box, fr.box) and np.array_equal(frs.x[~vm], fr.x[~vm]) and dvs <= 1e-4,
+        ss = same_start_images(frs, fr, vm)
+        need(np.array_equal(frs.box, fr.box) and ss["ok"] and dvs <= 1e-4,
              f"{tag}: stock reference does not start from the engine's step-0 configuration (G-0.2 same-start guard)")
         sdir, skey = oracle_eval(o, osha, dump, top, sref / "traj.trr", 0, ctx["cache"])
         ps = limit_parts(o, sdir, "stock")
@@ -647,7 +697,8 @@ def score_g0_arm(o, osha, a: dict, ctx: dict) -> dict:
         out["G-0.2"] = {"pass": bool(np.all(d2 <= lim)), "applies": True, "stock_ref": which, "max_ratio": float((d2 / lim).max()),
                         "n_over": int(np.sum(d2 > lim)), "worst_atom": w, "stock_trr_sha256": sha256(sref / "traj.trr"),
                         "oracle_eval": skey, "formula": "L_eng + L_stock + |F_spme - F_exact|",
-                        "same_start": {"x_non_vsite_bitwise": True, "box_bitwise": True, "max_vsite_dx_nm": float(dvs)}}
+                        "same_start": {"x_non_vsite_bitwise": ss["bitwise"], "lattice_images": ss["n_images"],
+                                       "image_atoms": ss["atoms"], "box_bitwise": True, "max_vsite_dx_nm": float(dvs)}}
     kv = charge_line(entries, 0)
     if kv is None:
         out["G-0.4"] = {"pass": False, "error": "no unique step-0 GMX5X_CHARGE line"}
@@ -1218,6 +1269,10 @@ def score_restart(o, a: dict, which: str, rs: dict, null: Optional[dict], ctx: d
         cont[kind] = continuity_rule(parts, int(strides[key]), N, int(a["final_step"]))
     need(bool(cont), f"{which}: G-2.4 needs outputs")
     out["G-2.4"] = {"pass": all(c["pass"] for c in cont.values()), "outputs": cont}
+    if not gated:
+        for k in ("G-2.2", "G-2.3"):
+            if k in out:
+                out[k]["label"] = "UNPAIRED_DIAGNOSTIC"
     keys = ["G-2.4"] + (["G-2.2", "G-2.3"] if gated else [])
     out["pass"] = all(out[k]["pass"] for k in keys)
     return out
@@ -1275,6 +1330,44 @@ STAT_WINDOW_PS = 500.0
 STAT_BLOCKS = 5
 EQUIL_MIN_PS, EQUIL_MAX_PS = 1998.0, 4002.0
 NVT_NO_PRESSURE = ("Pressure", "Pres-XX", "Pres-YY", "Pres-ZZ", "Volume", "Box-X", "Box-Y", "Box-Z", "Density", "APL")
+# G-3 census pre-registered in validation spec section 8.4 (C19): every row below must be present and pass.
+G3_START_REQUIRED = (("Q1_PURE_PLUS", "rf"), ("Q1_PURE_PLUS", "pme"), ("MEM_NEUT_SC13", "rf"), ("MEM_POPC_POPG_Q4", "rf"),
+                     ("MEM_POPC_POPG_Q4", "pme"), ("GEMINI_Q4_PURE", "rf"), ("GEMINI_Q4_PURE", "pme"), ("GEMINI_M16384", "rf"),
+                     ("GEMINI_M16384", "pme"))
+G2_ONLY_STARTS = (("Q1_BINARY_PM", "rf"), ("Q1_BINARY_PM", "pme"), ("TYPES_32", "rf"))   # NEON 2012 (pme = direct tier)
+G3_DRIFT_MODELS = {"Q1_PURE_PLUS": ("rf", "pme-direct", "pme-spme"), "MEM_NEUT_SC13": ("rf",),
+                   "MEM_POPC_POPG_Q4": ("rf", "pme-direct", "pme-spme"), "GEMINI_Q4_PURE": ("rf", "pme-direct", "pme-spme"),
+                   "GEMINI_M16384": ("rf", "pme-spme")}
+G3_PROD = {"Q1_PURE_PLUS": ("rf", "rf_nvt", "pme-direct", "pme-spme"), "MEM_NEUT_SC13": ("rf",),
+           "MEM_POPC_POPG_Q4": ("rf", "pme-direct", "pme-spme"), "GEMINI_Q4_PURE": ("rf", "rf_nvt", "pme-direct", "pme-spme"),
+           "GEMINI_M16384": ("rf", "pme-spme")}
+G3_MEMBRANES = ("MEM_NEUT_SC13", "MEM_POPC_POPG_Q4")
+G3_CHARGED = ("Q1_PURE_PLUS", "MEM_POPC_POPG_Q4", "GEMINI_Q4_PURE", "GEMINI_M16384")
+G3_CROSS_REQUIRED = (("Q1_PURE_PLUS", "cross_tier"), ("MEM_POPC_POPG_Q4", "cross_tier"), ("GEMINI_Q4_PURE", "cross_tier"),
+                     ("Q1_PURE_PLUS", "rf_vs_rf_nvt"), ("GEMINI_Q4_PURE", "rf_vs_rf_nvt"), ("MEM_NEUT_SC13", "archived_stock"))
+G3_ZERO_REQUIRED = ("V71.4-sc13", "V71.5-swarmcg")
+OBS_STRUCT_SURF = ("Nagg_mean", "N_micelles", "RDF1_height", "RDF1_pos")
+OBS_STRUCT_MEM = ("APL", "Thickness_PP", "CHOL_tilt")
+OBS_CHARGED_RDF = ("RDF1_height", "RDF1_pos")
+P1_SPAN_PS = 3998.0
+
+
+def g3_ref_kinds(idd: str, ens: str) -> Tuple[str, ...]:
+    if idd == "MEM_NEUT_SC13":
+        return ("frozen_same_box",) if ens == "npt" else ("SELF_NEUTRAL", "N/A_UNSUPPORTED_BY_FROZEN")
+    return ("V73_neutral_counterpart",)
+
+
+def g3_cross_required_obs(idd: str, pair: str) -> Tuple[List[str], Tuple[str, ...]]:
+    """(observables that must all be present, observables of which at least one must be present) for census rows."""
+    if pair == "archived_stock":
+        return [], OBS_STRUCT_MEM
+    base = ["Temperature", "Potential"]
+    if pair == "rf_vs_rf_nvt":
+        return base + list(OBS_STRUCT_SURF), ()
+    if idd in G3_MEMBRANES:
+        return base + ["P_xy", "P_zz"] + list(OBS_STRUCT_MEM) + list(OBS_CHARGED_RDF), ()
+    return base + ["Pressure"] + list(OBS_STRUCT_SURF), ("Density", "Volume", "Box-X")
 
 
 def theil_sen_per_ns(t_ps: np.ndarray, y: np.ndarray) -> float:
@@ -1410,14 +1503,15 @@ def predict_rate(tool, leg: dict, prm: dict) -> dict:
 REF_KINDS = ("frozen_same_box", "V73_neutral_counterpart", "SELF_NEUTRAL", "N/A_UNSUPPORTED_BY_FROZEN")
 
 
-def score_drift(o, d: dict, ctx: dict, tool) -> dict:
+def _score_drift_once(o, d: dict, ctx: dict, tool) -> dict:
     """G-3.1 (NVT) / G-3.2 (NPT), dual-anchor references (NEON 1916 ruling 1)."""
     npt = bool(d.get("npt"))
     rf = d.get("ref") or {}
     kind = rf.get("kind", "V73_neutral_counterpart")
     need(kind in REF_KINDS, f"{d['id']}: ref.kind must be one of {REF_KINDS}")
     tag = f"drift-{d['id']}-{d.get('model', '')}-{'npt' if npt else 'nvt'}"
-    out = {"tag": tag, "id": d["id"], "model": d.get("model"), "gate": "G-3.2" if npt else "G-3.1", "ref_kind": kind}
+    out = {"tag": tag, "id": d["id"], "model": d.get("model"), "gate": "G-3.2" if npt else "G-3.1", "ref_kind": kind,
+           "ensemble": "npt" if npt else "nvt"}
     if kind in ("SELF_NEUTRAL", "N/A_UNSUPPORTED_BY_FROZEN"):
         out.update({"gated": False, "pass": True, "note": "recorded row; no executable independent reference"})
         return out
@@ -1465,14 +1559,59 @@ def score_drift(o, d: dict, ctx: dict, tool) -> dict:
             row["R_raw_per_1000"] = row["R_raw"] * 1000.0 / float(an["natoms"])
         if an.get("params"):
             pa = predict_rate(tool, a_, an["params"])
-            row.update({"R_pred": pa["R_pred"], "R_raw_minus_pred": row["R_raw"] - pa["R_pred"]})
+            row.update({"R_pred": pa["R_pred"], "R_raw_minus_pred": row["R_raw"] - pa["R_pred"],
+                        "pcoupltype": str(an["params"].get("pcoupltype", ""))})
         anchors.append(row)
     if anchors:
         out["frozen_geometry_class_anchors_reported"] = anchors
     out["pass"] = bool(ok)
-    if not ok and not out["decidable_C13"]:
+    slope_only = abs(R) > lim and ok_rows and tel_ok and src_ok and (not npt or out["bookkeeping"]["pass"])
+    if not ok and slope_only and not out["decidable_C13"]:
         out["status"] = "FAIL_UNDECIDABLE_C13"
     return out
+
+
+def spec_sha(spec, ctx: dict) -> str:
+    specs = spec if isinstance(spec, list) else [spec]
+    files: List[str] = []
+    for sp in specs:
+        files += [sp] if isinstance(sp, str) else list(sp.get("thermo", [])) + ([sp["edr_xvg"]] if sp.get("edr_xvg") else [])
+    return hashlib.sha256("|".join(sha256(ctx["res"](f)) for f in files).encode()).hexdigest()
+
+
+def score_drift(o, d: dict, ctx: dict, tool) -> dict:
+    """G-3.1/G-3.2 row plus C18 (P1, NEON-ratified section 8.6): a FAIL_UNDECIDABLE_C13 row is re-measured once with
+    fresh 4 ns legs on both sides; that result is final and the 2 ns row is kept verbatim."""
+    out = _score_drift_once(o, d, ctx, tool)
+    rm = d.get("remeasure")
+    eligible = out.get("status") == "FAIL_UNDECIDABLE_C13"
+    if not rm:
+        if eligible:
+            out["p1"] = {"eligible": True, "note": "P1: re-measure once with fresh 4 ns legs on both sides; that result is final"}
+        return out
+    if not eligible:
+        out["p1"] = {"eligible": False, "remeasure_ignored": True,
+                     "note": "P1 applies only to FAIL_UNDECIDABLE_C13 rows; the 2 ns verdict stands"}
+        return out
+    need(isinstance(rm.get("ref"), dict) and rm.get("series") and rm["ref"].get("series"),
+         f"{d['id']}: P1 re-measurement needs series and ref.series (both legs)")
+    d4 = {k: v for k, v in d.items() if k not in ("remeasure", "anchors")}
+    d4.update({k: rm[k] for k in ("series", "mdrun_out", "dt", "params") if k in rm})
+    r4 = dict(d["ref"])
+    r4.update(rm["ref"])
+    need(r4.get("kind", "V73_neutral_counterpart") == d["ref"].get("kind", "V73_neutral_counterpart")
+         and int(r4["natoms"]) == int(d["ref"]["natoms"]), f"{d['id']}: P1 re-measurement keeps the reference kind and N")
+    d4["ref"] = r4
+    need(spec_sha(d4["series"], ctx) != spec_sha(d["series"], ctx) and spec_sha(r4["series"], ctx) != spec_sha(d["ref"]["series"], ctx),
+         f"{d['id']}: P1 re-measurement legs must be new runs, not the 2 ns legs")
+    out4 = _score_drift_once(o, d4, ctx, tool)
+    need(min(out4["span_ps"]) >= P1_SPAN_PS, f"{d['id']}: P1 re-measured legs must each span >= 4 ns (got {out4['span_ps']})")
+    fin = {k: out.get(k) for k in ("tag", "id", "model", "gate", "ref_kind", "ensemble")}
+    fin.update({"gated": True, "p1": "applied (NEON-ratified section 8.6: one shot, final)", "row_2ns_verbatim": out,
+                "remeasure_4ns": out4, "pass": bool(out4["pass"])})
+    if not out4["pass"]:
+        fin["status"] = "FAIL_FINAL_P1" + ("" if out4.get("decidable_C13", True) else "_UNDECIDABLE")
+    return fin
 
 
 def stationarity(s: Dict[str, np.ndarray], prm: dict) -> dict:
@@ -1498,10 +1637,12 @@ def stationarity(s: Dict[str, np.ndarray], prm: dict) -> dict:
     for k, v in P.items():
         m_, se = block_se(v[sel], STAT_BLOCKS)
         pr[k] = {"mean": m_, "se_5block": se, "ref": ref[k], "pass": bool(abs(m_ - ref[k]) < 2.0 * se)}
-    length_ok = EQUIL_MIN_PS <= span + (t[1] - t[0] if len(t) > 1 else 0.0) <= EQUIL_MAX_PS
+    # v1.2 (ASTRA 2029): the length is the actual elapsed span of an inclusive series that starts exactly at t = 0.
+    starts_at_zero = bool(len(t) > 1 and float(t[0]) == 0.0)
+    length_ok = starts_at_zero and EQUIL_MIN_PS <= span <= EQUIL_MAX_PS
     ok = length_ok and all(v["pass"] for v in dl.values()) and all(v["pass"] for v in pr.values())
     return {"pass": bool(ok), "length_ps": span, "extended": span > 2000.0 + 1.0, "length_ok": bool(length_ok),
-            "window_rows": int(sel.sum()), "dL": dl, "pressure": pr}
+            "starts_at_step_zero": starts_at_zero, "window_rows": int(sel.sum()), "dL": dl, "pressure": pr}
 
 
 def score_start(o, st_: dict, ctx: dict) -> dict:
@@ -1513,7 +1654,35 @@ def score_start(o, st_: dict, ctx: dict) -> dict:
             "attempts_reported": st_.get("attempts")}
 
 
+def load_series_multi(o, spec, ctx: dict) -> Tuple[Dict[str, np.ndarray], List[dict]]:
+    """One replica: a series spec, or a list of specs whose columns are merged (EDR plus analysis series)."""
+    specs = spec if isinstance(spec, list) else [spec]
+    need(bool(specs), "empty series list")
+    merged: Dict[str, np.ndarray] = {}
+    infos = []
+    for sp in specs:
+        s, info = load_series(o, sp, ctx)
+        infos.append(info)
+        for k, v in s.items():
+            if k == "time":
+                merged.setdefault("time", v)
+                continue
+            need(k not in merged, f"observable {k!r} is supplied by more than one series file")
+            merged[k] = v
+    return merged, infos
+
+
+def sources_ok(infos: List[dict]) -> bool:
+    return all(i.get("edr_overlap", {"pass": True})["pass"] for i in infos)
+
+
 def observable(s: Dict[str, np.ndarray], nm: str, n_lipids) -> np.ndarray:
+    if nm == "P_xy" and nm not in s:
+        need("Pres-XX" in s and "Pres-YY" in s, "P_xy needs Pres-XX and Pres-YY")
+        return 0.5 * (s["Pres-XX"] + s["Pres-YY"])
+    if nm == "P_zz" and nm not in s:
+        need("Pres-ZZ" in s, "P_zz needs Pres-ZZ")
+        return s["Pres-ZZ"]
     if nm == "APL":
         need(n_lipids and "Box-X" in s and "Box-Y" in s, "APL needs n_lipids and Box-X/Box-Y")
         return s["Box-X"] * s["Box-Y"] / (0.5 * float(n_lipids))
@@ -1526,12 +1695,24 @@ def score_cross(o, c: dict, ctx: dict) -> dict:
     need(gate in ("G-3.3", "G-3.5"), f"{c['id']}: gate must be G-3.3 or G-3.5")
     pair = c.get("pair", "cross_tier")
     need(pair in ("cross_tier", "rf_vs_rf_nvt", "archived_stock"), f"{c['id']}: unknown pair {pair!r}")
+    need((pair == "archived_stock") == (gate == "G-3.5"), f"{c['id']}: archived_stock rows are gate G-3.5, and only they")
+    need(bool(c.get("observables")), f"{c['id']}: observables must be non-empty")
+    census = (c["id"], pair) in G3_CROSS_REQUIRED
+    if census:
+        req_all, req_any = g3_cross_required_obs(c["id"], pair)
+        miss = sorted(set(req_all) - set(c["observables"]))
+        need(not miss, f"{c['id']} {pair}: census row lacks observables {miss}")
+        need(not req_any or bool(set(req_any) & set(c["observables"])), f"{c['id']} {pair}: needs one of {list(req_any)}")
+        need(len(c["A"]) >= 3 and len(c["B"]) >= (1 if pair == "archived_stock" else 3),
+             f"{c['id']} {pair}: census rows need the 3 production replicas per side")
     if pair == "rf_vs_rf_nvt":
         bad = sorted(set(c["observables"]) & set(NVT_NO_PRESSURE))
         need(not bad, f"{c['id']}: rf vs rf_nvt cannot compare box-dependent observables {bad} (NVT box is fixed)")
-    side = {k: [{nm: block_se(observable(load_series(o, p, ctx)[0], nm, c.get("n_lipids"))) for nm in c["observables"]}
-                for p in c[k]] for k in ("A", "B")}
-    obs, ok = {}, True
+    loaded = {k: [load_series_multi(o, p, ctx) for p in c[k]] for k in ("A", "B")}
+    src = all(sources_ok(inf) for k in ("A", "B") for _, inf in loaded[k])
+    side = {k: [{nm: block_se(observable(sr, nm, c.get("n_lipids"))) for nm in c["observables"]} for sr, _ in loaded[k]]
+            for k in ("A", "B")}
+    obs, ok = {}, src
     for nm in c["observables"]:
         st = {}
         for k in ("A", "B"):
@@ -1545,45 +1726,76 @@ def score_cross(o, c: dict, ctx: dict) -> dict:
         z = abs(st["A"]["mean"] - st["B"]["mean"]) / max(math.hypot(st["A"]["se"], st["B"]["se"]), 1e-300)
         obs[nm] = {"A": st["A"], "B": st["B"], "z": z, "pass": z <= Z_MAX}
         ok &= z <= Z_MAX
-    return {"tag": f"cross-{c['id']}-{pair}", "id": c["id"], "gate": gate, "pair": pair, "pass": bool(ok), "observables": obs,
-            "note": "descriptive z-scores (shared starts)"}
+    return {"tag": f"cross-{c['id']}-{pair}", "id": c["id"], "gate": gate, "pair": pair, "census_row": census, "pass": bool(ok),
+            "observables": obs, "sources_edr_overlap_ok": src, "note": "descriptive z-scores (shared starts)"}
 
 
 def score_sanity(o, s_: dict, ctx: dict) -> dict:
+    """G-3.4. Census rows (validation spec section 8.4, C19) must carry every check their class needs."""
     res = ctx["res"]
-    s, _ = load_series(o, s_["series"], ctx)
-    chk = {}
+    reps = s_["series"] if isinstance(s_["series"], list) else [s_["series"]]
+    loaded = [load_series_multi(o, r, ctx) for r in reps]
+    S = [sr for sr, _ in loaded]
+    src = all(sources_ok(inf) for _, inf in loaded)
+    as_list = lambda v: v if isinstance(v, list) else ([v] if v else [])  # noqa: E731
+    contacts, ruptures = as_list(s_.get("contact_series")), as_list(s_.get("rupture_series"))
+    census = s_["id"] in G3_PROD and s_.get("model") in G3_PROD[s_["id"]]
+    if census:
+        tg = f"{s_['id']}/{s_.get('model')}"
+        want_p = [] if s_["model"] == "rf_nvt" else (["P_xy", "P_zz"] if s_["id"] in G3_MEMBRANES else ["P"])
+        need(len(S) >= 3, f"{tg}: G-3.4 census rows need the 3 production replicas")
+        need(s_.get("ref_t") is not None, f"{tg}: ref_t required")
+        need(sorted(s_.get("p_names", [])) == sorted(want_p), f"{tg}: p_names must be {want_p}")
+        need(s_["id"] not in G3_CHARGED or len(contacts) == len(S), f"{tg}: one contact_series per replica required (C7)")
+        need(s_["id"] not in G3_MEMBRANES or len(ruptures) == len(S), f"{tg}: one rupture_series per replica required (C7)")
+        need(len(s_.get("logs", [])) >= len(S), f"{tg}: one mdrun.out per replica required (flags)")
+    chk: dict = {"sources_edr_overlap": {"pass": src}}
+    reported: dict = {}
     if s_.get("ref_t") is not None:
-        m, _ = block_se(observable(s, "Temperature", None))
-        chk["T"] = {"mean": m, "ref": s_["ref_t"], "pass": abs(m - float(s_["ref_t"])) <= 1.0}
+        ms = [block_se(observable(sr, "Temperature", None))[0] for sr in S]
+        m = float(np.mean(ms))
+        chk["T"] = {"mean": m, "per_replica": ms, "ref": s_["ref_t"], "pass": abs(m - float(s_["ref_t"])) <= 1.0}
     for pn in s_.get("p_names", []):
-        if pn == "P_xy":
-            v = 0.5 * (observable(s, "Pres-XX", None) + observable(s, "Pres-YY", None))
-        else:
-            v = observable(s, {"P_zz": "Pres-ZZ", "P": "Pressure"}.get(pn, pn), None)
+        nm = {"P_zz": "P_zz", "P_xy": "P_xy", "P": "Pressure"}.get(pn, pn)
+        vals = [block_se(observable(sr, nm, None)) for sr in S]
+        m = float(np.mean([a for a, _ in vals]))
+        se = float(math.sqrt(sum(b * b for _, b in vals)) / len(vals))
         refp = s_["ref_p"][pn] if isinstance(s_["ref_p"], dict) else s_["ref_p"]
-        m, se = block_se(v)
-        chk[pn] = {"mean": m, "se": se, "ref": refp, "pass": abs(m - float(refp)) < 3.0 * se}
-    if s_.get("apl_band"):
-        m, _ = block_se(observable(s, "APL", s_.get("n_lipids")))
+        chk[pn] = {"mean": m, "se_pooled": se, "per_replica": vals, "ref": refp, "pass": abs(m - float(refp)) < 3.0 * se}
+    if census:
+        if s_.get("n_lipids"):
+            reported["APL"] = float(np.mean([block_se(observable(sr, "APL", s_["n_lipids"]))[0] for sr in S]))
+        if s_.get("apl_band"):
+            reported["apl_band_ignored"] = "APL is reported, not gated (NEON-approved design note: 20 % CHOL fixtures)"
+    elif s_.get("apl_band"):
+        m = float(np.mean([block_se(observable(sr, "APL", s_.get("n_lipids")))[0] for sr in S]))
         lo, hi = s_["apl_band"]
         chk["APL"] = {"mean": m, "band": [lo, hi], "pass": lo <= m <= hi}
-    if s_.get("contact_series"):
-        c = read_xvg(o, res(s_["contact_series"]))
-        col = [k for k in c if k != "time"][0]
-        run = mx = 0
-        for b in c[col] < CONTACT_NM:
-            run = run + 1 if b else 0
-            mx = max(mx, run)
-        chk["collapse_C7"] = {"max_consecutive_below": int(mx), "min_nm": float(c[col].min()), "pass": mx < CONTACT_FRAMES}
-    if s_.get("rupture_series"):
-        r = read_xvg(o, res(s_["rupture_series"]))
-        col = [k for k in r if k != "time"][0]
-        chk["rupture_C7"] = {"frames_flagged": int(np.sum(r[col] != 0)), "pass": bool(np.all(r[col] == 0))}
+    if contacts:
+        rows = []
+        for cpath in contacts:
+            c = read_xvg(o, res(cpath))
+            col = [k for k in c if k != "time"][0]
+            run = mx = 0
+            for b in c[col] < CONTACT_NM:
+                run = run + 1 if b else 0
+                mx = max(mx, run)
+            rows.append({"max_consecutive_below": int(mx), "min_nm": float(c[col].min()), "pass": mx < CONTACT_FRAMES})
+        chk["collapse_C7"] = {"per_replica": rows, "pass": all(r["pass"] for r in rows),
+                              "max_consecutive_below": max(r["max_consecutive_below"] for r in rows),
+                              "min_nm": min(r["min_nm"] for r in rows)}
+    if ruptures:
+        rows = []
+        for rpath in ruptures:
+            r = read_xvg(o, res(rpath))
+            col = [k for k in r if k != "time"][0]
+            rows.append({"frames_flagged": int(np.sum(r[col] != 0)), "pass": bool(np.all(r[col] == 0))})
+        chk["rupture_C7"] = {"per_replica": rows, "pass": all(r["pass"] for r in rows)}
     fl = [flags_check(parse_gmx5x(res(p).read_text(errors="replace")), ctx["counter_bits"]) for p in s_.get("logs", [])]
     chk["flags"] = {"pass": bool(fl) and all(f["pass"] for f in fl), "runs": fl}
-    return {"tag": f"sanity-{s_['id']}-{s_.get('model', '')}", "id": s_["id"], "gate": "G-3.4",
-            "pass": all(v["pass"] for v in chk.values()), "checks": chk}
+    return {"tag": f"sanity-{s_['id']}-{s_.get('model', '')}", "id": s_["id"], "model": s_.get("model"), "gate": "G-3.4",
+            "census_row": census, "replicas": len(S), "pass": all(v["pass"] for v in chk.values()), "checks": chk,
+            "reported": reported}
 
 
 _PFORCE = re.compile(r"^step\s+(-?\d+)\s+atom\s+(\d+)\s+x\s+(\S+)\s+(\S+)\s+(\S+)\s+force\s+(\S+)\s*$")
@@ -1638,7 +1850,7 @@ def score_zero_regression(o, z: dict, ctx: dict) -> dict:
     env = max(float(np.linalg.norm(Ff[a] - Ff[b], axis=1).max()) for a in range(len(Ff)) for b in range(a + 1, len(Ff)))
     floor = ENV_ULP * U32F * float(np.linalg.norm(Ff[0], axis=1).max()) + 1e-5
     dev = float(np.linalg.norm(Fv - Ff[0], axis=1).max())
-    out = {"tag": f"zero-{z['id']}", "id": z["id"], "gate": "G-3.6",
+    out = {"tag": f"zero-{z['id']}", "id": z["id"], "gate": "G-3.6", "frozen_engine": z.get("frozen_engine"),
            "forces": {"pass": dev <= ENV_K * max(env, floor), "max_dev": dev, "envelope": env, "floor": floor,
                       "frozen_source": [Path(p).suffix for p in z["frozen"]]}}
     ok = out["forces"]["pass"]
@@ -1766,6 +1978,40 @@ def safe(fn, base: dict, *args) -> dict:
         return dict(base, **{"pass": False, kind: f"{type(ex).__name__}: {ex}"})
 
 
+def g3_anchor_ok(it: dict, idd: str) -> bool:
+    rows = it.get("frozen_geometry_class_anchors_reported") or (it.get("row_2ns_verbatim") or {}).get(
+        "frozen_geometry_class_anchors_reported") or []
+    want = "semi" if idd in G3_MEMBRANES else "iso"
+    return any(str(r.get("pcoupltype", "")).lower().startswith(want) for r in rows)
+
+
+def g3_coverage(items: List[dict]) -> dict:
+    """C19: the section 8.4 census, fail-closed (only passing items count)."""
+    ok = [i for i in items if i.get("pass")]
+    miss: List[str] = []
+    starts = {(i.get("id"), i.get("model")) for i in ok if i.get("gate") == "G-3 5.1 start"}
+    miss += [f"start {a}/{b}" for a, b in G3_START_REQUIRED if (a, b) not in starts]
+    miss += [f"start {a}/{b} (G-2-only, NEON 2012)" for a, b in G2_ONLY_STARTS if (a, b) not in starts]
+    drift = {(i.get("id"), i.get("model"), i.get("ensemble")): i for i in ok if i.get("gate") in ("G-3.1", "G-3.2")}
+    for idd, models in G3_DRIFT_MODELS.items():
+        for mdl in models:
+            for ens in ("nvt", "npt"):
+                it, want = drift.get((idd, mdl, ens)), g3_ref_kinds(idd, ens)
+                if it is None:
+                    miss.append(f"drift {idd}/{mdl}/{ens}")
+                elif it.get("ref_kind") not in want:
+                    miss.append(f"drift {idd}/{mdl}/{ens}: reference kind {it.get('ref_kind')} not in {list(want)}")
+                elif want == ("V73_neutral_counterpart",) and ens == "npt" and not g3_anchor_ok(it, idd):
+                    miss.append(f"drift {idd}/{mdl}/npt: same-host frozen geometry-class anchor missing")
+    cross = {(i.get("id"), i.get("pair")) for i in ok if i.get("gate") in ("G-3.3", "G-3.5") and i.get("census_row")}
+    miss += [f"cross {a}/{b}" for a, b in G3_CROSS_REQUIRED if (a, b) not in cross]
+    san = {(i.get("id"), i.get("model")) for i in ok if i.get("gate") == "G-3.4" and i.get("census_row")}
+    miss += [f"sanity {a}/{m}" for a, ms in G3_PROD.items() for m in ms if (a, m) not in san]
+    zero = {i.get("frozen_engine") for i in ok if i.get("gate") == "G-3.6" and "thermo" in i and "bitwise" in i}
+    miss += [f"zero-regression {z} (forces + 50k thermo + declaration)" for z in G3_ZERO_REQUIRED if z not in zero]
+    return {"complete": not miss, "n_missing": len(miss), "missing": miss}
+
+
 def run_gate(gate: str, a) -> int:
     o, osha = load_module(Path(a.oracle) if a.oracle else HERE / "opus_v73_oracle.py", a.oracle_sha, "opus_v73_oracle")
     m, ctx = load_manifest(Path(a.manifest))
@@ -1835,6 +2081,8 @@ def run_gate(gate: str, a) -> int:
                 note(safe(score_sanity, {"tag": f"sanity-{s.get('id')}"}, o, s, ctx))
             for z in g3.get("zero_regression", []):
                 note(safe(score_zero_regression, {"tag": f"zero-{z.get('id')}"}, o, z, ctx))
+            body["coverage"] = g3_coverage(items)
+            complete = body["coverage"]["complete"]
         elif gate == "g4":
             need(bool(m.get("g4")), "manifest needs g4")
             body = score_g4(m["g4"], ctx)
@@ -2082,6 +2330,28 @@ def selftest(a) -> Tuple[bool, list]:
         shifted = mkrun("shifted_stock", pd / "traj.trr", good, xs=[x + 1e-3], proof=pd / "proof.json")
         raises("g02_stock_reference_from_a_different_start_refused",
                lambda: score_g0_arm(o, osha, dict(arm, stock_ref=str(shifted)), ctx))
+        # C15 (v1.2): an exact orthogonal lattice identity of one atom is the same start; anything else is still refused
+        L32 = np.diagonal(np.asarray(box, np.float32)).astype(np.float32) if np.ndim(box) == 2 else np.asarray(box, np.float32)
+        x32 = np.asarray(x, np.float32)
+        nvs = ~sysm.vsite_mask.astype(bool)
+        ka = int(np.flatnonzero(nvs & (x32[:, 2] >= L32[2] / 2) & (x32[:, 2] < L32[2]))[0])
+        z_img = np.float32(x32[ka, 2] - L32[2])                     # exact (Sterbenz): x_s - x_e - (-1) L == 0 in FP64
+        assert float(z_img) - float(x32[ka, 2]) + float(L32[2]) == 0.0
+        def stock_with(atom, z):
+            xb = x32.copy()
+            xb[atom, 2] = z
+            return mkrun(f"image_{atom}_{float(z)!r}".replace(".", "p").replace("-", "m"), pd / "traj.trr", good, xs=[xb], proof=pd / "proof.json")
+        ri = score_g0_arm(o, osha, dict(arm, stock_ref=str(stock_with(ka, z_img))), ctx)
+        expect("g02_exact_orthogonal_lattice_identity_of_one_atom_is_the_same_start", ri["G-0.2"]["pass"]
+               and ri["G-0.2"]["same_start"]["lattice_images"] == 1 and ri["G-0.2"]["same_start"]["image_atoms"] == [ka]
+               and not ri["G-0.2"]["same_start"]["x_non_vsite_bitwise"], True, ri["G-0.2"].get("same_start"))
+        kr = next(int(i) for i in np.flatnonzero(nvs) if float(np.float32(x32[i, 2] + L32[2])) - float(x32[i, 2]) - float(L32[2]) != 0.0)
+        for nm_, atom_, z_ in (("rounded_float32_image", kr, np.float32(x32[kr, 2] + L32[2])),
+                               ("off_image_by_1e-3", ka, np.float32(z_img + np.float32(1e-3))),
+                               ("two_box_lengths", ka, np.float32(x32[ka, 2] - 2 * L32[2])),
+                               ("image_one_ulp_off", ka, np.nextafter(z_img, np.float32(np.inf)))):
+            bad_ = stock_with(atom_, z_)
+            raises(f"g02_{nm_}_is_not_the_same_start", lambda: score_g0_arm(o, osha, dict(arm, stock_ref=str(bad_)), ctx))
         if a.n11:
             n11 = Path(a.n11).resolve()
             for md_ in ("rf", "pme"):
@@ -2462,6 +2732,12 @@ def selftest(a) -> Tuple[bool, list]:
         expect("g21_missing_required_label_fails", g2["G-2.1"]["pass"], False, g2["G-2.1"]["missing_labels"])
         g2 = score_g2_arm(o, g2_arm("nor1", r1=False, Nn=50), ctx)
         expect("g2_noR1_on_NS_identity_arm_passes_C9", g2["pass"], True, g2["G-2.1"]["missing_labels"])
+        a_ = g2_arm("nor1diag", r1=False, Nn=50)
+        a_["null"] = g2_arm("nor1diag_null", r1=True, Nn=50)["null"]
+        g2d = score_g2_arm(o, a_, ctx)
+        lab_ = {w: {k: [g2d[w].get(k, {}).get("label"), g2d[w].get(k, {}).get("gated")] for k in ("G-2.2", "G-2.3")} for w in ("append", "noappend")}
+        expect("g2_noR1_with_the_R1_null_reports_G22_G23_as_UNPAIRED_DIAGNOSTIC_ungated",
+               g2d["pass"] and all(v == ["UNPAIRED_DIAGNOSTIC", False] for w in lab_.values() for v in w.values()), True, lab_)
         raises("g2_noR1_mid_NS_refused", lambda: score_g2_arm(o, g2_arm("nor1mid", r1=False, Nn=7), ctx))
         a_ = g2_arm("fewnull")
         a_["null"] = {"trrs": a_["null"]["trrs"][:3], "energies": a_["null"]["energies"][:3]}
@@ -2548,6 +2824,53 @@ def selftest(a) -> Tuple[bool, list]:
                                "ref": cref}, ctx, tool)
         expect("c13_noise_dominated_leg_is_reported_undecidable", dres["decidable_C13"], False,
                {"se": dres["se_R_C13"], "lim": dres["limit"], "status": dres.get("status")})
+        # ---------- C18 / P1 (NEON-ratified section 8.6): one-shot fresh 4 ns re-measurement ----------
+        t4 = np.arange(0.0, 4000.0 + 1e-9, 5.0)
+        s4 = np.rint(t4 / 0.02).astype(np.int64)
+        mo4, mo4r = tmp / "p1_v73.out", tmp / "p1_ref.out"
+        charge_file(mo4, np.zeros(t4.size), np.zeros(t4.size), steps=s4)
+        charge_file(mo4r, np.zeros(t4.size), np.zeros(t4.size), steps=s4)
+        p1s = {}
+        for nm_, slope in (("quiet", 0.0001), ("loud", 0.005), ("ref", 0.0001)):
+            p1s[nm_] = tmp / f"p1_{nm_}.xvg"
+            write_xvg(p1s[nm_], t4, {"Conserved En.": -1e6 + slope * t4 + rng.normal(size=t4.size) * 0.5})
+        p1short = tmp / "p1_short.xvg"
+        write_xvg(p1short, t, {"Conserved En.": -1e6 + 0.0001 * t + rng.normal(size=t.size) * 0.5})
+        noisy_row = {"id": "noisy", "natoms": nat, "npt": False, "series": str(noisy_s), "mdrun_out": [str(mo0)], "dt": 0.02, "ref": cref}
+        rm_ok = {"series": str(p1s["quiet"]), "mdrun_out": [str(mo4)], "dt": 0.02,
+                 "ref": {"series": str(p1s["ref"]), "mdrun_out": [str(mo4r)]}}
+        dres = score_drift(o, dict(noisy_row, remeasure=rm_ok), ctx, tool)
+        expect("p1_undecidable_row_with_passing_4ns_remeasure_passes_and_keeps_2ns_row_verbatim",
+               dres["pass"] and dres["row_2ns_verbatim"].get("status") == "FAIL_UNDECIDABLE_C13"
+               and min(dres["remeasure_4ns"]["span_ps"]) >= 3998.0, True,
+               {"final": dres["pass"], "row_2ns": dres["row_2ns_verbatim"].get("status"), "R4": dres["remeasure_4ns"]["R"],
+                "lim4": dres["remeasure_4ns"]["limit"]})
+        dres = score_drift(o, dict(noisy_row, remeasure=dict(rm_ok, series=str(p1s["loud"]))), ctx, tool)
+        expect("p1_failing_4ns_remeasure_is_a_final_FAIL", (not dres["pass"]) and dres.get("status", "").startswith("FAIL_FINAL_P1"),
+               True, {"status": dres.get("status"), "R4": dres["remeasure_4ns"]["R"]})
+        dres = score_drift(o, noisy_row, ctx, tool)
+        expect("p1_undecidable_row_without_remeasure_stays_FAIL_with_instruction",
+               (not dres["pass"]) and dres.get("p1", {}).get("eligible") is True, True, dres.get("p1"))
+        bad2 = tmp / "p1_bad2.xvg"
+        write_xvg(bad2, t, {"Conserved En.": -1e6 + 0.005 * t + rng.normal(size=t.size) * 0.5})
+        dres = score_drift(o, {"id": "bad2", "natoms": nat, "npt": False, "series": str(bad2), "mdrun_out": [str(mo0)], "dt": 0.02,
+                               "ref": cref, "remeasure": rm_ok}, ctx, tool)
+        expect("p1_remeasure_on_a_decidable_FAIL_is_ignored", (not dres["pass"]) and dres.get("p1", {}).get("remeasure_ignored") is True,
+               True, {"R": dres["R"], "lim": dres["limit"], "p1": dres.get("p1")})
+        raises("p1_remeasure_shorter_than_4ns_refused",
+               lambda: score_drift(o, dict(noisy_row, remeasure=dict(rm_ok, series=str(p1short), mdrun_out=[str(mo0)])), ctx, tool))
+        raises("p1_remeasure_reusing_the_2ns_leg_refused",
+               lambda: score_drift(o, dict(noisy_row, remeasure=dict(rm_ok, series=str(noisy_s), mdrun_out=[str(mo0)])), ctx, tool))
+        raises("p1_remeasure_with_another_reference_kind_refused",
+               lambda: score_drift(o, dict(noisy_row, remeasure=dict(rm_ok, ref=dict(rm_ok["ref"], kind="frozen_same_box"))), ctx, tool))
+        nbk, mbk = tmp / "npt_bk_noisy.xvg", tmp / "npt_bk_noisy.out"
+        write_xvg(nbk, t, dict(cols, **{"Conserved En.": -1e6 + 2.0 * Rp * t + rng.normal(size=t.size) * 300.0}))
+        charge_file(mbk, 2.0 * Rp * t, np.zeros(t.size))
+        dres = score_drift(o, {"id": "bk_noisy", "natoms": nat, "npt": True, "series": str(nbk), "mdrun_out": [str(mbk)], "dt": 0.02,
+                               "params": prm, "ref": cref}, ctx, tool)
+        expect("c13_bookkeeping_failure_is_not_P1_eligible", (not dres["pass"]) and dres.get("status") is None
+               and not dres["bookkeeping"]["pass"], True, {"status": dres.get("status"), "bk": dres["bookkeeping"]["rel_dev"],
+                                                           "decidable": dres["decidable_C13"]})
         # dual anchor: frozen same-box NPT reference (raw slopes; identical box and barostat)
         for nm_, frozen_scale, want in (("same_bookkeeping", 1.0, True), ("frozen_4x_smaller", 0.25, False)):
             fz = tmp / f"frozen_{nm_}.xvg"
@@ -2622,6 +2945,13 @@ def selftest(a) -> Tuple[bool, list]:
                    {"dL": {k: round(v["dL_over_L"], 5) for k, v in r_["stationarity"]["dL"].items()},
                     "P": {k: [round(v["mean"], 2), round(v["se_5block"], 2)] for k, v in r_["stationarity"]["pressure"].items()},
                     "len": r_["stationarity"]["length_ps"]})
+        for nm_, t_, want in (("0_2000_inclusive", np.arange(101) * 20.0, True), ("0_4000_inclusive", np.arange(201) * 20.0, True),
+                              ("0_4020_inclusive", np.arange(202) * 20.0, False), ("20_4000_missing_step_zero", np.arange(1, 201) * 20.0, False)):
+            st_s = {"time": t_, "Box-X": np.full(t_.size, 10.0), "Pressure": 1.0 + np.sin(0.8 * np.arange(t_.size))}
+            r_ = stationarity(st_s, {"pcoupltype": "Isotropic", "ref_p": [1.0]})
+            expect(f"g3_start_length_{nm_}_{'passes' if want else 'fails'}", r_["length_ok"] is want and r_["pass"] is want
+                   and all(v["pass"] for v in r_["dL"].values()) and all(v["pass"] for v in r_["pressure"].values()), True,
+                   {k: r_[k] for k in ("length_ps", "length_ok", "starts_at_step_zero", "window_rows")})
         raises("g3_start_anisotropic_refused",
                lambda: score_start(o, {"id": "aniso", "series": start_series(tmp / "st_aniso.xvg"), "params": {"pcoupltype": "Anisotropic",
                                                                                                          "ref_p": [1.0] * 6}}, ctx))
@@ -2654,6 +2984,40 @@ def selftest(a) -> Tuple[bool, list]:
         sn = score_sanity(o, {"id": "brief", "series": str(A[0]), "ref_t": 310.0, "p_names": ["P"], "ref_p": 1.0, "contact_series": str(cs),
                               "logs": [str(lg)]}, ctx)
         expect("g34_brief_contact_passes", sn["pass"], True, sn["checks"])
+        # ---------- C19 census rows (validation spec section 8.4) ----------
+        cen = {"id": "GEMINI_Q4_PURE", "model": "rf", "series": [str(p) for p in A], "ref_t": 310.0, "p_names": ["P"], "ref_p": 1.0,
+               "contact_series": [str(cs)] * 3, "logs": [str(lg)] * 3}
+        sn = score_sanity(o, cen, ctx)
+        expect("g34_census_row_three_pooled_replicas_passes", sn["pass"] and sn["census_row"] and sn["replicas"] == 3, True,
+               {k: sn["checks"][k]["pass"] for k in sn["checks"]})
+        raises("g34_census_charged_row_without_contact_series_refused",
+               lambda: score_sanity(o, {k: v for k, v in cen.items() if k != "contact_series"}, ctx))
+        raises("g34_census_row_with_two_replicas_refused", lambda: score_sanity(o, dict(cen, series=[str(p) for p in A[:2]]), ctx))
+        raises("g34_census_rf_nvt_row_gating_pressure_refused", lambda: score_sanity(o, dict(cen, model="rf_nvt"), ctx))
+        raises("g34_census_membrane_row_without_rupture_series_refused",
+               lambda: score_sanity(o, dict(cen, id="MEM_POPC_POPG_Q4", p_names=["P_xy", "P_zz"], ref_p={"P_xy": 1.0, "P_zz": 1.0}), ctx))
+        E_, N_ = [], []
+        for k in range(3):
+            E_.append(tmp / f"cenE{k}.xvg")
+            N_.append(tmp / f"cenN{k}.xvg")
+            write_xvg(E_[-1], ta, {"Temperature": 310.0 + rng.normal(size=ta.size) * 2.0, "Potential": -5e5 + rng.normal(size=ta.size) * 50.0,
+                                   "Pressure": 1.0 + rng.normal(size=ta.size) * 20.0, "Density": 1000.0 + rng.normal(size=ta.size)})
+            write_xvg(N_[-1], ta[::50], {"Nagg_mean": 60.0 + rng.normal(size=ta[::50].size), "N_micelles": 1.5 + rng.normal(size=ta[::50].size) * 0.1,
+                                         "RDF1_height": 3.0 + rng.normal(size=ta[::50].size) * 0.05,
+                                         "RDF1_pos": 0.50 + rng.normal(size=ta[::50].size) * 0.002})
+        reps_ = [[str(E_[k]), str(N_[k])] for k in range(3)]
+        ccen = {"id": "Q1_PURE_PLUS", "pair": "cross_tier", "observables": list(g3_cross_required_obs("Q1_PURE_PLUS", "cross_tier")[0]) + ["Density"],
+                "A": reps_, "B": reps_[::-1]}
+        cr = score_cross(o, ccen, ctx)
+        expect("g33_census_row_with_merged_edr_and_analysis_series_passes", cr["pass"] and cr["census_row"], True,
+               {k: round(v["z"], 3) for k, v in cr["observables"].items()})
+        raises("g33_census_row_missing_required_observables_refused", lambda: score_cross(o, dict(ccen, observables=["Temperature"]), ctx))
+        raises("g33_empty_observables_refused", lambda: score_cross(o, dict(ccen, observables=[]), ctx))
+        raises("g35_archived_stock_row_not_labelled_G35_refused",
+               lambda: score_cross(o, {"id": "MEM_NEUT_SC13", "pair": "archived_stock", "observables": ["Temperature"],
+                                       "A": reps_, "B": reps_[:1]}, ctx))
+        raises("g33_observable_supplied_by_two_series_files_refused",
+               lambda: score_cross(o, dict(ccen, A=[[str(E_[k]), str(E_[k])] for k in range(3)]), ctx))
         # G-3.6
         bw = {}
         for nm_, fs_ in (("a", None), ("b", None), ("ulp", [None, Fn, None])):
@@ -2714,6 +3078,78 @@ def selftest(a) -> Tuple[bool, list]:
         raises("g36_frozen_forces_at_a_different_x_refused",
                lambda: score_zero_regression(o, {"id": "zr9", "v73": [str(base / "traj.trr")], "frozen": [str(tmp / "frozen_shifted.npz")] * 2,
                                                  "pforce": [str(pft[0])] * 2}, ctx))
+        # ---------- C19 G-3 census coverage ----------
+        def census_items():
+            its = [{"gate": "G-3 5.1 start", "id": a_, "model": b_, "pass": True} for a_, b_ in G3_START_REQUIRED + G2_ONLY_STARTS]
+            for idd_, mdls in G3_DRIFT_MODELS.items():
+                for mdl in mdls:
+                    for ens in ("nvt", "npt"):
+                        k_ = g3_ref_kinds(idd_, ens)[0]
+                        it = {"gate": "G-3.2" if ens == "npt" else "G-3.1", "id": idd_, "model": mdl, "ensemble": ens, "ref_kind": k_,
+                              "pass": True}
+                        if k_ == "V73_neutral_counterpart" and ens == "npt":
+                            it["frozen_geometry_class_anchors_reported"] = [
+                                {"pcoupltype": "Semiisotropic" if idd_ in G3_MEMBRANES else "Isotropic"}]
+                        its.append(it)
+            its += [{"gate": "G-3.5" if b_ == "archived_stock" else "G-3.3", "id": a_, "pair": b_, "census_row": True, "pass": True}
+                    for a_, b_ in G3_CROSS_REQUIRED]
+            its += [{"gate": "G-3.4", "id": a_, "model": m_, "census_row": True, "pass": True} for a_, ms in G3_PROD.items() for m_ in ms]
+            its += [{"gate": "G-3.6", "frozen_engine": z_, "thermo": {}, "bitwise": {}, "pass": True} for z_ in G3_ZERO_REQUIRED]
+            return its
+
+        cov = g3_coverage(census_items())
+        expect("c19_g3_census_complete_when_every_row_passes", cov["complete"], True, cov["missing"][:3])
+        expect("c19_g3_census_is_9_plus_3_starts_24_drift_6_cross_14_sanity_2_zero",
+               (len(G3_START_REQUIRED), len(G2_ONLY_STARTS), sum(2 * len(v) for v in G3_DRIFT_MODELS.values()), len(G3_CROSS_REQUIRED),
+                sum(len(v) for v in G3_PROD.values()), len(G3_ZERO_REQUIRED)) == (9, 3, 24, 6, 14, 2), True)
+
+        def cov_after(fn):
+            its = census_items()
+            fn(its)
+            return g3_coverage(its)
+        for nm_, fn_ in (("missing_drift_row", lambda its: its.pop(12)),
+                         ("sc13_npt_with_counterpart_instead_of_frozen_same_box",
+                          lambda its: [it.update(ref_kind="V73_neutral_counterpart") for it in its
+                                       if it.get("id") == "MEM_NEUT_SC13" and it.get("ensemble") == "npt"]),
+                         ("counterpart_npt_row_without_class_anchor",
+                          lambda its: [it.pop("frozen_geometry_class_anchors_reported") for it in its
+                                       if it.get("id") == "GEMINI_M16384" and it.get("model") == "rf" and it.get("ensemble") == "npt"]),
+                         ("membrane_row_with_iso_anchor_only",
+                          lambda its: [it.update(frozen_geometry_class_anchors_reported=[{"pcoupltype": "Isotropic"}]) for it in its
+                                       if it.get("id") == "MEM_POPC_POPG_Q4" and it.get("ensemble") == "npt"]),
+                         ("zero_regression_without_50k_thermo",
+                          lambda its: [it.pop("thermo") for it in its if it.get("frozen_engine") == "V71.5-swarmcg"]),
+                         ("failing_start_does_not_count", lambda its: its[0].update(**{"pass": False})),
+                         ("missing_G2_only_start", lambda its: [its.remove(it) for it in [i for i in its if i.get("id") == "TYPES_32"]]),
+                         ("non_census_sanity_row_does_not_count",
+                          lambda its: [it.update(census_row=False) for it in its if it.get("gate") == "G-3.4" and it.get("model") == "rf_nvt"])):
+            cv = cov_after(fn_)
+            expect(f"c19_{nm_}_detected", cv["complete"], False, cv["missing"][:2])
+        # ---------- CLI path: run_gate receipts, fail-closed coverage, contract-error exit code ----------
+        def cli(gate_, man_):
+            mp = tmp / f"cli_{gate_}.json"
+            mp.write_text(json.dumps(dict({"schema": SCHEMA, "engine": {"binary_sha256": "selftest"}}, **man_)))
+            ns = argparse.Namespace(oracle=a.oracle, oracle_sha=a.oracle_sha, manifest=str(mp), cache=str(tmp / "cli_cache"),
+                                    out=str(tmp / f"cli_out_{gate_}"))
+            with contextlib.redirect_stdout(io.StringIO()):
+                rc_ = run_gate(gate_, ns)
+            return rc_, json.loads((tmp / f"cli_out_{gate_}" / f"{gate_}_receipt.json").read_text())
+        stock_ = {"g0": str(g0), "no_dd": str(Path(a.no_dd).resolve()) if a.no_dd else None, "fixtures": str(fx)}
+        rc_, rcp = cli("g0", {"gpus": ["selftest"], "stock": stock_,
+                              "g0": [{"id": "GEMINI_Q2_PURE", "mode": "rf", "tier": "rf", "gpu": "selftest", "run": str(base), "rep": str(repd)}]})
+        expect("cli_g0_receipt_written_arm_passes_and_partial_census_fails_closed",
+               rc_ == 1 and rcp["summary"]["n_pass"] == 1 and not rcp["summary"]["complete"] and not rcp["summary"]["gate_pass"]
+               and (tmp / "cli_out_g0" / "SHA256SUMS").exists(), True, {"rc": rc_, **{k: rcp["summary"][k] for k in ("n", "n_pass", "complete")}})
+        rc_, rcp = cli("g3", {"g3": {"drift": [{"id": "Q1_PURE_PLUS", "model": "rf", "natoms": nat, "npt": False, "series": str(ref_s),
+                                                "mdrun_out": [str(mo0)], "dt": 0.02, "ref": cref}]}})
+        expect("cli_g3_single_passing_row_is_incomplete_not_a_gate_PASS",
+               rc_ == 1 and rcp["summary"]["all_pass"] and not rcp["summary"]["complete"] and rcp["body"]["coverage"]["n_missing"] == 57, True,
+               {"rc": rc_, "n_missing": rcp["body"]["coverage"]["n_missing"]})
+        badm = tmp / "cli_bad.json"
+        badm.write_text(json.dumps({"schema": "wrong"}))
+        with contextlib.redirect_stderr(io.StringIO()):
+            rc_ = main(["g3", "--manifest", str(badm), "--out", str(tmp / "cli_bad_out")])
+        expect("cli_contract_error_exits_2", rc_ == 2, True, rc_)
         # ---------- G-4 ----------
         g4 = score_g4({"pairs": [{"arm": "x", "ns_day": [[100, 150 + k] for k in range(5)], "cap_w": {"before": 285, "after": 285}}],
                        "receipts": []}, {"res": Path})
