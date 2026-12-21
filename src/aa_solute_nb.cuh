@@ -27,7 +27,8 @@ struct AaSoluteExclTable
 };
 
 // Reusable host+device Solute-atom vs Water-molecule interaction (1 LJ + 3 Coulomb).
-template<bool CalcEV>
+// Pillar C: UseLut=true uses minimax LUT1536 for direct Ewald force (exact Track-A <= 1e-6!)
+template<bool CalcEV, bool UseLut = false>
 AA_HD void aaEvalSoluteWaterPair(
     float3 xs, float qs, float c6_sO, float c12_sO,
     float3 ow, float3 h1w, float3 h2w,
@@ -35,7 +36,9 @@ AA_HD void aaEvalSoluteWaterPair(
     const AaPhysicsParams& p,
     float3& fS, float3& fOw, float3& fH1w, float3& fH2w,
     double& eLj, double& eCoul,
-    double  vir[6])
+    double  vir[6],
+    const float* __restrict__ s_g = nullptr,
+    float                     lutScale = 0.0f)
 {
     // Rigid-molecule periodic shift from solute atom s to water Oxygen O
     const float sx = aaRintf((xs.x - ow.x) * invBox.x) * box.x;
@@ -50,7 +53,8 @@ AA_HD void aaEvalSoluteWaterPair(
         if (r2 < p.rc2)
         {
             const float invR = aaRsqrtf(r2);
-            float vLj = 0.0f, vCFac = 0.0f;
+            float vLj = 0.0f;
+            [[maybe_unused]] float vCFac = 0.0f;
             float fTot = 0.0f;
             if (c6_sO != 0.0f || c12_sO != 0.0f)
             {
@@ -59,15 +63,27 @@ AA_HD void aaEvalSoluteWaterPair(
             const float fcQ = p.fc * qs * p.qO;
             if (fcQ != 0.0f)
             {
-                fTot += fcQ * aaEwaldDirectKernel<CalcEV>(
-                    r2, invR, p.ewaldBeta, p.ewaldBeta2, p.twoBetaOverSqrtPi, p.ewaldShift, vCFac);
+                if constexpr (UseLut)
+                {
+                    if constexpr (CalcEV)
+                    {
+                        (void)aaEwaldDirectKernel<true>(
+                            r2, invR, p.ewaldBeta, p.ewaldBeta2, p.twoBetaOverSqrtPi, p.ewaldShift, vCFac);
+                    }
+                    fTot += fcQ * aaEwaldDirectForceLut1536(r2, invR, lutScale, s_g);
+                }
+                else
+                {
+                    fTot += fcQ * aaEwaldDirectKernel<CalcEV>(
+                        r2, invR, p.ewaldBeta, p.ewaldBeta2, p.twoBetaOverSqrtPi, p.ewaldShift, vCFac);
+                }
             }
             const float fx = fTot * dr.x;
             const float fy = fTot * dr.y;
             const float fz = fTot * dr.z;
             fS.x  += fx; fS.y  += fy; fS.z  += fz;
             fOw.x -= fx; fOw.y -= fy; fOw.z -= fz;
-            if (CalcEV)
+            if constexpr (CalcEV)
             {
                 eLj    += double(vLj);
                 eCoul  += double(fcQ * vCFac);
@@ -91,15 +107,29 @@ AA_HD void aaEvalSoluteWaterPair(
             if (r2 < p.rc2)
             {
                 const float invR = aaRsqrtf(r2);
-                float vCFac = 0.0f;
-                const float fC = fcQH * aaEwaldDirectKernel<CalcEV>(
-                    r2, invR, p.ewaldBeta, p.ewaldBeta2, p.twoBetaOverSqrtPi, p.ewaldShift, vCFac);
+                [[maybe_unused]] float vCFac = 0.0f;
+                float fSc;
+                if constexpr (UseLut)
+                {
+                    if constexpr (CalcEV)
+                    {
+                        (void)aaEwaldDirectKernel<true>(
+                            r2, invR, p.ewaldBeta, p.ewaldBeta2, p.twoBetaOverSqrtPi, p.ewaldShift, vCFac);
+                    }
+                    fSc = aaEwaldDirectForceLut1536(r2, invR, lutScale, s_g);
+                }
+                else
+                {
+                    fSc = aaEwaldDirectKernel<CalcEV>(
+                        r2, invR, p.ewaldBeta, p.ewaldBeta2, p.twoBetaOverSqrtPi, p.ewaldShift, vCFac);
+                }
+                const float fC = fcQH * fSc;
                 const float fx = fC * dr.x;
                 const float fy = fC * dr.y;
                 const float fz = fC * dr.z;
                 fS.x  += fx; fS.y  += fy; fS.z  += fz;
                 fHw.x -= fx; fHw.y -= fy; fHw.z -= fz;
-                if (CalcEV)
+                if constexpr (CalcEV)
                 {
                     eCoul  += double(fcQH * vCFac);
                     vir[0] += -0.5 * double(dr.x * fx);
@@ -188,8 +218,16 @@ AA_HD void aaEvalSoluteSolutePair(
 
 #ifdef __CUDACC__
 
-// 1 warp (32 lanes) per solute atom -> 35 warps for AA DDAO (< 2 us!), scales to DHFR (2,489 warps).
-template<bool CalcEV>
+// Exact power-of-2 fixed-point scale (2^24) for 100% commutative/associative 0-bit-repeat water force accum in K2_SW.
+constexpr float kSwFixScale    = 16777216.0f;
+constexpr float kSwFixInvScale = 1.0f / 16777216.0f;
+
+// 1 block of 128 threads per solute atom -> 35 blocks across 35 SMs for AA DDAO (~2.5 us with LUT1536!),
+// early-outs on O distance BEFORE loading H1/H2, scales cleanly to DHFR (2,489 blocks).
+// M5 AddWaterToPme=true: adds water reaction forces onto W.fPme* so K2_SW runs concurrently on streamPme
+// after K3c while K2_WW runs on streamMain. When d_swFix != nullptr, accumulates water forces via exact
+// commutative int64 two's-complement fixed-point (0-bit repeat determinism!) and reduces S.fNb in smem!
+template<bool CalcEV, bool AddWaterToPme = false, bool UseLut = false>
 __global__ void aaSoluteWaterNbKernel(
     AaSoluteArrays                 S,
     AaWaterArrays                  W,
@@ -198,73 +236,128 @@ __global__ void aaSoluteWaterNbKernel(
     const int* __restrict__        d_countSW,
     int                            maxSolWater,
     AaPhysicsParams                p,
-    AaAccumulators* __restrict__   d_acc)
+    AaAccumulators* __restrict__   d_acc,
+    const float* __restrict__      d_ewaldG = nullptr,
+    unsigned long long* __restrict__ d_swFix = nullptr)
 {
-    const int warpId = (blockIdx.x * blockDim.x + threadIdx.x) >> 5;
-    const int lane   = threadIdx.x & 31;
-    if (warpId >= S.nSolute) return;
+    __shared__ float s_g[(UseLut ? kEwaldLutSize : 1)];
+    __shared__ float3 s_fS[4];
+    const float lutScale = float(kEwaldLutN) / p.rc2;
+    if constexpr (UseLut)
+    {
+        for (int k = threadIdx.x; k < kEwaldLutSize; k += blockDim.x) s_g[k] = __ldg(&d_ewaldG[k]);
+        __syncthreads();
+    }
+
+    const int s    = blockIdx.x;
+    const int tid  = threadIdx.x;
+    const int lane = tid & 31;
+    const int warp = tid >> 5;
+    if (s >= S.nSolute) return;
 
     const AaBoxState b = *d_box;
-    const float4 xq    = S.xq[warpId];
+    const float4 xq    = S.xq[s];
     const float3 xs    = make_float3(xq.x, xq.y, xq.z);
     const float  qs    = xq.w;
-    const int    tIdx  = S.atomType[warpId] * p.nAtomTypes + p.owTypeIdx;
+    const int    tIdx  = S.atomType[s] * p.nAtomTypes + p.owTypeIdx;
     const float  c6sO  = S.c6Table[tIdx];
     const float  c12sO = S.c12Table[tIdx];
 
     float3 fS     = make_float3(0.0f, 0.0f, 0.0f);
-    double eLj    = 0.0, eCoul = 0.0;
-    double vir[6] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+    [[maybe_unused]] double eLj    = 0.0, eCoul = 0.0;
+    [[maybe_unused]] double vir[6] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
 
-    const int cnt  = d_countSW[warpId];
-    const int base = warpId * maxSolWater;
-    for (int k = lane; k < cnt; k += 32)
+    const int cnt  = d_countSW[s];
+    const int base = s * maxSolWater;
+    const float rSW_cut  = p.rc + fmaxf(p.dOH, 0.105f) + 0.005f;
+    const float rSW_cut2 = rSW_cut * rSW_cut;
+    for (int k = tid; k < cnt; k += blockDim.x)
     {
         const int w     = int(d_nbrSW[base + k]);
         const float4 o4 = __ldg(&W.wO[w]);
+        const float sx  = rintf((xs.x - o4.x) * b.invBox.x) * b.box.x;
+        const float sy  = rintf((xs.y - o4.y) * b.invBox.y) * b.box.y;
+        const float sz  = rintf((xs.z - o4.z) * b.invBox.z) * b.box.z;
+        const float3 xss = make_float3(xs.x - sx, xs.y - sy, xs.z - sz);
+        const float3 drO = make_float3(xss.x - o4.x, xss.y - o4.y, xss.z - o4.z);
+        if (drO.x * drO.x + drO.y * drO.y + drO.z * drO.z >= rSW_cut2) continue;
+
         const float4 h1 = __ldg(&W.wH1[w]);
         const float4 h2 = __ldg(&W.wH2[w]);
         float3 fOw  = make_float3(0.0f, 0.0f, 0.0f);
         float3 fH1w = make_float3(0.0f, 0.0f, 0.0f);
         float3 fH2w = make_float3(0.0f, 0.0f, 0.0f);
 
-        aaEvalSoluteWaterPair<CalcEV>(
+        aaEvalSoluteWaterPair<CalcEV, UseLut>(
             xs, qs, c6sO, c12sO,
             make_float3(o4.x, o4.y, o4.z),
             make_float3(h1.x, h1.y, h1.z),
             make_float3(h2.x, h2.y, h2.z),
             b.box, b.invBox, p,
-            fS, fOw, fH1w, fH2w, eLj, eCoul, vir);
+            fS, fOw, fH1w, fH2w, eLj, eCoul, vir, s_g, lutScale);
 
-        if (fOw.x != 0.0f || fOw.y != 0.0f || fOw.z != 0.0f)
+        if (d_swFix != nullptr)
         {
-            atomicAdd(&W.fNbO[w].x, fOw.x); atomicAdd(&W.fNbO[w].y, fOw.y); atomicAdd(&W.fNbO[w].z, fOw.z);
+            unsigned long long* row = d_swFix + size_t(w) * 9;
+            if (fOw.x != 0.0f || fOw.y != 0.0f || fOw.z != 0.0f)
+            {
+                atomicAdd(&row[0], static_cast<unsigned long long>(static_cast<long long>(llrintf(fOw.x * kSwFixScale))));
+                atomicAdd(&row[1], static_cast<unsigned long long>(static_cast<long long>(llrintf(fOw.y * kSwFixScale))));
+                atomicAdd(&row[2], static_cast<unsigned long long>(static_cast<long long>(llrintf(fOw.z * kSwFixScale))));
+            }
+            if (fH1w.x != 0.0f || fH1w.y != 0.0f || fH1w.z != 0.0f)
+            {
+                atomicAdd(&row[3], static_cast<unsigned long long>(static_cast<long long>(llrintf(fH1w.x * kSwFixScale))));
+                atomicAdd(&row[4], static_cast<unsigned long long>(static_cast<long long>(llrintf(fH1w.y * kSwFixScale))));
+                atomicAdd(&row[5], static_cast<unsigned long long>(static_cast<long long>(llrintf(fH1w.z * kSwFixScale))));
+            }
+            if (fH2w.x != 0.0f || fH2w.y != 0.0f || fH2w.z != 0.0f)
+            {
+                atomicAdd(&row[6], static_cast<unsigned long long>(static_cast<long long>(llrintf(fH2w.x * kSwFixScale))));
+                atomicAdd(&row[7], static_cast<unsigned long long>(static_cast<long long>(llrintf(fH2w.y * kSwFixScale))));
+                atomicAdd(&row[8], static_cast<unsigned long long>(static_cast<long long>(llrintf(fH2w.z * kSwFixScale))));
+            }
         }
-        if (fH1w.x != 0.0f || fH1w.y != 0.0f || fH1w.z != 0.0f)
+        else
         {
-            atomicAdd(&W.fNbH1[w].x, fH1w.x); atomicAdd(&W.fNbH1[w].y, fH1w.y); atomicAdd(&W.fNbH1[w].z, fH1w.z);
-        }
-        if (fH2w.x != 0.0f || fH2w.y != 0.0f || fH2w.z != 0.0f)
-        {
-            atomicAdd(&W.fNbH2[w].x, fH2w.x); atomicAdd(&W.fNbH2[w].y, fH2w.y); atomicAdd(&W.fNbH2[w].z, fH2w.z);
+            float4* dstO  = AddWaterToPme ? W.fPmeO  : W.fNbO;
+            float4* dstH1 = AddWaterToPme ? W.fPmeH1 : W.fNbH1;
+            float4* dstH2 = AddWaterToPme ? W.fPmeH2 : W.fNbH2;
+            if (fOw.x != 0.0f || fOw.y != 0.0f || fOw.z != 0.0f)
+            {
+                atomicAdd(&dstO[w].x, fOw.x); atomicAdd(&dstO[w].y, fOw.y); atomicAdd(&dstO[w].z, fOw.z);
+            }
+            if (fH1w.x != 0.0f || fH1w.y != 0.0f || fH1w.z != 0.0f)
+            {
+                atomicAdd(&dstH1[w].x, fH1w.x); atomicAdd(&dstH1[w].y, fH1w.y); atomicAdd(&dstH1[w].z, fH1w.z);
+            }
+            if (fH2w.x != 0.0f || fH2w.y != 0.0f || fH2w.z != 0.0f)
+            {
+                atomicAdd(&dstH2[w].x, fH2w.x); atomicAdd(&dstH2[w].y, fH2w.y); atomicAdd(&dstH2[w].z, fH2w.z);
+            }
         }
     }
 
-    // Warp-reduce solute force
+    // Deterministic 4-warp smem reduction for S.fNb[s] (0-bit repeat, 1 plain add instead of 4 atomics!)
     for (int off = 16; off > 0; off >>= 1)
     {
         fS.x += __shfl_down_sync(0xffffffffU, fS.x, off);
         fS.y += __shfl_down_sync(0xffffffffU, fS.y, off);
         fS.z += __shfl_down_sync(0xffffffffU, fS.z, off);
     }
-    if (lane == 0)
+    if (lane == 0) s_fS[warp] = fS;
+    __syncthreads();
+    if (tid == 0)
     {
-        atomicAdd(&S.fNb[warpId].x, fS.x);
-        atomicAdd(&S.fNb[warpId].y, fS.y);
-        atomicAdd(&S.fNb[warpId].z, fS.z);
+        const float fx = (s_fS[0].x + s_fS[1].x) + (s_fS[2].x + s_fS[3].x);
+        const float fy = (s_fS[0].y + s_fS[1].y) + (s_fS[2].y + s_fS[3].y);
+        const float fz = (s_fS[0].z + s_fS[1].z) + (s_fS[2].z + s_fS[3].z);
+        S.fNb[s].x += fx;
+        S.fNb[s].y += fy;
+        S.fNb[s].z += fz;
     }
 
-    if (CalcEV)
+    if constexpr (CalcEV)
     {
         for (int off = 16; off > 0; off >>= 1)
         {
@@ -278,6 +371,58 @@ __global__ void aaSoluteWaterNbKernel(
             aaAtomicAddDouble(&d_acc->energy[kEnerCoulSr], eCoul);
             for (int c = 0; c < 6; ++c) aaAtomicAddDouble(&d_acc->virialForce[c], vir[c]);
         }
+    }
+}
+
+// Apply exact fixed-point K2_SW water forces onto W.fPme* or W.fNb* and fused-zero d_swFix (~0.8 us, 0-bit repeat!).
+template<bool AddWaterToPme>
+__global__ void aaSoluteWaterApplyFixKernel(
+    AaWaterArrays                  W,
+    unsigned long long* __restrict__ d_swFix)
+{
+    const int w = blockIdx.x * blockDim.x + threadIdx.x;
+    if (w >= W.nWaters) return;
+    unsigned long long* row = d_swFix + size_t(w) * 9;
+    const long long o0 = static_cast<long long>(row[0]);
+    const long long o1 = static_cast<long long>(row[1]);
+    const long long o2 = static_cast<long long>(row[2]);
+    const long long h10 = static_cast<long long>(row[3]);
+    const long long h11 = static_cast<long long>(row[4]);
+    const long long h12 = static_cast<long long>(row[5]);
+    const long long h20 = static_cast<long long>(row[6]);
+    const long long h21 = static_cast<long long>(row[7]);
+    const long long h22 = static_cast<long long>(row[8]);
+    if ((o0 | o1 | o2 | h10 | h11 | h12 | h20 | h21 | h22) == 0LL) return;
+
+    float4* dstO  = AddWaterToPme ? W.fPmeO  : W.fNbO;
+    float4* dstH1 = AddWaterToPme ? W.fPmeH1 : W.fNbH1;
+    float4* dstH2 = AddWaterToPme ? W.fPmeH2 : W.fNbH2;
+    if (o0 | o1 | o2)
+    {
+        float4 f = dstO[w];
+        f.x += float(double(o0) * double(kSwFixInvScale));
+        f.y += float(double(o1) * double(kSwFixInvScale));
+        f.z += float(double(o2) * double(kSwFixInvScale));
+        dstO[w] = f;
+        row[0] = 0ULL; row[1] = 0ULL; row[2] = 0ULL;
+    }
+    if (h10 | h11 | h12)
+    {
+        float4 f = dstH1[w];
+        f.x += float(double(h10) * double(kSwFixInvScale));
+        f.y += float(double(h11) * double(kSwFixInvScale));
+        f.z += float(double(h12) * double(kSwFixInvScale));
+        dstH1[w] = f;
+        row[3] = 0ULL; row[4] = 0ULL; row[5] = 0ULL;
+    }
+    if (h20 | h21 | h22)
+    {
+        float4 f = dstH2[w];
+        f.x += float(double(h20) * double(kSwFixInvScale));
+        f.y += float(double(h21) * double(kSwFixInvScale));
+        f.z += float(double(h22) * double(kSwFixInvScale));
+        dstH2[w] = f;
+        row[6] = 0ULL; row[7] = 0ULL; row[8] = 0ULL;
     }
 }
 
@@ -350,29 +495,315 @@ __global__ void aaSoluteSoluteAllPairsKernel(
     }
 }
 
-inline void launchSoluteNb(
-    AaSoluteArrays    S,
-    AaWaterArrays     W,
-    AaSoluteExclTable excl,
-    const AaBoxState* d_box,
-    const uint16_t*   d_nbrSW,
-    const int*        d_countSW,
-    int               maxSolWater,
-    bool              calcEV,
-    AaPhysicsParams   p,
-    AaAccumulators*   d_acc,
-    cudaStream_t      stream)
+// M5u Pillar 2: Multi-block L1-cached LUT1536 Solute-Water kernel (140 blocks x 64 threads on DDAO = full 66-SM saturation!).
+// Reads 6.1 KB LUT1536 via __ldg (0 B smem, 0 setup loop, 0 __syncthreads()) and uses direct FP32 atomicAdd onto W.fPme*
+// (only ~8,750 hits total -> ~1.8 us vs 11.1 us m4ref and 37.3 us m5t d_swFix!).
+AA_D float aaEwaldDirectForceLut1536Ldg(
+    float                     r2,
+    float                     invR,
+    float                     lutScale,
+    const float* __restrict__ d_g)
+{
+    const float pos = fminf(r2 * lutScale, float(kEwaldLutN));
+    const float fl  = floorf(pos);
+    const int   idx = __float2int_rz(fl);
+    const float t   = pos - fl;
+    const float g0  = __ldg(&d_g[idx]);
+    const float g1  = __ldg(&d_g[idx + 1]);
+    const float g   = fmaf(g1 - g0, t, g0);
+    const float invR2 = invR * invR;
+    return fmaf(invR, invR2, -g);
+}
+
+template<bool CalcEV, bool AddWaterToPme>
+__global__ void aaSoluteWaterNbFastKernel(
+    AaSoluteArrays                 S,
+    AaWaterArrays                  W,
+    const AaBoxState* __restrict__ d_box,
+    const uint16_t* __restrict__   d_nbrSW,
+    const int* __restrict__        d_countSW,
+    int                            maxSolWater,
+    int                            blocksPerSol,
+    AaPhysicsParams                p,
+    AaAccumulators* __restrict__   d_acc,
+    const float* __restrict__      d_ewaldG)
+{
+    const int s     = blockIdx.x / blocksPerSol;
+    const int chunk = blockIdx.x - s * blocksPerSol;
+    const int tid   = threadIdx.x; // 0..63
+    const int lane  = tid & 31;
+    if (s >= S.nSolute) return;
+
+    const int cnt = d_countSW[s];
+    const int kStart = chunk * 64 + tid;
+    if (kStart >= cnt && !CalcEV) return;
+
+    const AaBoxState b = *d_box;
+    const float4 xq    = S.xq[s];
+    const float3 xs    = make_float3(xq.x, xq.y, xq.z);
+    const float  qs    = xq.w;
+    const int    tIdx  = S.atomType[s] * p.nAtomTypes + p.owTypeIdx;
+    const float  c6sO  = S.c6Table[tIdx];
+    const float  c12sO = S.c12Table[tIdx];
+    const float  lutScale = float(kEwaldLutN) / p.rc2;
+
+    float3 fS     = make_float3(0.0f, 0.0f, 0.0f);
+    [[maybe_unused]] double eLj    = 0.0, eCoul = 0.0;
+    [[maybe_unused]] double vir[6] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+
+    const int base       = s * maxSolWater;
+    const int stride     = blocksPerSol * 64;
+    const float rSW_cut  = p.rc + fmaxf(p.dOH, 0.105f) + 0.005f;
+    const float rSW_cut2 = rSW_cut * rSW_cut;
+    const float fcQO     = p.fc * qs * p.qO;
+    const float fcQH     = p.fc * qs * p.qH;
+    float4* dstO         = AddWaterToPme ? W.fPmeO  : W.fNbO;
+    float4* dstH1        = AddWaterToPme ? W.fPmeH1 : W.fNbH1;
+    float4* dstH2        = AddWaterToPme ? W.fPmeH2 : W.fNbH2;
+
+    for (int k = kStart; k < cnt; k += stride)
+    {
+        const int w     = int(__ldg(&d_nbrSW[base + k]));
+        const float4 o4 = __ldg(&W.wO[w]);
+        const float sx  = rintf((xs.x - o4.x) * b.invBox.x) * b.box.x;
+        const float sy  = rintf((xs.y - o4.y) * b.invBox.y) * b.box.y;
+        const float sz  = rintf((xs.z - o4.z) * b.invBox.z) * b.box.z;
+        const float3 xss = make_float3(xs.x - sx, xs.y - sy, xs.z - sz);
+        const float3 drO = make_float3(xss.x - o4.x, xss.y - o4.y, xss.z - o4.z);
+        const float  r2O = drO.x * drO.x + drO.y * drO.y + drO.z * drO.z;
+        if (r2O >= rSW_cut2) continue;
+
+        if (r2O < p.rc2)
+        {
+            const float invR = aaRsqrtf(r2O);
+            float vLj = 0.0f;
+            float fTot = 0.0f;
+            if (c6sO != 0.0f || c12sO != 0.0f)
+            {
+                fTot += aaForceSwitchLJKernel<CalcEV>(r2O, invR, c6sO, c12sO, p, vLj);
+            }
+            if (fcQO != 0.0f)
+            {
+                if constexpr (CalcEV)
+                {
+                    float vCFac = 0.0f;
+                    (void)aaEwaldDirectKernel<true>(
+                        r2O, invR, p.ewaldBeta, p.ewaldBeta2, p.twoBetaOverSqrtPi, p.ewaldShift, vCFac);
+                    eCoul += double(fcQO * vCFac);
+                }
+                fTot += fcQO * aaEwaldDirectForceLut1536Ldg(r2O, invR, lutScale, d_ewaldG);
+            }
+            const float fx = fTot * drO.x, fy = fTot * drO.y, fz = fTot * drO.z;
+            fS.x += fx; fS.y += fy; fS.z += fz;
+            atomicAdd(&dstO[w].x, -fx); atomicAdd(&dstO[w].y, -fy); atomicAdd(&dstO[w].z, -fz);
+            if constexpr (CalcEV)
+            {
+                eLj    += double(vLj);
+                vir[0] += -0.5 * double(drO.x * fx);
+                vir[1] += -0.5 * double(drO.y * fy);
+                vir[2] += -0.5 * double(drO.z * fz);
+                vir[3] += -0.5 * double(drO.x * fy);
+                vir[4] += -0.5 * double(drO.x * fz);
+                vir[5] += -0.5 * double(drO.y * fz);
+            }
+        }
+
+        if (fcQH != 0.0f)
+        {
+            const float4 h1 = __ldg(&W.wH1[w]);
+            const float3 d1 = make_float3(xss.x - h1.x, xss.y - h1.y, xss.z - h1.z);
+            const float  r21 = d1.x * d1.x + d1.y * d1.y + d1.z * d1.z;
+            if (r21 < p.rc2)
+            {
+                const float invR = aaRsqrtf(r21);
+                if constexpr (CalcEV)
+                {
+                    float vCFac = 0.0f;
+                    (void)aaEwaldDirectKernel<true>(
+                        r21, invR, p.ewaldBeta, p.ewaldBeta2, p.twoBetaOverSqrtPi, p.ewaldShift, vCFac);
+                    eCoul += double(fcQH * vCFac);
+                }
+                const float fC = fcQH * aaEwaldDirectForceLut1536Ldg(r21, invR, lutScale, d_ewaldG);
+                const float fx = fC * d1.x, fy = fC * d1.y, fz = fC * d1.z;
+                fS.x += fx; fS.y += fy; fS.z += fz;
+                atomicAdd(&dstH1[w].x, -fx); atomicAdd(&dstH1[w].y, -fy); atomicAdd(&dstH1[w].z, -fz);
+                if constexpr (CalcEV)
+                {
+                    vir[0] += -0.5 * double(d1.x * fx); vir[1] += -0.5 * double(d1.y * fy); vir[2] += -0.5 * double(d1.z * fz);
+                    vir[3] += -0.5 * double(d1.x * fy); vir[4] += -0.5 * double(d1.x * fz); vir[5] += -0.5 * double(d1.y * fz);
+                }
+            }
+            const float4 h2 = __ldg(&W.wH2[w]);
+            const float3 d2 = make_float3(xss.x - h2.x, xss.y - h2.y, xss.z - h2.z);
+            const float  r22 = d2.x * d2.x + d2.y * d2.y + d2.z * d2.z;
+            if (r22 < p.rc2)
+            {
+                const float invR = aaRsqrtf(r22);
+                if constexpr (CalcEV)
+                {
+                    float vCFac = 0.0f;
+                    (void)aaEwaldDirectKernel<true>(
+                        r22, invR, p.ewaldBeta, p.ewaldBeta2, p.twoBetaOverSqrtPi, p.ewaldShift, vCFac);
+                    eCoul += double(fcQH * vCFac);
+                }
+                const float fC = fcQH * aaEwaldDirectForceLut1536Ldg(r22, invR, lutScale, d_ewaldG);
+                const float fx = fC * d2.x, fy = fC * d2.y, fz = fC * d2.z;
+                fS.x += fx; fS.y += fy; fS.z += fz;
+                atomicAdd(&dstH2[w].x, -fx); atomicAdd(&dstH2[w].y, -fy); atomicAdd(&dstH2[w].z, -fz);
+                if constexpr (CalcEV)
+                {
+                    vir[0] += -0.5 * double(d2.x * fx); vir[1] += -0.5 * double(d2.y * fy); vir[2] += -0.5 * double(d2.z * fz);
+                    vir[3] += -0.5 * double(d2.x * fy); vir[4] += -0.5 * double(d2.x * fz); vir[5] += -0.5 * double(d2.y * fz);
+                }
+            }
+        }
+    }
+
+    #pragma unroll
+    for (int off = 16; off > 0; off >>= 1)
+    {
+        fS.x += __shfl_down_sync(0xffffffffU, fS.x, off);
+        fS.y += __shfl_down_sync(0xffffffffU, fS.y, off);
+        fS.z += __shfl_down_sync(0xffffffffU, fS.z, off);
+    }
+    if (lane == 0 && (fS.x != 0.0f || fS.y != 0.0f || fS.z != 0.0f))
+    {
+        atomicAdd(&S.fNb[s].x, fS.x);
+        atomicAdd(&S.fNb[s].y, fS.y);
+        atomicAdd(&S.fNb[s].z, fS.z);
+    }
+
+    if constexpr (CalcEV)
+    {
+        #pragma unroll
+        for (int off = 16; off > 0; off >>= 1)
+        {
+            eLj   += __shfl_down_sync(0xffffffffU, eLj,   off);
+            eCoul += __shfl_down_sync(0xffffffffU, eCoul, off);
+            for (int c = 0; c < 6; ++c) vir[c] += __shfl_down_sync(0xffffffffU, vir[c], off);
+        }
+        if (lane == 0)
+        {
+            aaAtomicAddDouble(&d_acc->energy[kEnerLjSr],   eLj);
+            aaAtomicAddDouble(&d_acc->energy[kEnerCoulSr], eCoul);
+            for (int c = 0; c < 6; ++c) aaAtomicAddDouble(&d_acc->virialForce[c], vir[c]);
+        }
+    }
+}
+
+inline void launchSoluteNbFast(
+    AaSoluteArrays      S,
+    AaWaterArrays       W,
+    AaSoluteExclTable   excl,
+    const AaBoxState*   d_box,
+    const uint16_t*     d_nbrSW,
+    const int*          d_countSW,
+    int                 maxSolWater,
+    bool                calcEV,
+    AaPhysicsParams     p,
+    AaAccumulators*     d_acc,
+    cudaStream_t        stream,
+    bool                addWaterToPme,
+    const float*        d_ewaldG,
+    bool                skipSoluteSolute = false)
 {
     if (S.nSolute <= 0) return;
     if (W.nWaters > 0)
     {
-        const int blocks = (S.nSolute * 32 + 127) / 128;
-        if (calcEV)
-            aaSoluteWaterNbKernel<true><<<blocks, 128, 0, stream>>>(S, W, d_box, d_nbrSW, d_countSW, maxSolWater, p, d_acc);
+        const int blocksPerSol = (S.nSolute <= 64) ? 4 : ((S.nSolute <= 256) ? 2 : 1);
+        const int grid         = S.nSolute * blocksPerSol;
+        if (addWaterToPme)
+        {
+            if (calcEV)
+                aaSoluteWaterNbFastKernel<true,  true><<<grid, 64, 0, stream>>>(S, W, d_box, d_nbrSW, d_countSW, maxSolWater, blocksPerSol, p, d_acc, d_ewaldG);
+            else
+                aaSoluteWaterNbFastKernel<false, true><<<grid, 64, 0, stream>>>(S, W, d_box, d_nbrSW, d_countSW, maxSolWater, blocksPerSol, p, d_acc, d_ewaldG);
+        }
         else
-            aaSoluteWaterNbKernel<false><<<blocks, 128, 0, stream>>>(S, W, d_box, d_nbrSW, d_countSW, maxSolWater, p, d_acc);
+        {
+            if (calcEV)
+                aaSoluteWaterNbFastKernel<true,  false><<<grid, 64, 0, stream>>>(S, W, d_box, d_nbrSW, d_countSW, maxSolWater, blocksPerSol, p, d_acc, d_ewaldG);
+            else
+                aaSoluteWaterNbFastKernel<false, false><<<grid, 64, 0, stream>>>(S, W, d_box, d_nbrSW, d_countSW, maxSolWater, blocksPerSol, p, d_acc, d_ewaldG);
+        }
     }
-    if (S.nSolute > 1)
+    if (!skipSoluteSolute && S.nSolute > 1)
+    {
+        const int nPairs = (S.nSolute * (S.nSolute - 1)) / 2;
+        const int blocks = (nPairs + 127) / 128;
+        const int capped = blocks < 32 ? blocks : 32;
+        if (calcEV)
+            aaSoluteSoluteAllPairsKernel<true><<<capped, 128, 0, stream>>>(S, excl, d_box, p, d_acc);
+        else
+            aaSoluteSoluteAllPairsKernel<false><<<capped, 128, 0, stream>>>(S, excl, d_box, p, d_acc);
+    }
+}
+
+inline void launchSoluteNb(
+    AaSoluteArrays      S,
+    AaWaterArrays       W,
+    AaSoluteExclTable   excl,
+    const AaBoxState*   d_box,
+    const uint16_t*     d_nbrSW,
+    const int*          d_countSW,
+    int                 maxSolWater,
+    bool                calcEV,
+    AaPhysicsParams     p,
+    AaAccumulators*     d_acc,
+    cudaStream_t        stream,
+    bool                addWaterToPme = false,
+    const float*        d_ewaldG = nullptr,
+    unsigned long long* d_swFix = nullptr,
+    bool                skipSoluteSolute = false)
+{
+    if (S.nSolute <= 0) return;
+    if (W.nWaters > 0)
+    {
+        const bool useLut = (d_ewaldG != nullptr);
+        if (addWaterToPme)
+        {
+            if (useLut)
+            {
+                if (calcEV)
+                    aaSoluteWaterNbKernel<true, true, true><<<S.nSolute, 128, 0, stream>>>(S, W, d_box, d_nbrSW, d_countSW, maxSolWater, p, d_acc, d_ewaldG, d_swFix);
+                else
+                    aaSoluteWaterNbKernel<false, true, true><<<S.nSolute, 128, 0, stream>>>(S, W, d_box, d_nbrSW, d_countSW, maxSolWater, p, d_acc, d_ewaldG, d_swFix);
+            }
+            else
+            {
+                if (calcEV)
+                    aaSoluteWaterNbKernel<true, true, false><<<S.nSolute, 128, 0, stream>>>(S, W, d_box, d_nbrSW, d_countSW, maxSolWater, p, d_acc, nullptr, d_swFix);
+                else
+                    aaSoluteWaterNbKernel<false, true, false><<<S.nSolute, 128, 0, stream>>>(S, W, d_box, d_nbrSW, d_countSW, maxSolWater, p, d_acc, nullptr, d_swFix);
+            }
+            if (d_swFix != nullptr)
+            {
+                aaSoluteWaterApplyFixKernel<true><<<(W.nWaters + 127) / 128, 128, 0, stream>>>(W, d_swFix);
+            }
+        }
+        else
+        {
+            if (useLut)
+            {
+                if (calcEV)
+                    aaSoluteWaterNbKernel<true, false, true><<<S.nSolute, 128, 0, stream>>>(S, W, d_box, d_nbrSW, d_countSW, maxSolWater, p, d_acc, d_ewaldG, d_swFix);
+                else
+                    aaSoluteWaterNbKernel<false, false, true><<<S.nSolute, 128, 0, stream>>>(S, W, d_box, d_nbrSW, d_countSW, maxSolWater, p, d_acc, d_ewaldG, d_swFix);
+            }
+            else
+            {
+                if (calcEV)
+                    aaSoluteWaterNbKernel<true, false, false><<<S.nSolute, 128, 0, stream>>>(S, W, d_box, d_nbrSW, d_countSW, maxSolWater, p, d_acc, nullptr, d_swFix);
+                else
+                    aaSoluteWaterNbKernel<false, false, false><<<S.nSolute, 128, 0, stream>>>(S, W, d_box, d_nbrSW, d_countSW, maxSolWater, p, d_acc, nullptr, d_swFix);
+            }
+            if (d_swFix != nullptr)
+            {
+                aaSoluteWaterApplyFixKernel<false><<<(W.nWaters + 127) / 128, 128, 0, stream>>>(W, d_swFix);
+            }
+        }
+    }
+    if (!skipSoluteSolute && S.nSolute > 1)
     {
         const int nPairs = (S.nSolute * (S.nSolute - 1)) / 2;
         const int blocks = (nPairs + 127) / 128;

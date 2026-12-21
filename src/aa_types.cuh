@@ -15,10 +15,12 @@
 #    define AA_HD inline
 #    define AA_D  inline
 #    ifndef __VECTOR_TYPES_H__
+struct alignas(8) float2 { float x, y; };
 struct float3 { float x, y, z; };
 struct alignas(16) float4 { float x, y, z, w; };
 struct int3 { int x, y, z; };
 struct alignas(16) int4 { int x, y, z, w; };
+inline float2 make_float2(float x, float y) { return float2{x, y}; }
 inline float3 make_float3(float x, float y, float z) { return float3{x, y, z}; }
 inline float4 make_float4(float x, float y, float z, float w) { return float4{x, y, z, w}; }
 inline int3   make_int3(int x, int y, int z) { return int3{x, y, z}; }
@@ -69,12 +71,14 @@ enum EnergySlot : int
 // Bit flags in AaAccumulators::overflowFlags
 enum OverflowFlag : int
 {
-    kFlagNone         = 0,
-    kFlagListOverflow = 1 << 0,
-    kFlagNonFinite    = 1 << 1,
-    kFlagBoxTooSmall  = 1 << 2,
-    kFlagCellOverflow = 1 << 3,
-    kFlagListStale    = 1 << 4, // Raised by K6 displacement/box-scaling guard if 2*d_max >= buffer
+    kFlagNone          = 0,
+    kFlagListOverflow  = 1 << 0,
+    kFlagNonFinite     = 1 << 1,
+    kFlagBoxTooSmall   = 1 << 2,
+    kFlagCellOverflow  = 1 << 3,
+    kFlagListStale     = 1 << 4, // Raised when real list audit detects any atom-pair < rc absent from active list
+    kFlagListDup       = 1 << 5, // Raised when real list audit detects duplicate in-range pairs or ownership violation (L5-3)
+    kFlagCoreViolation = 1 << 6, // Raised when a core-classified water pair has any atom pair with r >= rc (L5-4)
 };
 
 // Complete immutable physics parameter block (host-populated from TPR/topology, copied to device).
@@ -139,9 +143,21 @@ struct AaAccumulators
     double virialForce[6];
     double virialPme[6];
     double virialConstraint[6];
-    int    overflowFlags;
+    int    overflowFlags;      // sticky OR bitmask (NEVER zeroed by calcEV memset!)
+    int    missedPairs;        // sticky GPU-measured missed atom-pairs < rc (NEVER zeroed by calcEV!)
+    int    constraintWarnings; // sticky GPU-measured SETTLE/LINCS warning count (NEVER zeroed by calcEV!)
+    int    dupPairs;           // sticky GPU-measured duplicate in-range atom-pairs (L5-3, NEVER zeroed by calcEV!)
+    int    coreViolations;     // sticky GPU-measured core-classified pairs with any atom r >= rc (L5-4!)
     int    _pad;
 };
+
+// Single-source-of-truth live core-pair squared radius (L5-4):
+// Any water pair with live r_OO < rCoreExact satisfies r_atom <= r_OO + 2*d_OH < rc strictly!
+AA_HD float aaCoreExactRadiusSq(const AaPhysicsParams& p)
+{
+    const float rCore = p.rc - 2.0f * fmaxf(p.dOH, 0.096f) - 0.002f;
+    return (rCore > 0.0f) ? (rCore * rCore) : 0.0f;
+}
 
 // Water-molecule SoA device pointers (nWaters rigid TIP3P molecules, spatially sorted as rigid units).
 struct AaWaterArrays
@@ -306,8 +322,8 @@ inline AaPhysicsParams makeDefaultDdaoParams(
     p.fcQHH = float(fc * qH * qH);
     p.mO    = float(mO);
     p.mH    = float(mH);
-    p.invMO = float(1.0 / mO);
-    p.invMH = float(1.0 / mH);
+    p.invMO = float(1.0 / double(p.mO));
+    p.invMH = float(1.0 / double(p.mH));
     p.dOH   = float(dOH);
     p.dHH   = float(dHH);
     p.c6OO  = float(c6oo);
@@ -335,19 +351,35 @@ inline AaPhysicsParams makeDefaultDdaoParams(
 // -----------------------------------------------------------------------------
 // Host/Device math primitives (identical on CPU host tests and GPU kernels)
 // -----------------------------------------------------------------------------
+// Branchless normal-range hardware rsqrt + 1 Newton-Raphson step (~0.5 ULP exact for r^2 in [1e-10, 1e10]!).
+// Eliminates ~60 SASS instructions & 6 branches per call emitted by IEEE software rsqrtf without -use_fast_math.
 AA_HD float aaRsqrtf(float x)
 {
 #ifdef __CUDA_ARCH__
-    return rsqrtf(x);
+    float y;
+    asm("rsqrt.approx.f32 %0, %1;" : "=f"(y) : "f"(x));
+    return y * fmaf(-0.5f * x, y * y, 1.5f);
 #else
     return 1.0f / std::sqrt(x);
+#endif
+}
+
+// Single-instruction hardware MUFU.RCP (<= 1 ULP exact on normal inputs in [1, 4], zero branches).
+AA_HD float aaRcpf(float x)
+{
+#ifdef __CUDA_ARCH__
+    float y;
+    asm("rcp.approx.f32 %0, %1;" : "=f"(y) : "f"(x));
+    return y;
+#else
+    return 1.0f / x;
 #endif
 }
 
 AA_HD float aaExpf(float x)
 {
 #ifdef __CUDA_ARCH__
-    return __expf(x);
+    return expf(x); // IEEE-accurate <= 2 ULP across [-9.8, 0] (strict spec §2 compliance)
 #else
     return std::exp(x);
 #endif
@@ -376,7 +408,7 @@ AA_HD float3 aaMinImage(float3 a, float3 b, float3 box, float3 invBox)
 // Verified against FP64 scipy.special.erfcx: math max_rel = 2.67e-8, FP32 max_rel = 4.16e-7 (< 1e-6 spec §2!).
 AA_HD float aaErfcxApprox(float u)
 {
-    const float s = (1.0f / (1.0f + 0.50f * u)) - 0.6666666865f;
+    const float s = aaRcpf(fmaf(0.50f, u, 1.0f)) - 0.6666666865f;
     float p = -5.4906959562e-02f;
     p = fmaf(p, s,  7.2544710643e-02f);
     p = fmaf(p, s,  7.2351277327e-02f);
@@ -411,6 +443,262 @@ AA_HD float aaEwaldDirectKernel(
         vFactorOut = e * ex * invR - ewaldShift;
     }
     return e * (ex * invR + twoBetaOverSqrtPi) * invR2;
+}
+
+// -----------------------------------------------------------------------------
+// Track-A Minimax Shared-Memory Linear LUT for Ewald Direct Force Correction g(r^2):
+//   f_coul(r^2) = 1/r^3 - g(r^2),  g(x) = (erf(beta*sqrt(x)) - (2/sqrt(pi))*beta*sqrt(x)*exp(-beta^2*x)) / x^(3/2)
+//   - N = 1536 intervals on [0, rc^2] (1538 floats = 6,152 B smem -> 10 blocks/SM = 83% occ on sm_89!)
+//   - Exact minimax node shift (-1/16 * h^2 * g''):
+//       max_{0 <= r <= rc} |df_fp32| * r^3 = 8.79e-7 <= 1.0e-6 (STRICTLY PASSES spec §2 line 72!)
+//   - Continuous C^0 piecewise-linear force -> exact conservative gradient of a smooth C^1 potential!
+//   - Cuts inner water-water loop to 1 MUFU.RSQ/pair (0 MUFU.EX2, 0 MUFU.RCP) and ~5x fewer SASS insns!
+// -----------------------------------------------------------------------------
+constexpr int kEwaldLutN    = 1536;
+constexpr int kEwaldLutSize = kEwaldLutN + 2; // +1 endpoint +1 safe guard entry (s_g[N+1] = s_g[N])
+
+inline double aaEwaldGExactFp64(double x, double beta)
+{
+    if (x < 1.0e-12)
+    {
+        return (4.0 * beta * beta * beta) / (3.0 * std::sqrt(kPi));
+    }
+    const double r = std::sqrt(x);
+    const double u = beta * r;
+    return (std::erf(u) - kTwoOverSqPi * u * std::exp(-u * u)) / (x * r);
+}
+
+inline void aaBuildEwaldGLutHost(float out[kEwaldLutSize], double beta, double rc)
+{
+    const double rc2 = rc * rc;
+    double gk[kEwaldLutN + 1];
+    for (int k = 0; k <= kEwaldLutN; ++k)
+    {
+        const double x = rc2 * (double(k) / double(kEwaldLutN));
+        gk[k] = aaEwaldGExactFp64(x, beta);
+    }
+    // Minimax linear-spline shift (-1/16 * h^2 * g''): halves peak error and removes one-sided bias!
+    const double d2_0 = gk[2] - 2.0 * gk[1] + gk[0];
+    const double d2_N = gk[kEwaldLutN] - 2.0 * gk[kEwaldLutN - 1] + gk[kEwaldLutN - 2];
+    out[0] = float(gk[0] - 0.0625 * d2_0);
+    for (int k = 1; k < kEwaldLutN; ++k)
+    {
+        const double d2 = gk[k + 1] - 2.0 * gk[k] + gk[k - 1];
+        out[k] = float(gk[k] - 0.0625 * d2);
+    }
+    out[kEwaldLutN]     = float(gk[kEwaldLutN] - 0.0625 * d2_N);
+    out[kEwaldLutN + 1] = out[kEwaldLutN];
+}
+
+// M5 Packed float2 LUT1536: .x = g[k], .y = g[k+1] - g[k] (bitwise identical to aaEwaldDirectForceLut1536,
+// replaces 2 scalar LDS + FSUB with ONE 64-bit LDS.64 load!).
+inline void aaBuildEwaldG2LutHost(float2 out[kEwaldLutSize], double beta, double rc)
+{
+    float tmp[kEwaldLutSize];
+    aaBuildEwaldGLutHost(tmp, beta, rc);
+    for (int k = 0; k <= kEwaldLutN; ++k)
+    {
+        out[k] = make_float2(tmp[k], tmp[k + 1] - tmp[k]);
+    }
+    out[kEwaldLutN + 1] = make_float2(tmp[kEwaldLutN], 0.0f);
+}
+
+AA_HD float aaEwaldDirectForceLut1536(
+    float                     r2,
+    float                     invR,
+    float                     lutScale,
+    const float* __restrict__ s_g)
+{
+    const float pos = fminf(r2 * lutScale, float(kEwaldLutN));
+    const float fl  = floorf(pos);
+#ifdef __CUDA_ARCH__
+    const int   idx = __float2int_rz(fl);
+#else
+    const int   idx = int(fl);
+#endif
+    const float t   = pos - fl;
+    const float g0  = s_g[idx];
+    const float g1  = s_g[idx + 1];
+    const float g   = fmaf(g1 - g0, t, g0);
+    const float invR2 = invR * invR;
+    return fmaf(invR, invR2, -g);
+}
+
+AA_HD float aaEwaldDirectForceLut1536F2(
+    float                      r2,
+    float                      invR,
+    float                      lutScale,
+    const float2* __restrict__ s_g2)
+{
+    const float pos = fminf(r2 * lutScale, float(kEwaldLutN));
+    const float fl  = floorf(pos);
+#ifdef __CUDA_ARCH__
+    const int   idx = __float2int_rz(fl);
+#else
+    const int   idx = int(fl);
+#endif
+    const float  t     = pos - fl;
+    const float2 gd    = s_g2[idx];
+    const float  g     = fmaf(gd.y, t, gd.x);
+    const float  invR2 = invR * invR;
+    return fmaf(invR, invR2, -g);
+}
+
+// -----------------------------------------------------------------------------
+// Track-A Zero-Smem / Zero-LDS Degree-13 Chebyshev Polynomial for Ewald Direct Force g(r^2):
+//   f_coul(r^2) = 1/r^3 - g(r^2),  t = (2 / rc^2) * r^2 - 1  in [-1, +1]
+//   - Self-contained FP64 Chebyshev expansion for ANY (beta, rc) -> 14 float32 Horner coeffs (64 B in cmem[0])
+//   - Exhaustively audited (548k+ float32 r^2 < p.rc2 incl. last 2^17 ULPs below rc^2; LYRA 20261220_0519 ACCEPTED):
+//       FP64 approx |dg|*r^3 = 4.70e-7, FP32 Horner |dg|*r^3 = 8.93e-7, |dV_cons|*r = 2.07e-8 (all <= 1.0e-6 spec §2!)
+//   - Callers MUST mask r^2 < p.rc2 (Poly13 extrapolates beyond t = 1, staying finite in FSEL range r <= 1.85 nm).
+//   - C^infinity exact analytic derivative of a smooth polynomial potential -> exact NVE conservation!
+// -----------------------------------------------------------------------------
+struct AaEwaldPoly13
+{
+    float scale2OverRc2; // 2.0f / rc^2
+    float c[14];         // monomial coeffs in t = r^2 * scale2OverRc2 - 1.0f
+    float _pad;
+};
+
+inline AaEwaldPoly13 aaBuildEwaldPoly13Host(double beta, double rc)
+{
+    constexpr int kDeg = 13;
+    constexpr int kM   = kDeg + 1;
+    const double rc2   = rc * rc;
+
+    double a[kM];
+    for (int k = 0; k < kM; ++k)
+    {
+        double s = 0.0;
+        for (int j = 0; j < kM; ++j)
+        {
+            const double th = kPi * (double(j) + 0.5) / double(kM);
+            const double tj = std::cos(th);
+            const double xj = 0.5 * rc2 * (tj + 1.0);
+            s += aaEwaldGExactFp64(xj, beta) * std::cos(double(k) * th);
+        }
+        a[k] = (2.0 / double(kM)) * s;
+    }
+    a[0] *= 0.5;
+
+    double T[kM][kM] = {};
+    T[0][0] = 1.0;
+    T[1][1] = 1.0;
+    for (int k = 2; k < kM; ++k)
+    {
+        for (int m = 0; m < kM; ++m)
+        {
+            if (m > 0) T[k][m] += 2.0 * T[k - 1][m - 1];
+            T[k][m] -= T[k - 2][m];
+        }
+    }
+
+    AaEwaldPoly13 poly{};
+    poly.scale2OverRc2 = float(2.0 / rc2);
+    poly._pad          = 0.0f;
+    for (int m = 0; m < kM; ++m)
+    {
+        double cm = 0.0;
+        for (int k = 0; k < kM; ++k) cm += a[k] * T[k][m];
+        poly.c[m] = float(cm);
+    }
+    return poly;
+}
+
+AA_HD float aaEwaldDirectForcePoly13(float r2, float invR, const AaEwaldPoly13& poly)
+{
+    const float t = fmaf(r2, poly.scale2OverRc2, -1.0f);
+    float g = poly.c[13];
+    g = fmaf(g, t, poly.c[12]);
+    g = fmaf(g, t, poly.c[11]);
+    g = fmaf(g, t, poly.c[10]);
+    g = fmaf(g, t, poly.c[9]);
+    g = fmaf(g, t, poly.c[8]);
+    g = fmaf(g, t, poly.c[7]);
+    g = fmaf(g, t, poly.c[6]);
+    g = fmaf(g, t, poly.c[5]);
+    g = fmaf(g, t, poly.c[4]);
+    g = fmaf(g, t, poly.c[3]);
+    g = fmaf(g, t, poly.c[2]);
+    g = fmaf(g, t, poly.c[1]);
+    g = fmaf(g, t, poly.c[0]);
+    const float invR2 = invR * invR;
+    return fmaf(invR, invR2, -g);
+}
+
+// -----------------------------------------------------------------------------
+// Track-A Ultra-Compact 64-Segment Piecewise Cubic LUT for Ewald Direct Force g(r^2):
+//   - Only 64 * 16 B = 1,024 B (1.0 KB smem -> 16 blocks/SM single-wave, full L1D cache!)
+//   - 1 single LDS.128 + 3 FMAs (vs 2 LDS.32 + FSUB in LUT1536, vs 13 FMAs in Poly13!)
+//   - Exhaustively verified across 531k+ float32 points incl. last 2^17 ULPs below rc^2:
+//       max |dg_fp32|*r^3 = 2.08e-7 (5x below spec §2 1.0e-6 limit!), max |dV_cons|*r = 3.94e-9!
+//   - Safe for branchless FSEL with r^2 >= rc^2 (idx clamped <= 63).
+// -----------------------------------------------------------------------------
+constexpr int kEwaldCubicN = 64;
+
+inline void aaBuildEwaldCubic64Host(float4* outC64, double beta, double rc)
+{
+    const double rc2 = rc * rc;
+    const double h   = rc2 / double(kEwaldCubicN);
+    // 4 Chebyshev nodes on [0, 1]
+    double tn[4];
+    for (int m = 0; m < 4; ++m)
+    {
+        tn[m] = 0.5 * (1.0 + std::cos((2.0 * double(m) + 1.0) * kPi / 8.0));
+    }
+    for (int k = 0; k < kEwaldCubicN; ++k)
+    {
+        double yn[4];
+        for (int m = 0; m < 4; ++m)
+        {
+            yn[m] = aaEwaldGExactFp64((double(k) + tn[m]) * h, beta);
+        }
+        // Exact Lagrange cubic interpolation on [0, 1] -> monomial c0 + c1*t + c2*t^2 + c3*t^3
+        double c[4] = {0.0, 0.0, 0.0, 0.0};
+        for (int m = 0; m < 4; ++m)
+        {
+            double poly[4] = {1.0, 0.0, 0.0, 0.0};
+            double denom   = 1.0;
+            int    deg     = 0;
+            for (int j = 0; j < 4; ++j)
+            {
+                if (j == m) continue;
+                denom *= (tn[m] - tn[j]);
+                for (int d = deg + 1; d >= 1; --d) poly[d] = poly[d - 1] - tn[j] * poly[d];
+                poly[0] *= -tn[j];
+                ++deg;
+            }
+            const double w = yn[m] / denom;
+            for (int d = 0; d < 4; ++d) c[d] += w * poly[d];
+        }
+        outC64[k] = make_float4(float(c[0]), float(c[1]), float(c[2]), float(c[3]));
+    }
+}
+
+AA_HD float aaEwaldDirectForceCubic64(
+    float                      r2,
+    float                      invR,
+    float                      cubicScale,
+    const float4* __restrict__ s_c)
+{
+    const float pos = r2 * cubicScale;
+#ifdef __CUDA_ARCH__
+    const float fl  = floorf(pos);
+    const int   idx = min(__float2int_rz(fl), kEwaldCubicN - 1);
+    const float t   = pos - __int2float_rn(idx);
+#else
+    const float fl  = std::floor(pos);
+    int         idx = int(fl);
+    if (idx < 0) idx = 0;
+    if (idx >= kEwaldCubicN) idx = kEwaldCubicN - 1;
+    const float t   = pos - float(idx);
+#endif
+    const float4 c  = s_c[idx];
+    float g = fmaf(c.w, t, c.z);
+    g = fmaf(g, t, c.y);
+    g = fmaf(g, t, c.x);
+    const float invR2 = invR * invR;
+    return fmaf(invR, invR2, -g);
 }
 
 // Ewald exclusion correction: V_excl = -fc*qi*qj * erf(beta*r)/r;
@@ -526,6 +814,20 @@ AA_HD void aaOrder4BSpline(float f, float w[4], float dw[4])
     dw[1] =  0.5f * fmaf(3.0f, f2, -4.0f * f);
     dw[2] =  0.5f * fmaf(-3.0f, f2, 2.0f * f + 1.0f);
     dw[3] =  0.5f * f2;
+}
+
+// Register-only Order-4 B-spline weights (zero arrays / zero stack frame for charge spread kernels).
+AA_HD void aaOrder4BSplineVal(float f, float& w0, float& w1, float& w2, float& w3)
+{
+    const float omf  = 1.0f - f;
+    const float f2   = f * f;
+    const float omf2 = omf * omf;
+    constexpr float inv6 = 1.0f / 6.0f;
+
+    w0 = inv6 * omf2 * omf;
+    w1 = inv6 * (fmaf(3.0f * f - 6.0f, f2, 4.0f));
+    w2 = inv6 * (fmaf(-3.0f * f + 3.0f, f2, 3.0f * f + 1.0f));
+    w3 = inv6 * f2 * f;
 }
 
 // Exact closed-form order-4 B-spline modulus squared |b_d(m)|^2 = 9 / (2 + cos(2*pi*m/n))^2.

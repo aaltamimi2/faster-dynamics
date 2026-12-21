@@ -26,8 +26,8 @@ namespace aa
 constexpr int kClusterNxyDefault = 12;   // 12x12 = 144 XY columns (0.50 nm wide on 6 nm box)
 constexpr int kMaxClusterCols    = 256;  // Up to 16x16 columns supported
 constexpr int kMaxWatersPerCol   = 256;  // Shared-memory bitonic sort capacity per column (~49 avg, 68 max)
-constexpr int kMaxClusterOuter   = 256;  // Parity half-list outer capacity (avg 140, max 166 on DDAO)
-constexpr int kMaxClusterInner   = 208;  // Parity half-list inner capacity (avg 125, max 149 on DDAO)
+constexpr int kMaxClusterOuter   = 384;  // Parity half-list outer capacity (rOuter=1.36 nm, safe even on compressed boxes)
+constexpr int kMaxClusterInner   = 304;  // Parity half-list inner capacity (rInner=1.28 nm, safe even on compressed boxes)
 
 struct AaClusterListWorkspace
 {
@@ -98,7 +98,7 @@ inline void destroyClusterListWorkspace(AaClusterListWorkspace& cws)
 
 // Isotropic parity-checkerboard half-list ownership:
 // For every ci != cj, EXACTLY ONE of aaClusterOwnsPair(ci, cj) and aaClusterOwnsPair(cj, ci) is true!
-AA_D bool aaClusterOwnsPair(int ci, int cj)
+AA_HD bool aaClusterOwnsPair(int ci, int cj)
 {
     if (ci == cj) return true;
     return (cj > ci) ^ (((ci ^ cj) & 1) != 0);
@@ -461,14 +461,26 @@ AA_D void aaReduce8jj(float3& v)
 // Checks O-O cutoff BEFORE loading wH1[wj]/wH2[wj] (~62% fewer H coordinate loads!) and
 // reduces j-forces across 4 ii-lanes in registers (4x fewer global atomicAdds!).
 // Caller MUST zero W.fNbO/H1/H2 before launching.
-template<bool CalcEV>
+template<bool CalcEV, bool UseLut = false>
 __global__ void __launch_bounds__(128, 4) aaWaterCluster4x8HalfKernel(
     AaWaterArrays                  W,
     const AaBoxState* __restrict__ d_box,
     AaClusterListWorkspace         cws,
     AaPhysicsParams                p,
-    AaAccumulators* __restrict__   d_acc)
+    AaAccumulators* __restrict__   d_acc,
+    const float* __restrict__      d_ewaldG = nullptr)
 {
+    __shared__ float s_g[UseLut ? kEwaldLutSize : 1];
+    const float lutScale = float(kEwaldLutN) / p.rc2;
+    if constexpr (UseLut)
+    {
+        for (int k = threadIdx.x; k < kEwaldLutSize; k += blockDim.x)
+        {
+            s_g[k] = __ldg(&d_ewaldG[k]);
+        }
+        __syncthreads();
+    }
+
     const int nC     = *cws.d_nClusters;
     const int warpId = (blockIdx.x * blockDim.x + threadIdx.x) >> 5;
     const int lane   = threadIdx.x & 31;
@@ -529,6 +541,7 @@ __global__ void __launch_bounds__(128, 4) aaWaterCluster4x8HalfKernel(
             float3 fOj  = make_float3(0.0f, 0.0f, 0.0f);
             float3 fH1j = make_float3(0.0f, 0.0f, 0.0f);
             float3 fH2j = make_float3(0.0f, 0.0f, 0.0f);
+            bool hit = false;
 
             if (iValid && jValid && (cj != warpId || ii < jLoc))
             {
@@ -537,42 +550,47 @@ __global__ void __launch_bounds__(128, 4) aaWaterCluster4x8HalfKernel(
                 const float sx   = rintf((oi.x - jo4.x) * b.invBox.x) * b.box.x;
                 const float sy   = rintf((oi.y - jo4.y) * b.invBox.y) * b.box.y;
                 const float sz   = rintf((oi.z - jo4.z) * b.invBox.z) * b.box.z;
-                const float dx   = (oi.x - sx) - jo4.x;
-                const float dy   = (oi.y - sy) - jo4.y;
-                const float dz   = (oi.z - sz) - jo4.z;
-                if (dx * dx + dy * dy + dz * dz < p.rOO_cut2)
+                const float3 ois  = make_float3(oi.x - sx, oi.y - sy, oi.z - sz);
+                const float3 drOO = make_float3(ois.x - jo4.x, ois.y - jo4.y, ois.z - jo4.z);
+                const float r2OO  = drOO.x * drOO.x + drOO.y * drOO.y + drOO.z * drOO.z;
+                if (r2OO < p.rOO_cut2)
                 {
+                    hit = true;
                     const float4 jh14 = __ldg(&W.wH1[wj]);
                     const float4 jh24 = __ldg(&W.wH2[wj]);
-                    aaEvalWaterWaterPair<CalcEV, true>(
-                        oi, h1i, h2i,
+                    aaEvalWaterWaterPairCore<CalcEV, true, UseLut>(
+                        ois, make_float3(h1i.x - sx, h1i.y - sy, h1i.z - sz), make_float3(h2i.x - sx, h2i.y - sy, h2i.z - sz),
                         make_float3(jo4.x,  jo4.y,  jo4.z),
                         make_float3(jh14.x, jh14.y, jh14.z),
                         make_float3(jh24.x, jh24.y, jh24.z),
-                        b.box, b.invBox, p,
+                        drOO, r2OO, p,
                         fOi, fH1i, fH2i,
                         fOj, fH1j, fH2j,
-                        eLj, eCoul, vir, 1.0);
+                        eLj, eCoul, vir, 1.0, s_g, lutScale);
                 }
             }
 
-            // Reduce j-forces across the 4 ii-lanes in registers -> 4x fewer global atomicAdds!
-            aaReduce4ii(fOj);
-            aaReduce4ii(fH1j);
-            aaReduce4ii(fH2j);
-            if (ii == 0 && jValid)
+            // Skip all 18 warp shuffles & global atomics on empty tiles; only atomicAdd j-waters with a hit!
+            const unsigned hitMask = __ballot_sync(0xffffffffU, hit);
+            if (hitMask != 0U)
             {
-                if (fOj.x != 0.0f || fOj.y != 0.0f || fOj.z != 0.0f)
+                aaReduce4ii(fOj);
+                aaReduce4ii(fH1j);
+                aaReduce4ii(fH2j);
+                if (ii == 0 && jValid && (((hitMask >> (jj << 2)) & 0xFU) != 0U))
                 {
-                    atomicAdd(&W.fNbO[wj].x, fOj.x); atomicAdd(&W.fNbO[wj].y, fOj.y); atomicAdd(&W.fNbO[wj].z, fOj.z);
-                }
-                if (fH1j.x != 0.0f || fH1j.y != 0.0f || fH1j.z != 0.0f)
-                {
-                    atomicAdd(&W.fNbH1[wj].x, fH1j.x); atomicAdd(&W.fNbH1[wj].y, fH1j.y); atomicAdd(&W.fNbH1[wj].z, fH1j.z);
-                }
-                if (fH2j.x != 0.0f || fH2j.y != 0.0f || fH2j.z != 0.0f)
-                {
-                    atomicAdd(&W.fNbH2[wj].x, fH2j.x); atomicAdd(&W.fNbH2[wj].y, fH2j.y); atomicAdd(&W.fNbH2[wj].z, fH2j.z);
+                    if (fOj.x != 0.0f || fOj.y != 0.0f || fOj.z != 0.0f)
+                    {
+                        atomicAdd(&W.fNbO[wj].x, fOj.x); atomicAdd(&W.fNbO[wj].y, fOj.y); atomicAdd(&W.fNbO[wj].z, fOj.z);
+                    }
+                    if (fH1j.x != 0.0f || fH1j.y != 0.0f || fH1j.z != 0.0f)
+                    {
+                        atomicAdd(&W.fNbH1[wj].x, fH1j.x); atomicAdd(&W.fNbH1[wj].y, fH1j.y); atomicAdd(&W.fNbH1[wj].z, fH1j.z);
+                    }
+                    if (fH2j.x != 0.0f || fH2j.y != 0.0f || fH2j.z != 0.0f)
+                    {
+                        atomicAdd(&W.fNbH2[wj].x, fH2j.x); atomicAdd(&W.fNbH2[wj].y, fH2j.y); atomicAdd(&W.fNbH2[wj].z, fH2j.z);
+                    }
                 }
             }
         }
@@ -595,7 +613,7 @@ __global__ void __launch_bounds__(128, 4) aaWaterCluster4x8HalfKernel(
         }
     }
 
-    if (CalcEV)
+    if constexpr (CalcEV)
     {
         __shared__ double s_buf[128 * 9];
         const int t = threadIdx.x;
@@ -621,13 +639,13 @@ __global__ void __launch_bounds__(128, 4) aaWaterCluster4x8HalfKernel(
             if (blockIdx.x == 0)
             {
                 aaAtomicAddDouble(&d_acc->energy[kEnerCoulSelf], p.ewaldSelfEnergy);
-                const AaBoxState b0 = *d_box;
-                const double qTot = double(p.totalCharge);
-                const double eBg  = -0.5 * double(p.fc) * kPi * qTot * qTot
-                                    / (double(b0.volume) * double(p.ewaldBeta2));
-                aaAtomicAddDouble(&d_acc->energy[kEnerCoulBackground], eBg);
-                if (fabsf(p.totalCharge) > 1.0e-5f)
+                if (fabsf(p.totalCharge) > 1.0e-4f)
                 {
+                    const AaBoxState b0 = *d_box;
+                    const double qTot = double(p.totalCharge);
+                    const double eBg  = -0.5 * double(p.fc) * kPi * qTot * qTot
+                                        / (double(b0.volume) * double(p.ewaldBeta2));
+                    aaAtomicAddDouble(&d_acc->energy[kEnerCoulBackground], eBg);
                     // Track A mirrors upstream ewald_charge_correction(): vc = -E_bg/V per diagonal (spec §2)
                     const double vc = -eBg / double(b0.volume);
                     aaAtomicAddDouble(&d_acc->virialPme[0], vc);
@@ -756,22 +774,33 @@ inline void launchWaterCluster4x8HalfNb(
     bool                    calcEV,
     AaPhysicsParams         p,
     AaAccumulators*         d_acc,
-    cudaStream_t            stream)
+    cudaStream_t            stream,
+    bool                    zeroForceBuffers = true,
+    const float*            d_ewaldG = nullptr)
 {
     if (W.nWaters <= 0) return;
-    cudaMemsetAsync(W.fNbO,  0, size_t(W.nWaters) * sizeof(float4), stream);
-    cudaMemsetAsync(W.fNbH1, 0, size_t(W.nWaters) * sizeof(float4), stream);
-    cudaMemsetAsync(W.fNbH2, 0, size_t(W.nWaters) * sizeof(float4), stream);
+    if (zeroForceBuffers)
+    {
+        cudaMemsetAsync(W.fNbO,  0, size_t(W.nWaters) * sizeof(float4), stream);
+        cudaMemsetAsync(W.fNbH1, 0, size_t(W.nWaters) * sizeof(float4), stream);
+        cudaMemsetAsync(W.fNbH2, 0, size_t(W.nWaters) * sizeof(float4), stream);
+    }
 
     // 4 warps = 128 threads per block -> 4 W4 clusters per block; fixed grid bound maxClusters (graph safe!)
     const int blocks = (cws.maxClusters + 3) / 4;
-    if (calcEV)
+    if (d_ewaldG != nullptr)
     {
-        aaWaterCluster4x8HalfKernel<true><<<blocks, 128, 0, stream>>>(W, d_box, cws, p, d_acc);
+        if (calcEV)
+            aaWaterCluster4x8HalfKernel<true, true><<<blocks, 128, 0, stream>>>(W, d_box, cws, p, d_acc, d_ewaldG);
+        else
+            aaWaterCluster4x8HalfKernel<false, true><<<blocks, 128, 0, stream>>>(W, d_box, cws, p, d_acc, d_ewaldG);
     }
     else
     {
-        aaWaterCluster4x8HalfKernel<false><<<blocks, 128, 0, stream>>>(W, d_box, cws, p, d_acc);
+        if (calcEV)
+            aaWaterCluster4x8HalfKernel<true, false><<<blocks, 128, 0, stream>>>(W, d_box, cws, p, d_acc, nullptr);
+        else
+            aaWaterCluster4x8HalfKernel<false, false><<<blocks, 128, 0, stream>>>(W, d_box, cws, p, d_acc, nullptr);
     }
 }
 

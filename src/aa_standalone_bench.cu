@@ -12,11 +12,16 @@
 #include "aa_list.cuh"
 #include "aa_water_nb.cuh"
 #include "aa_water_cluster_nb.cuh"
+#include "aa_water_quad_nb.cuh"
+#include "aa_water_tile16_nb.cuh"
+#include "aa_water_cellslot_nb.cuh"
 #include "aa_solute_nb.cuh"
 #include "aa_pme.cuh"
 #include "aa_pme_fft52.cuh"
 #include "aa_bonded.cuh"
+#include "aa_list_audit.cuh"
 #include "aa_gro_top_loader.hpp"
+#include "aa_trr_io.hpp"
 
 #include <cmath>
 #include <cstdio>
@@ -196,10 +201,10 @@ __global__ void aaAuditWaterListCompletenessKernel(
     const int cnt      = d_innerCountWW[i];
     const int base     = i * maxInnerWW;
 
-    const int jStart = useHalfList ? (i + 1) : 0;
-    for (int j = jStart; j < nWaters; ++j)
+    for (int j = 0; j < nWaters; ++j)
     {
         if (j == i) continue;
+        if (useHalfList && !aaHalfOwnsWaterPair(i, j)) continue;
         const float4 oj = __ldg(&wO[j]);
         const float3 dr = aaMinImage(pi, make_float3(oj.x, oj.y, oj.z), b.box, b.invBox);
         const float r2  = dr.x * dr.x + dr.y * dr.y + dr.z * dr.z;
@@ -268,6 +273,7 @@ int main(int argc, char** argv)
     std::string mode       = "profile";
     std::string inputDir   = ".work/aa_inputs/ddao";
     std::string groFile    = "pre_em.gro";
+    std::string trrIn      = "";
     std::string dumpJson   = "";
     std::string dumpForces = "";
     std::string dumpList   = "";
@@ -276,9 +282,22 @@ int main(int argc, char** argv)
     int   pruneStr  = 10;
     bool  halfList   = false;
     bool  cluster4x8 = false;
+    bool  quad4x8    = false;
+    bool  tile16     = false;
+    bool  tileK1     = false;
+    bool  twoZone    = false;
+    bool  coreShell  = false;
+    bool  threeZone  = false;
+    bool  fastK1     = false;
+    bool  cellSlot   = false;
+    bool  pmeFast    = false;
+    bool  solFast    = false;
     bool  waterOnly  = false;
     bool  overlap    = true;
+    bool  overlapSol = true;
     bool  useFft52   = false;
+    int   ewaldMode  = 2; // 0=direct, 1=lut1536, 2=poly13, 3=lut1536f2, 4=cubic64
+    float bufOuterArg = -1.0f, bufInnerArg = -1.0f, bufSwArg = -1.0f;
 
     for (int i = 1; i < argc; ++i)
     {
@@ -286,6 +305,7 @@ int main(int argc, char** argv)
         if (a == "--mode" && i + 1 < argc)        mode = argv[++i];
         else if ((a == "--dir" || a == "--input-dir") && i + 1 < argc) inputDir = argv[++i];
         else if (a == "--gro" && i + 1 < argc)    groFile = argv[++i];
+        else if (a == "--trr" && i + 1 < argc)    trrIn = argv[++i];
         else if (a == "--dump-json" && i + 1 < argc)   dumpJson = argv[++i];
         else if (a == "--dump-forces" && i + 1 < argc) dumpForces = argv[++i];
         else if (a == "--dump-list" && i + 1 < argc)   dumpList = argv[++i];
@@ -294,9 +314,28 @@ int main(int argc, char** argv)
         else if ((a == "--prune" || a == "--prune-stride") && i + 1 < argc) pruneStr = std::atoi(argv[++i]);
         else if (a == "--half-list")              halfList = true;
         else if (a == "--cluster4x8")             { cluster4x8 = true; halfList = true; }
+        else if (a == "--quad4x8")                { quad4x8 = true; halfList = true; }
+        else if (a == "--tile16")                 { tile16 = true; halfList = true; }
+        else if (a == "--tile-k1")                tileK1 = true;
+        else if (a == "--two-zone")               twoZone = true;
+        else if (a == "--core-shell")             coreShell = true;
+        else if (a == "--3zone")                  threeZone = true;
+        else if (a == "--fast-k1")                fastK1 = true;
+        else if (a == "--cellslot")               { cellSlot = true; halfList = true; }
+        else if (a == "--pme-fast")               pmeFast = true;
+        else if (a == "--solute-fast")            solFast = true;
         else if (a == "--water-only")             waterOnly = true;
         else if (a == "--no-overlap")             overlap = false;
+        else if (a == "--overlap-solute" && i + 1 < argc) overlapSol = (std::atoi(argv[++i]) != 0);
         else if (a == "--fft52")                  useFft52 = true;
+        else if (a == "--no-lut")                 ewaldMode = 0;
+        else if (a == "--lut")                    ewaldMode = 1;
+        else if (a == "--poly13")                 ewaldMode = 2;
+        else if (a == "--lut1536f2")              ewaldMode = 3;
+        else if (a == "--cubic64")                ewaldMode = 4;
+        else if (a == "--buf-outer" && i + 1 < argc) bufOuterArg = float(std::atof(argv[++i]));
+        else if (a == "--buf-inner" && i + 1 < argc) bufInnerArg = float(std::atof(argv[++i]));
+        else if (a == "--buf-sw" && i + 1 < argc)    bufSwArg = float(std::atof(argv[++i]));
     }
 
     AaLoadedSystem sys = loadAaDdaoSystem(
@@ -304,14 +343,56 @@ int main(int argc, char** argv)
         inputDir + "/SURF74__q0__pH4p8-AA.itp",
         inputDir + "/" + groFile,
         waterOnly);
+    if (!trrIn.empty())
+    {
+        std::vector<float> tx, tv;
+        float tbox[3] = {0.0f, 0.0f, 0.0f};
+        readTrrFrame0(trrIn, tx, tv, tbox);
+        const int nTot = sys.nSolute + 3 * sys.nWaters;
+        if (int(tx.size()) == nTot * 3 && int(tv.size()) == nTot * 3)
+        {
+            sys.box = makeAaBoxState(tbox[0], tbox[1], tbox[2]);
+            for (int i = 0; i < sys.nSolute; ++i)
+            {
+                sys.solXQ[i].x = tx[i*3+0]; sys.solXQ[i].y = tx[i*3+1]; sys.solXQ[i].z = tx[i*3+2];
+                sys.solVM[i].x = tv[i*3+0]; sys.solVM[i].y = tv[i*3+1]; sys.solVM[i].z = tv[i*3+2];
+            }
+            for (int w = 0; w < sys.nWaters; ++w)
+            {
+                const int b = sys.nSolute + 3 * w;
+                sys.wO[w]  = make_float4(tx[(b+0)*3+0], tx[(b+0)*3+1], tx[(b+0)*3+2], 0.0f);
+                sys.wH1[w] = make_float4(tx[(b+1)*3+0], tx[(b+1)*3+1], tx[(b+1)*3+2], 0.0f);
+                sys.wH2[w] = make_float4(tx[(b+2)*3+0], tx[(b+2)*3+1], tx[(b+2)*3+2], 0.0f);
+                sys.vO[w]  = make_float4(tv[(b+0)*3+0], tv[(b+0)*3+1], tv[(b+0)*3+2], 0.0f);
+                sys.vH1[w] = make_float4(tv[(b+1)*3+0], tv[(b+1)*3+1], tv[(b+1)*3+2], 0.0f);
+                sys.vH2[w] = make_float4(tv[(b+2)*3+0], tv[(b+2)*3+1], tv[(b+2)*3+2], 0.0f);
+            }
+        }
+        else if (waterOnly && int(tx.size()) > nTot * 3)
+        {
+            // Support loading DDAO equilibrated TRR water tail into water-only profile cleanly
+            const int nOff = int(tx.size()) / 3 - nTot;
+            sys.box = makeAaBoxState(tbox[0], tbox[1], tbox[2]);
+            for (int w = 0; w < sys.nWaters; ++w)
+            {
+                const int b = nOff + 3 * w;
+                sys.wO[w]  = make_float4(tx[(b+0)*3+0], tx[(b+0)*3+1], tx[(b+0)*3+2], 0.0f);
+                sys.wH1[w] = make_float4(tx[(b+1)*3+0], tx[(b+1)*3+1], tx[(b+1)*3+2], 0.0f);
+                sys.wH2[w] = make_float4(tx[(b+2)*3+0], tx[(b+2)*3+1], tx[(b+2)*3+2], 0.0f);
+                sys.vO[w]  = make_float4(tv[(b+0)*3+0], tv[(b+0)*3+1], tv[(b+0)*3+2], 0.0f);
+                sys.vH1[w] = make_float4(tv[(b+1)*3+0], tv[(b+1)*3+1], tv[(b+1)*3+2], 0.0f);
+                sys.vH2[w] = make_float4(tv[(b+2)*3+0], tv[(b+2)*3+1], tv[(b+2)*3+2], 0.0f);
+            }
+        }
+    }
 
     cudaDeviceProp prop{};
     CUDA_CHECK(cudaGetDeviceProperties(&prop, 0));
-    std::printf("GMX5X_AA_TRACK=A | GPU: %s (sm_%d%d, %d SMs, L2=%.1f MB) | nSolute=%d nWaters=%d nAtoms=%d | halfList=%d cluster4x8=%d fft52=%d overlap=%d\n",
+    std::printf("GMX5X_AA_TRACK=A | GPU: %s (sm_%d%d, %d SMs, L2=%.1f MB) | nSolute=%d nWaters=%d nAtoms=%d | halfList=%d cluster4x8=%d quad4x8=%d tile16=%d tileK1=%d twoZone=%d coreShell=%d threeZone=%d fastK1=%d cellSlot=%d pmeFast=%d solFast=%d fft52=%d overlap=%d ovSol=%d ewaldMode=%d\n",
                 prop.name, prop.major, prop.minor, prop.multiProcessorCount,
                 double(prop.l2CacheSize) / (1024.0 * 1024.0),
                 sys.nSolute, sys.nWaters, sys.nSolute + 3 * sys.nWaters,
-                int(halfList), int(cluster4x8), int(useFft52), int(overlap));
+                int(halfList), int(cluster4x8), int(quad4x8), int(tile16), int(tileK1), int(twoZone), int(coreShell), int(threeZone), int(fastK1), int(cellSlot), int(pmeFast), int(solFast), int(useFft52), int(overlap), int(overlapSol), ewaldMode);
 
     // Allocate device arrays
     AaWaterArrays W{};
@@ -370,25 +451,15 @@ int main(int argc, char** argv)
     CUDA_CHECK(cudaMemcpy(d_box, &sys.box, sizeof(AaBoxState), cudaMemcpyHostToDevice));
     CUDA_CHECK(cudaMemset(d_acc, 0, sizeof(AaAccumulators)));
 
-    AaListConfig lcfg = makeDefaultListConfig(sys.params.rc, sys.params.dOH, halfList);
+    AaListConfig lcfg = makeDefaultListConfig(sys.params.rc, sys.params.dOH, halfList && !cluster4x8 && !quad4x8 && !tile16);
+    if (bufOuterArg > 0.0f) { lcfg.bufOuterOO = bufOuterArg; lcfg.rOuterOO = sys.params.rc + 2.0f * sys.params.dOH + bufOuterArg; }
+    if (bufInnerArg > 0.0f) { lcfg.bufInnerOO = bufInnerArg; lcfg.rInnerOO = sys.params.rc + 2.0f * sys.params.dOH + bufInnerArg; }
+    if (bufSwArg    > 0.0f) { lcfg.bufOuterSW = bufSwArg;    lcfg.rOuterSW = sys.params.rc + sys.params.dOH + bufSwArg; }
     AaListWorkspace ws{};
-    CUDA_CHECK(cudaMalloc(&ws.d_grid, sizeof(AaCellGrid)));
-    CUDA_CHECK(cudaMalloc(&ws.d_cellCount, kMaxGridCells * sizeof(int)));
-    CUDA_CHECK(cudaMalloc(&ws.d_cellStart, kMaxGridCells * sizeof(int)));
-    CUDA_CHECK(cudaMalloc(&ws.d_cellEnd,   kMaxGridCells * sizeof(int)));
-    CUDA_CHECK(cudaMalloc(&ws.d_waterCell, size_t(W.nWaters) * sizeof(int)));
-    CUDA_CHECK(cudaMalloc(&ws.d_waterSlot, size_t(W.nWaters) * sizeof(int)));
-    CUDA_CHECK(cudaMalloc(&ws.d_tmpWO, wBytes));  CUDA_CHECK(cudaMalloc(&ws.d_tmpWH1, wBytes)); CUDA_CHECK(cudaMalloc(&ws.d_tmpWH2, wBytes));
-    CUDA_CHECK(cudaMalloc(&ws.d_tmpVO, wBytes));  CUDA_CHECK(cudaMalloc(&ws.d_tmpVH1, wBytes)); CUDA_CHECK(cudaMalloc(&ws.d_tmpVH2, wBytes));
-    CUDA_CHECK(cudaMalloc(&ws.d_tmpOrigIdx, size_t(W.nWaters) * sizeof(int)));
-    CUDA_CHECK(cudaMalloc(&ws.d_outerWW, size_t(W.nWaters) * size_t(lcfg.maxOuterWW) * sizeof(uint16_t)));
-    CUDA_CHECK(cudaMalloc(&ws.d_outerCountWW, size_t(W.nWaters) * sizeof(int)));
-    CUDA_CHECK(cudaMalloc(&ws.d_innerWW, size_t(W.nWaters) * size_t(lcfg.maxInnerWW) * sizeof(uint16_t)));
-    CUDA_CHECK(cudaMalloc(&ws.d_innerCountWW, size_t(W.nWaters) * sizeof(int)));
-    if (S.nSolute > 0)
+    if (!allocateListWorkspace(ws, W.nWaters, S.nSolute, lcfg, true))
     {
-        CUDA_CHECK(cudaMalloc(&ws.d_nbrSW, size_t(S.nSolute) * size_t(lcfg.maxSolWater) * sizeof(uint16_t)));
-        CUDA_CHECK(cudaMalloc(&ws.d_countSW, size_t(S.nSolute) * sizeof(int)));
+        std::fprintf(stderr, "Failed to allocate AaListWorkspace!\n");
+        return 1;
     }
 
     cudaStream_t sMain, sPme;
@@ -410,18 +481,91 @@ int main(int argc, char** argv)
         std::fprintf(stderr, "Failed to initialize AaClusterListWorkspace!\n");
         return 1;
     }
+    AaQuadListWorkspace qws{};
+    if (quad4x8 && !allocateQuadListWorkspace(qws, W.nWaters))
+    {
+        std::fprintf(stderr, "Failed to initialize AaQuadListWorkspace!\n");
+        return 1;
+    }
+    AaTile16ListWorkspace tws{};
+    if ((tile16 || tileK1 || fastK1) && !allocateTile16ListWorkspace(tws, W.nWaters))
+    {
+        std::fprintf(stderr, "Failed to initialize AaTile16ListWorkspace!\n");
+        return 1;
+    }
+    AaCellSlotListWorkspace csw{};
+    if (cellSlot && !allocateCellSlotWorkspace(csw, W.nWaters))
+    {
+        std::fprintf(stderr, "Failed to initialize AaCellSlotListWorkspace!\n");
+        return 1;
+    }
+    if (cellSlot)
+    {
+        csw.cellCap = (ewaldMode == 2) ? kCsCellCapPoly : ((ewaldMode == 4) ? kCsCellCapC64 : kCsCellCapLut);
+    }
+    unsigned long long* d_swFix = nullptr;
+    if (solFast && S.nSolute > 0 && W.nWaters > 0)
+    {
+        const size_t fixBytes = size_t(W.nWaters) * 9 * sizeof(unsigned long long);
+        CUDA_CHECK(cudaMalloc(&d_swFix, fixBytes));
+        CUDA_CHECK(cudaMemset(d_swFix, 0, fixBytes));
+    }
 
+    AaEwaldPoly13 ewaldPoly = aaBuildEwaldPoly13Host(double(sys.params.ewaldBeta), double(sys.params.rc));
+    float* d_ewaldG = nullptr;
+    float2* d_ewaldG2 = nullptr;
+    float4* d_ewaldC64 = nullptr;
+    {
+        float h_g[kEwaldLutSize];
+        aaBuildEwaldGLutHost(h_g, double(sys.params.ewaldBeta), double(sys.params.rc));
+        CUDA_CHECK(cudaMalloc(&d_ewaldG, size_t(kEwaldLutSize) * sizeof(float)));
+        CUDA_CHECK(cudaMemcpy(d_ewaldG, h_g, size_t(kEwaldLutSize) * sizeof(float), cudaMemcpyHostToDevice));
+        float2 h_g2[kEwaldLutSize];
+        aaBuildEwaldG2LutHost(h_g2, double(sys.params.ewaldBeta), double(sys.params.rc));
+        CUDA_CHECK(cudaMalloc(&d_ewaldG2, size_t(kEwaldLutSize) * sizeof(float2)));
+        CUDA_CHECK(cudaMemcpy(d_ewaldG2, h_g2, size_t(kEwaldLutSize) * sizeof(float2), cudaMemcpyHostToDevice));
+        float4 h_c64[kEwaldCubicN];
+        aaBuildEwaldCubic64Host(h_c64, double(sys.params.ewaldBeta), double(sys.params.rc));
+        CUDA_CHECK(cudaMalloc(&d_ewaldC64, size_t(kEwaldCubicN) * sizeof(float4)));
+        CUDA_CHECK(cudaMemcpy(d_ewaldC64, h_c64, size_t(kEwaldCubicN) * sizeof(float4), cudaMemcpyHostToDevice));
+    }
+    const float* lutPtr = (ewaldMode == 1) ? d_ewaldG : nullptr;
+    const AaEwaldPoly13* polyPtr = (ewaldMode == 2) ? &ewaldPoly : nullptr;
+    const float2* lutF2Ptr = (ewaldMode == 3) ? d_ewaldG2 : nullptr;
+    const float4* c64Ptr = (ewaldMode == 4) ? d_ewaldC64 : nullptr;
+
+    const int zMode = threeZone ? 2 : (coreShell ? 1 : 0);
     auto doRebuild = [&](cudaStream_t st) {
-        if (cluster4x8) launchClusterFullRebuild(W, S, ws, cws, d_box, lcfg, d_acc, st);
-        else            launchListRebuild(W, S, ws, d_box, lcfg, d_acc, st);
+        if (cellSlot)        launchCellSlotFullRebuild(W, S, ws, csw, d_box, lcfg, d_acc, st);
+        else if (tile16)     launchTile16FullRebuild(W, S, ws, tws, d_box, lcfg, d_acc, st);
+        else if (fastK1)     launchHybridFullRebuild(W, S, ws, tws, d_box, lcfg, d_acc, st, zMode);
+        else if (tileK1)     launchTile16FullListRebuild(W, S, ws, tws, d_box, lcfg, d_acc, st);
+        else if (quad4x8)    launchQuadFullRebuild(W, S, ws, qws, d_box, lcfg, d_acc, st);
+        else if (cluster4x8) launchClusterFullRebuild(W, S, ws, cws, d_box, lcfg, d_acc, st);
+        else
+        {
+            launchListRebuild(W, S, ws, d_box, lcfg, d_acc, st);
+            if (!halfList && (threeZone || coreShell)) launchListPrune32(W, ws, d_box, lcfg, d_acc, st, -1, zMode);
+        }
     };
     auto doPrune = [&](cudaStream_t st) {
-        if (cluster4x8) launchClusterPrune(W, cws, d_box, lcfg, d_acc, st);
-        else            launchListPrune(W, ws, d_box, lcfg, d_acc, st);
+        if (cellSlot)        launchCellSlotPrune(W, csw, d_box, lcfg, d_acc, st);
+        else if (tile16)     launchTile16Prune(W, tws, d_box, lcfg, d_acc, st);
+        else if (fastK1)     launchHybridFullPrune(W, ws, d_box, lcfg, d_acc, st, zMode);
+        else if (tileK1)     launchTile16FullListPrune(W, ws, tws, d_box, lcfg, d_acc, st);
+        else if (quad4x8)    launchQuadPrune(W, qws, d_box, lcfg, d_acc, st);
+        else if (cluster4x8) launchClusterPrune(W, cws, d_box, lcfg, d_acc, st);
+        else if (!halfList && (threeZone || coreShell)) launchListPrune32(W, ws, d_box, lcfg, d_acc, st, -1, zMode);
+        else                 launchListPrune(W, ws, d_box, lcfg, d_acc, st);
     };
-    auto doWaterNb = [&](bool calcEV, cudaStream_t st) {
-        if (cluster4x8) launchWaterCluster4x8HalfNb(W, d_box, cws, calcEV, sys.params, d_acc, st);
-        else            launchWaterWaterNb(W, d_box, ws.d_innerWW, ws.d_innerCountWW, lcfg.maxInnerWW, halfList, calcEV, sys.params, d_acc, st);
+    auto doWaterNb = [&](bool calcEV, cudaStream_t st, bool zeroBuf = true) {
+        if (cellSlot)        launchWaterCellSlotHalfNb(W, d_box, csw, calcEV, sys.params, d_acc, st, (ewaldMode == 1 || ewaldMode == 3) ? d_ewaldG : nullptr, polyPtr, c64Ptr);
+        else if (tile16)     launchWaterTile16HalfNb(W, d_box, tws, calcEV, sys.params, d_acc, st, zeroBuf, lutPtr, (ewaldMode == 0 || ewaldMode == 1) ? nullptr : &ewaldPoly);
+        else if (quad4x8)    launchWaterQuad4x8HalfNb(W, d_box, qws, calcEV, sys.params, d_acc, st, zeroBuf, lutPtr, polyPtr, lutF2Ptr, c64Ptr);
+        else if (cluster4x8) launchWaterCluster4x8HalfNb(W, d_box, cws, calcEV, sys.params, d_acc, st, zeroBuf, (ewaldMode != 0) ? d_ewaldG : nullptr);
+        else if (!halfList && threeZone) launchWaterWater3ZoneFullNb(W, d_box, ws.d_innerWW, ws.d_coreCountWW, ws.d_midCountWW, ws.d_innerCountWW, lcfg.maxInnerWW, calcEV, sys.params, d_acc, st, (ewaldMode == 1 || ewaldMode == 3) ? d_ewaldG : nullptr, polyPtr, c64Ptr);
+        else if (!halfList && coreShell) launchWaterWaterCoreShellFullNb(W, d_box, ws.d_innerWW, ws.d_coreCountWW, ws.d_innerCountWW, lcfg.maxInnerWW, calcEV, sys.params, d_acc, st, (ewaldMode == 1 || ewaldMode == 3) ? d_ewaldG : nullptr, polyPtr, c64Ptr);
+        else                 launchWaterWaterNb(W, d_box, ws.d_innerWW, ws.d_innerCountWW, lcfg.maxInnerWW, halfList, calcEV, sys.params, d_acc, st, lutPtr, polyPtr, lutF2Ptr, c64Ptr, twoZone ? ws.d_coreCountWW : nullptr);
     };
 
     if (mode == "step0")
@@ -436,13 +580,13 @@ int main(int argc, char** argv)
         int* d_missed = nullptr;
         CUDA_CHECK(cudaMalloc(&d_missed, sizeof(int)));
         CUDA_CHECK(cudaMemsetAsync(d_missed, 0, sizeof(int), sMain));
-        if (!cluster4x8)
+        if (!cluster4x8 && !quad4x8 && !tile16)
         {
             aaAuditWaterListCompletenessKernel<<<(W.nWaters + 127) / 128, 128, 0, sMain>>>(
                 W.nWaters, W.wO, d_box, ws.d_innerWW, ws.d_innerCountWW,
                 lcfg.maxInnerWW, sys.params.rOO_cut2, lcfg.useHalfList, d_missed);
         }
-        else
+        else if (cluster4x8)
         {
             aaAuditClusterListCompletenessKernel<<<(cws.maxClusters + 127) / 128, 128, 0, sMain>>>(
                 cws, W.wO, d_box, sys.params.rOO_cut2, d_missed);
@@ -503,6 +647,8 @@ int main(int argc, char** argv)
                << "  \"n_solute\": " << S.nSolute << ", \"n_waters\": " << W.nWaters << ", \"ndof\": " << ndof << ",\n"
                << "  \"beta\": " << double(sys.params.ewaldBeta)
                << ", \"sh_ewald\": " << double(sys.params.ewaldShift) << ",\n"
+               << "  \"rlist_outer\": " << double(sys.params.rc + lcfg.bufOuterOO)
+               << ", \"rlist_inner\": " << double(sys.params.rc + lcfg.bufInnerOO) << ",\n"
                << "  \"grid\": [" << sys.params.pmeNx << "," << sys.params.pmeNy << "," << sys.params.pmeNz << "],\n"
                << "  \"box\": [" << double(sys.box.box.x) << "," << double(sys.box.box.y) << "," << double(sys.box.box.z) << "],\n"
                << "  \"missed_pairs\": " << hMissed << ", \"overflow_flags\": " << hAcc.overflowFlags << ",\n"
@@ -695,46 +841,138 @@ int main(int argc, char** argv)
         };
 
         std::printf("=== Per-Kernel Micro-Profile ===\n");
-        const double usRebuild = timeKernel(cluster4x8 ? "K1_cluster_rebuild" : "K1_list_rebuild", 20, [&]() {
+        const double usRebuild = timeKernel(cellSlot ? "K1_cellslot_rebuild" : (tile16 ? "K1_tile16_rebuild" : (fastK1 ? "K1_hybrid_rebuild" : (tileK1 ? "K1_tilek1_rebuild" : (quad4x8 ? "K1_quad_rebuild" : (cluster4x8 ? "K1_cluster_rebuild" : "K1_list_rebuild"))))), 20, [&]() {
             doRebuild(sMain);
         });
-        const double usPrune = timeKernel(cluster4x8 ? "K1_cluster_prune" : "K1_list_prune", 50, [&]() {
+        const double usPrune = timeKernel(cellSlot ? "K1_cellslot_prune" : (tile16 ? "K1_tile16_prune" : (fastK1 ? "K1_prune32" : (tileK1 ? "K1_tilek1_prune" : (quad4x8 ? "K1_quad_prune" : (cluster4x8 ? "K1_cluster_prune" : "K1_list_prune"))))), 50, [&]() {
             doPrune(sMain);
         });
-        const double usWW = timeKernel(cluster4x8 ? "K2_WW_cluster4x8" : (halfList ? "K2_WW_half" : "K2_WW_full"), 100, [&]() {
-            if (halfList)
+        const double usWW = timeKernel(cellSlot ? "K2_WW_cellslot" : (tile16 ? "K2_WW_tile16" : (quad4x8 ? "K2_WW_quad4x8" : (cluster4x8 ? "K2_WW_cluster4x8" : (halfList ? "K2_WW_half" : (threeZone ? "K2_WW_3zone" : (coreShell ? "K2_WW_core_plus_shell" : (twoZone ? "K2_WW_full_2zone" : "K2_WW_full"))))))), 100, [&]() {
+            if (halfList && !cluster4x8 && !quad4x8 && !tile16 && !cellSlot)
             {
                 cudaMemsetAsync(W.fNbO, 0, wBytes, sMain);
                 cudaMemsetAsync(W.fNbH1, 0, wBytes, sMain);
                 cudaMemsetAsync(W.fNbH2, 0, wBytes, sMain);
             }
-            doWaterNb(false, sMain);
+            doWaterNb(false, sMain, cluster4x8 || quad4x8 || tile16);
         });
+        if (!halfList && coreShell)
+        {
+            const int cBlk = (W.nWaters * 8 + 127) / 128;
+            const int sBlk = (W.nWaters + 3) / 4;
+            const float* csLut = (ewaldMode == 1 || ewaldMode == 3) ? d_ewaldG : nullptr;
+            (void)timeKernel("  K2_WW_core_only", 100, [&]() {
+                if (polyPtr) aaWaterWaterCoreFullNbKernel<false, 2><<<cBlk, 128, 0, sMain>>>(W, d_box, ws.d_innerWW, ws.d_coreCountWW, lcfg.maxInnerWW, sys.params, d_acc, nullptr, *polyPtr, nullptr);
+                else         aaWaterWaterCoreFullNbKernel<false, 1><<<cBlk, 128, 0, sMain>>>(W, d_box, ws.d_innerWW, ws.d_coreCountWW, lcfg.maxInnerWW, sys.params, d_acc, csLut, AaEwaldPoly13{}, nullptr);
+            });
+            (void)timeKernel("  K2_WW_shell_compacted", 100, [&]() {
+                if (polyPtr) aaWaterWaterShellCompactedNbKernel<false, 2><<<sBlk, 128, 0, sMain>>>(W, d_box, ws.d_innerWW, ws.d_coreCountWW, ws.d_innerCountWW, lcfg.maxInnerWW, sys.params, d_acc, nullptr, *polyPtr, nullptr);
+                else         aaWaterWaterShellCompactedNbKernel<false, 1><<<sBlk, 128, 0, sMain>>>(W, d_box, ws.d_innerWW, ws.d_coreCountWW, ws.d_innerCountWW, lcfg.maxInnerWW, sys.params, d_acc, csLut, AaEwaldPoly13{}, nullptr);
+            });
+        }
         double usSol = 0.0, usBond = 0.0;
         if (S.nSolute > 0)
         {
-            usSol = timeKernel("K2_SW_and_SS", 100, [&]() {
-                cudaMemsetAsync(S.fNb, 0, size_t(S.nSolute) * sizeof(float4), sMain);
-                launchSoluteNb(S, W, excl, d_box, ws.d_nbrSW, ws.d_countSW, lcfg.maxSolWater, false, sys.params, d_acc, sMain);
-            });
-            usBond = timeKernel("K4_bonded_14", 100, [&]() {
-                launchBonded(S, B, d_box, false, d_acc, sMain);
-            });
+            if (solFast)
+            {
+                usSol = timeKernel("K2_SW_fast_only", 100, [&]() {
+                    cudaMemsetAsync(S.fNb, 0, size_t(S.nSolute) * sizeof(float4), sMain);
+                    launchSoluteNbFast(S, W, excl, d_box, ws.d_nbrSW, ws.d_countSW, lcfg.maxSolWater, false, sys.params, d_acc, sMain, false, d_ewaldG, /*skipSoluteSolute=*/true);
+                });
+                usBond = timeKernel("K2_SS_plus_K4_fused", 100, [&]() {
+                    launchSoluteSoluteAndBondedFused(S, excl, B, d_box, false, sys.params, d_acc, sMain);
+                });
+            }
+            else
+            {
+                usSol = timeKernel("K2_SW_and_SS", 100, [&]() {
+                    cudaMemsetAsync(S.fNb, 0, size_t(S.nSolute) * sizeof(float4), sMain);
+                    launchSoluteNb(S, W, excl, d_box, ws.d_nbrSW, ws.d_countSW, lcfg.maxSolWater, false, sys.params, d_acc, sMain);
+                });
+                usBond = timeKernel("K4_bonded_14", 100, [&]() {
+                    launchBonded(S, B, d_box, false, d_acc, sMain);
+                });
+            }
         }
         // Time PME on sMain for clean isolated measurement
         cufftSetStream(pme.planR2C, sMain);
         cufftSetStream(pme.planC2R, sMain);
-        const double usPme = timeKernel(useFft52 ? "K3_PME_fused_fft52" : "K3_PME_cufft_52cubed", 100, [&]() {
+        const double usPme = timeKernel(useFft52 ? (pmeFast ? "K3_PME_fused6_fft52" : "K3_PME_fused_fft52") : "K3_PME_cufft_52cubed", 100, [&]() {
             if (useFft52)
-                launchPmeStepFft52(pme, W, S, d_box, false, sys.params, d_acc, sMain);
+                launchPmeStepFft52(pme, W, S, d_box, false, sys.params, d_acc, sMain, pmeFast);
             else
-                launchPmeStep(pme, W, S, d_box, false, sys.params, d_acc, sMain);
+                launchPmeStep(pme, W, S, d_box, false, sys.params, d_acc, sMain, pmeFast);
         });
+        if (useFft52 && pme.nx == 52 && pme.ny == 52 && pme.nz == 52)
+        {
+            if (pmeFast)
+            {
+                const int wBlkS = (W.nWaters + 31) / 32;
+                const int sBlkS = (S.nSolute > 0) ? ((S.nSolute * 4 + 191) / 192) : 0;
+                (void)timeKernel("  K3a_pme_spread_fused6", 100, [&]() {
+                    cudaMemsetAsync(pme.d_realGrid, 0, size_t(52 * 52 * 52) * sizeof(float), sMain);
+                    aaPmeSpreadWaterFused6Kernel<true, false><<<wBlkS + sBlkS, 192, 0, sMain>>>(
+                        W, S, wBlkS, d_box, 52, 52, 52, sys.params.qO, sys.params.qH, pme.d_realGrid);
+                });
+                (void)timeKernel("  K3b_pme_fft52_solve", 100, [&]() {
+                    aaPmeFft52ZPairedR2cKernel<<<169, 128, 0, sMain>>>(pme.d_realGrid, pme.d_cplxGrid);
+                    aaPmeFft52YKernel<-1><<<176, 128, 0, sMain>>>(pme.d_cplxGrid);
+                    aaPmeFft52XFusedSolveKernel<false><<<176, 128, 0, sMain>>>(
+                        pme.d_cplxGrid, pme.d_modX, pme.d_modY, pme.d_modZ, d_box, sys.params.fc, sys.params.ewaldBeta2, d_acc);
+                    aaPmeFft52YKernel<+1><<<176, 128, 0, sMain>>>(pme.d_cplxGrid);
+                    aaPmeFft52ZPairedC2rKernel<<<169, 128, 0, sMain>>>(pme.d_cplxGrid, pme.d_realGrid);
+                });
+                const int wBlkG = (W.nWaters + 63) / 64;
+                const int sBlkG = (S.nSolute > 0) ? ((S.nSolute * 4 + 127) / 128) : 0;
+                (void)timeKernel("  K3c_pme_gather_fused2", 100, [&]() {
+                    aaPmeGatherWaterFused2Kernel<true, false><<<wBlkG + sBlkG, 128, 0, sMain>>>(
+                        W, S, wBlkG, d_box, 52, 52, 52, sys.params.qO, sys.params.qH, pme.d_realGrid);
+                });
+            }
+            else
+            {
+                (void)timeKernel("  K3a_pme_spread_combined", 100, [&]() {
+                    cudaMemsetAsync(pme.d_realGrid, 0, size_t(52 * 52 * 52) * sizeof(float), sMain);
+                    if (W.nWaters > 0)
+                        aaPmeSpreadWaterCombinedKernel<<<(W.nWaters + 3) / 4, 128, 0, sMain>>>(
+                            W, d_box, 52, 52, 52, sys.params.qO, sys.params.qH, pme.d_realGrid);
+                    if (S.nSolute > 0)
+                        aaPmeSpreadSoluteKernel<<<(S.nSolute * 16 + 127) / 128, 128, 0, sMain>>>(
+                            S, d_box, 52, 52, 52, pme.d_realGrid);
+                });
+                (void)timeKernel("  K3b_pme_fft52_solve", 100, [&]() {
+                    aaPmeFft52ZPairedR2cKernel<<<169, 128, 0, sMain>>>(pme.d_realGrid, pme.d_cplxGrid);
+                    aaPmeFft52YKernel<-1><<<176, 128, 0, sMain>>>(pme.d_cplxGrid);
+                    aaPmeFft52XFusedSolveKernel<false><<<176, 128, 0, sMain>>>(
+                        pme.d_cplxGrid, pme.d_modX, pme.d_modY, pme.d_modZ, d_box, sys.params.fc, sys.params.ewaldBeta2, d_acc);
+                    aaPmeFft52YKernel<+1><<<176, 128, 0, sMain>>>(pme.d_cplxGrid);
+                    aaPmeFft52ZPairedC2rKernel<<<169, 128, 0, sMain>>>(pme.d_cplxGrid, pme.d_realGrid);
+                });
+                (void)timeKernel("  K3c_pme_gather", 100, [&]() {
+                    if (W.nWaters > 0)
+                        aaPmeGatherWaterKernel<<<(W.nWaters * 12 + 127) / 128, 128, 0, sMain>>>(
+                            W, d_box, 52, 52, 52, sys.params.qO, sys.params.qH, pme.d_realGrid);
+                    if (S.nSolute > 0)
+                        aaPmeGatherSoluteKernel<<<(S.nSolute * 4 + 63) / 64, 64, 0, sMain>>>(
+                            S, d_box, 52, 52, 52, pme.d_realGrid);
+                });
+            }
+        }
         const double usStep = timeKernel("K5_K6_water_update_settle", 100, [&]() {
             aaBenchWaterStepKernel<<<(W.nWaters + 127) / 128, 128, 0, sMain>>>(W, sys.params, halfList);
         });
 
-        // 2. Capture full nstlist-step CUDA Graph with Stream A / Stream B PME overlap!
+        // 2. Restore clean equilibrated coordinates before CUDA-Graph capture (prevents 100-iter K5_K6 micro-timing drift/NaN!)
+        CUDA_CHECK(cudaMemcpy(W.wO, sys.wO.data(), wBytes, cudaMemcpyHostToDevice));
+        CUDA_CHECK(cudaMemcpy(W.wH1, sys.wH1.data(), wBytes, cudaMemcpyHostToDevice));
+        CUDA_CHECK(cudaMemcpy(W.wH2, sys.wH2.data(), wBytes, cudaMemcpyHostToDevice));
+        CUDA_CHECK(cudaMemcpy(W.vO, sys.vO.data(), wBytes, cudaMemcpyHostToDevice));
+        CUDA_CHECK(cudaMemcpy(W.vH1, sys.vH1.data(), wBytes, cudaMemcpyHostToDevice));
+        CUDA_CHECK(cudaMemcpy(W.vH2, sys.vH2.data(), wBytes, cudaMemcpyHostToDevice));
+        CUDA_CHECK(cudaMemcpy(W.origIdx, sys.waterOrigIdx.data(), size_t(W.nWaters) * sizeof(int), cudaMemcpyHostToDevice));
+        CUDA_CHECK(cudaMemset(d_acc, 0, sizeof(AaAccumulators)));
+
+        // Capture full nstlist-step CUDA Graph with Stream A / Stream B PME overlap!
         cufftSetStream(pme.planR2C, overlap ? sPme : sMain);
         cufftSetStream(pme.planC2R, overlap ? sPme : sMain);
         // Warmup once outside capture
@@ -749,7 +987,7 @@ int main(int argc, char** argv)
 
         cudaGraph_t graph{};
         cudaGraphExec_t graphExec{};
-        CUDA_CHECK(cudaStreamBeginCapture(sMain, cudaStreamCaptureModeGlobal));
+        CUDA_CHECK(cudaStreamBeginCapture(sMain, cudaStreamCaptureModeThreadLocal));
         doRebuild(sMain);
         for (int st = 0; st < nstlist; ++st)
         {
@@ -762,17 +1000,28 @@ int main(int argc, char** argv)
                 CUDA_CHECK(cudaEventRecord(evCoords, sMain));
                 CUDA_CHECK(cudaStreamWaitEvent(sPme, evCoords, 0));
             }
-            doWaterNb(false, sMain);
+            // K5 (aaBenchWaterStepKernel) already fused-zeros W.fNb* at end of prior step -> zeroBuf=false!
+            const bool solOnPme = (S.nSolute > 0) && overlap && overlapSol;
+            doWaterNb(false, sMain, false);
+            if (useFft52)
+                launchPmeStepFft52(pme, W, S, d_box, false, sys.params, d_acc, overlap ? sPme : sMain, pmeFast);
+            else
+                launchPmeStep(pme, W, S, d_box, false, sys.params, d_acc, overlap ? sPme : sMain, pmeFast);
             if (S.nSolute > 0)
             {
-                cudaMemsetAsync(S.fNb, 0, size_t(S.nSolute) * sizeof(float4), sMain);
-                launchSoluteNb(S, W, excl, d_box, ws.d_nbrSW, ws.d_countSW, lcfg.maxSolWater, false, sys.params, d_acc, sMain);
-                launchBonded(S, B, d_box, false, d_acc, sMain);
+                cudaStream_t solSt = solOnPme ? sPme : sMain;
+                cudaMemsetAsync(S.fNb, 0, size_t(S.nSolute) * sizeof(float4), solSt);
+                if (solFast)
+                {
+                    launchSoluteNbFast(S, W, excl, d_box, ws.d_nbrSW, ws.d_countSW, lcfg.maxSolWater, false, sys.params, d_acc, solSt, solOnPme, d_ewaldG, /*skipSoluteSolute=*/true);
+                    launchSoluteSoluteAndBondedFused(S, excl, B, d_box, false, sys.params, d_acc, solSt);
+                }
+                else
+                {
+                    launchSoluteNb(S, W, excl, d_box, ws.d_nbrSW, ws.d_countSW, lcfg.maxSolWater, false, sys.params, d_acc, solSt, solOnPme);
+                    launchBonded(S, B, d_box, false, d_acc, solSt);
+                }
             }
-            if (useFft52)
-                launchPmeStepFft52(pme, W, S, d_box, false, sys.params, d_acc, overlap ? sPme : sMain);
-            else
-                launchPmeStep(pme, W, S, d_box, false, sys.params, d_acc, overlap ? sPme : sMain);
             if (overlap)
             {
                 CUDA_CHECK(cudaEventRecord(evPme, sPme));
@@ -781,7 +1030,11 @@ int main(int argc, char** argv)
             aaBenchWaterStepKernel<<<(W.nWaters + 127) / 128, 128, 0, sMain>>>(W, sys.params, halfList);
         }
         CUDA_CHECK(cudaStreamEndCapture(sMain, &graph));
+#if CUDART_VERSION >= 12000
+        CUDA_CHECK(cudaGraphInstantiate(&graphExec, graph, 0));
+#else
         CUDA_CHECK(cudaGraphInstantiate(&graphExec, graph, nullptr, nullptr, 0));
+#endif
 
         // Warmup 2 epochs, then time nEpochs
         const int nEpochs = (steps + nstlist - 1) / nstlist;
@@ -802,6 +1055,9 @@ int main(int argc, char** argv)
         const double usPerStep = double(totalMs) * 1000.0 / double(totalSteps);
         const double nsPerDay  = (double(sys.params.dt) * 86400.0e3) / usPerStep;
 
+        // VERA 1726 §6 / NEON 1959 §2.6: verify finite state after captured-graph profile epoch (fail-closed kFlagNonFinite!)
+        launchCheckFiniteState(W, S, d_box, d_acc, sMain);
+        CUDA_CHECK(cudaStreamSynchronize(sMain));
         AaAccumulators hAcc{};
         CUDA_CHECK(cudaMemcpy(&hAcc, d_acc, sizeof(AaAccumulators), cudaMemcpyDeviceToHost));
         std::printf("=== Full Captured CUDA-Graph Epoch (%d epochs x %d steps = %d steps) ===\n",
@@ -817,9 +1073,22 @@ int main(int argc, char** argv)
         cudaGraphDestroy(graph);
         cudaEventDestroy(t0);
         cudaEventDestroy(t1);
+        if (hAcc.overflowFlags != 0)
+        {
+            std::fprintf(stderr, "ERROR: VOID profile run (overflowFlags=%d)\n", hAcc.overflowFlags);
+            return 3;
+        }
     }
 
+    if (d_swFix) cudaFree(d_swFix);
+    cudaFree(d_ewaldC64);
+    cudaFree(d_ewaldG2);
+    cudaFree(d_ewaldG);
+    destroyCellSlotWorkspace(csw);
+    destroyTile16ListWorkspace(tws);
+    destroyQuadListWorkspace(qws);
     destroyClusterListWorkspace(cws);
+    freeListWorkspace(ws);
     destroyAaPmePlan(pme);
     cudaEventDestroy(evCoords);
     cudaEventDestroy(evPme);

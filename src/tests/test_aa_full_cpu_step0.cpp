@@ -103,7 +103,7 @@ struct Step0Report
     double elapsedMs = 0.0;
 };
 
-static Step0Report evalSystemCpu(const AaLoadedSystem& sys)
+static Step0Report evalSystemCpu(const AaLoadedSystem& sys, int ewaldMode = 0)
 {
     const auto t0 = std::chrono::steady_clock::now();
     Step0Report rep{};
@@ -112,6 +112,10 @@ static Step0Report evalSystemCpu(const AaLoadedSystem& sys)
     const int nAtoms = nSol + 3 * nWat;
     const AaBoxState b = sys.box;
     const AaPhysicsParams& p = sys.params;
+    float h_ewaldG[kEwaldLutSize];
+    aaBuildEwaldGLutHost(h_ewaldG, double(p.ewaldBeta), double(p.rc));
+    const float lutScale = float(kEwaldLutN) / p.rc2;
+    const AaEwaldPoly13 poly13 = aaBuildEwaldPoly13Host(double(p.ewaldBeta), double(p.rc));
 
     std::vector<double> fNb(size_t(nAtoms) * 3, 0.0);
     std::vector<double> fPme(size_t(nAtoms) * 3, 0.0);
@@ -176,11 +180,30 @@ static Step0Report evalSystemCpu(const AaLoadedSystem& sys)
                     const float3 h2j = make_float3(sys.wH2[wj].x, sys.wH2[wj].y, sys.wH2[wj].z);
                     float3 fOi{0,0,0}, fH1i{0,0,0}, fH2i{0,0,0};
                     float3 fOj{0,0,0}, fH1j{0,0,0}, fH2j{0,0,0};
-                    aaEvalWaterWaterPair<true, true>(
-                        oi, h1i, h2i, oj, h1j, h2j,
-                        b.box, b.invBox, p,
-                        fOi, fH1i, fH2i, fOj, fH1j, fH2j,
-                        eLj, eCoul, rep.virDirect, 1.0);
+                    if (ewaldMode == 2)
+                    {
+                        aaEvalWaterWaterPair<true, true, 2>(
+                            oi, h1i, h2i, oj, h1j, h2j,
+                            b.box, b.invBox, p,
+                            fOi, fH1i, fH2i, fOj, fH1j, fH2j,
+                            eLj, eCoul, rep.virDirect, 1.0, nullptr, 0.0f, &poly13);
+                    }
+                    else if (ewaldMode == 1)
+                    {
+                        aaEvalWaterWaterPair<true, true, 1>(
+                            oi, h1i, h2i, oj, h1j, h2j,
+                            b.box, b.invBox, p,
+                            fOi, fH1i, fH2i, fOj, fH1j, fH2j,
+                            eLj, eCoul, rep.virDirect, 1.0, h_ewaldG, lutScale);
+                    }
+                    else
+                    {
+                        aaEvalWaterWaterPair<true, true, 0>(
+                            oi, h1i, h2i, oj, h1j, h2j,
+                            b.box, b.invBox, p,
+                            fOi, fH1i, fH2i, fOj, fH1j, fH2j,
+                            eLj, eCoul, rep.virDirect, 1.0);
+                    }
                     addF(fNb, nSol + 3 * wi + 0, fOi);
                     addF(fNb, nSol + 3 * wi + 1, fH1i);
                     addF(fNb, nSol + 3 * wi + 2, fH2i);
@@ -583,20 +606,33 @@ static void saveAndPrint(const std::string& tag, const AaLoadedSystem& sys, cons
 
 int main(int argc, char** argv)
 {
-    const std::string dir = (argc > 1) ? argv[1] : ".work/aa_inputs/extract";
-    const std::string outDir = (argc > 2) ? argv[2] : ".work/nova_step0";
+    std::string dir = ".work/aa_inputs/extract";
+    std::string outDir = ".work/nova_step0";
+    std::string groOverride = "";
+    int ewaldMode = 0;
+    int pos = 0;
+    for (int i = 1; i < argc; ++i)
+    {
+        std::string a = argv[i];
+        if (a == "--lut") ewaldMode = 1;
+        else if (a == "--poly13") ewaldMode = 2;
+        else if (a == "--gro" && i + 1 < argc) groOverride = argv[++i];
+        else if (pos == 0) { dir = a; ++pos; }
+        else if (pos == 1) { outDir = a; ++pos; }
+    }
 
     const std::string atp = dir + "/atomtypes.itp";
     const std::string itp = dir + "/SURF74__q0__pH4p8-AA.itp";
-    const std::string gro = dir + "/pre_em.gro";
+    const std::string gro = groOverride.empty() ? (dir + "/pre_em.gro") : groOverride;
+    const char* suf = (ewaldMode == 2) ? "_poly13" : ((ewaldMode == 1) ? "_lut" : "_pre_em");
 
     const AaLoadedSystem ddao = loadAaDdaoSystem(atp, itp, gro, false);
-    const Step0Report repDdao = evalSystemCpu(ddao);
-    saveAndPrint("DDAO pre_em.gro", ddao, repDdao, outDir + "/ddao_pre_em");
+    const Step0Report repDdao = evalSystemCpu(ddao, ewaldMode);
+    saveAndPrint("DDAO", ddao, repDdao, outDir + "/ddao" + suf);
 
     const AaLoadedSystem w7018 = loadAaDdaoSystem(atp, itp, gro, true);
-    const Step0Report repW = evalSystemCpu(w7018);
-    saveAndPrint("W7018 (pre_em waters)", w7018, repW, outDir + "/w7018_pre_em");
+    const Step0Report repW = evalSystemCpu(w7018, ewaldMode);
+    saveAndPrint("W7018", w7018, repW, outDir + "/w7018" + suf);
 
     // Sanity assertions: Newton's 3rd law on direct+bonded exact to FP32 ULP (< 1e-6 * maxF); PME grid residual small
     const double netNbMax = std::max({std::abs(repDdao.netNb[0]), std::abs(repDdao.netNb[1]), std::abs(repDdao.netNb[2])});

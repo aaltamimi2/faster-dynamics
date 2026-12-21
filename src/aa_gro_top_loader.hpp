@@ -44,6 +44,7 @@ struct AaLoadedSystem
     // Solute host arrays
     std::vector<float4>       solXQ;
     std::vector<float4>       solVM;
+    std::vector<float>        solMass; // Exact float32 solute masses (TPR order 0..nSolute-1)
     std::vector<int>          solType;
     std::vector<float>        c6Table;
     std::vector<float>        c12Table;
@@ -236,9 +237,11 @@ inline AaLoadedSystem loadAaDdaoSystem(
     sys.solType.resize(sys.nSolute);
     sys.solXQ.resize(sys.nSolute);
     sys.solVM.resize(sys.nSolute);
+    sys.solMass.resize(sys.nSolute);
     for (int i = 0; i < sys.nSolute; ++i)
     {
         sys.solType[i]  = solAtoms[i].type;
+        sys.solMass[i]  = float(solAtoms[i].mass);
         sys.totalCharge += solAtoms[i].q;
         sys.sumSoluteQ2 += solAtoms[i].q * solAtoms[i].q;
     }
@@ -334,8 +337,9 @@ inline AaLoadedSystem loadAaDdaoSystem(
         {
             for (int i = 0; i < sys.nSolute; ++i)
             {
+                const float mF = float(solAtoms[i].mass);
                 sys.solXQ[i] = make_float4(pos[i].x, pos[i].y, pos[i].z, float(solAtoms[i].q));
-                sys.solVM[i] = make_float4(vel[i].x, vel[i].y, vel[i].z, float(1.0 / solAtoms[i].mass));
+                sys.solVM[i] = make_float4(vel[i].x, vel[i].y, vel[i].z, float(1.0 / double(mF)));
             }
         }
         sys.wO.resize(sys.nWaters);  sys.wH1.resize(sys.nWaters); sys.wH2.resize(sys.nWaters);

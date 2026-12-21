@@ -28,13 +28,16 @@ run_cfg() {
 
 # 1. W7018 (M1 water-only)
 run_cfg w7018_full_cufft     --water-only
+run_cfg w7018_full_fft52     --water-only --fft52
 run_cfg w7018_half_cufft     --water-only --half-list
+run_cfg w7018_half_fft52     --water-only --half-list --fft52
 run_cfg w7018_c4x8_cufft     --water-only --cluster4x8
 run_cfg w7018_c4x8_fft52     --water-only --cluster4x8 --fft52
 run_cfg w7018_c4x8_fft52_no  --water-only --cluster4x8 --fft52 --no-overlap
 
 # 2. Full AA DDAO (21,089 atoms)
 run_cfg ddao_full_cufft
+run_cfg ddao_full_fft52      --fft52
 run_cfg ddao_c4x8_cufft      --cluster4x8
 run_cfg ddao_c4x8_fft52      --cluster4x8 --fft52
 run_cfg ddao_c4x8_fft52_no   --cluster4x8 --fft52 --no-overlap

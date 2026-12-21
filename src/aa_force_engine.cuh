@@ -11,6 +11,9 @@
 #include "aa_list.cuh"
 #include "aa_water_nb.cuh"
 #include "aa_water_cluster_nb.cuh"
+#include "aa_water_quad_nb.cuh"
+#include "aa_water_tile16_nb.cuh"
+#include "aa_water_cellslot_nb.cuh"
 #include "aa_solute_nb.cuh"
 #include "aa_pme.cuh"
 #include "aa_pme_fft52.cuh"
@@ -26,23 +29,45 @@ namespace aa
 
 enum class WaterNbMode : int
 {
-    Full       = 0, // 8 lanes/water full-list, zero force atomics
-    Half       = 1, // 4 lanes/water Newton-3rd-law half-list
-    Cluster4x8 = 2, // 2D-XY+Z AABB parity-balanced W4xW8 half-list (fastest!)
+    Full       = 0, // 8 lanes/water full-list, zero force atomics (M5: live Core/Shell + float2 LUT)
+    Half       = 1, // 8 lanes/water Newton-3rd-law parity half-list
+    Cluster4x8 = 2, // 2D-XY+Z AABB parity-balanced W4xW8 half-list (legacy M1)
+    Quad4x8    = 3, // M5 Q4xW8 warp-reduced half-list with exact individual j-water union list
+    Tile16     = 4, // M5-2 16x16 shared-memory compacted Core/Shell cluster half-list (coalesced atomics!)
+    CellSlot   = 5, // ZeroAtomic-Turbo 3x3x3 CellSlot-PairHalf (0 global atomics, 0 ATOMS, 100% bitwise!)
 };
 
 enum class PmeMode : int
 {
     CuFFT = 0, // Pre-allocated graph-safe cuFFT R2C/C2R (arbitrary grid)
-    Fft52 = 1, // 3-kernel fused Good-Thomas PFA-52 (exact for 52x52x52!)
+    Fft52 = 1, // 5-kernel zero-smem Good-Thomas PFA-52 (exact for 52x52x52!)
+};
+
+enum class EwaldForceMode : int
+{
+    Direct    = 0, // Exact degree-8 shifted erfcx (zero table)
+    Lut1536   = 1, // Minimax N=1536 shared-memory g(r^2) LUT (6,152 B smem)
+    Poly13    = 2, // Zero-smem/zero-LDS pure-FMA Chebyshev degree-13 g(r^2) (8.93e-7 <= 1e-6!)
+    Lut1536F2 = 3, // M5 Packed float2 LUT1536 (1 LDS.64 instead of 2 LDS + FSUB; bitwise equal to Lut1536!)
+    Cubic64   = 4, // M5-1b Ultra-compact 64-segment piecewise cubic (1 KB smem, 1 LDS.128 + 3 FMAs, 2.08e-7 <= 1e-6!)
 };
 
 struct AaForceEngineConfig
 {
-    WaterNbMode  waterMode = WaterNbMode::Cluster4x8;
-    PmeMode      pmeMode   = PmeMode::Fft52;
-    bool         overlap   = true;
-    AaListConfig listCfg   = makeDefaultListConfig();
+    WaterNbMode    waterMode   = WaterNbMode::Full;
+    PmeMode        pmeMode     = PmeMode::Fft52;
+    bool           overlap     = true;  // Proven +26 us/step overlap in m1b (1539 vs 1250 ns/day)!
+    bool           useEwaldLut = true;  // Legacy flag (mapped to ewaldMode when GMX5X_AA_EWALD_MODE unset)
+    EwaldForceMode ewaldMode   = EwaldForceMode::Cubic64;
+    bool           overlapSolute = true; // M5: overlap K2_SW/SS + K4 on streamPme after K3c (all water modes!)
+    bool           useTileK1     = false; // FullTurbo v2: Tile-K1 (retired)
+    bool           useTwoZone    = false; // FullTurbo v2: single-kernel TwoZone (retired)
+    bool           useCoreShell  = false; // M5u Pillar 1: Separate Lean Core + Warp-Compacted Shell (retired)
+    bool           use3Zone      = false; // M5v Pillar 2: Lean Branchless 3-Zone [Core|Mid|Far] Full K2_WW (ATOM*=0, RED*=0!)
+    bool           useFastK1     = false; // M5v Pillar 3: FastK1 v2 (Hybrid Tile16->d_outerWW 256-thr rebuild + 32-lane prune!)
+    bool           useFastPme    = false; // M5v Pillar 1: Lean 6-thr/water fused K3a spread + 2-thr/water fused K3c gather!
+    bool           useFastSolute = false; // M5v Pillar 4: Multi-block L1 LUT1536 K2_SW (140 blk, 0 d_swFix!) + fused 1-blk K2_SS+K4!
+    AaListConfig   listCfg       = makeDefaultListConfig();
 };
 
 inline AaForceEngineConfig makeForceEngineConfigFromEnv(const AaPhysicsParams& p)
@@ -54,6 +79,9 @@ inline AaForceEngineConfig makeForceEngineConfigFromEnv(const AaPhysicsParams& p
         if (std::strcmp(wm, "full") == 0)            cfg.waterMode = WaterNbMode::Full;
         else if (std::strcmp(wm, "half") == 0)       cfg.waterMode = WaterNbMode::Half;
         else if (std::strcmp(wm, "cluster4x8") == 0) cfg.waterMode = WaterNbMode::Cluster4x8;
+        else if (std::strcmp(wm, "quad4x8") == 0)    cfg.waterMode = WaterNbMode::Quad4x8;
+        else if (std::strcmp(wm, "tile16") == 0)     cfg.waterMode = WaterNbMode::Tile16;
+        else if (std::strcmp(wm, "cellslot") == 0)   cfg.waterMode = WaterNbMode::CellSlot;
     }
     if (const char* pm = std::getenv("GMX5X_AA_PME_MODE"))
     {
@@ -64,12 +92,57 @@ inline AaForceEngineConfig makeForceEngineConfigFromEnv(const AaPhysicsParams& p
     {
         cfg.overlap = (std::strcmp(ov, "0") != 0);
     }
+    if (const char* os = std::getenv("GMX5X_AA_OVERLAP_SOLUTE"))
+    {
+        cfg.overlapSolute = (std::strcmp(os, "0") != 0);
+    }
+    if (const char* tk = std::getenv("GMX5X_AA_TILE_K1"))
+    {
+        cfg.useTileK1 = (std::strcmp(tk, "0") != 0);
+    }
+    if (const char* tz = std::getenv("GMX5X_AA_TWO_ZONE"))
+    {
+        cfg.useTwoZone = (std::strcmp(tz, "0") != 0);
+    }
+    if (const char* cs = std::getenv("GMX5X_AA_CORE_SHELL"))
+    {
+        cfg.useCoreShell = (std::strcmp(cs, "0") != 0);
+    }
+    if (const char* z3 = std::getenv("GMX5X_AA_3ZONE"))
+    {
+        cfg.use3Zone = (std::strcmp(z3, "0") != 0);
+    }
+    if (const char* fk = std::getenv("GMX5X_AA_FAST_K1"))
+    {
+        cfg.useFastK1 = (std::strcmp(fk, "0") != 0);
+    }
+    if (const char* pf = std::getenv("GMX5X_AA_PME_FAST"))
+    {
+        cfg.useFastPme = (std::strcmp(pf, "0") != 0);
+    }
+    if (const char* sf = std::getenv("GMX5X_AA_SOLUTE_FAST"))
+    {
+        cfg.useFastSolute = (std::strcmp(sf, "0") != 0);
+    }
+    if (const char* lt = std::getenv("GMX5X_AA_EWALD_LUT"))
+    {
+        cfg.useEwaldLut = (std::strcmp(lt, "0") != 0);
+        if (!cfg.useEwaldLut) cfg.ewaldMode = EwaldForceMode::Direct;
+    }
+    if (const char* em = std::getenv("GMX5X_AA_EWALD_MODE"))
+    {
+        if (std::strcmp(em, "direct") == 0)         cfg.ewaldMode = EwaldForceMode::Direct;
+        else if (std::strcmp(em, "lut1536") == 0)   cfg.ewaldMode = EwaldForceMode::Lut1536;
+        else if (std::strcmp(em, "lut1536f2") == 0) cfg.ewaldMode = EwaldForceMode::Lut1536F2;
+        else if (std::strcmp(em, "poly13") == 0)    cfg.ewaldMode = EwaldForceMode::Poly13;
+        else if (std::strcmp(em, "cubic64") == 0)   cfg.ewaldMode = EwaldForceMode::Cubic64;
+    }
     // Automatically fall back to cuFFT if grid is not 52x52x52
     if (cfg.pmeMode == PmeMode::Fft52 && (p.pmeNx != 52 || p.pmeNy != 52 || p.pmeNz != 52))
     {
         cfg.pmeMode = PmeMode::CuFFT;
     }
-    cfg.listCfg.useHalfList = (cfg.waterMode == WaterNbMode::Half) ? 1 : 0;
+    cfg.listCfg = makeDefaultListConfig(p.rc, p.dOH, (cfg.waterMode == WaterNbMode::Half));
     return cfg;
 }
 
@@ -82,7 +155,15 @@ struct AaForceEngine
     AaPhysicsParams        params{};
     AaListWorkspace        listWs{};
     AaClusterListWorkspace clusterWs{};
-    AaPmePlan              pmePlan{};
+    AaQuadListWorkspace     quadWs{};
+    AaTile16ListWorkspace   tile16Ws{};
+    AaCellSlotListWorkspace cellSlotWs{};
+    AaPmePlan               pmePlan{};
+    unsigned long long*     d_swFix    = nullptr; // [nWaters * 9] exact int64 fixed-point K2_SW water accum (0-bit repeat!)
+    float*                 d_ewaldG   = nullptr; // [kEwaldLutSize] minimax g(r^2) LUT
+    float2*                d_ewaldG2  = nullptr; // [kEwaldLutSize] M5 packed float2 LUT (1 LDS.64!)
+    float4*                d_ewaldC64 = nullptr; // [kEwaldCubicN]  M5-1b 1 KB Cubic-64 LUT (1 LDS.128 + 3 FMAs!)
+    AaEwaldPoly13          ewaldPoly{};          // Zero-smem/zero-LDS degree-13 Chebyshev g(r^2)
     cudaStream_t           streamMain = nullptr;
     cudaStream_t           streamPme  = nullptr;
     cudaEvent_t            evCoords   = nullptr;
@@ -108,7 +189,10 @@ struct AaForceEngine
         }
         cfg.listCfg.useHalfList = (cfg.waterMode == WaterNbMode::Half) ? 1 : 0;
 
-        const bool needPerWater = (cfg.waterMode != WaterNbMode::Cluster4x8);
+        const bool needPerWater = (cfg.waterMode != WaterNbMode::Cluster4x8 &&
+                                   cfg.waterMode != WaterNbMode::Quad4x8 &&
+                                   cfg.waterMode != WaterNbMode::Tile16 &&
+                                   cfg.waterMode != WaterNbMode::CellSlot);
         if (!allocateListWorkspace(listWs, nWaters, nSolute, cfg.listCfg, needPerWater))
         {
             destroy();
@@ -122,10 +206,56 @@ struct AaForceEngine
                 return false;
             }
         }
+        else if (cfg.waterMode == WaterNbMode::Quad4x8 && nWaters > 0)
+        {
+            if (!allocateQuadListWorkspace(quadWs, nWaters))
+            {
+                destroy();
+                return false;
+            }
+        }
+        else if ((cfg.waterMode == WaterNbMode::Tile16 || (cfg.waterMode == WaterNbMode::Full && (cfg.useTileK1 || cfg.useFastK1))) && nWaters > 0)
+        {
+            if (!allocateTile16ListWorkspace(tile16Ws, nWaters))
+            {
+                destroy();
+                return false;
+            }
+        }
+        else if (cfg.waterMode == WaterNbMode::CellSlot && nWaters > 0)
+        {
+            if (!allocateCellSlotWorkspace(cellSlotWs, nWaters))
+            {
+                destroy();
+                return false;
+            }
+            cellSlotWs.cellCap = (cfg.ewaldMode == EwaldForceMode::Poly13)
+                                     ? kCsCellCapPoly
+                                     : ((cfg.ewaldMode == EwaldForceMode::Cubic64) ? kCsCellCapC64 : kCsCellCapLut);
+        }
         if (!createAaPmePlan(pmePlan, p.pmeNx, p.pmeNy, p.pmeNz, streamPme))
         {
             destroy();
             return false;
+        }
+        {
+            ewaldPoly = aaBuildEwaldPoly13Host(double(p.ewaldBeta), double(p.rc));
+            float h_g[kEwaldLutSize];
+            aaBuildEwaldGLutHost(h_g, double(p.ewaldBeta), double(p.rc));
+            float2 h_g2[kEwaldLutSize];
+            aaBuildEwaldG2LutHost(h_g2, double(p.ewaldBeta), double(p.rc));
+            float4 h_c64[kEwaldCubicN];
+            aaBuildEwaldCubic64Host(h_c64, double(p.ewaldBeta), double(p.rc));
+            if (cudaMalloc(&d_ewaldG, size_t(kEwaldLutSize) * sizeof(float)) != cudaSuccess ||
+                cudaMemcpy(d_ewaldG, h_g, size_t(kEwaldLutSize) * sizeof(float), cudaMemcpyHostToDevice) != cudaSuccess ||
+                cudaMalloc(&d_ewaldG2, size_t(kEwaldLutSize) * sizeof(float2)) != cudaSuccess ||
+                cudaMemcpy(d_ewaldG2, h_g2, size_t(kEwaldLutSize) * sizeof(float2), cudaMemcpyHostToDevice) != cudaSuccess ||
+                cudaMalloc(&d_ewaldC64, size_t(kEwaldCubicN) * sizeof(float4)) != cudaSuccess ||
+                cudaMemcpy(d_ewaldC64, h_c64, size_t(kEwaldCubicN) * sizeof(float4), cudaMemcpyHostToDevice) != cudaSuccess)
+            {
+                destroy();
+                return false;
+            }
         }
         if (cudaEventCreateWithFlags(&evCoords, cudaEventDisableTiming) != cudaSuccess ||
             cudaEventCreateWithFlags(&evPmeDone, cudaEventDisableTiming) != cudaSuccess)
@@ -141,7 +271,14 @@ struct AaForceEngine
     {
         if (evPmeDone)  { cudaEventDestroy(evPmeDone); evPmeDone = nullptr; }
         if (evCoords)   { cudaEventDestroy(evCoords);  evCoords  = nullptr; }
+        if (d_ewaldC64) { cudaFree(d_ewaldC64);        d_ewaldC64 = nullptr; }
+        if (d_ewaldG2)  { cudaFree(d_ewaldG2);         d_ewaldG2 = nullptr; }
+        if (d_ewaldG)   { cudaFree(d_ewaldG);          d_ewaldG  = nullptr; }
+        if (d_swFix)    { cudaFree(d_swFix);           d_swFix   = nullptr; }
         destroyAaPmePlan(pmePlan);
+        destroyCellSlotWorkspace(cellSlotWs);
+        destroyTile16ListWorkspace(tile16Ws);
+        destroyQuadListWorkspace(quadWs);
         destroyClusterListWorkspace(clusterWs);
         freeListWorkspace(listWs);
         initialized = false;
@@ -161,9 +298,36 @@ struct AaForceEngine
         {
             launchClusterFullRebuild(W, S, listWs, clusterWs, d_box, cfg.listCfg, d_acc, streamMain);
         }
+        else if (cfg.waterMode == WaterNbMode::Quad4x8)
+        {
+            launchQuadFullRebuild(W, S, listWs, quadWs, d_box, cfg.listCfg, d_acc, streamMain);
+        }
+        else if (cfg.waterMode == WaterNbMode::Tile16)
+        {
+            launchTile16FullRebuild(W, S, listWs, tile16Ws, d_box, cfg.listCfg, d_acc, streamMain);
+        }
+        else if (cfg.waterMode == WaterNbMode::CellSlot)
+        {
+            launchCellSlotFullRebuild(W, S, listWs, cellSlotWs, d_box, cfg.listCfg, d_acc, streamMain);
+        }
+        else if (cfg.waterMode == WaterNbMode::Full && cfg.useFastK1)
+        {
+            const int zMode = cfg.use3Zone ? 2 : (cfg.useCoreShell ? 1 : 0);
+            launchHybridFullRebuild(W, S, listWs, tile16Ws, d_box, cfg.listCfg, d_acc, streamMain, zMode);
+        }
+        else if (cfg.waterMode == WaterNbMode::Full && cfg.useTileK1)
+        {
+            launchTile16FullListRebuild(W, S, listWs, tile16Ws, d_box, cfg.listCfg, d_acc, streamMain);
+        }
         else
         {
             launchListRebuild(W, S, listWs, d_box, cfg.listCfg, d_acc, streamMain, stepIdx);
+            if (cfg.waterMode == WaterNbMode::Full && (cfg.use3Zone || cfg.useCoreShell))
+            {
+                // Partition step-0 inner list immediately so step 0 & G0 exercise all zones!
+                const int zMode = cfg.use3Zone ? 2 : 1;
+                launchListPrune32(W, listWs, d_box, cfg.listCfg, d_acc, streamMain, stepIdx, zMode);
+            }
         }
     }
 
@@ -178,9 +342,36 @@ struct AaForceEngine
         {
             launchClusterPrune(W, clusterWs, d_box, cfg.listCfg, d_acc, streamMain);
         }
+        else if (cfg.waterMode == WaterNbMode::Quad4x8)
+        {
+            launchQuadPrune(W, quadWs, d_box, cfg.listCfg, d_acc, streamMain);
+        }
+        else if (cfg.waterMode == WaterNbMode::Tile16)
+        {
+            launchTile16Prune(W, tile16Ws, d_box, cfg.listCfg, d_acc, streamMain);
+        }
+        else if (cfg.waterMode == WaterNbMode::CellSlot)
+        {
+            launchCellSlotPrune(W, cellSlotWs, d_box, cfg.listCfg, d_acc, streamMain);
+        }
+        else if (cfg.waterMode == WaterNbMode::Full && cfg.useFastK1)
+        {
+            const int zMode = cfg.use3Zone ? 2 : (cfg.useCoreShell ? 1 : 0);
+            launchHybridFullPrune(W, listWs, d_box, cfg.listCfg, d_acc, streamMain, zMode);
+        }
+        else if (cfg.waterMode == WaterNbMode::Full && cfg.useTileK1)
+        {
+            launchTile16FullListPrune(W, listWs, tile16Ws, d_box, cfg.listCfg, d_acc, streamMain);
+        }
         else
         {
-            launchListPrune(W, listWs, d_box, cfg.listCfg, d_acc, streamMain, stepIdx);
+            if (cfg.waterMode == WaterNbMode::Full && (cfg.use3Zone || cfg.useCoreShell))
+            {
+                const int zMode = cfg.use3Zone ? 2 : 1;
+                launchListPrune32(W, listWs, d_box, cfg.listCfg, d_acc, streamMain, stepIdx, zMode);
+            }
+            else
+                launchListPrune(W, listWs, d_box, cfg.listCfg, d_acc, streamMain, stepIdx);
         }
     }
 
@@ -195,7 +386,9 @@ struct AaForceEngine
         AaSoluteExclTable excl,
         const AaBoxState* d_box,
         bool              calcEV,
-        AaAccumulators*   d_acc)
+        AaAccumulators*   d_acc,
+        bool              zeroWaterNbBuffers = true,
+        bool              zeroSoluteNbBuffer = true)
     {
         const bool doOverlap = cfg.overlap && (streamPme != streamMain);
 
@@ -209,42 +402,100 @@ struct AaForceEngine
         // 2. Launch Stream B: Reciprocal PME (overlaps with Stream A NB + Bonded!)
         if (cfg.pmeMode == PmeMode::Fft52)
         {
-            launchPmeStepFft52(pmePlan, W, S, d_box, calcEV, params, d_acc, streamPme);
+            launchPmeStepFft52(pmePlan, W, S, d_box, calcEV, params, d_acc, streamPme, cfg.useFastPme);
         }
         else
         {
-            launchPmeStep(pmePlan, W, S, d_box, calcEV, params, d_acc, streamPme);
+            launchPmeStep(pmePlan, W, S, d_box, calcEV, params, d_acc, streamPme, cfg.useFastPme);
         }
 
-        // 3. Launch Stream A: Direct NB (Water-Water, Solute-Water, Solute-Solute) + GAFF2 Bonded
-        if (S.nSolute > 0)
+        // 3. Launch Stream A: Direct NB (Water-Water) + Solute NB/Bonded
+        // M5-1b Pillar 1b: when overlap && overlapSolute, run K2_SW/SS + K4 on streamPme right after K3c
+        // (adding water reaction forces into W.fPme* -> ZERO race with K2_WW on W.fNb* for ALL water modes!).
+        const bool solOnPme = (S.nSolute > 0) && doOverlap && cfg.overlapSolute;
+        if (S.nSolute > 0 && zeroSoluteNbBuffer)
         {
-            cudaMemsetAsync(S.fNb, 0, size_t(S.nSolute) * sizeof(float4), streamMain);
+            cudaMemsetAsync(S.fNb, 0, size_t(S.nSolute) * sizeof(float4), solOnPme ? streamPme : streamMain);
         }
+        const float*         lutPtr   = (cfg.ewaldMode == EwaldForceMode::Lut1536)   ? d_ewaldG   : nullptr;
+        const float2*        lutF2Ptr = (cfg.ewaldMode == EwaldForceMode::Lut1536F2) ? d_ewaldG2  : nullptr;
+        const float4*        c64Ptr   = (cfg.ewaldMode == EwaldForceMode::Cubic64)   ? d_ewaldC64 : nullptr;
+        const AaEwaldPoly13* polyPtr  = (cfg.ewaldMode == EwaldForceMode::Poly13)    ? &ewaldPoly : nullptr;
         if (cfg.waterMode == WaterNbMode::Cluster4x8)
         {
-            launchWaterCluster4x8HalfNb(W, d_box, clusterWs, calcEV, params, d_acc, streamMain);
+            launchWaterCluster4x8HalfNb(W, d_box, clusterWs, calcEV, params, d_acc, streamMain, zeroWaterNbBuffers,
+                                        (cfg.ewaldMode != EwaldForceMode::Direct) ? d_ewaldG : nullptr);
+        }
+        else if (cfg.waterMode == WaterNbMode::Quad4x8)
+        {
+            launchWaterQuad4x8HalfNb(W, d_box, quadWs, calcEV, params, d_acc, streamMain, zeroWaterNbBuffers,
+                                     lutPtr, polyPtr, lutF2Ptr, c64Ptr);
+        }
+        else if (cfg.waterMode == WaterNbMode::Tile16)
+        {
+            // Tile16 supports Poly13 (default), LUT1536, and Direct (falls back to Poly13 if cubic64/lut1536f2 requested)
+            const AaEwaldPoly13* tPoly = (cfg.ewaldMode == EwaldForceMode::Direct || cfg.ewaldMode == EwaldForceMode::Lut1536)
+                                             ? nullptr : &ewaldPoly;
+            const float* tLut = (cfg.ewaldMode == EwaldForceMode::Lut1536) ? d_ewaldG : nullptr;
+            launchWaterTile16HalfNb(W, d_box, tile16Ws, calcEV, params, d_acc, streamMain, zeroWaterNbBuffers, tLut, tPoly);
+        }
+        else if (cfg.waterMode == WaterNbMode::CellSlot)
+        {
+            const float*         csLut  = (cfg.ewaldMode == EwaldForceMode::Lut1536 || cfg.ewaldMode == EwaldForceMode::Lut1536F2) ? d_ewaldG : nullptr;
+            const AaEwaldPoly13* csPoly = (cfg.ewaldMode == EwaldForceMode::Poly13)  ? &ewaldPoly : nullptr;
+            const float4*        csC64  = (cfg.ewaldMode == EwaldForceMode::Cubic64) ? d_ewaldC64 : nullptr;
+            launchWaterCellSlotHalfNb(W, d_box, cellSlotWs, calcEV, params, d_acc, streamMain, csLut, csPoly, csC64);
         }
         else
         {
-            if (cfg.waterMode == WaterNbMode::Half && W.nWaters > 0)
+            if (cfg.waterMode == WaterNbMode::Half && zeroWaterNbBuffers && W.nWaters > 0)
             {
                 const size_t wBytes = size_t(W.nWaters) * sizeof(float4);
                 cudaMemsetAsync(W.fNbO,  0, wBytes, streamMain);
                 cudaMemsetAsync(W.fNbH1, 0, wBytes, streamMain);
                 cudaMemsetAsync(W.fNbH2, 0, wBytes, streamMain);
             }
-            launchWaterWaterNb(
-                W, d_box, listWs.d_innerWW, listWs.d_innerCountWW, cfg.listCfg.maxInnerWW,
-                (cfg.waterMode == WaterNbMode::Half), calcEV, params, d_acc, streamMain);
+            if (cfg.waterMode == WaterNbMode::Full && cfg.use3Zone)
+            {
+                const float* csLut = (cfg.ewaldMode == EwaldForceMode::Lut1536 || cfg.ewaldMode == EwaldForceMode::Lut1536F2) ? d_ewaldG : nullptr;
+                launchWaterWater3ZoneFullNb(
+                    W, d_box, listWs.d_innerWW, listWs.d_coreCountWW, listWs.d_midCountWW, listWs.d_innerCountWW, cfg.listCfg.maxInnerWW,
+                    calcEV, params, d_acc, streamMain, csLut, polyPtr, c64Ptr);
+            }
+            else if (cfg.waterMode == WaterNbMode::Full && cfg.useCoreShell)
+            {
+                const float* csLut = (cfg.ewaldMode == EwaldForceMode::Lut1536 || cfg.ewaldMode == EwaldForceMode::Lut1536F2) ? d_ewaldG : nullptr;
+                launchWaterWaterCoreShellFullNb(
+                    W, d_box, listWs.d_innerWW, listWs.d_coreCountWW, listWs.d_innerCountWW, cfg.listCfg.maxInnerWW,
+                    calcEV, params, d_acc, streamMain, csLut, polyPtr, c64Ptr);
+            }
+            else
+            {
+                const int* coreCntPtr = (cfg.waterMode == WaterNbMode::Full && cfg.useTwoZone) ? listWs.d_coreCountWW : nullptr;
+                launchWaterWaterNb(
+                    W, d_box, listWs.d_innerWW, listWs.d_innerCountWW, cfg.listCfg.maxInnerWW,
+                    (cfg.waterMode == WaterNbMode::Half), calcEV, params, d_acc, streamMain, lutPtr, polyPtr, lutF2Ptr, c64Ptr, coreCntPtr);
+            }
         }
 
         if (S.nSolute > 0)
         {
-            launchSoluteNb(
-                S, W, excl, d_box, listWs.d_nbrSW, listWs.d_countSW, cfg.listCfg.maxSolWater,
-                calcEV, params, d_acc, streamMain);
-            launchBonded(S, B, d_box, calcEV, d_acc, streamMain);
+            cudaStream_t solStream = solOnPme ? streamPme : streamMain;
+            if (cfg.useFastSolute)
+            {
+                // M5v Pillar 4: Fast 140-blk L1 LUT1536 K2_SW (0 d_swFix) + 1-blk fused K2_SS + K4!
+                launchSoluteNbFast(
+                    S, W, excl, d_box, listWs.d_nbrSW, listWs.d_countSW, cfg.listCfg.maxSolWater,
+                    calcEV, params, d_acc, solStream, solOnPme, d_ewaldG, /*skipSoluteSolute=*/true);
+                launchSoluteSoluteAndBondedFused(S, excl, B, d_box, calcEV, params, d_acc, solStream);
+            }
+            else
+            {
+                launchSoluteNb(
+                    S, W, excl, d_box, listWs.d_nbrSW, listWs.d_countSW, cfg.listCfg.maxSolWater,
+                    calcEV, params, d_acc, solStream, solOnPme);
+                launchBonded(S, B, d_box, calcEV, d_acc, solStream);
+            }
         }
 
         // 4. Join Stream B onto Stream A before K5 reads fNb* + fPme*
