@@ -1,8 +1,8 @@
 # Secrets, session state, SSH/host metadata, credentials
 .colab_sessions.json*
 .astra_known_hosts_*
-VAST_LEASE.json
-VAST_LEASE.json.*
+VAST_LEASE*.json
+VAST_LEASE*.json.*
 *.key
 *.pem
 *.p12
@@ -13,10 +13,16 @@ VAST_LEASE.json.*
 *secret*
 *token*
 
-# Internal agent inbox / transient relay messages / ops directives
+# Internal agent inbox / transient relay messages / ops directives / dev boards & logs
 inbox/
 DIRECTIVE.md
 STORAGE_POLICY_ADDENDUM_20261217.md
+TOKEN_LEDGER.md
+BOARD.md
+BOARD_*.md
+COMMS_PROTOCOL.md
+LOG.md
+LOG_*.md
 
 # Scratch, caches, builds, upstream source trees
 .work/
