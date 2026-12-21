@@ -326,3 +326,163 @@ V73 is run on the frozen V71.4-sc13 SC13 input and on the V71.5 SwarmCG input.
 **Bundles:** a SHA256SUMS per receipt directory, re-hashed before delivery (memory `gmx5x-aa-pin-closure`).
 
 **Leak hygiene:** receipts and notes carry no hostnames, usernames or private paths beyond lab-relative ones (memory `gmx5x-deliverable-leak-grep-traps`).
+
+---
+
+## 8. Pre-data addendum (2026-12-20, before any V73 engine output)
+
+Sources: NEON 1845 (G-2, telemetry) and 1916 (G-3, G-3.6, sizing) rulings; ASTRA 1825/1839/1902/1921/1935 contract notes. This section amends §2–§7 only where it says so; everything else stands as sealed at 5d0bcd6. Proposals in §8.6 are **not in force** unless NEON ratifies them.
+
+**Scorer:** `src/opus_v73_scorer.py` v1.1, sha256 `1ae2e13c6de41b0ca05ec2e2ab9973f1436560e76264f7631d2b6f25c318c68e`.
+- Its conventions C1–C17 and the engine output contract (both in its docstring) are part of this protocol.
+- Selftest: 141/141 PASS on the sealed stock probes, the no-dd probes, the fixtures and ASTRA's N11 stretched probes.
+- It imports the sealed oracle v1.1 (`2032080a…`) and the locked drift tool (`333f1a67…`) read-only and checks both SHAs before use.
+
+### 8.1 G-2 (NEON 1845; amends §4)
+
+**G-2.1 with R1** (N = 7 and N = 50 with CANON): full uninterrupted post-canonicalization bitwise parity. Labels:
+- `append_import_vs_canon`
+- `noappend_import_vs_canon`
+- `cpt_xvbox_vs_canon_export`
+
+**G-2.1 at N = 50 without R1:** imported-state identity, all bitwise. Labels:
+- `append_import_vs_noappend_import`
+- `cpt_xvbox_vs_captured`
+- `import_vs_fresh_import`
+
+Pre-export vs imported differences are logged as diagnostics and not gated, so the unmodified V71.4/V71.5 non-checkpoint paths stay untouched. For these arms G-2.2 and G-2.3 are reported, not gated (C9).
+
+**G-2.3 null:** K = 20 in-memory CANON continuations from the shared exported state (not `-cpi` clones).
+- Statistic: the mean over horizons 100/1,000/5,000 of log(mean rms Δx to the other runs).
+- p = #{runs with statistic ≥ the restart's}/(K + 1). PASS if p ≥ 0.05 (minimum p = 1/21).
+- `-append` and `-noappend` are each tested against the null.
+
+**G-2.2:** the envelope is the maximum over all pairs of that null, replacing the sealed "3 repeat pairs". Limit = 3·max(envelope, floor) (C3).
+
+### 8.2 Engine output contract (NEON 1845 ruling 3, 1916 ruling 3, ASTRA 1921)
+
+- **`GMX5X_CHARGE`:** printed at every nstcalcenergy step; the unmodified EDR frames are a subset. It is joined to the series by step.
+  - `cutoff_jump_integral` must telescope `cutoff_jump_state`.
+  - The hex constants and `M`/`nTypes` are gated bitwise at G-0.4.
+- **`GMX5X_THERMO` sidecar:** printed at every nstcalcenergy step, with fields `conserved etot epot ekin T P Pxx Pyy Pzz Vxx Vyy Vzz Lx Ly Lz V`, in decimal or C99 hex.
+  - At every EDR step it must match the EDR within 1e-6 relative + 1e-5 absolute.
+  - Every EDR frame must have a sidecar row.
+  - Drift and stationarity fits use the sidecar. C14: at least 50 rows spanning at least 1,998 ps.
+- **G-1 radii (C17, ASTRA 1921):**
+  - LJ: rvdw (= rcoulomb), window ljEps.
+  - Correction: rcoulomb, window ljEps.
+  - Real: the row's `rcElec`, window realEps.
+  - RF requires rcElec = float32(rcoulomb). PME requires rcElec ≥ float32(rcoulomb).
+  - MULT and CHARGE rcElec must agree at every step where both lines exist.
+  - Charged G-1 runs must print `GMX5X_CHARGE` at step 0 and at the final step.
+  - The required real set is every charged pair with r < rcElec, excluded pairs included.
+  - PME real hits may be exported as the compact bitset (format in the scorer docstring).
+  - A G-1 radius that reaches half the shortest box edge is a contract error.
+- **`GMX5X_PLANT i j`:** global 0-based atom indices in TPR order. Compact charged indices may be added as `ci`, `cj`.
+- **Layout:** `g0/<id>/<mode>/<tier>/<1|2>/`, each run with an `exit_code` file. A refusal exits non-zero with the exact code token and writes no step-0 output.
+- **Controls:**
+  - N1–N3 are the refusal arms (TYPES_33, GEMINI_M16386, SITE_5).
+  - N11 names its own stock probe; G-0.2 requires the same start (C15).
+
+### 8.3 G-3 and G-3.6 (NEON 1916; amends §5)
+
+**Drift references (rulings 1–2; C16):**
+
+| Rows | Ensemble | Reference kind | Gate |
+|---|---|---|---|
+| MEM_NEUT_SC13 (C2) | NPT | `frozen_same_box`: frozen V71.4-sc13 run from the same start, box and barostat, on the same host | \|R\| ≤ 3·max(\|R_ref\|, 0.01·N/1000) on slope(Conserved − cutoff_jump_integral) of both legs, plus C11 bookkeeping |
+| MEM_NEUT_SC13 | NVT | `N/A_UNSUPPORTED_BY_FROZEN`, also `SELF_NEUTRAL` | recorded, not gated |
+| C1 Q1_PURE_PLUS, C3 MEM_POPC_POPG_Q4, C4 GEMINI_Q4_PURE, C5 GEMINI_M16384 (charged, POPC, or >16 types) | NVT and NPT | `V73_neutral_counterpart`: q = qB = 0, ions → W type and mass, same equilibrated start, same N, same ensemble, counterpart telemetry required | the same 3× rule and floor on the full metric (Conserved − baros_integral − cutoff_jump_integral) of both legs |
+| Geometry-class anchors: frozen V71.4-sc13 (semi-iso) and V71.5 (iso, B-class or SwarmCG input), same host | NPT | reported only | R_raw, per 1,000 beads, and the residual against the C-rescale prediction |
+
+**Drift-leg rules:**
+- Every NPT row also gates the bookkeeping: slope(Conserved − cutoff_jump_integral) must be within 25 % of the locked `predict_baros` rate (C11).
+- Slope SE and decidability are reported for every row (C13).
+- Frozen legs must also have at least 50 EDR rows over at least 2 ns. Use a derivative TPR with nstenergy ≤ 2,000 steps if the frozen engine accepts one; otherwise lengthen the frozen leg until it has 50 frames.
+
+**Derivative TPRs (ruling 2):**
+- They are made from the equilibrated start: NVT (v-rescale with the fixture's ref_t and tau_t), neutral counterparts, and 3 ld-seeds.
+- The exact `gmx dump` diff against the original TPR is a receipt.
+- Thermostat and barostat integrals start at 0.
+- The original MDPs and TPRs, and all G-4 timing inputs, stay immutable.
+- NVT derivatives (drift legs and rf_nvt production) start from the final frame of the equilibrated start, with the box rescaled affinely to the mean box of its stationarity window.
+
+**§5.1 starts (amends the sealed criterion):**
+- The scorer evaluates the final 500 ps of the submitted start series.
+- Box: the linear-fit drift |b|·500 ps/⟨L⟩ must be below 0.002 for L_xy = √(Lx·Ly) and for L_z (semi-iso), or for L (iso).
+- Pressure: |P̄ − P_ref| < 2·SE (5-block SE) for P_xy = (Pxx + Pyy)/2 and P_zz (semi-iso), or for P (iso). Each dimension is judged independently.
+- At most one +2 ns extension is allowed, so a start series is 1,998–4,002 ps long. The failed attempt's receipt is kept.
+- Anisotropic coupling is refused.
+- A start that still fails after the extension fails G-3 for that fixture and model.
+
+**G-3.3:**
+- Cross-tier comparison (direct vs spme) runs on PME fixtures with M ≤ 4,096.
+- RF vs rf_nvt: pressure, box, volume, density and APL are refused by the scorer, because the NVT box is fixed. The other §5.3 observables are gated.
+
+**G-3.4:** the POPC APL band (0.63–0.68 nm²) applies only to CHOL-free POPC bilayers. No G-3 representative is one: every POPC fixture carries 20 % CHOL. So APL is reported, not gated.
+
+**G-3.5:** applies only to C2, against the archived SC13 stock reference (read-only; no new stock MD). The DTAB/SDS archive is a different system from the C1 fixtures, so C1 has no G-3.5 row.
+
+**G-3.6 (ruling 4):**
+- Step-0 reference forces come from an untimed `-nsteps 0` dump of a host-only `print_large_forces` build of the frozen SC13 engine, whose CUDA objects are SHA-identical to the frozen build. Each dump is an npz {x, f, box, step}.
+- Parity with the dump's `-pforce 0` text is required:
+  - every atom appears exactly once;
+  - x agrees within 0.0005 nm;
+  - |F| agrees within half a unit of the 6th significant digit.
+- EDR parity is also required: every step-0 EDR term of each sidecar dump must lie within 3·max(envelope, 4·2⁻²⁴·|E| + 1e-6) of an unmodified frozen `-nsteps 0` run. The envelope comes from at least 2 such unmodified runs.
+- At least 2 such dumps form the frozen self-envelope.
+- The 50k-step legs and G-4 use the unmodified frozen binaries.
+- A `deviation` declaration (non-bitwise) is accepted. A `bitwise` declaration must meet C12.
+
+### 8.4 Locked GPU sizing (ruling 5; $0 stock GPU MD; GPUs sm_86 and sm_89)
+
+**G-0 (both GPUs):**
+- 114 positive (id, mode, tier) arms over 35 IDs and 79 id-modes. PME arms run as direct and spme, RF as rf, and q = 0 as none.
+- 114 arms × 2 repeats × 2 GPUs = 456 step-0 runs.
+- 6 refusal arms × 2 GPUs = 12 runs.
+- On each GPU: controls N4–N7, the N8 and N10 G-0 plant runs, and N11 rf + pme.
+
+**G-1 (both GPUs):**
+- The same 114 arms × 2 GPUs, 200 steps each, with exports at NS steps 0/50/100/150/200.
+- N8 and N9 G-1 plant runs on each GPU.
+- The capacity headroom (mean + 4 sd ≤ cap) is gated on GEMINI_M16384 and MEM_POPC_POPG_Q4_L.
+
+**G-2 (one GPU, sm_89):** 8 arms:
+
+| Class | Arms |
+|---|---|
+| C1 | Q1_BINARY_PM rf and pme (direct) |
+| C2 | MEM_NEUT_SC13 rf |
+| C3 | MEM_POPC_POPG_Q4 pme (direct) |
+| C4 | GEMINI_Q4_PURE rf and pme (direct) |
+| C5 | TYPES_32 rf and GEMINI_M16384 pme (spme) |
+
+- Each arm runs N = 7 with R1, N = 50 with R1, and N = 50 without R1, each with `-append` and `-noappend`.
+- Each R1 configuration has 20 null continuations of 5,000 steps: 320 null runs, about 1.6M steps in total.
+
+**G-3 (sm_89; frozen anchors on the same host):**
+
+| Class | Fixture | Starts (2 ns, +2 ns at most) | Production, 3 × 10 ns each | Drift legs, 2 ns each |
+|---|---|---|---|---|
+| C1 | Q1_PURE_PLUS | rf, pme (spme) | rf, rf_nvt, pme-direct, pme-spme | 3 models × NVT/NPT, plus counterpart NVT/NPT = 8 |
+| C2 | MEM_NEUT_SC13 | rf | rf | V73 NVT/NPT, plus frozen same-box NPT = 3 |
+| C3 | MEM_POPC_POPG_Q4 | rf, pme (spme) | rf, pme-direct, pme-spme | 8 |
+| C4 | GEMINI_Q4_PURE | rf, pme (spme) | rf, rf_nvt, pme-direct, pme-spme | 8 |
+| C5 | GEMINI_M16384 (M = 16,384 > 4,096, no cross-tier) | rf, pme (spme) | rf, pme-spme | 2 models × NVT/NPT, plus counterpart NVT/NPT = 6 |
+| Class anchor | frozen V71.5 iso input | none | none | 1 NPT |
+
+- pme-direct legs start from the spme start: both tiers target the same exact-Ewald Hamiltonian.
+- G-3 totals: 9 starts (18–36 ns), 14 production legs × 3 replicas = 420 ns, and 34 drift legs = 68 ns.
+- TYPES_32 is covered by G-0..G-2 only.
+
+### 8.5 Detection power verified pre-data (scorer selftest on real probes)
+
+- Planted pair omission and duplication fail on exactly the two planted atoms.
+- Stock CPU SPME fails the exact engine Ewald target on GEMINI_Q2_PURE (max ratio 1.247, both tiers). The V73 spme tier must therefore be more accurate than stock SPME.
+- ASTRA's stretched N11 probes give beyond = 1 on rf and on pme. In the PME G-1 audit, the stretched excluded pair (r = 1.15 nm) must appear among the real hits and not among the corrections; both misplacements fail.
+- G-1 PME bitset cost: about 11 s per NS step at M = 16,384, 0.34 GB peak memory.
+
+### 8.6 Proposal pending NEON ruling (not in force)
+
+- **P1 (C13 decidability).** A drift row that FAILs while undecidable (3·SE > limit) would be re-measured once, with both legs at 4 ns, and that result would be final. Until ratified, `FAIL_UNDECIDABLE_C13` stays a FAIL.
+- **Rationale for P1:** System C residual sd is ~160–200 kJ/mol at 500 ps spacing. On noise-dominated legs, the sealed 3× rule would then FAIL about 20 % of equal-quality pairs, since P(|Z₁| > 3|Z₂|) ≈ 0.205.
