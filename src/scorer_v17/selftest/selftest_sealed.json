@@ -1,0 +1,36 @@
+{
+ "summary": {
+  "part": "sealed",
+  "tests": 2,
+  "passed": 2,
+  "all_pass": true,
+  "scorer": "opus_v73_scorer 1.7 (2026-12-21)",
+  "scorer_sha256": "b82d6148bda505da43c0d646c5f47d5c76823bce32cf102e0bc6b32a4dcbf0a6",
+  "selftest_sha256": "1c2aeeeb17f9e11d899005a3bb5925aeea57acf4fa80c945c026c578286fbd01",
+  "pins": {
+   "opus_v73_scorer.py": "38cc4d3efecc6bc5124cda61a9f00d2c02966226c4320f23e6836e909f7c2469",
+   "constr_fp64.py": "1a88cf98ebca9e1a6f0bdf37e1b97e4e778c4e2894c32f8567dcd14f451203b2",
+   "plf_flow.py": "6b94ba922b9dee88f0f6c7b3929a46e78d47ee18bd0a397c7ff7b71a2d572ac8",
+   "cresc_event.cpp": "f72349ce5fcbd7d0a861e56f039513cacb4328a6ca120c9dfaa5dcdf4aa04e72",
+   "neon_coupling_kernels.cuh": "dbe29b4ca36e7f438cba9a31b04efdcedd611c30637a7b9232913483e3717edb"
+  }
+ },
+ "tests": [
+  {
+   "name": "sealed_v15_battery_with_v17_overrides",
+   "pass": true,
+   "detail": {
+    "rc": 0,
+    "tests": 324,
+    "failed": [],
+    "fingerprint_cases": 0,
+    "listings_completed": 33
+   }
+  },
+  {
+   "name": "sealed_v15_file_is_unchanged",
+   "pass": true,
+   "detail": "38cc4d3efecc6bc5"
+  }
+ ]
+}
