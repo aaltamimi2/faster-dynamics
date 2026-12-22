@@ -1,0 +1,739 @@
+{
+ "score_0e_sha256": "29a198082cc54b8fa3bc60ed44a682d780d6aa3857ce64bc174c77703dbc62ac",
+ "selftest_sha256": "db67a4bba6f9c2831ec48f4807de1226c72fd41614087fdd62f2b22bf4083177",
+ "v18_sha256": "868219e6eb8731ef5db550dade686bb936d40d23b1fefd4c2c4b5238ad7267c5",
+ "tests": 99,
+ "all_pass": true,
+ "results": [
+  {
+   "name": "v18_is_the_sealed_file",
+   "pass": true,
+   "detail": null
+  },
+  {
+   "name": "the_untouched_copy_has_the_old_tables",
+   "pass": true,
+   "detail": null
+  },
+  {
+   "name": "only_the_expected_entries_are_new",
+   "pass": true,
+   "detail": {
+    "PHASES": [
+     "0E1",
+     "0E2",
+     "0E3"
+    ],
+    "TIER_OF": [
+     "neutral"
+    ],
+    "OVERRIDES": [
+     "phase_0E"
+    ]
+   }
+  },
+  {
+   "name": "all_old_entries_are_the_same",
+   "pass": true,
+   "detail": null
+  },
+  {
+   "name": "no_other_constant_changed",
+   "pass": true,
+   "detail": {
+    "compared": 45,
+    "differ": []
+   }
+  },
+  {
+   "name": "no_function_changed",
+   "pass": true,
+   "detail": 54
+  },
+  {
+   "name": "the_new_file_defines_no_scoring_function",
+   "pass": true,
+   "detail": [
+    "_charged",
+    "_phase",
+    "extend",
+    "load"
+   ]
+  },
+  {
+   "name": "a_changed_v18_is_refused",
+   "pass": true,
+   "detail": "changed.py: sha256 b25a8c75312895d5c58817243ea6b12af7783655f7a347713668d67f6714641d is not the sealed scorer v1.8"
+  },
+  {
+   "name": "the_tables_cannot_be_added_twice",
+   "pass": true,
+   "detail": "this scorer already has an entry of Phase 0E"
+  },
+  {
+   "name": "0E1_g0_complete_list_passes",
+   "pass": true,
+   "detail": []
+  },
+  {
+   "name": "0E1_g0_names_each_missing_row",
+   "pass": true,
+   "detail": [
+    [
+     "G-0 SURF1149/rf/none@sm_89"
+    ]
+   ]
+  },
+  {
+   "name": "0E1_g0_counts_only_passing_rows",
+   "pass": true,
+   "detail": null
+  },
+  {
+   "name": "0E1_g0_is_not_filled_by_0E2",
+   "pass": true,
+   "detail": null
+  },
+  {
+   "name": "0E1_g0_is_not_filled_by_0E3",
+   "pass": true,
+   "detail": null
+  },
+  {
+   "name": "0E1_g1_complete_list_passes",
+   "pass": true,
+   "detail": []
+  },
+  {
+   "name": "0E1_g1_names_each_missing_row",
+   "pass": true,
+   "detail": [
+    [
+     "G-1 SURF1149/rf/none@sm_89"
+    ]
+   ]
+  },
+  {
+   "name": "0E1_g1_counts_only_passing_rows",
+   "pass": true,
+   "detail": null
+  },
+  {
+   "name": "0E1_g1_is_not_filled_by_0E2",
+   "pass": true,
+   "detail": null
+  },
+  {
+   "name": "0E1_g1_is_not_filled_by_0E3",
+   "pass": true,
+   "detail": null
+  },
+  {
+   "name": "0E1_g2_complete_list_passes",
+   "pass": true,
+   "detail": []
+  },
+  {
+   "name": "0E1_g2_names_each_missing_row",
+   "pass": true,
+   "detail": [
+    [
+     "SURF1149-rf-N50-r1"
+    ]
+   ]
+  },
+  {
+   "name": "0E1_g2_counts_only_passing_rows",
+   "pass": true,
+   "detail": null
+  },
+  {
+   "name": "0E1_g2_is_not_filled_by_0E2",
+   "pass": true,
+   "detail": null
+  },
+  {
+   "name": "0E1_g2_is_not_filled_by_0E3",
+   "pass": true,
+   "detail": null
+  },
+  {
+   "name": "0E1_g3_complete_list_passes",
+   "pass": true,
+   "detail": []
+  },
+  {
+   "name": "0E1_g3_names_each_missing_row",
+   "pass": true,
+   "detail": [
+    [
+     "drift v2 SURF1149/neutral/nvt"
+    ],
+    [
+     "drift v2 SURF1149/neutral/npt"
+    ]
+   ]
+  },
+  {
+   "name": "0E1_g3_counts_only_passing_rows",
+   "pass": true,
+   "detail": null
+  },
+  {
+   "name": "0E1_g3_is_not_filled_by_0E2",
+   "pass": true,
+   "detail": null
+  },
+  {
+   "name": "0E1_g3_is_not_filled_by_0E3",
+   "pass": true,
+   "detail": null
+  },
+  {
+   "name": "0E1_asks_for_no_other_kind_of_row",
+   "pass": true,
+   "detail": null
+  },
+  {
+   "name": "0E2_g0_complete_list_passes",
+   "pass": true,
+   "detail": []
+  },
+  {
+   "name": "0E2_g0_names_each_missing_row",
+   "pass": true,
+   "detail": [
+    [
+     "G-0 SURF102/rf/rf@sm_89"
+    ],
+    [
+     "G-0 SURF102/pme/direct@sm_89"
+    ],
+    [
+     "G-0 SURF102/pme/spme@sm_89"
+    ]
+   ]
+  },
+  {
+   "name": "0E2_g0_counts_only_passing_rows",
+   "pass": true,
+   "detail": null
+  },
+  {
+   "name": "0E2_g0_is_not_filled_by_0E1",
+   "pass": true,
+   "detail": null
+  },
+  {
+   "name": "0E2_g0_is_not_filled_by_0E3",
+   "pass": true,
+   "detail": null
+  },
+  {
+   "name": "0E2_g1_complete_list_passes",
+   "pass": true,
+   "detail": []
+  },
+  {
+   "name": "0E2_g1_names_each_missing_row",
+   "pass": true,
+   "detail": [
+    [
+     "G-1 SURF102/rf/rf@sm_89"
+    ],
+    [
+     "G-1 SURF102/pme/direct@sm_89"
+    ],
+    [
+     "G-1 SURF102/pme/spme@sm_89"
+    ]
+   ]
+  },
+  {
+   "name": "0E2_g1_counts_only_passing_rows",
+   "pass": true,
+   "detail": null
+  },
+  {
+   "name": "0E2_g1_is_not_filled_by_0E1",
+   "pass": true,
+   "detail": null
+  },
+  {
+   "name": "0E2_g1_is_not_filled_by_0E3",
+   "pass": true,
+   "detail": null
+  },
+  {
+   "name": "0E2_g2_complete_list_passes",
+   "pass": true,
+   "detail": []
+  },
+  {
+   "name": "0E2_g2_names_each_missing_row",
+   "pass": true,
+   "detail": [
+    [
+     "SURF102-pme-N50-r1"
+    ]
+   ]
+  },
+  {
+   "name": "0E2_g2_counts_only_passing_rows",
+   "pass": true,
+   "detail": null
+  },
+  {
+   "name": "0E2_g2_is_not_filled_by_0E1",
+   "pass": true,
+   "detail": null
+  },
+  {
+   "name": "0E2_g2_is_not_filled_by_0E3",
+   "pass": true,
+   "detail": null
+  },
+  {
+   "name": "0E2_g3_complete_list_passes",
+   "pass": true,
+   "detail": []
+  },
+  {
+   "name": "0E2_g3_names_each_missing_row",
+   "pass": true,
+   "detail": [
+    [
+     "drift v2 SURF102/rf/nvt"
+    ],
+    [
+     "drift v2 SURF102/rf/npt"
+    ],
+    [
+     "drift v2 SURF102/pme-direct/nvt"
+    ],
+    [
+     "drift v2 SURF102/pme-direct/npt"
+    ],
+    [
+     "drift v2 SURF102/pme-spme/nvt"
+    ],
+    [
+     "drift v2 SURF102/pme-spme/npt"
+    ]
+   ]
+  },
+  {
+   "name": "0E2_g3_counts_only_passing_rows",
+   "pass": true,
+   "detail": null
+  },
+  {
+   "name": "0E2_g3_is_not_filled_by_0E1",
+   "pass": true,
+   "detail": null
+  },
+  {
+   "name": "0E2_g3_is_not_filled_by_0E3",
+   "pass": true,
+   "detail": null
+  },
+  {
+   "name": "0E2_asks_for_no_other_kind_of_row",
+   "pass": true,
+   "detail": null
+  },
+  {
+   "name": "0E3_g0_complete_list_passes",
+   "pass": true,
+   "detail": []
+  },
+  {
+   "name": "0E3_g0_names_each_missing_row",
+   "pass": true,
+   "detail": [
+    [
+     "G-0 SURF103/rf/rf@sm_89"
+    ],
+    [
+     "G-0 SURF103/pme/direct@sm_89"
+    ],
+    [
+     "G-0 SURF103/pme/spme@sm_89"
+    ]
+   ]
+  },
+  {
+   "name": "0E3_g0_counts_only_passing_rows",
+   "pass": true,
+   "detail": null
+  },
+  {
+   "name": "0E3_g0_is_not_filled_by_0E1",
+   "pass": true,
+   "detail": null
+  },
+  {
+   "name": "0E3_g0_is_not_filled_by_0E2",
+   "pass": true,
+   "detail": null
+  },
+  {
+   "name": "0E3_g1_complete_list_passes",
+   "pass": true,
+   "detail": []
+  },
+  {
+   "name": "0E3_g1_names_each_missing_row",
+   "pass": true,
+   "detail": [
+    [
+     "G-1 SURF103/rf/rf@sm_89"
+    ],
+    [
+     "G-1 SURF103/pme/direct@sm_89"
+    ],
+    [
+     "G-1 SURF103/pme/spme@sm_89"
+    ]
+   ]
+  },
+  {
+   "name": "0E3_g1_counts_only_passing_rows",
+   "pass": true,
+   "detail": null
+  },
+  {
+   "name": "0E3_g1_is_not_filled_by_0E1",
+   "pass": true,
+   "detail": null
+  },
+  {
+   "name": "0E3_g1_is_not_filled_by_0E2",
+   "pass": true,
+   "detail": null
+  },
+  {
+   "name": "0E3_g2_complete_list_passes",
+   "pass": true,
+   "detail": []
+  },
+  {
+   "name": "0E3_g2_names_each_missing_row",
+   "pass": true,
+   "detail": [
+    [
+     "SURF103-pme-N50-r1"
+    ]
+   ]
+  },
+  {
+   "name": "0E3_g2_counts_only_passing_rows",
+   "pass": true,
+   "detail": null
+  },
+  {
+   "name": "0E3_g2_is_not_filled_by_0E1",
+   "pass": true,
+   "detail": null
+  },
+  {
+   "name": "0E3_g2_is_not_filled_by_0E2",
+   "pass": true,
+   "detail": null
+  },
+  {
+   "name": "0E3_g3_complete_list_passes",
+   "pass": true,
+   "detail": []
+  },
+  {
+   "name": "0E3_g3_names_each_missing_row",
+   "pass": true,
+   "detail": [
+    [
+     "drift v2 SURF103/rf/nvt"
+    ],
+    [
+     "drift v2 SURF103/rf/npt"
+    ],
+    [
+     "drift v2 SURF103/pme-direct/nvt"
+    ],
+    [
+     "drift v2 SURF103/pme-direct/npt"
+    ]
+   ]
+  },
+  {
+   "name": "0E3_g3_counts_only_passing_rows",
+   "pass": true,
+   "detail": null
+  },
+  {
+   "name": "0E3_g3_is_not_filled_by_0E1",
+   "pass": true,
+   "detail": null
+  },
+  {
+   "name": "0E3_g3_is_not_filled_by_0E2",
+   "pass": true,
+   "detail": null
+  },
+  {
+   "name": "0E3_asks_for_no_other_kind_of_row",
+   "pass": true,
+   "detail": null
+  },
+  {
+   "name": "rows_per_phase",
+   "pass": true,
+   "detail": {
+    "0E1": 5,
+    "0E2": 13,
+    "0E3": 11
+   }
+  },
+  {
+   "name": "a_charged_run_does_not_count_as_the_neutral_row",
+   "pass": true,
+   "detail": null
+  },
+  {
+   "name": "0E2_wants_direct_and_spme",
+   "pass": true,
+   "detail": null
+  },
+  {
+   "name": "0E3_wants_direct_not_spme",
+   "pass": true,
+   "detail": null
+  },
+  {
+   "name": "0E1_restart_without_R1_does_not_count",
+   "pass": true,
+   "detail": null
+  },
+  {
+   "name": "0E1_restart_N_=_7_does_not_count",
+   "pass": true,
+   "detail": null
+  },
+  {
+   "name": "neutral_complete_pair_passes",
+   "pass": true,
+   "detail": {
+    "status": [
+     "PASS",
+     "PASS"
+    ],
+    "want": [
+     "PASS",
+     "PASS"
+    ]
+   }
+  },
+  {
+   "name": "neutral_row_reproduces_the_planted_slopes",
+   "pass": true,
+   "detail": [
+    9.999833776595745,
+    89.99997477274472
+   ]
+  },
+  {
+   "name": "neutral_row_has_the_ratified_limits",
+   "pass": true,
+   "detail": [
+    20540,
+    308.1
+   ]
+  },
+  {
+   "name": "neutral_frame_was_compared_with_rings_and_without_charges",
+   "pass": true,
+   "detail": {
+    "constraints": 1152,
+    "tier": "none",
+    "pressure": {
+     "pass": true,
+     "engine": 22.4164981842041,
+     "oracle": 22.417340642171627,
+     "diff_bar": -0.0008424579675256894,
+     "limit": 0.05,
+     "diff_without_constraint_virial": 114.73077730334192
+    }
+   }
+  },
+  {
+   "name": "neutral_pressure_would_fail_without_the_constraints",
+   "pass": true,
+   "detail": {
+    "pass": true,
+    "engine": 22.4164981842041,
+    "oracle": 22.417340642171627,
+    "diff_bar": -0.0008424579675256894,
+    "limit": 0.05,
+    "diff_without_constraint_virial": 114.73077730334192
+   }
+  },
+  {
+   "name": "neutral_nvt_drift_fails",
+   "pass": true,
+   "detail": {
+    "status": [
+     "FAIL",
+     "PASS"
+    ],
+    "want": [
+     "FAIL",
+     "PASS"
+    ]
+   }
+  },
+  {
+   "name": "neutral_npt_increment_fails",
+   "pass": true,
+   "detail": {
+    "status": [
+     "PASS",
+     "FAIL"
+    ],
+    "want": [
+     "PASS",
+     "FAIL"
+    ]
+   }
+  },
+  {
+   "name": "neutral_pressure_off_by_0.1_bar_fails",
+   "pass": true,
+   "detail": {
+    "status": [
+     "PASS",
+     "FAIL"
+    ],
+    "want": [
+     "PASS",
+     "FAIL"
+    ]
+   }
+  },
+  {
+   "name": "neutral_data_under_the_name_rf_are_refused",
+   "pass": true,
+   "detail": {
+    "refused": "SURF1149/rf: the engine used tier ['none']"
+   }
+  },
+  {
+   "name": "neutral_data_under_the_name_pme-spme_are_refused",
+   "pass": true,
+   "detail": {
+    "refused": "SURF1149/pme-spme: the engine used tier ['none']"
+   }
+  },
+  {
+   "name": "charged_data_under_the_name_neutral_are_refused",
+   "pass": true,
+   "detail": {
+    "refused": "SURF1149/neutral: the engine used tier ['rf']"
+   }
+  },
+  {
+   "name": "charged_data_under_their_own_name_still_pass",
+   "pass": true,
+   "detail": null
+  },
+  {
+   "name": "cli_0E1_forces_complete_gives_exit_0",
+   "pass": true,
+   "detail": {
+    "rc": 0,
+    "err": "{\"tag\": \"SURF1149-rf-none-sm_89\", \"pass\": true}\n{\"gate\": \"g0\", \"phase\": \"0E1\", \"n\": 1, \"n_pass\": 1, \"all_pass\": true, \"complete\": true, \"gate_pass\": true} -> g0_receipt.json\n",
+    "missing": [],
+    "failed": []
+   }
+  },
+  {
+   "name": "the_receipt_names_this_file_and_v18",
+   "pass": true,
+   "detail": {
+    "phase_0E": "score_0e.py 29a198082cc54b8fa3bc60ed44a682d780d6aa3857ce64bc174c77703dbc62ac",
+    "plf_fingerprint": "C22b v2, value-flow fingerprint (plf_flow.py); called by the unchanged score_zero_regression"
+   }
+  },
+  {
+   "name": "cli_0E3_forces_complete_gives_exit_0",
+   "pass": true,
+   "detail": {
+    "rc": 0,
+    "err": "{\"tag\": \"SURF103-rf-rf-sm_89\", \"pass\": true}\n{\"tag\": \"SURF103-pme-direct-sm_89\", \"pass\": true}\n{\"tag\": \"SURF103-pme-spme-sm_89\", \"pass\": true}\n{\"gate\": \"g0\", \"phase\": \"0E3\", \"n\": 3, \"n_pass\": 3, \"all_pass\": true, \"complete\": true, \"gate_pass\": true} -> g0_receipt.json\n",
+    "missing": [],
+    "failed": []
+   }
+  },
+  {
+   "name": "cli_0E3_without_spme_gives_exit_1",
+   "pass": true,
+   "detail": {
+    "rc": 1,
+    "err": "{\"tag\": \"SURF103-rf-rf-sm_89\", \"pass\": true}\n{\"tag\": \"SURF103-pme-direct-sm_89\", \"pass\": true}\n{\"gate\": \"g0\", \"phase\": \"0E3\", \"n\": 2, \"n_pass\": 2, \"all_pass\": true, \"complete\": false, \"gate_pass\": false} -> g0_receipt.json\nmissing: G-0 SURF103/pme/spme@sm_89\n",
+    "missing": [
+     "G-0 SURF103/pme/spme@sm_89"
+    ],
+    "failed": []
+   }
+  },
+  {
+   "name": "cli_0E1_is_not_filled_by_the_charged_molecule",
+   "pass": true,
+   "detail": {
+    "rc": 1,
+    "err": "{\"tag\": \"SURF103-rf-rf-sm_89\", \"pass\": true}\n{\"tag\": \"SURF103-pme-direct-sm_89\", \"pass\": true}\n{\"tag\": \"SURF103-pme-spme-sm_89\", \"pass\": true}\n{\"gate\": \"g0\", \"phase\": \"0E1\", \"n\": 3, \"n_pass\": 3, \"all_pass\": true, \"complete\": false, \"gate_pass\": false} -> g0_receipt.json\nmissing: G-0 SURF1149/rf/none@sm_89\n",
+    "missing": [
+     "G-0 SURF1149/rf/none@sm_89"
+    ],
+    "failed": []
+   }
+  },
+  {
+   "name": "v18_alone_does_not_know_the_phase",
+   "pass": true,
+   "detail": "ERROR: manifest phase must be one of ['0A', '0B', '0C', '0D']\n"
+  },
+  {
+   "name": "cli_0E1_restart_complete_gives_exit_0",
+   "pass": true,
+   "detail": {
+    "rc": 0,
+    "err": "{\"tag\": \"SURF1149-rf-N50-r1\", \"pass\": true}\n{\"gate\": \"g2\", \"phase\": \"0E1\", \"n\": 1, \"n_pass\": 1, \"all_pass\": true, \"complete\": true, \"gate_pass\": true} -> g2_receipt.json\n",
+    "missing": [],
+    "failed": []
+   }
+  },
+  {
+   "name": "cli_0E3_restart_complete_gives_exit_0",
+   "pass": true,
+   "detail": {
+    "rc": 0,
+    "err": "{\"tag\": \"SURF103-pme-N50-r1\", \"pass\": true}\n{\"gate\": \"g2\", \"phase\": \"0E3\", \"n\": 1, \"n_pass\": 1, \"all_pass\": true, \"complete\": true, \"gate_pass\": true} -> g2_receipt.json\n",
+    "missing": [],
+    "failed": []
+   }
+  },
+  {
+   "name": "cli_0E1_drift_complete_gives_exit_0",
+   "pass": true,
+   "detail": {
+    "rc": 0,
+    "err": "{\"tag\": \"drift2-SURF1149-neutral-nvt\", \"pass\": true, \"status\": \"PASS\"}\n{\"tag\": \"drift2-SURF1149-neutral-npt\", \"pass\": true, \"status\": \"PASS\"}\n{\"gate\": \"g3\", \"phase\": \"0E1\", \"n\": 2, \"n_pass\": 2, \"all_pass\": true, \"complete\": true, \"gate_pass\": true} -> g3_receipt.json\n",
+    "missing": [],
+    "failed": []
+   }
+  }
+ ],
+ "calls": [
+  "--part tables --part drift",
+  "--part cli"
+ ]
+}

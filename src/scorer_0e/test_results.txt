@@ -1,0 +1,89 @@
+1. check_fixture.py on the five input files of Phase 0E
+SURF1149 rf: suitable for SURF1149: 67704 beads, 8 types, 217 rings, 0 charged beads, interactions ANGLES, BONDS, CONSTR, Reaction-Field, C-rescale, exit 0
+SURF102 rf: suitable for SURF102: 67683 beads, 8 types, 217 rings, 434 charged beads, interactions ANGLES, BONDS, CONSTR, Reaction-Field, C-rescale, exit 0
+SURF102 pme: suitable for SURF102: 67683 beads, 8 types, 217 rings, 434 charged beads, interactions ANGLES, BONDS, CONSTR, PME, C-rescale, exit 0
+SURF103 rf: suitable for SURF103: 67850 beads, 6 types, 0 rings, 856 charged beads, interactions ANGLES, BONDS, Reaction-Field, C-rescale, exit 0
+SURF103 pme: suitable for SURF103: 67850 beads, 6 types, 0 rings, 856 charged beads, interactions ANGLES, BONDS, PME, C-rescale, exit 0
+
+2. Fastest vibration of each molecule at 20 fs, constraints projected out (method of fast_modes.py), from the start states
+SURF1149  13.6 steps per period
+SURF102   19.1 steps per period
+SURF103   18.3 steps per period
+for comparison, the certified SC13 membrane: 8.3
+
+3. test_check_fixture.py
+ok  SURF1149 as delivered: suitable for SURF1149: 67704 beads, 8 types, 217 rings, 0 charged beads, interactions ANGLES, BONDS, CONSTR, Reaction-Field, C-rescale
+ok  SURF1149 input in the molecule SURF102: NOT SUITABLE as SURF102: 0 charged beads (67704 beads, 8 types, 217 rings, 0 charged beads, interactions ANGLES, BONDS, CONSTR, Reaction-Field, C-resc
+ok  SURF1149 input in the molecule SURF103: NOT SUITABLE as SURF103: 0 charged beads; constraints (67704 beads, 8 types, 217 rings, 0 charged beads, interactions ANGLES, BONDS, CONSTR, Reaction-
+ok  SURF102 as delivered: suitable for SURF102: 67683 beads, 8 types, 217 rings, 434 charged beads, interactions ANGLES, BONDS, CONSTR, Reaction-Field, C-rescale
+ok  SURF102 input in the molecule SURF1149: NOT SUITABLE as SURF1149: 434 charged beads (67683 beads, 8 types, 217 rings, 434 charged beads, interactions ANGLES, BONDS, CONSTR, Reaction-Field, C
+ok  SURF102 input in the molecule SURF103: NOT SUITABLE as SURF103: constraints (67683 beads, 8 types, 217 rings, 434 charged beads, interactions ANGLES, BONDS, CONSTR, Reaction-Field, C-rescal
+ok  SURF103 as delivered: suitable for SURF103: 67850 beads, 6 types, 0 rings, 856 charged beads, interactions ANGLES, BONDS, Reaction-Field, C-rescale
+ok  SURF103 input in the molecule SURF1149: NOT SUITABLE as SURF1149: 856 charged beads; 0 rigid rings (67850 beads, 6 types, 0 rings, 856 charged beads, interactions ANGLES, BONDS, Reaction-Fie
+ok  SURF103 input in the molecule SURF102: NOT SUITABLE as SURF102: 0 rigid rings (67850 beads, 6 types, 0 rings, 856 charged beads, interactions ANGLES, BONDS, Reaction-Field, C-rescale)
+ok  one proper dihedral: NOT SUITABLE as SURF102: not allowed: PDIHS (67683 beads, 8 types, 217 rings, 434 charged beads, interactions ANGLES, BONDS, CONSTR, PDIHS, Reaction-F
+ok  one type 2 angle: NOT SUITABLE as SURF103: not allowed: G96ANGLES (67850 beads, 6 types, 0 rings, 856 charged beads, interactions ANGLES, BONDS, G96ANGLES, Reaction-Fie
+ok  all angles of type 2: NOT SUITABLE as SURF103: not allowed: G96ANGLES; no type 1 angles (67850 beads, 6 types, 0 rings, 856 charged beads, interactions BONDS, G96ANGLES, Re
+ok  a virtual site: NOT SUITABLE as SURF1149: not allowed: VSITE3OUT (67704 beads, 8 types, 217 rings, 0 charged beads, interactions ANGLES, BONDS, CONSTR, VSITE3OUT, Rea
+ok  a ring with a side missing: NOT SUITABLE as SURF1149: molecule 1149: a group of 3 beads with 2 constraints is not a closed ring of three; 0 rigid rings (67704 beads, 8 types, 0 r
+ok  a ring with a side missing, charged: NOT SUITABLE as SURF102: molecule 102: a group of 3 beads with 2 constraints is not a closed ring of three; 0 rigid rings (67683 beads, 8 types, 0 rin
+ok  one bond as a constraint: NOT SUITABLE as SURF103: molecule 103: a group of 2 beads with 1 constraints is not a closed ring of three; constraints (67850 beads, 6 types, 0 rings
+ok  one charge changed: NOT SUITABLE as SURF102: charges: 434 beads, largest 1 e, sum 21.7 e (67683 beads, 8 types, 217 rings, 434 charged beads, interactions ANGLES, BONDS, 
+ok  neutral molecule with a charged bead: NOT SUITABLE as SURF1149: 217 charged beads; charges: 217 beads, largest 1 e, sum 217 e (67704 beads, 8 types, 217 rings, 217 charged beads, interacti
+ok  seventeen bead types: NOT SUITABLE as SURF103: 17 bead types: more than 16 (67850 beads, 17 types, 0 rings, 856 charged beads, interactions ANGLES, BONDS, Reaction-Field, C
+ok  dt = 0.01: NOT SUITABLE as SURF102: dt is 0.01, not 0.02 (67683 beads, 8 types, 217 rings, 434 charged beads, interactions ANGLES, BONDS, CONSTR, Reaction-Field,
+ok  rcoulomb = 1.2: NOT SUITABLE as SURF102: rcoulomb is 1.2, not 1.1 (67683 beads, 8 types, 217 rings, 434 charged beads, interactions ANGLES, BONDS, CONSTR, Reaction-Fi
+ok  epsilon-r = 2.5: NOT SUITABLE as SURF102: epsilon-r is 2.5, not 15 (67683 beads, 8 types, 217 rings, 434 charged beads, interactions ANGLES, BONDS, CONSTR, Reaction-Fi
+ok  lincs-order = 4: NOT SUITABLE as SURF102: lincs-order is 4, not 8 (67683 beads, 8 types, 217 rings, 434 charged beads, interactions ANGLES, BONDS, CONSTR, Reaction-Fie
+ok  lincs-iter = 1: NOT SUITABLE as SURF102: lincs-iter is 1, not 2 (67683 beads, 8 types, 217 rings, 434 charged beads, interactions ANGLES, BONDS, CONSTR, Reaction-Fiel
+ok  lincs-warnangle = 30: NOT SUITABLE as SURF102: lincs-warnangle is 30, not 90 (67683 beads, 8 types, 217 rings, 434 charged beads, interactions ANGLES, BONDS, CONSTR, Reacti
+ok  integrator = sd: NOT SUITABLE as SURF102: integrator is sd, not md (67683 beads, 8 types, 217 rings, 434 charged beads, interactions ANGLES, BONDS, CONSTR, Reaction-Fi
+ok  lincs-order = 4 without constraints: suitable for SURF103: 67850 beads, 6 types, 0 rings, 856 charged beads, interactions ANGLES, BONDS, Reaction-Field, C-rescale
+ok  a line of the settings missing: NOT SUITABLE as SURF102: epsilon-r is None, not 15 (67683 beads, 8 types, 217 rings, 434 charged beads, interactions ANGLES, BONDS, CONSTR, Reaction-F
+ok  cut off in the middle: this is not the complete output of gmx dump -s
+ok  cut off before the last part: this is not the complete output of gmx dump -s
+ok  empty: this is not the complete output of gmx dump -s
+unknown molecule: exit 2
+0 wrong
+
+4. test_check_logs.py
+ok  the real line of another system: 1 starts, ['start 1: n=90483, expected 67850']
+ok  SURF103 as intended: 1 starts, []
+ok  SURF102 as intended: 1 starts, []
+ok  SURF1149 as intended: 1 starts, []
+ok  three starts: 3 starts, []
+ok  half list in the second of two starts: 2 starts, ['start 2: full=0, expected 1']
+ok  half list: 1 starts, ['start 1: full=0, expected 1']
+ok  SURF103 without the packed kernel: 1 starts, ['start 1: pad=0, expected not 0']
+ok  SURF102 with the packed kernel: 1 starts, ['start 1: pad=12288, expected 0']
+ok  neutral run offered as charged: 1 starts, ['start 1: q_all_zero=1, expected 0']
+ok  another molecule: 1 starts, ['start 1: n=67683, expected 67704', 'start 1: q_all_zero=0, expected 1']
+ok  ci=8: 1 starts, ['start 1: ci=8, expected 4']
+ok  prune=5: 1 starts, ['start 1: prune=5, expected 4']
+ok  nstlist=40: 1 starts, ['start 1: nstlist=40, expected 50']
+ok  mode=direct: 1 starts, ['start 1: mode=direct, expected graph']
+ok  cells=1: 1 starts, ['start 1: cells=1, expected 2']
+ok  a value is missing: 1 starts, ['start 1: full=None, expected 1']
+ok  pad is not a number: 1 starts, ['start 1: pad=x, expected not 0']
+ok  no start line: 0 starts, []
+0 wrong
+
+5. Nine errors planted in score_0e.py: does selftest_0e.py (parts tables and drift) notice?
+0 caught | {"SURF102": ("rf", "pme-direct", "pme-spme")} -> {"SURF102": ("rf", "pme-direct")} | 85/90 FAIL
+1 caught | v.TIER_OF["neutral"] = "none" -> v.TIER_OF["neutral"] = "rf" | opus_v73_scorer.ScoreError: SURF1149/neutral: the engine used tier ['none']
+2 caught | ("SURF1149", "rf", 50, True) -> ("SURF1149", "rf", 7, True) | 88/90 FAIL
+3 caught | (i, "pme", "direct"), (i, "pme", "spme")) -> (i, "pme", "direct")) | 74/90 FAIL
+4 caught | "g1": g0, -> "g1": (), | 78/90 FAIL
+5 caught | {"SURF1149": ("neutral",)} -> {"SURF1149": ("rf",)} | 86/90 FAIL
+6 caught | {"SURF103": ("rf", "pme-direct")} -> {"SURF103": ("rf",)} | 85/90 FAIL
+7 caught |     v.LIM31 *= 2 | 88/90 FAIL
+8 caught | v.PHASES.update(PHASES_0E) ->  v.PHASES["0D"] = dict(v.PHASES["0D"], g1=()) | 89/90 FAIL
+
+6. test_g1_cli.py: the G-1 gate of phase 0E1 through the real command line, with the neutral SC13 run of job 179525
+rebuilt: the pair lists of 5 steps
+ok  complete exit 0, gate_pass True, missing [] 
+ok  no_largest exit 2, gate_pass None, missing None ERROR: g1.largest must name the largest fixture(s) for the G-1.4 headroom check
+ok  wrong_phase exit 1, gate_pass False, missing ['G-1 SURF103/rf/rf@sm_89', 'G-1 SURF103/pme/direct@sm_89', 'G-1 SURF103/pme/spme@sm_89'] 
+ok  charged_tier exit 1, gate_pass False, missing ['G-1 SURF1149/rf/none@sm_89'] 
+ok  v18_alone exit 2, gate_pass None, missing None ERROR: manifest phase must be one of ['0A', '0B', '0C', '0D']
+0 wrong
