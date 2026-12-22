@@ -49,10 +49,10 @@ sync_ctx "${PATCH_PATH}" "${CTX}/gromacs-05a553da8a-gmx5x-v73.patch"
 sync_ctx "${ROOT}/container/Dockerfile.v73_multiarch" "${CTX}/Dockerfile"
 sync_ctx "${ROOT}/container/gmx5x_hpc_run.sh" "${CTX}/gmx5x_hpc_run.sh"
 
-echo "[build] Building cached multi-stage Docker image ${IMG} (patch=${PATCH_SHA:0:12})..."
+echo "[build] Building cached multi-stage Docker image ${IMG} (patch=${PATCH_SHA:0:12}, jobs=${BUILD_JOBS:-2})..."
 # Preserve builder stage under a stable cache tag so `docker image prune -f` never invalidates GROMACS compilation!
-docker build --target builder -t "gmx5x-multiarch:builder-cache" "${CTX}"
-docker build --build-arg PATCH_TAG="${TAG}" --build-arg PATCH_SHA="${PATCH_SHA}" -t "${IMG}" "${CTX}"
+docker build --build-arg BUILD_JOBS="${BUILD_JOBS:-2}" --target builder -t "gmx5x-multiarch:builder-cache" "${CTX}"
+docker build --build-arg BUILD_JOBS="${BUILD_JOBS:-2}" --build-arg PATCH_TAG="${TAG}" --build-arg PATCH_SHA="${PATCH_SHA}" -t "${IMG}" "${CTX}"
 
 echo "[build] Exporting lightweight .sif -> ${SIF}"
 apptainer build --force "${SIF}" "docker-daemon://${IMG}"

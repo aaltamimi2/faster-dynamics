@@ -31,13 +31,14 @@ RUN mkdir -p /build/upstream \
 FROM builder-base AS builder
 
 ARG CUDA_ARCHES="70-real;75-real;80-real;86-real;89-real;90-real;90-virtual"
+ARG BUILD_JOBS=2
 
 COPY gromacs-05a553da8a-gmx5x-v73.patch /build/patch.diff
 
 RUN cp -a /build/upstream /build/src \
     && rm -f /build/src/cmake/CheckCompilerFlag.cmake \
     && cd /build/src \
-    && patch -p1 < /build/patch.diff
+    && patch -p1 --fuzz=0 < /build/patch.diff
 
 RUN cmake -S /build/src -B /build/obj -G Ninja \
         -DCMAKE_BUILD_TYPE=Release \
@@ -54,7 +55,7 @@ RUN cmake -S /build/src -B /build/obj -G Ninja \
         -DGMX_BUILD_UNITTESTS=OFF \
         -DREGRESSIONTEST_DOWNLOAD=OFF \
         -DGMX_INSTALL_LEGACY_API=OFF \
-    && ninja -C /build/obj -j"$(nproc)" gmx \
+    && ninja -C /build/obj -j"${BUILD_JOBS}" gmx \
     && ninja -C /build/obj install \
     && mkdir -p /opt/gmx5x/cuda_libs \
     && cp -a /usr/local/cuda/lib64/libcudart.so* /opt/gmx5x/cuda_libs/ \
