@@ -9,7 +9,7 @@
 > - **Row `1a`**, neutral bulk without proper dihedrals, constraints, or virtual sites: **new runs, stops, and automatic resumes**;
 > - **Row `3a`**, neutral SC13 membrane: **new, uninterrupted runs only** (resumed SC13 runs wait on Phase `0B`).
 >
-> **Basis:** Euler Slurm job **`179525`** on an **`NVIDIA RTX 4000 SFF Ada Generation`** (`sm_89`, driver `580.159.04`), Phase `0A` contract `notes/opus_v73_phase0a_contract_v1.md` (`6d0c680f88a3fa27…`, commit `cdffbb4`) with signed **Amendment `A1`**. Valid for `dt = 0.02 ps`, one GPU, the two fixed `.mdp` presets (`50/10/5/100/1000/25000/50000/10000` isotropic and `25/10/10/100/100/5000/25000/25000` / `50/10/5/100/100/5000/50000/25000` semi-isotropic), and this exact library.
+> **Basis:** Euler Slurm job **`179525`** on an **`NVIDIA RTX 4000 SFF Ada Generation`** (`sm_89`, driver `580.159.04`), Phase `0A` contract `notes/opus_v73_phase0a_contract_v1.md` (`6d0c680f88a3fa27…`, commit `cdffbb4`) with signed **Amendment `A1`**. Valid for `dt = 0.02 ps`, one GPU, the two fixed `.mdp` presets (`50/10/5/100/1000/25000/50000/10000` isotropic and `50/10/5/100/100/5000/50000/25000` semi-isotropic; note `25/10/10/100/100/5000/25000/25000` is NOT covered as no `0A` run used it), and this exact library.
 
 *(Row `4a` neutral Swarm-CG waits on Job `179526` `SURF74` fit completion & OPUS re-score; Rows `2a`, `3b`, `3c` & resumed `3a` wait on Phase `0B`; Rows `1b`, `2b`, `2c` wait on Phase `0C` + `0B`.)*
 
