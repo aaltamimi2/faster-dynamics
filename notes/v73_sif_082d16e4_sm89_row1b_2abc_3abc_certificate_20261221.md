@@ -11,7 +11,7 @@
 > | Row | Systems |
 > |---|---|
 > | 2a | Charged bulk without constraints and without proper dihedrals |
-> | 2b | Charged bulk with rigid rings, without proper dihedrals *(general non-gemini charged-ring scope takes effect ONLY after tonight's `SURF1033` `179655` result clears without suspending Row 2b)* |
+> | 2b | Charged bulk with rigid rings, without proper dihedrals |
 > | 2c | Charged bulk with proper dihedrals, with or without rigid rings |
 > | 1b | Neutral bulk with proper dihedrals, without constraints |
 > | 3a | Neutral SC13 membrane. Resumed runs are now covered too |
@@ -21,6 +21,7 @@
 > **Basis**
 > - **Phase 0B:** Euler jobs 179549 (G-0, G-1, G-2 and 7 runs of G-3) and 179621 (75 runs of G-3), contract `5f2d0421…` with amendment A2, scorer v1.7 `b82d6148…`.
 > - **Phase 0D:** Euler job 179622, contract `c4e39dfb…`, scorer v1.8 `868219e6…`.
+> - **Phase 0E:** Euler jobs 179749 (G-0, G-1, G-2) and 179823 (G-3), contract `82846b57…`, scorer `2fde8d4d…`. SURF102 (row 2b) and SURF103 (row 2a) passed. SURF1149 (neutral, with rings) failed: NVT drift −18.16 ± 0.16 against a limit of ±15 kJ/mol/ns per 1,000 beads.
 > - **GPU:** NVIDIA RTX 4000 SFF Ada Generation, driver 580.159.04. Jobs 179549 and 179621 ran on two different cards of this model.
 >
 > **Conditions for every run**
@@ -33,7 +34,7 @@
 > 1. A run with proper dihedrals is covered only if version 2 of `screen_dihedrals.py` (`5b1a445e…`) expects at most 0.5 events in the whole run and prints no remark. For 300 molecules and 1 µs, 15 of the 442 campaign molecules with dihedrals pass.
 > 2. V73 stopped on SURF1033 in Phase 0C, job 179548. The likely cause, not proven: an angle next to a dihedral became straight, which makes the dihedral force very large.
 >
-> **Conditions for bulk with constraints (rows 2b and 2c — signed `2026-12-21 21:43 CST` per OPUS `2140` ruling; general charged-ring extension effective only after `179655` `SURF1033` clears without suspending row 2b)**
+> **Conditions for bulk with constraints (rows 2b and 2c — signed `2026-12-21 21:43 CST` per OPUS `2140` ruling; in force for all charged molecules that meet them since Phase 0E2 passed, 2026-12-22)**
 > 1. Every group of connected constraints in the system is a closed ring of exactly three beads and three constraints. A molecule may have several rings, as long as no constraint joins them.
 > 2. No virtual sites.
 > 3. At least 32,768 beads and at most 16 bead types. Smaller boxes and more types use kernel variants that were not tested with rings in bulk.
@@ -71,10 +72,11 @@
 >
 > **Limits of the evidence**
 > - Row 1b combines two tests: dihedrals in charged boxes, and neutral boxes without dihedrals.
-> - Row 2b was tested with a molecule that also has dihedrals.
-> - Long runs with rings in bulk exist for one molecule, SURF674, in RF and PME direct. For spme, forces and pair lists were tested with rings in bulk, but no long run.
-> - The step from geminis to other charged molecules with rings rests on the source code, not on a test of its own. It was decided after the tests.
-> - V73 has two variants of the bonded kernel. The larger one runs when the system contains type 2 angles or proper dihedrals, the smaller one otherwise. In charged bulk (including row 2a), W0 tested only the larger one. The smaller one passed in neutral bulk, in the SC13 membrane and in the charged POPC:DOPE membrane.
+> - Row 1b uses the same inner pair list as row 1a. The limit on its energy drift in the certificate for row 1a applies here too.
+> - Row 2b was tested with SURF674, which also has dihedrals, and with SURF102, which has none.
+> - Long runs with rings in bulk exist for two molecules: SURF674 with reaction field and direct, SURF102 with reaction field, direct and spme.
+> - V73 has two variants of the bonded kernel. The larger one runs when the system contains type 2 angles or proper dihedrals, the smaller one otherwise. Both were tested in charged bulk, the smaller one with SURF102 (rings) and SURF103 (no constraints). These are one molecule each, both with type 1 angles only.
+> - Charged bulk without constraints and with the smaller bonded kernel has no long run with spme. Its forces and pair lists were tested with spme.
 > - Row 3c was tested at one composition, 256 POPC and 256 DOPE at 310.15 K, with reaction field and direct. Larger membranes use spme, which was tested with the POPC:POPG membrane.
 > - In every PME test, direct or spme was set by hand. The option only selects one of the two. Setup lines of runs with and without it are identical (SURF1033, SURF1137).
 > - spme has no long run with dihedrals. Its forces were tested with SURF674 and SURF1137, its pair lists with SURF674.
@@ -87,6 +89,7 @@
 | **0B2 (`179621`)** | `G-3 62/62` (`0` extensions, `30.4M` drift steps, `174/174` `full=1` & `0x0`, `324/324` combined banners `full=1`) | NVT `38%`, NPT−NVT `28%`, max abs `ΔP_oracle = 0.0069 bar` (`14%`), `117,039` coupling events (`0.01%`), `7/7` membrane replans clean (`<= 0.0061 bar`) | `phase0b-179621/` (`17/17`, `864.4 MB`, `e157bfef…`) | `7ca11801…` |
 | **0C (`179548`)** | **CLOSED FAIL** per §6.7 (`SURF1033` RF NPT seed `810455629` step `243,399`, `0x8000003`; `0` reuse) | Retained verbatim | `phase0c-179548/` (`20/20`, `547.3 MB`, `c196b518…`) | — |
 | **0D (`179622`)** | `G-0 6/6`, `G-1 3/3` (`145/145` arrays), `G-2 1/1`, `G-3 4/4` (`0` extensions, `0` stops in `72 ns`) | NVT `45%/39%`, NPT−NVT `3%`, max abs `ΔP_oracle = 0.0007 bar`, `3,006` coupling events (`0.01%`) | `phase0d-179622/` (`19/19`, `725.5 MB`, `1761cde8…`) | `6865fdc8…` |
+| **0E (`179749` + `179823`)** | **`28 / 29` PASS**: `0E2` `13/13` PASS (RF/direct/SPME), `0E3` `11/11` PASS (RF/direct); `0E1` (`SURF1149` neutral rings) **`4/5` FAIL** (`-18.16 ± 0.16` vs `±15`) — neutral rings remain CLOSED | `90/90` starts `0x0`, `9,018` pressure events (`max |dP| = 0.000627 bar`), `0` extensions | `phase0e-179749/` (`f5b68450…`) + `phase0e-179823/` (`17/17`, `cdc82637…`, `1.815 GB`) | `082e5b60…` |
 
 - **Shared `W0` `R:` Archive Total:** **`6.234 / 8.000 GB`** (`6,233,625,303 B` including `w0b2_0d_audits/` `70/70` `1.77 MB` `ebfc08b2…`; `6.232 GB` raw + `5/5` shared inputs `c7bb3c3d…`; preserves OPUS's three sealed indices + ASTRA's provenance receipts `9a1b22bb`, `915d3185`, `7cdff6f9`, `4411deed`, `ccdf464a`, `42270699`, `ba47b943`, `5d19bc77`).
 - **Operational Note on Resumed PME Bulk Box Check (ASTRA `2109`, host proof `08bbe0d7`):** Because the `+3%` `GMX5X_EWALD_REPLAN` check compares against the **current segment's initialized plan**, a resumed run whose checkpoint box is already `> 3%` larger than the original `.tpr` box initializes `GMX5X_PLAN_C04 source=tpr plan_box=...` at that enlarged size without emitting a new `GMX5X_EWALD_REPLAN` line. For bulk PME resumes, verify BOTH zero `GMX5X_EWALD_REPLAN` lines AND that every segment's `GMX5X_PLAN_C04 source=tpr plan_box=...` stays within `+3%` of the initial `.tpr` box. (Automatic model-choice crossover confirmed on frozen host source: first mesh `M = 1,455 / 2,227 / 3,776` in `10 / 20 / 30 nm` cubic boxes.)
@@ -94,4 +97,4 @@
   - `bulk_isotropic_pme.mdp` (`SURF674`, `0D`): SHA-256 `e69ee78cad582748…`
   - `membrane_semiisotropic_pme.mdp` (`MEM_POPC_DOPE`, `0B2`): SHA-256 `ea49…1e46`
 - **Euler `.sif` Path:** `/srv/home/aaltamimi2/gmx5x_sif/v73_b89ec619/gmx5x_v73_b89ec619_sm70-90.sif` (`082d16e4…`); **`R:` Mirror:** `/mnt/r/gmx5x-lab/releases/v73_b89ec619/gmx5x_v73_b89ec619_sm70-90.sif`.
-- **Non-Blocking Follow-Up:** Signed pre-registered `SURF1033` paired diagnostic (`opus_v73_surf1033_test_plan_v1.md`, `56a09486…`, `35 × 10 ns` pairs, `$0` Euler) will run on `1` reserved `euler10` card; per Section 5, `Another cause` or `Engine check` would suspend Rows `1b`, `2b`, `2c`.
+- **Closed Follow-Up (`SURF1033`):** Signed pre-registered 70-pair / 140-run `SURF1033` diagnostic (`179655` + `179767`) closed **byte-identically** between OPUS (`251e3a63…`) and ASTRA (`3834a731…`, `RESULT_ALL.json = 9eb3af0f…`) as **`OPEN` under Rule 8** (`4/70` stops + `22` NVT kicks WITH dihedral forces vs `0/70` stops + `0` kicks WITHOUT, `p = 0.0625 <` 5-stop `"Supported"` threshold, `0` conserved-energy falls). **Zero rows suspended**; certificates retain `"likely, not proven"`.
