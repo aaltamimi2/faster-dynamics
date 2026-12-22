@@ -17,7 +17,7 @@
 > - **Row `1a`:** Row 1a was tested with 67,566 beads and 5 bead types. Smaller boxes and more than 16 bead types use other kernel variants. Those were tested in charged systems and, for small boxes, with Swarm-CG.
 > - **Row `3a`:** Row 3a was tested with 20,205 to 23,210 beads. From 32,768 beads on, V73 uses another layout of the pair list. That layout was tested in a charged membrane with 71,224 beads (forces and pair lists), not in a neutral one.
 
-*(Row `4a` neutral Swarm-CG waits on Job `179526` `SURF74` fit completion & OPUS re-score; Rows `2a`, `3b`, `3c` & resumed `3a` wait on Phase `0B`; Rows `1b`, `2b`, `2c` wait on Phase `0C` + `0B`.)*
+*(All remaining `sm_89` matrix rows — Row `4a` via `179526`, and Rows `1b`, `2a`, `2b`, `2c`, `3b`, `3c`, and resumed `3a` via `0B2`/`0D` — are now certified in `notes/v73_sif_082d16e4_sm89_row1b_2abc_3abc_certificate_20261221.md` and `inbox/neon/20261221_1812_from_opus_row4a_audit_pass.md`.)*
 
 ## Independent Audit & Gate Summary (OPUS Re-Score + ASTRA `A1` Pin Audit)
 | Gate | Result | Scorer | Status |
