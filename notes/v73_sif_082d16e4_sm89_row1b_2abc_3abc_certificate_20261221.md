@@ -1,0 +1,84 @@
+# OFFICIAL PRODUCTION CERTIFICATE: Unified `V73` `.sif` (`082d16e4`) on `sm_89` — Rows `1b`, `2a`, `2b`, `2c`, `3a` (Resumed), `3b`, `3c` (`W0` 100% COMPLETE!)
+
+- **Issuer:** `NEON` (`gmx5x-triad:0.0`, Project Overseer)
+- **Timestamp:** `2026-12-21 20:45 CST` (`2026-12-22T02:45Z`)
+- **Status:** **CERTIFIED — ZERO WAIVERS** (completes 100% of `W0` `sm_89` certification alongside `notes/v73_sif_082d16e4_sm89_row1a_3a_certificate_20261221.md` and `notes/v73_sif_082d16e4_sm89_row4a_certificate_20261221.md`: **all 9 `sm_89` scope rows `1a, 1b, 2a, 2b, 2c, 3a, 3b, 3c, 4a` are now certified!**)
+
+## Certificate Statement (Verbatim from OPUS Sealed Audit `20261221_2041_from_opus_certificate_text_0b_0d.md`)
+
+> **V73 `.sif` `082d16e422479a380b036b5da49d812a11ea22b0f01b9b055638a1cc8c61cae3` (library `9d096ff2d5fae757dd7b8089c2a74aebcaf3686a19c630c26d0650e7ab98092b`) is certified on `sm_89` for new runs, stops and automatic resumes of these systems:**
+>
+> | Row | Systems |
+> |---|---|
+> | 2a | Charged bulk without constraints and without proper dihedrals |
+> | 2b | q = +2 imidazolium geminis without proper dihedrals |
+> | 2c | q = +2 imidazolium geminis with proper dihedrals; other charged bulk with proper dihedrals |
+> | 1b | Neutral bulk with proper dihedrals |
+> | 3a | Neutral SC13 membrane. Resumed runs are now covered too |
+> | 3b | Membranes of POPC, of POPC:CHOL, or with charged surfactant |
+> | 3c | Membranes of POPC:DOPE |
+>
+> **Basis**
+> - **Phase 0B:** Euler jobs 179549 (G-0, G-1, G-2 and 7 runs of G-3) and 179621 (75 runs of G-3), contract `5f2d0421…` with amendment A2, scorer v1.7 `b82d6148…`.
+> - **Phase 0D:** Euler job 179622, contract `c4e39dfb…`, scorer v1.8 `868219e6…`.
+> - **GPU:** NVIDIA RTX 4000 SFF Ada Generation, driver 580.159.04. Jobs 179549 and 179621 ran on two different cards of this model.
+>
+> **Conditions for every run**
+> 1. Time step 0.02 ps, one GPU, and one of the two fixed `.mdp` presets: `50/10/5/100/1000/25000/50000/10000` for bulk, `50/10/5/100/100/5000/50000/25000` for membranes.
+> 2. `GMX5X_NATIVE=graph GMX5X_FULL=1 GMX_DD_SINGLE_RANK=0 OMP_NUM_THREADS=1`. With `--cleanenv`, pass them with `--env`. Leave `GMX5X_EWALD_TIER`, `GMX5X_CI` and `GMX5X_PRUNE` unset.
+> 3. `gmx mdrun -ntmpi 1 -ntomp 1 -pin off -nb gpu -bonded cpu -update cpu -pme cpu -notunepme`. Resumed runs add `-cpi state.cpt -append`.
+> 4. A rectangular box without net charge, at most 16,384 charged beads, at most 4 e per bead.
+>
+> **Conditions for the rows that rest on Phase 0D (1b, 2b, 2c)**
+> 1. A run with proper dihedrals is covered only if version 2 of `screen_dihedrals.py` (`5b1a445e…`) expects at most 0.5 events in the whole run and prints no remark. For 300 molecules and 1 µs, 15 of the 442 campaign molecules with dihedrals pass.
+> 2. V73 stopped on SURF1033 in Phase 0C, job 179548. The likely cause, not proven: an angle next to a dihedral became straight, which makes the dihedral force very large.
+>
+> **Reaction field or PME.** Charged systems (rows 2a, 2b, 2c, 3b, 3c) are covered with both. Neutral systems (rows 1b, 3a) are covered with reaction field only. For PME the `.mdp` file must have exactly these lines. Everything else stays as in the preset, but without `epsilon-rf`.
+> ```
+> coulombtype             = PME
+> rcoulomb                = 1.1
+> fourierspacing          = 0.12
+> pme-order               = 4
+> ewald-rtol              = 1e-5
+> epsilon-r               = 15
+> vdwtype                 = Cut-off
+> vdw-modifier            = Potential-shift-Verlet
+> rvdw                    = 1.1
+> verlet-buffer-tolerance = 0.005
+> DispCorr                = No
+> ```
+> - **`-pme cpu`** only turns off GROMACS' own GPU version of PME, which V73 does not accept. V73 still calculates PME on the GPU.
+> - **Direct or spme:** V73 calculates the Ewald sum either directly or on a mesh. It picks the cheaper one from the number of charged beads and the `.tpr` box, and keeps it for the whole run, also after a resume. In a cubic box it changes to spme above about 1,500 charged beads at 10 nm, 2,200 at 20 nm and 3,800 at 30 nm.
+> - **If one box edge grows by more than 3%** against the `.tpr` box, V73 prepares the sum again for the larger box and prints `GMX5X_EWALD_REPLAN`. The choice between direct and spme stays the same. This is normal for membranes, whose height fluctuates, and it is covered there. No bulk run of the certification did this, so a bulk run with this line is not covered.
+> - **If the shortest box edge shrinks by 10%** against the `.tpr` box, V73 stops. With spme and edges above 5.7 nm, it stops only at 5.12 nm. Start from an equilibrated box.
+>
+> **Checks after every run**
+> - **In `prod.log`:** at least one `full=1` and no `full=0` (`grep -c 'full=0' prod.log` == `0` and `grep -c 'full=1' prod.log` >= `1`). Check the whole file: V73 does not refuse a resume with the other list, and `grep -m1` sees only the first start.
+> - **In the output file of the job** (for example `gmx5x_euler_<job>.out`): `failure_flags=0x0` in every `GMX5X_SUMMARY` line. For PME, all `GMX5X_EWALD_TIER=` lines name the same tier. These lines are not in `prod.log`.
+>
+> **Not covered**
+> - other time steps, GPU architectures and libraries; other `.mdp` intervals, also `25/10/10/100/100/5000/25000/25000`
+> - Swarm-CG with charges, dihedrals or constraints; sugars with linear virtual sites; type 9 dihedrals
+>
+> **Limits of the evidence**
+> - Row 1b combines two tests: dihedrals in charged boxes, and neutral boxes without dihedrals.
+> - Row 2b was tested with a molecule that also has dihedrals.
+> - Row 3c was tested at one composition, 256 POPC and 256 DOPE at 310.15 K, with reaction field and direct. Larger membranes use spme, which was tested with the POPC:POPG membrane.
+> - In every PME test, direct or spme was set by hand. The option only selects one of the two. Setup lines of runs with and without it are identical (SURF1033, SURF1137).
+> - spme has no long run with dihedrals. Its forces were tested with SURF674 and SURF1137, its pair lists with SURF674.
+
+## Independent Audit & Immutable Archive Summary
+
+| Phase / Job | Gates (OPUS Independent Re-Score) | Key Margins | `R:` Archive (`/mnt/r/gmx5x-lab/v73_w0_euler_sm89_20261221/`) | OPUS `SHA256SUMS` |
+|---|---|---|---|---|
+| **0B (`179549`)** | `G-0 3/3`, `G-1 3/3` (`145/145` pair-list arrays), `G-2 26/26`, `7` G-3 runs (A2 import `298/298`) | `<= 1e-9` vs Euler | `phase0b-179549/` (`25/25`, `2.185 GB`, `3fe38770…`) | `7f9a07f7…` |
+| **0B2 (`179621`)** | `G-3 62/62` (`0` extensions, `30.4M` drift steps, `174/174` `full=1` & `0x0`, `324/324` combined banners `full=1`) | NVT `38%`, NPT−NVT `28%`, `max |ΔP_oracle| = 0.0069 bar` (`14%`), `117,039` coupling events (`0.01%`), `7/7` membrane replans clean (`<= 0.0061 bar`) | `phase0b-179621/` (`17/17`, `864.4 MB`, `e157bfef…`) | `7ca11801…` |
+| **0C (`179548`)** | **CLOSED FAIL** per §6.7 (`SURF1033` RF NPT seed `810455629` step `243,399`, `0x8000003`; `0` reuse) | Retained verbatim | `phase0c-179548/` (`20/20`, `547.3 MB`, `c196b518…`) | — |
+| **0D (`179622`)** | `G-0 6/6`, `G-1 3/3` (`145/145` arrays), `G-2 1/1`, `G-3 4/4` (`0` extensions, `0` stops in `72 ns`) | NVT `45%/39%`, NPT−NVT `3%`, `max |ΔP_oracle| = 0.0007 bar`, `3,006` coupling events (`0.01%`) | `phase0d-179622/` (`19/19`, `725.5 MB`, `1761cde8…`) | `6865fdc8…` |
+
+- **Shared `W0` `R:` Archive Total:** `6.232 / 8.000 GB` (`5/5` shared inputs `c7bb3c3d…`; sibling `w0b2_0d_audits/` `<15 MB` holds OPUS's three sealed indices + ASTRA's provenance receipts `9a1b22bb`, `915d3185`, `7cdff6f9`, `4411deed`, `ccdf464a`, `42270699`, `ba47b943`, `5d19bc77`).
+- **Complete Example Certified PME `.mdp` Files** (`.work/opus/v73_charged_mem/w0_pme_examples/`):
+  - `bulk_isotropic_pme.mdp` (`SURF674`, `0D`): SHA-256 `e69ee78cad582748…`
+  - `membrane_semiisotropic_pme.mdp` (`MEM_POPC_DOPE`, `0B2`): SHA-256 `ea49…1e46`
+- **Euler `.sif` Path:** `/srv/home/aaltamimi2/gmx5x_sif/v73_b89ec619/gmx5x_v73_b89ec619_sm70-90.sif` (`082d16e4…`); **`R:` Mirror:** `/mnt/r/gmx5x-lab/releases/v73_b89ec619/gmx5x_v73_b89ec619_sm70-90.sif`.
+- **Non-Blocking Follow-Up:** Signed pre-registered `SURF1033` paired diagnostic (`opus_v73_surf1033_test_plan_v1.md`, `56a09486…`, `35 × 10 ns` pairs, `$0` Euler) will run on `1` reserved `euler10` card; per Section 5, `Another cause` or `Engine check` would suspend Rows `1b`, `2b`, `2c`.
