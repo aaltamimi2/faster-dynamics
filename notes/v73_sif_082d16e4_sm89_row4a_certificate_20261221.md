@@ -13,6 +13,6 @@
 > **Not covered:** proper dihedrals, constraints, charges, resumed fits (`-cpi`), other GPU architectures, or any other library.
 
 ## Independent Audit & Archive Receipts
-- **OPUS Independent Raw-Record Audit (`20261221_1812_from_opus_row4a_audit_pass.md`):** **`28 / 28` checks PASS** recomputed directly from raw records (`33 / 33` planted defects caught). Best score `8.585` verified as optimizer stochasticity (identical parameters give bond/angle mismatches within `0.04` vs `V71.5`/stock; pressure/box/LJ agree within `1 SE` across `140` vs `280` runs).
+- **OPUS Independent Raw-Record Audit (`20261221_1812_from_opus_row4a_audit_pass.md`):** **`28 / 28` checks PASS** recomputed directly from raw records (`33 / 33` planted defects caught). Best score `8.585` verified as optimizer stochasticity (identical parameters give bond/angle mismatches within `0.04` on average over the fit vs `V71.5`/stock; pressure/box/LJ agree within `1 SE` across `140` vs `280` runs).
 - **`R:` Archive:** `/mnt/r/gmx5x-lab/v73_w0_euler_sm89_20261221/phase0a_fit-179526/` (`15/15` verified, `42.6 MB`, `SHA256SUMS.txt` `b6e54fd9…`, OPUS audit folder `w0a_fit_audit_179526/` `d83ae56b…` archived alongside).
 - **Next Refresh Note:** On the next thin `.sif` rebuild (post-`W0`), bake the three `tpx-140` shims (`80a6d005…`, `12af9ebe…`, `c8cc2c3e…`) directly into `/opt/gmx5x/bin/` so no external shim mount is needed.
