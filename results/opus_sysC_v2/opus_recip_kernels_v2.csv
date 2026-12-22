@@ -1,9 +1,0 @@
-Generating SQLite file build/c-bench/recip-v2/recip.sqlite from build/c-bench/recip-v2/recip.nsys-rep
-Processing [build/c-bench/recip-v2/recip.sqlite] with [/opt/nvidia/nsight-systems/2025.1.3/host-linux-x64/reports/cuda_gpu_kern_sum.py]... 
-Time (%),Total Time (ns),Instances,Avg (ns),Med (ns),Min (ns),Max (ns),StdDev (ns),Name
-46.7,22100030,3602,6135.5,6144.0,6049,6432,25.0,"void gmx5x::ewald::recipForceKernel<(int)8, (bool)1>(int, int, int, const int4 *, const float2 *, const uint4 *, const double *, double, const int *, float4 *, int *)"
-26.3,12449178,3602,3456.2,3456.0,3392,3872,31.8,"void gmx5x::ewald::recipStructurePartialKernel<(int)8>(int, int, const int4 *, const int2 *, const int2 *, const int2 *, const uint4 *, float4 *)"
-10.3,4860416,1201,4047.0,4032.0,4032,4832,27.8,"void gmx5x::ewald::recipReduceKernel<(bool)1, (bool)1, (bool)0>(int, int, const int4 *, const float4 *, float2 *, const double *, double, double, double, const double *, double *, double *, int *)"
-9.2,4358111,1201,3628.7,3616.0,3616,3936,18.0,"void gmx5x::ewald::recipReduceKernel<(bool)0, (bool)1, (bool)1>(int, int, const int4 *, const float4 *, float2 *, const double *, double, double, double, const double *, double *, double *, int *)"
-7.5,3545850,1200,2954.9,2944.0,2944,3040,15.3,"void gmx5x::ewald::recipReduceKernel<(bool)0, (bool)0, (bool)0>(int, int, const int4 *, const float4 *, float2 *, const double *, double, double, double, const double *, double *, double *, int *)"
-

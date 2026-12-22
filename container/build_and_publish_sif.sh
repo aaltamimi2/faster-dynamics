@@ -1,16 +1,17 @@
 #!/usr/bin/env bash
-# Fast 1-command incremental .sif rebuild, versioned tagging, disk auto-prune, and multi-site publish.
+# Fast 1-command incremental .sif rebuild, versioned tagging, disk auto-prune, and multi-site publish for Faster Dynamics V76.
 #
 # Usage:
 #   ./container/build_and_publish_sif.sh <tag> [patch_path] [--publish-r] [--publish-euler] [--publish-delta] [--publish-chtc]
 # Example:
-#   ./container/build_and_publish_sif.sh v73_b89ec619 .work/astra/v73_charged_mem/dist/gromacs-05a553da8a-gmx5x-v73.patch --publish-r --publish-euler --publish-delta
+#   ./container/build_and_publish_sif.sh v76_cd6f7d44 patches/gromacs-05a553da8a-gmx5x-v76.patch --publish-r --publish-euler --publish-delta
 
 set -euo pipefail
 
 TAG="${1:?Usage: build_and_publish_sif.sh <tag> [patch_path] [--publish-r] [--publish-euler] [--publish-delta] [--publish-chtc]}"
 shift
-PATCH_PATH="/home/aaltamimi2/gmx5x-lab/.work/astra/v73_charged_mem/dist/gromacs-05a553da8a-gmx5x-v73.patch"
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+PATCH_PATH="${ROOT}/patches/gromacs-05a553da8a-gmx5x-v76.patch"
 if [[ $# -gt 0 && "$1" != --* ]]; then
     PATCH_PATH="$1"
     shift
@@ -28,7 +29,6 @@ for arg in "$@"; do
     esac
 done
 
-ROOT="/home/aaltamimi2/gmx5x-lab"
 CTX="${ROOT}/.work/sif_build/ctx"
 OUT="${ROOT}/.work/sif_build/releases/${TAG}"
 mkdir -p "${CTX}" "${OUT}"
@@ -45,12 +45,12 @@ sync_ctx() {
     fi
 }
 
-sync_ctx "${PATCH_PATH}" "${CTX}/gromacs-05a553da8a-gmx5x-v73.patch"
-sync_ctx "${ROOT}/container/Dockerfile.v73_multiarch" "${CTX}/Dockerfile"
+sync_ctx "${PATCH_PATH}" "${CTX}/gromacs-05a553da8a-gmx5x-v76.patch"
+sync_ctx "${ROOT}/container/Dockerfile.v76_multiarch" "${CTX}/Dockerfile"
 sync_ctx "${ROOT}/container/gmx5x_hpc_run.sh" "${CTX}/gmx5x_hpc_run.sh"
 
 echo "[build] Building cached multi-stage Docker image ${IMG} (patch=${PATCH_SHA:0:12}, jobs=${BUILD_JOBS:-2})..."
-# Preserve builder stage under a stable cache tag so `docker image prune -f` never invalidates GROMACS compilation!
+# Preserve builder stage under a stable cache tag so `docker image prune -f` never invalidates GROMACS compilation.
 docker build --build-arg BUILD_JOBS="${BUILD_JOBS:-2}" --target builder -t "gmx5x-multiarch:builder-cache" "${CTX}"
 docker build --build-arg BUILD_JOBS="${BUILD_JOBS:-2}" --build-arg PATCH_TAG="${TAG}" --build-arg PATCH_SHA="${PATCH_SHA}" -t "${IMG}" "${CTX}"
 
@@ -59,12 +59,12 @@ apptainer build --force "${SIF}" "docker-daemon://${IMG}"
 
 echo "[build] Exporting Colab portable tarball -> ${TAR}"
 docker run --rm --entrypoint /bin/bash "${IMG}" \
-    -c 'tar --zstd -cf - -C /opt gmx5x/v73 gmx5x/cuda_libs gmx5x/bin gmx5x/BUILD_MANIFEST.txt' > "${TAR}"
+    -c 'tar --zstd -cf - -C /opt gmx5x/v76 gmx5x/cuda_libs gmx5x/bin gmx5x/BUILD_MANIFEST.txt' > "${TAR}"
 
 (cd "${OUT}" && sha256sum "$(basename "${SIF}")" "$(basename "${TAR}")" > SHA256SUMS.txt)
 cat "${OUT}/SHA256SUMS.txt"
 
-echo "[hygiene] Pruning dangling Docker images to protect WSL / free space..."
+echo "[hygiene] Pruning dangling Docker images to protect local / free space..."
 docker image prune -f >/dev/null 2>&1 || true
 df -h / | tail -n 1
 

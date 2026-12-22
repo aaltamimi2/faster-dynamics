@@ -1,2 +1,0 @@
-run_id	batch	unit_id	L_eq_nm	L_init_nm	T_K	elec_req	elec_eff	N_surf	q_surf	salt_mM	n_NA	n_CL	seed	final_ns	dt_used_fs	retry_tier	lincs_warnings	stop_reason	final_box
-SP2_SURF1268_v21	vast_reuse_65476630_20261214_1910	SURF1268	20.0	20.720	300	RF	RF	217	0	0	0	0	723370	350	20	0	0	SP2_CONVERGED_EARLY_350NS	20.06297 20.06297 20.06297

@@ -1,0 +1,33 @@
+Tesla V100-SXM2-32GB sm_70, 80 SMs | fixtures/B.cgl N 67566 | r_in 1.150 | bricks 80 (432..912 atoms, fullest leaf 128) | columns 8 x 8 | slots 3728, raw 2336 | shared memory: prune 98128, forces 98264 bytes | sort status 0
+   age  0 | pairs 3629356 miss 0 extra 37 (up to 1.3e-05 nm beyond) dup 0 bad 0 | repeat same | per group S 0.72 X 5.22, at most 10 rows | places used 0.870 bank load 4.68 pure 0.865 | halo 1856, unused 455, slots max 2866, raw max 1655 | ok
+          forces: closest pair 0.379 nm, relF 1.28e-06, energy steps 1.28e-06 (0 halves of pairs at the cutoff moved), relE 7.7e-08, rel virial trace 4.1e-07, failure bits 0 | ok
+   age 20 | pairs 3581598 miss 0 extra 70 (up to 1.2e-05 nm beyond) dup 0 bad 0 | repeat same | per group S 0.69 X 5.32, at most 10 rows | places used 0.856 bank load 4.63 pure 0.863 | halo 2088, unused 662, slots max 3140, raw max 1837 | ok
+   age 40 | pairs 3550970 miss 0 extra 65 (up to 1.4e-05 nm beyond) dup 0 bad 0 | repeat same | per group S 0.61 X 5.61, at most 11 rows | places used 0.834 bank load 4.58 pure 0.855 | halo 2454, unused 944, slots max 3613, raw max 2145 | ok
+   box with other digits beyond FP32: slots and lists same | ok
+   sort by kernel: 3.17 8.29 5.48 4.89 13.70 1.87 us
+   sort 37.48 us, prune 74.16 us per call | forces 22.99 us per step | search every 50 steps and prune every 10: 32.37 us per step, every 4: 44.20
+Tesla V100-SXM2-32GB sm_70, 80 SMs | fixtures/B.cgl N 67566 | r_in 1.257 | bricks 80 (432..912 atoms, fullest leaf 128) | columns 8 x 8 | slots 3728, raw 2336 | shared memory: prune 98128, forces 98264 bytes | sort status 0
+   age  0 | pairs 4541798 miss 0 extra 81 (up to 1.3e-05 nm beyond) dup 0 bad 0 | repeat same | per group S 1.24 X 5.83, at most 12 rows | places used 0.897 bank load 4.74 pure 0.856 | halo 2089, unused 506, slots max 3114, raw max 1655 | ok
+          forces: closest pair 0.379 nm, relF 1.31e-06, energy steps 1.31e-06 (0 halves of pairs at the cutoff moved), relE 8.0e-08, rel virial trace 4.2e-07, failure bits 0 | ok
+   age 20 | pairs 4629216 miss 0 extra 68 (up to 1.3e-05 nm beyond) dup 0 bad 0 | repeat same | per group S 1.37 X 5.94, at most 13 rows | places used 0.879 bank load 4.67 pure 0.853 | halo 2336, unused 702, slots max 3388, raw max 1837 | ok
+   age 40 | pairs 4659432 miss 0 extra 113 (up to 1.5e-05 nm beyond) dup 0 bad 0 | repeat same | per group S 1.15 X 6.64, at most 13 rows | places used 0.860 bank load 4.61 pure 0.845 | halo 2655, unused 921, slots max 3710, raw max 2053 | ok
+   box with other digits beyond FP32: slots and lists same | ok
+   sort by kernel: 3.15 8.32 5.48 4.86 13.64 1.89 us
+   sort 37.48 us, prune 82.20 us per call | forces 25.24 us per step | search every 50 steps and prune every 10: 35.54 us per step, every 4: 48.78
+PASS
+Tesla V100-SXM2-32GB sm_70, 80 SMs | fixtures/M40k.cgl N 39448 | r_in 1.158 | bricks 80 (304..672 atoms, fullest leaf 96) | columns 12 x 8 | slots 3728, raw 2224 | shared memory: prune 98128, forces 98072 bytes | sort status 0
+   age  0 | pairs 2083548 miss 0 extra 33 (up to 3.6e-06 nm beyond) dup 0 bad 0 | repeat same | per group S 0.86 X 5.20, at most 9 rows | places used 0.818 bank load 4.50 pure 0.002 | halo 1416, unused 382, slots max 2361, raw max 1307 | ok
+          forces: closest pair 0.347 nm, relF 1.18e-06, energy steps 1.18e-06 (0 halves of pairs at the cutoff moved), relE 4.2e-08, rel virial trace 1.5e-07, failure bits 0 | ok
+   age 20 | pairs 2073680 miss 0 extra 23 (up to 9.6e-06 nm beyond) dup 0 bad 0 | repeat same | per group S 0.78 X 5.36, at most 9 rows | places used 0.814 bank load 4.49 pure 0.002 | halo 1574, unused 520, slots max 2551, raw max 1415 | ok
+   age 40 | pairs 2060912 miss 0 extra 39 (up to 8.5e-06 nm beyond) dup 0 bad 0 | repeat same | per group S 0.62 X 5.77, at most 10 rows | places used 0.800 bank load 4.45 pure 0.001 | halo 1832, unused 715, slots max 2902, raw max 1655 | ok
+   box with other digits beyond FP32: slots and lists same | ok
+   sort 31.82 us, prune 75.42 us per call | forces 17.23 us per step | search every 50 steps and prune every 10: 26.86 us per step, every 4: 39.11
+Tesla V100-SXM2-32GB sm_70, 80 SMs | fixtures/M40k.cgl N 39448 | r_in 1.280 | bricks 80 (304..672 atoms, fullest leaf 96) | columns 12 x 8 | slots 3728, raw 2224 | shared memory: prune 98128, forces 98072 bytes | sort status 0
+   age  0 | pairs 2765360 miss 0 extra 11 (up to 7.0e-06 nm beyond) dup 0 bad 0 | repeat same | per group S 1.65 X 5.92, at most 11 rows | places used 0.842 bank load 4.52 pure 0.000 | halo 1621, unused 412, slots max 2590, raw max 1307 | ok
+          forces: closest pair 0.347 nm, relF 1.15e-06, energy steps 1.15e-06 (0 halves of pairs at the cutoff moved), relE 4.1e-08, rel virial trace 1.2e-07, failure bits 0 | ok
+   age 20 | pairs 2793584 miss 0 extra 72 (up to 7.5e-06 nm beyond) dup 0 bad 0 | repeat same | per group S 1.53 X 6.28, at most 11 rows | places used 0.841 bank load 4.52 pure 0.000 | halo 1784, unused 545, slots max 2794, raw max 1415 | ok
+   age 40 | pairs 2800896 miss 0 extra 24 (up to 4.6e-06 nm beyond) dup 0 bad 0 | repeat same | per group S 1.24 X 6.98, at most 12 rows | places used 0.833 bank load 4.49 pure 0.001 | halo 2059, unused 752, slots max 3157, raw max 1655 | ok
+   box with other digits beyond FP32: slots and lists same | ok
+   sort 33.10 us, prune 81.33 us per call | forces 19.66 us per step | search every 50 steps and prune every 10: 29.89 us per step, every 4: 43.08
+PASS
+ALL CHECKS PASS

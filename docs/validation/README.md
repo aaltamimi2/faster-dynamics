@@ -1,47 +1,25 @@
-<a name="faster-dynamics-for-gromacs"></a>[Faster Dynamics](../../README.md) / Benchmarks
+# Faster Dynamics `V76` Validation & Benchmarks
 
-# Single-GPU benchmarks
+This directory houses the signed qualification record, architecture documentation, and reproduction instructions for **Faster Dynamics `V76`** (`cd6f7d44` / `gmx5x_v76_cd6f7d44_sm70-90.sif`, SHA-256 `0eae177dc6a0d5c95647e35d3fe5e78f478e7a37847c8783af3cd8ebe7e57747`).
 
-<a name="performance-against-gromacs-20264"></a>On an RTX 4090, [2×2 bilayer tests](AUDIT.md#2×2-bilayer-timings) recorded 51.2–52.5 µs/day with V71.4-SC13 P4 and 11.8–12.0 with GROMACS 2026.4. These descriptive ranges come from 20 ns patch runs and 5 ns stock runs.
+## Document Index
 
-## Earlier comparisons against stock
+| Document | Contents |
+|---|---|
+| **[`V76-UNIFIED.md`](V76-UNIFIED.md)** | Complete PI-signed `V76` release report: independent `LYRA` & `OPUS` verdicts, bare-metal Euler `350 ns` energy parity & preemption proof, Expanse `V100` & 5-GPU throughput tables, signed `0.5 bar` / `0.1 bar` dispositions, and explicit scope limits |
+| **[`ENGINE.md`](ENGINE.md)** | Technical architecture of the `V76` GPU-resident engine (`SHD` + `DeviceBricks`, Two-Tier Sparse-Ewald PME, CUDA-graph scheduler, coupling, constraints, and `sm_70..90` fatbin) |
+| **[`REPRODUCE.md`](REPRODUCE.md)** | Patch application, multi-arch `.sif` container build, HPC site templates (`Euler`, `Expanse`, `Delta`, `CHTC/OSPool`, `Colab`), certified runtime flags, and pre-flight topology screeners |
+| **[`v76/`](v76/)** | Verbatim cryptographically hashed independent verification reports (`OPUS` `G-3` reports, `LYRA` `sm_89`/`sm_70`/`Euler 48-SM`/`SHD+PME` reports, and the signed qualification certificate) |
+| **[`../../results/v76_cd6f7d44/`](../../results/v76_cd6f7d44/)** | Machine-readable `V76` benchmark and paired `350 ns` energy-parity JSON summaries with `SHA256SUMS.txt` |
+| **[`../../release/README.md`](../../release/README.md)** | Cryptographic SHA-256 manifest for the `V76` patch, `.sif`, portable tarball, and compiled binaries |
+| **[`../../src/scorer_v18/`](../../src/scorer_v18/)** | Sealed independent `G-3` thermodynamic & energy-drift verification suite (`SHA256SUMS`-pinned) |
+| **[`../../src/check_rings.py`](../../src/check_rings.py)** & **[`../../src/screen_dihedrals.py`](../../src/screen_dihedrals.py)** | Pre-flight topology checkers for rigid-ring coverage and proper-dihedral straight-angle screening |
 
-<a name="throughput-against-stock-gromacs"></a>V71.3 ran 8.2–11.4× as fast as tuned GROMACS 2026.4 across eight complete same-board comparisons on the RTX 4090 and 5090. These tests measured **throughput only**.
+## At-a-Glance `V76` Verification Scorecard
 
-<a name="start-with-the-evidence"></a>[Stock and patch in µs/day](AUDIT.md#single-gpu-throughput) · [Paired estimates](AUDIT.md#same-board-and-input)
-
-<picture>
-  <source media="(max-width: 660px)" srcset="figures/paired-narrow.png">
-  <img src="figures/paired.png" alt="Eight complete V71.3 comparisons span 8.2 to 11.4 times stock throughput. The RTX 4090 branched result has five pairs. Mixture pilots used shorter controls. At one microsecond both bilayer settings failed and neutral micelles passed provisionally.">
-</picture>
-
-Dots show geometric mean speedups with 95% confidence intervals. Each uses six pairs except the provisional RTX 4090 branched result with five. Squares show single runs. Both [mixture pilots](SOLUBILIZATION.md#timing-and-retries) used shorter stock controls that did not stabilize. DTAB / SDS compared C04-C sparse Ewald with tuned PME. C04-D failed synthetic drift and restart checks.
-
-## Checks at 1 µs
-
-<a name="a-diagnostic-test-of-the-bilayer-neighbor-list"></a>[Both original bilayer settings](DRIFT.md#the-1-µs-bilayer-comparison) failed against a shared tuned control. <a name="what-a-passing-micelle-comparison-looks-like"></a>[Neutral micelles](DRIFT.md#neutral-micelles) passed 15 required checks provisionally. Six more were inconclusive. Each system had one start. <a name="keeping-the-next-step-on-the-gpu"></a>P counts steps between inner-list refreshes.
-
-<a name="what-the-energy-files-reveal"></a>[Earlier 1 µs rates](AUDIT.md#long-run-throughput) · <a name="why-sparsity-matters"></a>[Charged solver limits](AUDIT.md#charged-systems-and-exploratory-mixtures)
-
-<a name="technical-index"></a>
-
-<details>
-<summary>Data and methods</summary>
-
-- Eight complete dots, six pairs each. [Estimates and 95% intervals](../../release/figures/measured.csv) · [Rates in ns/day](../../release/tables/table2_performance.csv)
-- One provisional dot, five pairs. [Trial ledger](../../release/ledger.csv) · [Paired calculation](tools/comparisons.py)
-- Two mixture squares. [Pilot rates and primary stock segments](../../results/public_binary2_stock_20261219/rates.tsv)
-- Three 1 µs squares. [Whole-process rates](../../results/public_val_s2_a_20261219/throughput.json) use `ns_day_wall` and a shared tuned bilayer control.
-
-[GPU electricity](AUDIT.md#time-and-electricity-can-favor-different-hosts) · [Drift comparisons](DRIFT.md#micelle-comparisons) · [Input scope](ENGINE.md#which-build-applies) · [Figure reproduction](REPRODUCE.md#files-behind-each-figure)
-
-</details>
-
-<details>
-<summary>Plans and design history</summary>
-
-The [earlier proposal](drift-study/README.md) specified a 2×1 bilayer. The [completed study](../../results/public_val_s6_20261219/README.md) used 2×2 bilayers.
-
-[Validation plan](GROMACS-validation.md) · [Plan PDF](GROMACS-validation.pdf) · [NVIDIA figure companion](NVIDIA-figure-companion.pdf) · [Benchmark matrix](benchmark-matrix.json) · [Figure kit](figure-kit.zip) · [Landing-page design](REDESIGN.md) · [Release style](PUBLIC-RELEASE-STYLE.md) · [Second release review](PUBLIC-RELEASE-STYLE-2.md)
-
-</details>
+- **Compiler & Register Spills (`sm_70..90`, CUDA `12.2.2 -Werror`):** **`0` warnings, `0 / 516` production register spills**.
+- **Feature, Scheduling, Multiplicity & Start-Check Gates (`LYRA`):** **`91/91` PASS** on `sm_89` (`RTX 4080`), **`87/87` PASS** on `sm_70` (`Expanse V100`).
+- **Bead-by-Bead `SHD + PME / SPME` Step-0 Forces vs Exact FP64 (`LYRA`):** **`3/3` PASS**, `relF = 1.31–1.35e-6` (`100×` closer to FP64 than Stock CPU PME).
+- **Binary-`.cpt` `SHD` Graph-vs-Direct Replay (`LYRA`):** **`11/11` PASS** across `RTX 4080` (`76 SMs`), `Expanse V100` (`80 SMs`), and `Euler RTX 4000 Ada` (`48 SMs`), step-100 ratios `0.72–1.14` (limit `10.0`).
+- **`G-3` Thermodynamic & Conserved-Energy Drift (`OPUS`, `scorer_v18`):** **`7/7` PASS** fluid membranes on `Expanse V100` (`42` runs, `12.6M` steps); **`8/9` PASS** auto-pure bulk on `sm_89` (`54` runs, `16.2M` steps: `7/7` charged RF/PME/SPME + neutral `B_rf` at `verlet-buffer-pressure-tolerance = 0.1` PASS `-1.1 ± 0.2 / 1k` beads; all mean energies/T/P/densities within `0.8–1.3σ` of 3-run `Stock 2026.4`).
+- **Bare-Metal Euler `350 ns` Production Energy Parity & Preemption:** **`48/48`** matched `50–350 ns` energy/T/P/Box/Volume/Density metrics within `<= 1.71σ` (`0` `> 2σ` outliers), **`2/2`** real `SIGTERM` (`exit 99`) -> auto `-cpi -append` resumes on `SHD`, and **`12.89–26.99 µs/day`** on a single 70 W `RTX 4000 Ada`.

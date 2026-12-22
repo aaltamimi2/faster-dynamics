@@ -1,8 +1,11 @@
 # Unified `V76` (`gmx5x_v76_cd6f7d44_sm70-90.sif`) Multi-Arch Qualification & PI Hard Gate Validation Report
 
-- **Date:** `2026-12-22 11:16 CST` (`2026-12-22T17:16Z`)
+- **Date:** `2026-12-22 11:16 CST` (PI Signed Release Updated `2026-12-22 13:42 CST`)
 - **Prepared by:** `NEON` (`gmx5x-triad:0.0`), incorporating independent signed verdicts from **`OPUS`** (`:0.2`, `G-3` thermodynamic & energy drift verifier) and **`LYRA`** (`:0.4`, `W1`/`W2`/`WP-74.4`/`SHD` force & binary-`.cpt` replay verifier)
-- **Status:** **READY FOR EXPLICIT PI APPROVAL — ZERO PRODUCTION SWITCHES EXECUTED.** Active Euler `auto-pure` `V73` jobs and Vast `PROD` `tail28` remain 100% untouched pending explicit PI GO.
+- **Status:** **PI-SIGNED PRODUCTION RELEASE (`2026-12-22 13:42 CST`).**
+  - **Signed Euler `auto-pure` Disposition:** PI explicitly signed **`V76` (`0eae177d…`) GO at `verlet-buffer-pressure-tolerance = 0.5 bar`** for `auto-pure` `W4+` charged + non-ring neutral bulk (preserving 100% `.mdp` uniformity across the `1,399 × 3` dataset while carrying forward the transparent `1.150 nm` neutral-bulk disclosure; `verlet-buffer-pressure-tolerance = 0.1 bar` is independently proven in Section 4A & 5B below to pass `G-3` NVT drift `-1.1/1k` at `-1.03%` speed cost).
+  - **Signed Expanse `mem-triad` Disposition:** `V76` membrane qualification (`7/7` `G-3` PASS + `87/87` + `3/3` `SHD` replay PASS on `V100` `sm_70`) is complete; `mem-triad` campaign launch remains held pending PI run-order confirmation.
+  - **Signed `PROD` Swarm-CG Disposition:** `V76` is authorized for queued neutral and charged Swarm-CG campaigns on `<= 1` Vast GPU following completion of the active `tail28` wave.
 
 ---
 
@@ -91,7 +94,7 @@ Largest single-bead float32 displacement (nm) from `state.cpt` (4 graph-direct v
 - **Direct `V76` vs `V73` & 3-Run `Stock 2026.4` Parity:**
   - **85 NPT/NVT comparisons vs `V73`:** Zero systematic difference (`2/85 > 2σ` vs `4` expected by chance).
   - **System B vs 3 archived `Stock 2026.4` runs (`1–10 ns`):** Agrees within **`0.8σ`** across ALL quantities (`PE -1,624,839 ± 38` vs `-1,624,850 ± 23`, `LJ -1,629,781 ± 34` vs `-1,629,794 ± 23`, `T 299.975 ± 0.043` vs `300.001 ± 0.028 K`, `Density 993.747 ± 0.023` vs `993.739 ± 0.016 kg/m³`, `Box 20.0583 ± 0.0002` vs `20.0584 ± 0.0001 nm`). Raw NPT slope of `B_rf` (`+4,401 ± 5`) matches `V73` (`+4,397 ± 46`) and `Stock 2026.4` (`+4,245 ± 14`); `B_rf_p01` (`+5,652 ± 15`) matches `Stock 2028.0-dev` (`+5,427`).
-  - Full tables in [20261222_0949_from_opus_v76_g3_autopure_sm89_report_v2.md](file:///home/aaltamimi2/gmx5x-lab/inbox/neon/20261222_0949_from_opus_v76_g3_autopure_sm89_report_v2.md).
+  - Full tables in [`opus_g3_autopure_sm89_v2.md`](../docs/validation/v76/opus_g3_autopure_sm89_v2.md).
 
 ### 4B. Lane B — Expanse `V100` (`sm_70`) Fluid Membranes (`42 / 42` Runs, `12.6M` Steps, `56672177`, `20261222_0947`)
 - **`7 / 7` (`100%`) PASS** (max drift `40%` of limit!):
@@ -100,7 +103,7 @@ Largest single-bead float32 displacement (nm) from `state.cpt` (4 graph-direct v
   - `POPG_rf` / `POPG_pme` (`9.8k`) & `SC13` (`20.5k`): NVT `-34.0` / `-18.8` / `+47.4`, max `|dP| <= 0.0084 bar` -> **PASS**.
 - **Oracle, Restarts & Barostat:** `84/84` frames within `0.2 kJ/mol` (`0.004 kJ/mol` recip), `63/63` bitwise-identical box restarts (conserved energy within `0.016 kJ/mol`), `105,021` barostat steps max diff `6e-11 kJ/mol`.
 - **Direct `V76` vs `V73` & 3-Run `Stock 2026.4` Parity:** Zero systematic difference across **88 NPT/NVT comparisons vs `V73`** (`2/88 > 2σ` vs `4` expected by chance); `SC13` agrees within **`1.3σ`** of 3 archived `Stock 2026.4` runs across all 8 quantities.
-- Full tables in [20261222_0947_from_opus_v76_g3_membranes_v100_report.md](file:///home/aaltamimi2/gmx5x-lab/inbox/neon/20261222_0947_from_opus_v76_g3_membranes_v100_report.md).
+- Full tables in [`opus_g3_membranes_v100.md`](../docs/validation/v76/opus_g3_membranes_v100.md).
 
 ---
 

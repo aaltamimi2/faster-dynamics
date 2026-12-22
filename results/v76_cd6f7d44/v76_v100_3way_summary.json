@@ -1,0 +1,122 @@
+[
+  {
+    "name": "SC13",
+    "v73_us_step": 118.46,
+    "v74_us_step": 77.75,
+    "v76_us_step": 77.72,
+    "v76_us_day": 22.23,
+    "vs_v73": 1.524,
+    "vs_v74": 1.0,
+    "flags": [
+      "0x0"
+    ],
+    "nb": [
+      "GMX5X_NB V74 kernels (SwarmCG, V72A and V72B options and other row widths need them)"
+    ]
+  },
+  {
+    "name": "POPC_DOPE_pme",
+    "v73_us_step": 133.19,
+    "v74_us_step": 105.27,
+    "v76_us_step": 105.22,
+    "v76_us_day": 16.42,
+    "vs_v73": 1.266,
+    "vs_v74": 1.0,
+    "flags": [
+      "0x0"
+    ],
+    "nb": [
+      "GMX5X_NB V74 kernels (SwarmCG, V72A and V72B options and other row widths need them)"
+    ]
+  },
+  {
+    "name": "POPC_POPG_pme",
+    "v73_us_step": 117.97,
+    "v74_us_step": 85.78,
+    "v76_us_step": 85.59,
+    "v76_us_day": 20.19,
+    "vs_v73": 1.378,
+    "vs_v74": 1.002,
+    "flags": [
+      "0x0"
+    ],
+    "nb": [
+      "GMX5X_NB V74 kernels (SwarmCG, V72A and V72B options and other row widths need them)"
+    ]
+  },
+  {
+    "name": "POPC_POPG_L_pme",
+    "v73_us_step": 531.07,
+    "v74_us_step": 504.1,
+    "v76_us_step": 328.19,
+    "v76_us_day": 5.27,
+    "vs_v73": 1.618,
+    "vs_v74": 1.536,
+    "flags": [
+      "0x0"
+    ],
+    "nb": [
+      "GMX5X_NB SHD bricks, 160 of 80 SMs, 3728 slots (2208 raw), 98064 bytes of shared memory, lists from the device, bonded and charge passes beside the kernel"
+    ]
+  },
+  {
+    "name": "GEMINI_M16384",
+    "v73_us_step": 996.22,
+    "v74_us_step": 992.7,
+    "v76_us_step": 495.83,
+    "v76_us_day": 3.49,
+    "vs_v73": 2.009,
+    "vs_v74": 2.002,
+    "flags": [
+      "0x0"
+    ],
+    "nb": [
+      "GMX5X_NB SHD bricks, 240 of 80 SMs, 3728 slots (2320 raw), 98096 bytes of shared memory, lists from the device, bonded and charge passes beside the kernel"
+    ]
+  },
+  {
+    "name": "SystemC",
+    "v73_us_step": 196.53,
+    "v74_us_step": 165.85,
+    "v76_us_step": 145.98,
+    "v76_us_day": 11.84,
+    "vs_v73": 1.346,
+    "vs_v74": 1.136,
+    "flags": [
+      "0x0"
+    ],
+    "nb": [
+      "GMX5X_NB SHD bricks, 160 of 80 SMs, 3728 slots (2320 raw), 98200 bytes of shared memory, lists from the device, bonded and charge passes beside the kernel"
+    ]
+  },
+  {
+    "name": "SURF674_pme",
+    "v73_us_step": 238.16,
+    "v74_us_step": 194.94,
+    "v76_us_step": 166.79,
+    "v76_us_day": 10.36,
+    "vs_v73": 1.428,
+    "vs_v74": 1.169,
+    "flags": [
+      "0x0"
+    ],
+    "nb": [
+      "GMX5X_NB SHD bricks, 160 of 80 SMs, 3728 slots (2320 raw), 98200 bytes of shared memory, lists from the device, bonded and charge passes beside the kernel"
+    ]
+  },
+  {
+    "name": "B",
+    "v73_us_step": 100.48,
+    "v74_us_step": 99.65,
+    "v76_us_step": 75.11,
+    "v76_us_day": 23.01,
+    "vs_v73": 1.338,
+    "vs_v74": 1.327,
+    "flags": [
+      "0x0"
+    ],
+    "nb": [
+      "GMX5X_NB SHD bricks, 80 of 80 SMs, 3728 slots (2336 raw), 98264 bytes of shared memory, lists from the device, bonded and charge passes after the kernel"
+    ]
+  }
+]

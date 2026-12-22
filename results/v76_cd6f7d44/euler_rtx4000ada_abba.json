@@ -1,0 +1,65 @@
+[
+  {
+    "name": "B",
+    "v73_us_step": 97.23,
+    "v76_us_step": 71.69,
+    "v73_us_day": 17.77,
+    "v76_us_day": 24.1,
+    "speedup": 1.356,
+    "nb": "GMX5X_NB SHD bricks, 96 of 48 SMs, 3728 slots (2528 raw), 101336 bytes of shared memory, lists from the device, bonded and charge passes after the kernel"
+  },
+  {
+    "name": "SystemC",
+    "v73_us_step": 203.12,
+    "v76_us_step": 135.32,
+    "v73_us_day": 8.51,
+    "v76_us_day": 12.77,
+    "speedup": 1.501,
+    "nb": "GMX5X_NB SHD bricks, 144 of 48 SMs, 3728 slots (2512 raw), 101272 bytes of shared memory, lists from the device, bonded and charge passes beside the kernel"
+  },
+  {
+    "name": "SURF674_pme",
+    "v73_us_step": 239.94,
+    "v76_us_step": 148.38,
+    "v73_us_day": 7.2,
+    "v76_us_day": 11.65,
+    "speedup": 1.617,
+    "nb": "GMX5X_NB SHD bricks, 144 of 48 SMs, 3728 slots (2512 raw), 101272 bytes of shared memory, lists from the device, bonded and charge passes beside the kernel"
+  },
+  {
+    "name": "M16384_pme",
+    "v73_us_step": 1191.51,
+    "v76_us_step": 558.93,
+    "v73_us_day": 1.45,
+    "v76_us_day": 3.09,
+    "speedup": 2.132,
+    "nb": "GMX5X_NB SHD bricks, 192 of 48 SMs, 3728 slots (2512 raw), 101168 bytes of shared memory, lists from the device, bonded and charge passes beside the kernel"
+  },
+  {
+    "name": "SC13",
+    "v73_us_step": 86.11,
+    "v76_us_step": 73.64,
+    "v73_us_day": 20.07,
+    "v76_us_day": 23.47,
+    "speedup": 1.169,
+    "nb": "GMX5X_NB V74 kernels (SwarmCG, V72A and V72B options and other row widths need them)"
+  },
+  {
+    "name": "POPC_POPG_pme",
+    "v73_us_step": 109.27,
+    "v76_us_step": 64.68,
+    "v73_us_day": 15.81,
+    "v76_us_day": 26.71,
+    "speedup": 1.689,
+    "nb": "GMX5X_NB V74 kernels (SwarmCG, V72A and V72B options and other row widths need them)"
+  },
+  {
+    "name": "GEMINI_Q2_pme",
+    "v73_us_step": 52.55,
+    "v76_us_step": 42.54,
+    "v73_us_day": 32.88,
+    "v76_us_day": 40.62,
+    "speedup": 1.235,
+    "nb": "GMX5X_NB V74 kernels (fewer than 25,000 atoms)"
+  }
+]

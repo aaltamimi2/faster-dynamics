@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Do the constraints of a bulk system match what V73 was certified with? Reads the output of `gmx dump -s`.
+"""Do the constraints of a bulk system match what V76 was certified with? Reads the output of `gmx dump -s`.
 
 Usage:  gmx dump -s prod.tpr 2>/dev/null | python3 check_rings.py
         python3 check_rings.py a.dump b.dump ...
@@ -83,7 +83,7 @@ def judge(blocks, types, ntypes, total):
         if k.startswith("VSITE"):
             bad.append(f"virtual sites ({k})")
         elif k in ("SETTLE", "CONSTRNC"):
-            bad.append(f"{k}: V73 refuses this type")
+            bad.append(f"{k}: V76 refuses this type")
     if not charged:
         bad.append("no charged beads: rings in neutral bulk were not tested")
     if total < MIN_BEADS:

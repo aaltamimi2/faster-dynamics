@@ -1,2 +1,0 @@
-run_id	batch	unit_id	L_eq_nm	L_init_nm	T_K	elec_req	elec_eff	N_surf	q_surf	salt_mM	n_NA	n_CL	seed	final_ns	dt_used_fs	retry_tier	lincs_warnings	stop_reason	final_box
-SP2_SURF762_v21	vast_mds_65501203_20261213_105823	SURF762	22.0	22.792	300	PME	PME	289	2	0	0	578	810456	500	20	0	0	SP2_CONVERGED_EARLY_500NS	21.99610 21.99610 21.99610

@@ -23,7 +23,7 @@ CAL is chosen so that the estimate was not below any of nine measurements with a
 Version 1 used k instead of (k * n)^2. It was too low by up to a factor of 3.5 for stiff dihedrals and for multiplicities above 1.
 In water, the inner angles of SURF1033 followed the same distribution as assumed here (7 samples beyond 170 degrees, 6.1 expected).
 
-Rule for V73 certificates that cover proper dihedrals: the sum of molecules * us * rate over all molecule types is <= 0.5, and there is no remark.
+Rule for V76 certificates that cover proper dihedrals: the sum of molecules * us * rate over all molecule types is <= 0.5, and there is no remark.
 
 Usage: screen_dihedrals.py file.itp [file.itp ...]
 """

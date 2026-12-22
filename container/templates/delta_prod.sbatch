@@ -2,7 +2,7 @@
 # Production template for NCSA Delta (Slurm + Apptainer + 48h non-preemptible walltime guard)
 # Usage: sbatch delta_prod.sbatch <tpr_path> <workdir> [extra mdrun args...]
 # Note: Choose ONE partition per job (gpuA40x4 for sm_86 OR gpuA100x4 for sm_80) to keep resumes same-SM.
-#SBATCH --job-name=gmx5x_v73_delta
+#SBATCH --job-name=gmx5x_v76_delta
 #SBATCH --account=bkld-delta-gpu
 #SBATCH --partition=gpuA40x4
 #SBATCH --gpus=1
@@ -14,7 +14,7 @@
 #SBATCH --output=gmx5x_delta_%j.out
 
 set -euo pipefail
-SIF="${GMX5X_SIF:-/work/nvme/bkld/$USER/gmx5x_sif/v73_b89ec619/gmx5x_v73_b89ec619_sm70-90.sif}"
+SIF="${GMX5X_SIF:-/work/nvme/bkld/$USER/gmx5x_sif/v76_cd6f7d44/gmx5x_v76_cd6f7d44_sm70-90.sif}"
 TPR="${1:?Usage: sbatch delta_prod.sbatch <tpr_path> <workdir> [mdrun args...]}"
 WD="${2:?Usage: sbatch delta_prod.sbatch <tpr_path> <workdir> [mdrun args...]}"
 shift 2
@@ -22,8 +22,8 @@ shift 2
 mkdir -p "${WD}"
 cd "${WD}"
 
-# Certified V73 full-list mode (passed cleanly across --cleanenv; leaves GMX5X_EWALD_TIER/CI/PRUNE unset)
-ENV_SPEC="GMX5X_NATIVE=graph,GMX5X_FULL=1,GMX_DD_SINGLE_RANK=0,OMP_NUM_THREADS=1"
+# Certified V76 full-list mode (passed cleanly across --cleanenv; leaves GMX5X_EWALD_TIER/CI/PRUNE unset)
+ENV_SPEC="CUDA_DISABLE_PTX_JIT=1,GMX5X_NATIVE=graph,GMX5X_FULL=1,GMX_DD_SINGLE_RANK=0,OMP_NUM_THREADS=1"
 
 CHILD=""
 SENT=0

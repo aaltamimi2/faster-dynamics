@@ -24,7 +24,14 @@ COMMS_PROTOCOL.md
 LOG.md
 LOG_*.md
 
-# Scratch, caches, builds, upstream source trees
+# Scratch, caches, builds, archives, local production drivers, upstream source trees
+archive/
+calls.log
+container/calls.log
+work/
+figures/
+*.docx
+src/prod_*.py
 .work/
 build/
 upstream/
@@ -82,8 +89,6 @@ benchmarks/**/ff/martini_v3.0.0.itp
 benchmarks/**/index.ndx
 
 # Raw per-run logs, build metadata, and unredacted host/PCI/GPU-UUID outputs
-# (publish sanitized summaries under results/public_v70/, results/astra_sysC/public/, and results/astra_sysC/rf-smoke/ only;
-#  unredacted archives live off-repo)
 results/astra_gpu/
 results/astra_smoke/
 results/astra_list/
@@ -91,8 +96,5 @@ results/astra_ablation/
 results/astra_native/
 results/neon_sysC_provenance/
 results/astra_sysC/*
-!results/astra_sysC/public/
-!results/astra_sysC/rf-smoke/
 results/astra_s2/*
-!results/astra_s2/public/
 results/astra_s2_offline/

@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Unified site-aware launcher for Faster Dynamics patched GROMACS (V73 multi-arch .sif / Colab portable).
+# Unified site-aware launcher for Faster Dynamics patched GROMACS (V76 multi-arch .sif / Colab portable).
 #
 # Built-in site exceptions (verified against mdlib/sighandler.cpp:83-111 & astra_md_preflight.inc:36-39):
-#   - Fail-closed GPU & SM capability probe (refuses CPU-only Swarm [exit 78] and < sm_70 GPUs [exit 79])
+#   - Fail-closed GPU & SM capability probe (refuses CPU-only slots [exit 78] and < sm_70 GPUs [exit 79])
 #   - Single-SIGTERM safety: forwards AT MOST ONE SIGTERM to mdrun on SIGUSR1/SIGTERM (never double-forwards,
 #     since 2nd SIGTERM escalates and 3rd aborts; USR1 alone only sets a status flag in GROMACS).
 #   - Enforces positive -cpt (never -cpt -1) and default -confout so automatic final checkpointing works.
@@ -15,10 +15,17 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 export GMX5X_ROOT="${GMX5X_ROOT:-$(cd "${SCRIPT_DIR}/.." && pwd)}"
-export GMX5X_BIN="${GMX5X_ROOT}/v73/bin/gmx"
-export GMXDATA="${GMX5X_ROOT}/v73/share/gromacs"
-export LD_LIBRARY_PATH="${GMX5X_ROOT}/v73/lib:${GMX5X_ROOT}/v73/lib64:${GMX5X_ROOT}/cuda_libs:${LD_LIBRARY_PATH:-}"
-export PATH="${GMX5X_ROOT}/v73/bin:${GMX5X_ROOT}/bin:${PATH}"
+if [[ -x "${GMX5X_ROOT}/v76/bin/gmx" ]]; then
+    GMX5X_INSTALL="${GMX5X_ROOT}/v76"
+else
+    GMX5X_FOUND="$(ls -1 "${GMX5X_ROOT}"/*/bin/gmx 2>/dev/null | head -n 1 || true)"
+    GMX5X_INSTALL="${GMX5X_FOUND:+$(dirname "$(dirname "${GMX5X_FOUND}")")}"
+    GMX5X_INSTALL="${GMX5X_INSTALL:-${GMX5X_ROOT}/v76}"
+fi
+export GMX5X_BIN="${GMX5X_INSTALL}/bin/gmx"
+export GMXDATA="${GMX5X_INSTALL}/share/gromacs"
+export LD_LIBRARY_PATH="${GMX5X_INSTALL}/lib:${GMX5X_INSTALL}/lib64:${GMX5X_ROOT}/cuda_libs:${LD_LIBRARY_PATH:-}"
+export PATH="${GMX5X_INSTALL}/bin:${GMX5X_ROOT}/bin:${PATH}"
 
 MIN_SM=70
 
@@ -28,7 +35,7 @@ log() {
 
 probe_gpu() {
     if ! command -v nvidia-smi >/dev/null 2>&1; then
-        log "FAIL-CLOSED (exit 78): nvidia-smi not found — CPU-only node (e.g., Swarm Gres=(null)) is NOT a patched-CUDA target."
+        log "FAIL-CLOSED (exit 78): nvidia-smi not found — CPU-only node is NOT a patched-CUDA target."
         return 78
     fi
     local gpu_line
@@ -57,7 +64,7 @@ probe_gpu() {
     fi
     local gmx_sha lib_path lib_sha
     gmx_sha="$(sha256sum "${GMX5X_BIN}" 2>/dev/null | awk '{print substr($1,1,12)}' || echo unknown)"
-    lib_path="$(ls -1 "${GMX5X_ROOT}"/v73/lib*/libgromacs.so.*.*.* 2>/dev/null | head -n 1 || true)"
+    lib_path="$(ls -1 "${GMX5X_INSTALL}"/lib*/libgromacs.so.*.*.* 2>/dev/null | head -n 1 || true)"
     lib_sha="$( [[ -n "${lib_path}" ]] && sha256sum "${lib_path}" 2>/dev/null | awk '{print substr($1,1,12)}' || echo unknown )"
     CUR_LIB_SHA="${lib_sha}"
     log "Engine binary: ${GMX5X_BIN} (gmx=${gmx_sha}, libgromacs=${lib_sha}, GMX5X_NATIVE=${GMX5X_NATIVE:-graph}, min_sm=sm_${MIN_SM})"
@@ -201,7 +208,7 @@ case "${cmd}" in
             EXTRA+=(-cpi "${CPT_FILE}" "${APPEND_FLAG}")
         fi
 
-        # Record active SM architecture + libgromacs hash beside checkpoint (only after passing guard!)
+        # Record active SM architecture + libgromacs hash beside checkpoint (only after passing guard)
         printf 'sm=%s\nlibgromacs=%s\ngpu=%s\ndriver=%s\nts=%s\n' \
             "${CUR_SM}" "${CUR_LIB_SHA}" "${CUR_GPU_NAME}" "${CUR_DRIVER}" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "${CPT_META}.tmp" \
             && mv -f "${CPT_META}.tmp" "${CPT_META}"
@@ -261,11 +268,11 @@ case "${cmd}" in
 
     *)
         cat <<'EOF'
-gmx5x_hpc_run.sh — Unified Faster Dynamics V73 HPC Container Entrypoint
-  probe                 Verify GPU/SM >= sm_70 (refuses CPU-only Swarm) and print build info
-  mdrun [opts] -- ...   Run GPU-resident V73 mdrun with single-SIGTERM preemption flush & auto -cpi resume
+gmx5x_hpc_run.sh — Unified Faster Dynamics V76 HPC Container Entrypoint
+  probe                 Verify GPU/SM >= sm_70 (refuses CPU-only slots) and print build info
+  mdrun [opts] -- ...   Run GPU-resident V76 mdrun with single-SIGTERM preemption flush & auto -cpi resume
   gmx [args...]         Run any GROMACS tool (grompp, energy, dump, etc.)
-  swarmcg [cmd...]      Run inside the bundled py39 + V73 Swarm-CG environment (no mid-fit -cpi)
+  swarmcg [cmd...]      Run inside the bundled py39 + V76 Swarm-CG environment (no mid-fit -cpi)
 EOF
         exit 0
         ;;
