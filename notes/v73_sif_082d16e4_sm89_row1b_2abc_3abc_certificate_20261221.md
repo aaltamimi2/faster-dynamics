@@ -11,9 +11,9 @@
 > | Row | Systems |
 > |---|---|
 > | 2a | Charged bulk without constraints and without proper dihedrals |
-> | 2b | q = +2 imidazolium geminis without proper dihedrals |
-> | 2c | q = +2 imidazolium geminis with proper dihedrals; other charged bulk with proper dihedrals |
-> | 1b | Neutral bulk with proper dihedrals |
+> | 2b | Charged bulk with rigid rings, without proper dihedrals *(general non-gemini charged-ring scope takes effect ONLY after tonight's `SURF1033` `179655` result clears without suspending Row 2b)* |
+> | 2c | Charged bulk with proper dihedrals, with or without rigid rings |
+> | 1b | Neutral bulk with proper dihedrals, without constraints |
 > | 3a | Neutral SC13 membrane. Resumed runs are now covered too |
 > | 3b | Membranes of POPC, of POPC:CHOL, or with charged surfactant |
 > | 3c | Membranes of POPC:DOPE |
@@ -33,6 +33,13 @@
 > 1. A run with proper dihedrals is covered only if version 2 of `screen_dihedrals.py` (`5b1a445e…`) expects at most 0.5 events in the whole run and prints no remark. For 300 molecules and 1 µs, 15 of the 442 campaign molecules with dihedrals pass.
 > 2. V73 stopped on SURF1033 in Phase 0C, job 179548. The likely cause, not proven: an angle next to a dihedral became straight, which makes the dihedral force very large.
 >
+> **Conditions for bulk with constraints (rows 2b and 2c — signed `2026-12-21 21:43 CST` per OPUS `2140` ruling; general charged-ring extension effective only after `179655` `SURF1033` clears without suspending row 2b)**
+> 1. Every group of connected constraints in the system is a closed ring of exactly three beads and three constraints. A molecule may have several rings, as long as no constraint joins them.
+> 2. No virtual sites.
+> 3. At least 32,768 beads and at most 16 bead types. Smaller boxes and more types use kernel variants that were not tested with rings in bulk.
+> 4. `lincs-order = 8`, `lincs-iter = 2`, `lincs-warnangle = 90`. V73 refuses other values.
+> 5. `src/check_rings.py` (`9eaf867bf914c3b888c2f45e23e02ca7b851bb0669dea1ee7b2574456f54adcd`) reports `"rings as certified"` for the `.tpr` file (`gmx dump -s prod.tpr 2>/dev/null | python3 src/check_rings.py`, exit 0).
+>
 > **Reaction field or PME.** Charged systems (rows 2a, 2b, 2c, 3b, 3c) are covered with both. Neutral systems (rows 1b, 3a) are covered with reaction field only. For PME the `.mdp` file must have exactly these lines. Everything else stays as in the preset, but without `epsilon-rf`.
 > ```
 > coulombtype             = PME
@@ -49,20 +56,25 @@
 > ```
 > - **`-pme cpu`** only turns off GROMACS' own GPU version of PME, which V73 does not accept. V73 still calculates PME on the GPU.
 > - **Direct or spme:** V73 calculates the Ewald sum either directly or on a mesh. It picks the cheaper one from the number of charged beads and the `.tpr` box, and keeps it for the whole run, also after a resume. In a cubic box it changes to spme above about 1,500 charged beads at 10 nm, 2,200 at 20 nm and 3,800 at 30 nm.
-> - **If one box edge grows by more than 3%** against the `.tpr` box, V73 prepares the sum again for the larger box and prints `GMX5X_EWALD_REPLAN`. The choice between direct and spme stays the same. This is normal for membranes, whose height fluctuates, and it is covered there. No bulk run of the certification did this, so a bulk run with this line is not covered.
+> - **If one box edge grows by more than 3%** against the box of the current plan (at first the `.tpr` box; after a re-plan, the larger one), V73 prepares the sum again for the larger box and prints `GMX5X_EWALD_REPLAN`. The choice between direct and spme stays the same. This is normal for membranes, whose height fluctuates, and it is covered there. No bulk run of the certification did this, so a bulk run with this line is not covered.
 > - **If the shortest box edge shrinks by 10%** against the `.tpr` box, V73 stops. With spme and edges above 5.7 nm, it stops only at 5.12 nm. Start from an equilibrated box.
 >
 > **Checks after every run**
 > - **In `prod.log`:** at least one `full=1` and no `full=0` (`grep -c 'full=0' prod.log` == `0` and `grep -c 'full=1' prod.log` >= `1`). Check the whole file: V73 does not refuse a resume with the other list, and `grep -m1` sees only the first start.
 > - **In the output file of the job** (for example `gmx5x_euler_<job>.out`): `failure_flags=0x0` in every `GMX5X_SUMMARY` line. For PME, all `GMX5X_EWALD_TIER=` lines name the same tier. These lines are not in `prod.log`.
+> - **For PME in bulk:** no `GMX5X_EWALD_REPLAN` line, and all `plan_box=` values in the output files of the run are the same. A resumed run whose box has already grown by more than 3% starts with a larger plan and prints no re-plan line.
 >
 > **Not covered**
 > - other time steps, GPU architectures and libraries; other `.mdp` intervals, also `25/10/10/100/100/5000/25000/25000`
+> - neutral bulk with constraints; constraints between only two beads, open chains, and larger groups such as fused rings; surfactants with rings inside membranes
 > - Swarm-CG with charges, dihedrals or constraints; sugars with linear virtual sites; type 9 dihedrals
 >
 > **Limits of the evidence**
 > - Row 1b combines two tests: dihedrals in charged boxes, and neutral boxes without dihedrals.
 > - Row 2b was tested with a molecule that also has dihedrals.
+> - Long runs with rings in bulk exist for one molecule, SURF674, in RF and PME direct. For spme, forces and pair lists were tested with rings in bulk, but no long run.
+> - The step from geminis to other charged molecules with rings rests on the source code, not on a test of its own. It was decided after the tests.
+> - V73 has two variants of the bonded kernel. The larger one runs when the system contains type 2 angles or proper dihedrals, the smaller one otherwise. In charged bulk (including row 2a), W0 tested only the larger one. The smaller one passed in neutral bulk, in the SC13 membrane and in the charged POPC:DOPE membrane.
 > - Row 3c was tested at one composition, 256 POPC and 256 DOPE at 310.15 K, with reaction field and direct. Larger membranes use spme, which was tested with the POPC:POPG membrane.
 > - In every PME test, direct or spme was set by hand. The option only selects one of the two. Setup lines of runs with and without it are identical (SURF1033, SURF1137).
 > - spme has no long run with dihedrals. Its forces were tested with SURF674 and SURF1137, its pair lists with SURF674.
