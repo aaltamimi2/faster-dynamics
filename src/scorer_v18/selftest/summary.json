@@ -1,0 +1,52 @@
+{
+ "scorer_sha256": "868219e6eb8731ef5db550dade686bb936d40d23b1fefd4c2c4b5238ad7267c5",
+ "selftest_sha256": "3fec87e1b47957171153ecab943d62a7779adfeb2e2c1eb23b774838ee74ee71",
+ "parts": {
+  "sealed": {
+   "tests": 2,
+   "passed": 2
+  },
+  "flow": {
+   "tests": 41,
+   "passed": 41
+  },
+  "g22": {
+   "tests": 390,
+   "passed": 390
+  },
+  "drift": {
+   "tests": 110,
+   "passed": 110
+  },
+  "frames": {
+   "tests": 60,
+   "passed": 60
+  },
+  "binding": {
+   "tests": 19,
+   "passed": 19
+  },
+  "runner": {
+   "tests": 62,
+   "passed": 62
+  },
+  "g3cli": {
+   "tests": 8,
+   "passed": 8
+  },
+  "g2cli": {
+   "tests": 5,
+   "passed": 5
+  }
+ },
+ "tests": 697,
+ "all_pass": true,
+ "sealed_v15_battery": {
+  "rc": 0,
+  "tests": 324,
+  "failed": [],
+  "fingerprint_cases": 0,
+  "listings_completed": 33
+ },
+ "note": "private paths replaced by $A, $S, $LAB, $HOME"
+}

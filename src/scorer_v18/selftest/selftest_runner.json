@@ -1,0 +1,508 @@
+{
+ "summary": {
+  "part": "runner",
+  "tests": 62,
+  "passed": 62,
+  "all_pass": true,
+  "scorer": "opus_v73_scorer 1.8 (2026-12-21)",
+  "scorer_sha256": "868219e6eb8731ef5db550dade686bb936d40d23b1fefd4c2c4b5238ad7267c5",
+  "selftest_sha256": "3fec87e1b47957171153ecab943d62a7779adfeb2e2c1eb23b774838ee74ee71",
+  "pins": {
+   "opus_v73_scorer.py": "38cc4d3efecc6bc5124cda61a9f00d2c02966226c4320f23e6836e909f7c2469",
+   "constr_fp64.py": "1a88cf98ebca9e1a6f0bdf37e1b97e4e778c4e2894c32f8567dcd14f451203b2",
+   "plf_flow.py": "6b94ba922b9dee88f0f6c7b3929a46e78d47ee18bd0a397c7ff7b71a2d572ac8",
+   "cresc_event.cpp": "f72349ce5fcbd7d0a861e56f039513cacb4328a6ca120c9dfaa5dcdf4aa04e72",
+   "neon_coupling_kernels.cuh": "dbe29b4ca36e7f438cba9a31b04efdcedd611c30637a7b9232913483e3717edb"
+  }
+ },
+ "tests": [
+  {
+   "name": "manifest_v18_loads",
+   "pass": true,
+   "detail": null
+  },
+  {
+   "name": "manifest_v18_refuses_schema_1",
+   "pass": true,
+   "detail": {
+    "refused": "manifest schema must be 'opus_v73_scorer_manifest/2' (data collected under section 8.11), not 'opus_v73_scorer_manifest/1'"
+   }
+  },
+  {
+   "name": "manifest_v15_refuses_schema_2",
+   "pass": true,
+   "detail": {
+    "refused": "manifest schema must be 'opus_v73_scorer_manifest/1'"
+   }
+  },
+  {
+   "name": "manifest_refuses_a_missing_phase",
+   "pass": true,
+   "detail": {
+    "refused": "manifest phase must be one of ['0A', '0B', '0C', '0D']"
+   }
+  },
+  {
+   "name": "manifest_refuses_a_missing_gpus",
+   "pass": true,
+   "detail": {
+    "refused": "manifest needs gpus"
+   }
+  },
+  {
+   "name": "manifest_refuses_a_missing_engine",
+   "pass": true,
+   "detail": {
+    "refused": "manifest needs engine.library_sha256 (the certified library)"
+   }
+  },
+  {
+   "name": "manifest_refuses_an_unknown_phase",
+   "pass": true,
+   "detail": {
+    "refused": "manifest phase must be one of ['0A', '0B', '0C', '0D']"
+   }
+  },
+  {
+   "name": "run_params_of_a_real_dump_without_pressure_coupling",
+   "pass": true,
+   "detail": {
+    "ld-seed": 20261221,
+    "nstlist": 50,
+    "nstcalcenergy": 1000,
+    "nstenergy": 25000,
+    "nsttcouple": 10,
+    "nstcomm": 100,
+    "dt": 0.02,
+    "pcoupl": "No",
+    "tcoupl": "V-rescale",
+    "ref_t": [
+     300.0
+    ],
+    "natoms": 89340
+   }
+  },
+  {
+   "name": "run_params_of_a_real_dump_with_pressure_coupling",
+   "pass": true,
+   "detail": {
+    "ld-seed": -545587521,
+    "nstlist": 50,
+    "nstcalcenergy": 1000,
+    "nstenergy": 25000,
+    "nsttcouple": 10,
+    "nstcomm": 100,
+    "dt": 0.02,
+    "pcoupl": "C-rescale",
+    "tcoupl": "V-rescale",
+    "ref_t": [
+     300.0
+    ],
+    "natoms": 89340,
+    "nstpcouple": 5,
+    "tau-p": 12.0,
+    "pcoupltype": "Isotropic",
+    "compress": [
+     0.0003,
+     0.0003,
+     0.0003
+    ],
+    "ref_p": [
+     1.0,
+     1.0,
+     1.0
+    ]
+   }
+  },
+  {
+   "name": "run_params_test_blocks_are_the_11_hidden_lines",
+   "pass": true,
+   "detail": {
+    "pcoupltype": "   pcoupltype                     = Isotropic\n",
+    "nstpcouple": "   nstpcouple                     = 5\n",
+    "tau-p": "   tau-p                          = 12\n",
+    "compressibility": "   compressibility (3x3):\n      compressibility[    0]={ 3.00000e-04,  0.00000e+00,  0.00000e+00}\n      compressibility[    1]={ 0.00000e+00,  3.00000e-04,  0.00000e+00}\n      compressibility[    2]={ 0.00000e+00,  0.00000e+00,  3.00000e-04}\n",
+    "ref-p": "   ref-p (3x3):\n      ref-p[    0]={ 1.00000e+00,  0.00000e+00,  0.00000e+00}\n      ref-p[    1]={ 0.00000e+00,  1.00000e+00,  0.00000e+00}\n      ref-p[    2]={ 0.00000e+00,  0.00000e+00,  1.00000e+00}\n"
+   }
+  },
+  {
+   "name": "run_params_refuses_an_npt_dump_without_pcoupltype",
+   "pass": true,
+   "detail": {
+    "refused": "dump_a.txt: the dump has no pcoupltype"
+   }
+  },
+  {
+   "name": "run_params_refuses_a_dump_without_pressure_coupling_that_shows_pcoupltype",
+   "pass": true,
+   "detail": {
+    "refused": "dump_b.txt: pcoupl is No, but the dump shows pcoupltype"
+   }
+  },
+  {
+   "name": "run_params_refuses_an_npt_dump_without_nstpcouple",
+   "pass": true,
+   "detail": {
+    "refused": "dump_a.txt: the dump has no nstpcouple"
+   }
+  },
+  {
+   "name": "run_params_refuses_a_dump_without_pressure_coupling_that_shows_nstpcouple",
+   "pass": true,
+   "detail": {
+    "refused": "dump_b.txt: pcoupl is No, but the dump shows nstpcouple"
+   }
+  },
+  {
+   "name": "run_params_refuses_an_npt_dump_without_tau-p",
+   "pass": true,
+   "detail": {
+    "refused": "dump_a.txt: the dump has no tau-p"
+   }
+  },
+  {
+   "name": "run_params_refuses_a_dump_without_pressure_coupling_that_shows_tau-p",
+   "pass": true,
+   "detail": {
+    "refused": "dump_b.txt: pcoupl is No, but the dump shows tau-p"
+   }
+  },
+  {
+   "name": "run_params_refuses_an_npt_dump_without_compressibility",
+   "pass": true,
+   "detail": {
+    "refused": "dump_a.txt: compressibility matrix"
+   }
+  },
+  {
+   "name": "run_params_refuses_a_dump_without_pressure_coupling_that_shows_compressibility",
+   "pass": true,
+   "detail": {
+    "refused": "dump_b.txt: pcoupl is No, but the dump shows compressibility"
+   }
+  },
+  {
+   "name": "run_params_refuses_an_npt_dump_without_ref-p",
+   "pass": true,
+   "detail": {
+    "refused": "dump_a.txt: ref-p matrix"
+   }
+  },
+  {
+   "name": "run_params_refuses_a_dump_without_pressure_coupling_that_shows_ref-p",
+   "pass": true,
+   "detail": {
+    "refused": "dump_b.txt: pcoupl is No, but the dump shows ref-p"
+   }
+  },
+  {
+   "name": "run_params_refuses_an_npt_dump_with_pcoupl_only_switched_off",
+   "pass": true,
+   "detail": {
+    "refused": "dump_c.txt: pcoupl is No, but the dump shows pcoupltype, nstpcouple, tau-p, compressibility, ref-p"
+   }
+  },
+  {
+   "name": "run_params_refuses_a_dump_without_pcoupl",
+   "pass": true,
+   "detail": {
+    "refused": "dump_d.txt: the dump has no pcoupl"
+   }
+  },
+  {
+   "name": "the_tests_constant_volume_dumps_look_like_the_real_one",
+   "pass": true,
+   "detail": null
+  },
+  {
+   "name": "coverage_0A_G0_is_122_rows",
+   "pass": true,
+   "detail": []
+  },
+  {
+   "name": "coverage_0A_G0_names_each_missing_row",
+   "pass": true,
+   "detail": []
+  },
+  {
+   "name": "coverage_0A_G0_counts_only_passing_rows",
+   "pass": true,
+   "detail": null
+  },
+  {
+   "name": "coverage_0A_G0_needs_every_gpu",
+   "pass": true,
+   "detail": null
+  },
+  {
+   "name": "coverage_refuses_an_incomplete_stock_tree",
+   "pass": true,
+   "detail": {
+    "refused": "stock.g0 gives 9 arms and 0 refusals; the sealed census has 114 and 6"
+   }
+  },
+  {
+   "name": "the_two_mesh_runs_of_N11_are_not_a_duplicate",
+   "pass": true,
+   "detail": [
+    "control-N1-rf-sm_89",
+    "control-N10-rf-sm_89",
+    "control-N11-pme-sm_89",
+    "control-N11-pme-sm_89",
+    "control-N11-rf-sm_89",
+    "control-N2-rf-sm_89",
+    "control-N3-rf-sm_89",
+    "control-N4-rf-sm_89",
+    "control-N5-rf-sm_89",
+    "control-N6-rf-sm_89",
+    "control-N7-rf-sm_89",
+    "control-N8-rf-sm_89",
+    "control-N9-rf-sm_89"
+   ]
+  },
+  {
+   "name": "control_rows_carry_their_tier",
+   "pass": true,
+   "detail": [
+    {
+     "tag": "control-N11-pme-direct-sm_89",
+     "name": "N11",
+     "mode": "pme",
+     "gpu": "sm_89",
+     "kind": "control",
+     "pass": true,
+     "tier": "direct"
+    },
+    {
+     "tag": "control-N11-pme-spme-sm_89",
+     "name": "N11",
+     "mode": "pme",
+     "gpu": "sm_89",
+     "kind": "control",
+     "pass": true,
+     "tier": "spme"
+    },
+    {
+     "tag": "control-N11-rf-rf-sm_89",
+     "name": "N11",
+     "mode": "rf",
+     "gpu": "sm_89",
+     "kind": "control",
+     "pass": true,
+     "tier": "rf"
+    }
+   ]
+  },
+  {
+   "name": "a_repeated_control_is_a_duplicate",
+   "pass": true,
+   "detail": null
+  },
+  {
+   "name": "coverage_0A_G1_is_128_rows",
+   "pass": true,
+   "detail": {
+    "arms": 115,
+    "controls": 13,
+    "missing": []
+   }
+  },
+  {
+   "name": "coverage_0A_G1_names_each_missing_row",
+   "pass": true,
+   "detail": []
+  },
+  {
+   "name": "coverage_0B_G0_is_exactly_the_agreed_arms",
+   "pass": true,
+   "detail": null
+  },
+  {
+   "name": "coverage_0B_G1_is_exactly_the_agreed_arms",
+   "pass": true,
+   "detail": null
+  },
+  {
+   "name": "coverage_0C_G0_is_exactly_the_agreed_arms",
+   "pass": true,
+   "detail": null
+  },
+  {
+   "name": "coverage_0C_G1_is_exactly_the_agreed_arms",
+   "pass": true,
+   "detail": null
+  },
+  {
+   "name": "coverage_0D_G0_is_exactly_the_agreed_arms",
+   "pass": true,
+   "detail": null
+  },
+  {
+   "name": "coverage_0D_G1_is_exactly_the_agreed_arms",
+   "pass": true,
+   "detail": null
+  },
+  {
+   "name": "coverage_0A_binding",
+   "pass": true,
+   "detail": null
+  },
+  {
+   "name": "coverage_0A_G2_needs_the_two_neutral_bulk_arms",
+   "pass": true,
+   "detail": null
+  },
+  {
+   "name": "coverage_0A_G3",
+   "pass": true,
+   "detail": []
+  },
+  {
+   "name": "coverage_0B_G2_is_the_24_core_arms_and_POPC_DOPE",
+   "pass": true,
+   "detail": [
+    "GEMINI_M16384-pme-N50-noR1",
+    "MEM_POPC_DOPE-pme-N50-r1"
+   ]
+  },
+  {
+   "name": "coverage_0C_G2_is_one_SURF1033_arm",
+   "pass": true,
+   "detail": [
+    "SURF1033-pme-N50-r1"
+   ]
+  },
+  {
+   "name": "coverage_0D_G2_is_one_SURF674_arm",
+   "pass": true,
+   "detail": [
+    "SURF674-pme-N50-r1"
+   ]
+  },
+  {
+   "name": "coverage_0B_drift_v2_is_exactly_the_agreed_rows",
+   "pass": true,
+   "detail": 26
+  },
+  {
+   "name": "coverage_0C_drift_v2_is_exactly_the_agreed_rows",
+   "pass": true,
+   "detail": 4
+  },
+  {
+   "name": "coverage_0D_drift_v2_is_exactly_the_agreed_rows",
+   "pass": true,
+   "detail": 4
+  },
+  {
+   "name": "coverage_0C_G3_asks_for_nothing_else",
+   "pass": true,
+   "detail": [
+    "drift v2 SURF1033/rf/nvt",
+    "drift v2 SURF1033/rf/npt",
+    "drift v2 SURF1033/pme-*/nvt",
+    "drift v2 SURF1033/pme-*/npt"
+   ]
+  },
+  {
+   "name": "coverage_0D_G3_asks_for_nothing_else",
+   "pass": true,
+   "detail": [
+    "drift v2 SURF674/rf/nvt",
+    "drift v2 SURF674/rf/npt",
+    "drift v2 SURF674/pme-*/nvt",
+    "drift v2 SURF674/pme-*/npt"
+   ]
+  },
+  {
+   "name": "phase_0D_is_phase_0C_with_SURF674",
+   "pass": true,
+   "detail": [
+    "0A",
+    "0B",
+    "0C",
+    "0D"
+   ]
+  },
+  {
+   "name": "rows_of_0C_do_not_fill_0D",
+   "pass": true,
+   "detail": [
+    3,
+    3,
+    1,
+    4
+   ]
+  },
+  {
+   "name": "compared_with_the_sealed_v17",
+   "pass": true,
+   "detail": "b82d6148bda505da"
+  },
+  {
+   "name": "only_the_phase_table_the_version_and_the_header_differ_from_v17",
+   "pass": true,
+   "detail": {
+    "differ": [
+     "DRIFT_V2_ADDED",
+     "PHASES",
+     "VERSION",
+     "header"
+    ],
+    "compared": 117
+   }
+  },
+  {
+   "name": "phases_0A_0B_0C_are_those_of_v17",
+   "pass": true,
+   "detail": null
+  },
+  {
+   "name": "coverage_0B_keeps_only_the_sc13_drift_rows_of_v15",
+   "pass": true,
+   "detail": {
+    "v15": 24,
+    "v18": [
+     "drift MEM_NEUT_SC13/rf/nvt",
+     "drift MEM_NEUT_SC13/rf/npt"
+    ]
+   }
+  },
+  {
+   "name": "pool_keeps_order_and_isolates_a_crash",
+   "pass": true,
+   "detail": null
+  },
+  {
+   "name": "cli_g0_rows_equal_v15",
+   "pass": true,
+   "detail": {
+    "rc": 1,
+    "err": "",
+    "missing": 118
+   }
+  },
+  {
+   "name": "cli_g0_missing_rows_are_named",
+   "pass": true,
+   "detail": 118
+  },
+  {
+   "name": "cli_one_arm_listed_twice_fails",
+   "pass": true,
+   "detail": [
+    "Q1_BINARY_PM-pme-direct-sm_89"
+   ]
+  },
+  {
+   "name": "cli_refuses_a_v15_manifest_with_exit_2",
+   "pass": true,
+   "detail": "ERROR: manifest schema must be 'opus_v73_scorer_manifest/2' (data collected under section 8.11), not 'opus_v73_scorer_manifest/1'"
+  },
+  {
+   "name": "cli_a_complete_passing_gate_gives_exit_0",
+   "pass": true,
+   "detail": true
+  }
+ ]
+}

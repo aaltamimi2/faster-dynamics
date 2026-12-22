@@ -1,0 +1,256 @@
+{
+ "summary": {
+  "part": "binding",
+  "tests": 19,
+  "passed": 19,
+  "all_pass": true,
+  "scorer": "opus_v73_scorer 1.8 (2026-12-21)",
+  "scorer_sha256": "868219e6eb8731ef5db550dade686bb936d40d23b1fefd4c2c4b5238ad7267c5",
+  "selftest_sha256": "3fec87e1b47957171153ecab943d62a7779adfeb2e2c1eb23b774838ee74ee71",
+  "pins": {
+   "opus_v73_scorer.py": "38cc4d3efecc6bc5124cda61a9f00d2c02966226c4320f23e6836e909f7c2469",
+   "constr_fp64.py": "1a88cf98ebca9e1a6f0bdf37e1b97e4e778c4e2894c32f8567dcd14f451203b2",
+   "plf_flow.py": "6b94ba922b9dee88f0f6c7b3929a46e78d47ee18bd0a397c7ff7b71a2d572ac8",
+   "cresc_event.cpp": "f72349ce5fcbd7d0a861e56f039513cacb4328a6ca120c9dfaa5dcdf4aa04e72",
+   "neon_coupling_kernels.cuh": "dbe29b4ca36e7f438cba9a31b04efdcedd611c30637a7b9232913483e3717edb"
+  }
+ },
+ "tests": [
+  {
+   "name": "binding_same_engine_draw_0_passes",
+   "pass": true,
+   "detail": {
+    "step0": {
+     "pass": true,
+     "max_dF_over_limit": 0.00020664313057268665,
+     "limit": 0.1,
+     "charge_fields_that_differ": [],
+     "d_baros_integral": 1.6706991345927236e-09,
+     "d_baros_limit": 0.01
+    },
+    "ratio": 1.1199438112646023,
+    "envelope_nm": 2.8221236240144535e-06
+   }
+  },
+  {
+   "name": "binding_same_engine_draw_1_passes",
+   "pass": true,
+   "detail": {
+    "step0": {
+     "pass": true,
+     "max_dF_over_limit": 0.00020664313057268665,
+     "limit": 0.1,
+     "charge_fields_that_differ": [],
+     "d_baros_integral": 1.6706991345927236e-09,
+     "d_baros_limit": 0.01
+    },
+    "ratio": 1.358768231505697,
+    "envelope_nm": 2.5460411807284735e-06
+   }
+  },
+  {
+   "name": "binding_same_engine_draw_2_passes",
+   "pass": true,
+   "detail": {
+    "step0": {
+     "pass": true,
+     "max_dF_over_limit": 0.00020664313057268665,
+     "limit": 0.1,
+     "charge_fields_that_differ": [],
+     "d_baros_integral": 1.6706991345927236e-09,
+     "d_baros_limit": 0.01
+    },
+    "ratio": 0.894658513323478,
+    "envelope_nm": 3.2456053987679376e-06
+   }
+  },
+  {
+   "name": "binding_same_engine_draw_3_passes",
+   "pass": true,
+   "detail": {
+    "step0": {
+     "pass": true,
+     "max_dF_over_limit": 0.00020664313057268665,
+     "limit": 0.1,
+     "charge_fields_that_differ": [],
+     "d_baros_integral": 1.6706991345927236e-09,
+     "d_baros_limit": 0.01
+    },
+    "ratio": 0.8486497060492058,
+    "envelope_nm": 2.9518920992693708e-06
+   }
+  },
+  {
+   "name": "binding_same_engine_draw_4_passes",
+   "pass": true,
+   "detail": {
+    "step0": {
+     "pass": true,
+     "max_dF_over_limit": 0.00020664313057268665,
+     "limit": 0.1,
+     "charge_fields_that_differ": [],
+     "d_baros_integral": 1.6706991345927236e-09,
+     "d_baros_limit": 0.01
+    },
+    "ratio": 0.8388649349631154,
+    "envelope_nm": 2.603593067900633e-06
+   }
+  },
+  {
+   "name": "binding_accepts_more_guard_runs",
+   "pass": true,
+   "detail": [
+    1.12,
+    0.95,
+    0.91,
+    1.01,
+    1.08,
+    1.07,
+    0.91,
+    0.86,
+    0.94,
+    1.04,
+    0.99,
+    0.97,
+    0.87,
+    0.96,
+    1.01,
+    0.9,
+    0.99
+   ]
+  },
+  {
+   "name": "binding_state_at_1.05_limits_fails",
+   "pass": true,
+   "detail": [
+    {
+     "rms_dx_nm": 8.889692564395985e-06,
+     "ratio": 3.15000111573796,
+     "pass": false,
+     "max_box_difference_nm": 0.0
+    }
+   ]
+  },
+  {
+   "name": "binding_state_at_0.95_limits_passes",
+   "pass": true,
+   "detail": [
+    {
+     "rms_dx_nm": 8.043054423354804e-06,
+     "ratio": 2.8500007423181586,
+     "pass": true,
+     "max_box_difference_nm": 0.0
+    }
+   ]
+  },
+  {
+   "name": "binding_another_hamiltonian_fails",
+   "pass": true,
+   "detail": [
+    {
+     "rms_dx_nm": 6.51831440800238,
+     "ratio": 2309719.6566924723,
+     "pass": false,
+     "max_box_difference_nm": 0.0001735687255859375
+    }
+   ]
+  },
+  {
+   "name": "binding_step0_force_at_1.05_limits_fails",
+   "pass": true,
+   "detail": {
+    "pass": false,
+    "max_dF_over_limit": 0.10499969321126044,
+    "limit": 0.1,
+    "charge_fields_that_differ": [],
+    "d_baros_integral": 1.6706991345927236e-09,
+    "d_baros_limit": 0.01
+   }
+  },
+  {
+   "name": "binding_step0_force_at_0.95_limits_passes",
+   "pass": true,
+   "detail": {
+    "pass": true,
+    "max_dF_over_limit": 0.09499982836561835,
+    "limit": 0.1,
+    "charge_fields_that_differ": [],
+    "d_baros_integral": 1.6706991345927236e-09,
+    "d_baros_limit": 0.01
+   }
+  },
+  {
+   "name": "binding_another_charge_line_fails",
+   "pass": true,
+   "detail": {
+    "pass": false,
+    "max_dF_over_limit": 0.00020664313057268665,
+    "limit": 0.1,
+    "charge_fields_that_differ": [
+     "n_excl"
+    ],
+    "d_baros_integral": 1.6706991345927236e-09,
+    "d_baros_limit": 0.01
+   }
+  },
+  {
+   "name": "binding_step0_barostat_work_off_by_0.011_kJ_mol_fails",
+   "pass": true,
+   "detail": {
+    "pass": false,
+    "max_dF_over_limit": 0.00020664313057268665,
+    "limit": 0.1,
+    "charge_fields_that_differ": [],
+    "d_baros_integral": 0.01099999999999568,
+    "d_baros_limit": 0.01
+   }
+  },
+  {
+   "name": "binding_step0_barostat_work_off_by_0.009_kJ_mol_passes",
+   "pass": true,
+   "detail": {
+    "pass": true,
+    "max_dF_over_limit": 0.00020664313057268665,
+    "limit": 0.1,
+    "charge_fields_that_differ": [],
+    "d_baros_integral": 0.009000000000000341,
+    "d_baros_limit": 0.01
+   }
+  },
+  {
+   "name": "binding_refuses_another_start",
+   "pass": true,
+   "detail": {
+    "refused": "binding-Q1_BINARY_PM-pme-direct: the step-0 runs start from different x/box"
+   }
+  },
+  {
+   "name": "binding_refuses_two_live_runs",
+   "pass": true,
+   "detail": {
+    "refused": "binding-Q1_BINARY_PM-pme-direct: 3 live runs and at least one guard run are required"
+   }
+  },
+  {
+   "name": "binding_refuses_a_missing_guard_run",
+   "pass": true,
+   "detail": {
+    "refused": "binding-Q1_BINARY_PM-pme-direct: 3 live runs and at least one guard run are required"
+   }
+  },
+  {
+   "name": "binding_refuses_one_file_listed_twice",
+   "pass": true,
+   "detail": {
+    "refused": "binding-Q1_BINARY_PM-pme-direct: the same file is listed twice"
+   }
+  },
+  {
+   "name": "binding_refuses_states_at_another_step",
+   "pass": true,
+   "detail": {
+    "refused": "s200.trr: no unique step 100 frame"
+   }
+  }
+ ]
+}
