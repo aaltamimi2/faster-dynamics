@@ -4,6 +4,8 @@
 #SBATCH --job-name=gmx5x_v73_expanse
 #SBATCH --account=wis192
 #SBATCH --partition=gpu-shared
+#SBATCH --nodes=1
+#SBATCH --ntasks-per-node=1
 #SBATCH --gpus=1
 #SBATCH --cpus-per-task=8
 #SBATCH --mem=24G
