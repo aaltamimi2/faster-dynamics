@@ -1,0 +1,41 @@
+# Production HTCondor submit template for UW-Madison CHTC GPU + OSPool
+# Uses ONE lightweight multi-arch .sif via OSDF + eviction-safe checkpoint persistence
+universe                = container
+container_image         = osdf:///chtc/staging/a/aaltamimi2/gmx5x_sif/v73_b89ec619/gmx5x_v73_b89ec619_sm70-90.sif
+
+executable              = /opt/gmx5x/bin/gmx5x_hpc_run.sh
+# This program exists only inside the container, so HTCondor must not look for it on the submit machine:
+transfer_executable     = false
+# Certified V73 full-list mode (mandatory for neutral Rows 1a/1b/3a; safe for all systems)
+environment             = "GMX5X_FULL=1 GMX_DD_SINGLE_RANK=0 OMP_NUM_THREADS=1"
+arguments               = mdrun --cpt-file state.cpt --cpt-min 5 -s prod.tpr -deffnm prod -pin off
+
+should_transfer_files   = YES
+when_to_transfer_output = ON_EXIT_OR_EVICT
+transfer_input_files    = prod.tpr
+# Do not add transfer_output_files: if a listed file is missing at eviction, the job goes on hold instead of resuming
+# (prod.gro exists only after the last step). Without a list, HTCondor saves every new top-level file.
+
+request_gpus            = 1
+request_cpus            = 4
+request_memory          = 8GB
+request_disk            = 12GB
+# Pin ONE NVIDIA SM architecture per job so eviction auto-resume never crosses architectures (enforced by state.cpt.meta):
+# Note: CHTC/HTCondor DriverVersion is the CUDA driver API version (e.g., 12.2, 12.8), NOT the Linux driver string (535.104).
+# Requiring DriverVersion >= 12.2 also filters out AMD ROCm GPUs (e.g. Capability 11.5) and guarantees CUDA 12.2+ support.
+# Options: 8.9 (L40S/L4/Ada), 8.6 (A40/A10/RTX3090), 8.0 (A100), 9.0 (H100/H200), 7.5 (T4/RTX2080Ti), 7.0 (V100)
+require_gpus            = (Capability == 8.9) && (DriverVersion >= 12.2)
+
+# Required CHTC GPULab & OSPool routing ClassAds (without +WantGPULab, +GPUJobLength & +is_resumable, backfill/GPULab slots reject the job!)
++WantGPULab             = true
++GPUJobLength           = "short"
++want_campus_pools      = true
++want_ospool            = true
++is_resumable           = true
+# Eviction-friendly signal handling & auto-resume via state.cpt + state.cpt.meta
+kill_sig                = SIGTERM
++IsBuildJob             = false
+log                     = gmx5x_chtc_$(Cluster)_$(Process).log
+output                  = gmx5x_chtc_$(Cluster)_$(Process).out
+error                   = gmx5x_chtc_$(Cluster)_$(Process).err
+queue 1
