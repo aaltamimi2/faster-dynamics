@@ -12,6 +12,10 @@
 > **Basis:** Euler Slurm job **`179525`** on an **`NVIDIA RTX 4000 SFF Ada Generation`** (`sm_89`, driver `580.159.04`), Phase `0A` contract `notes/opus_v73_phase0a_contract_v1.md` (`6d0c680f88a3fa27…`, commit `cdffbb4`) with signed **Amendment `A1`**. Valid for `dt = 0.02 ps`, one GPU, the two fixed `.mdp` presets (`50/10/5/100/1000/25000/50000/10000` isotropic and `50/10/5/100/100/5000/50000/25000` semi-isotropic; note `25/10/10/100/100/5000/25000/25000` is NOT covered as no `0A` run used it), and this exact library.
 >
 > **Mandatory Pair-List Condition (Added `2026-12-21 20:11 CST` per OPUS `2009` audit; tightened `20:45 CST` per OPUS `2041`):** **Valid only with `GMX5X_FULL=1`. The run log must show `full=1`.** Because `gmx5x_hpc_run.sh` inside `.sif` `082d16e4` does not export `GMX5X_FULL`, job scripts for neutral systems MUST set `export GMX5X_FULL=1 GMX_DD_SINGLE_RANK=0 OMP_NUM_THREADS=1` (and with `--cleanenv`, pass `--env GMX5X_FULL=1,GMX_DD_SINGLE_RANK=0,OMP_NUM_THREADS=1` before the `.sif` path) plus `-pin off`, and verify across the whole `prod.log` that `grep -c 'full=0' prod.log` prints `0` and `grep -c 'full=1' prod.log` prints at least `1` (do not use `grep -m1`, which only checks the first start). Any neutral V73 run executed with `full=0` (half list) is outside this certificate and must be restarted cleanly in a fresh directory with `full=1`. (Charged systems and Swarm-CG are unaffected.)
+>
+> **Limits of the evidence (Added `2026-12-21 22:42 CST` per OPUS `2239`):**
+> - **Row `1a`:** Row 1a was tested with 67,566 beads and 5 bead types. Smaller boxes and more than 16 bead types use other kernel variants. Those were tested in charged systems and, for small boxes, with Swarm-CG.
+> - **Row `3a`:** Row 3a was tested with 20,205 to 23,210 beads. From 32,768 beads on, V73 uses another layout of the pair list. That layout was tested in a charged membrane with 71,224 beads (forces and pair lists), not in a neutral one.
 
 *(Row `4a` neutral Swarm-CG waits on Job `179526` `SURF74` fit completion & OPUS re-score; Rows `2a`, `3b`, `3c` & resumed `3a` wait on Phase `0B`; Rows `1b`, `2b`, `2c` wait on Phase `0C` + `0B`.)*
 
