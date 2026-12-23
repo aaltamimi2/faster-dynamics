@@ -105,7 +105,7 @@ struct AaMdp
     bool genVel = false, continuation = true, vrescale = false, crescale = false;
     bool stopCM = true, soluteOnlyXtc = false, forceSwitch = true;
     std::string constraints = "h-bonds";
-    std::map<std::string, std::string> defines;
+    std::vector<std::pair<std::string,std::string>> defines; // preserve -D declaration order
     std::vector<std::string> includeDirs;
 };
 
@@ -228,7 +228,8 @@ inline AaMdp readAaMdp(const std::string& path, double overrideDt=0)
                 {
                     const auto eq = arg.find('=');
                     const auto name = arg.substr(0,eq);
-                    accept(macroName(name) && m.defines.emplace(name,eq == std::string::npos ? "" : arg.substr(eq+1)).second);
+                    accept(macroName(name));
+                    m.defines.emplace_back(name,eq == std::string::npos ? "" : arg.substr(eq+1));
                 }
             }
         }
@@ -287,16 +288,49 @@ struct SourceLine
 // at their point of use. No evaluation of shell expressions or arithmetic.
 class Reader
 {
-    std::map<std::string,std::string> definitions_;
+    std::vector<std::pair<std::string,std::string>> definitions_;
     std::vector<fs::path> search_;
     std::vector<SourceLine> out_;
     size_t total_ = 0;
-    void expand(const std::string& token, Words& v, unsigned depth, const std::string& where) const
+    auto findDefinition(const std::string& name)
     {
-        require(depth < 32 && v.size() < 8192, where + " macro expansion limit");
-        auto it = definitions_.find(token);
-        if (it == definitions_.end()) v.push_back(token);
-        else for (const auto& w : words(it->second)) expand(w,v,depth+1,where);
+        return std::find_if(definitions_.begin(),definitions_.end(),
+                            [&](const auto& item){return item.first==name;});
+    }
+    void define(const std::string& name,const std::string& value)
+    {
+        require(macroName(name),"invalid macro name");
+        const auto it=findDefinition(name);
+        if (it==definitions_.end()) definitions_.emplace_back(name,value);
+        else it->second=value; // Redefinition keeps its position. #undef removes it.
+    }
+    // As in gmxcpp, each definition gets one pass, in declaration order.
+    // Empty definitions participate only in conditional directives.
+    void expand(std::string& line,const std::string& where) const
+    {
+        const auto inWord=[](unsigned char c){return std::isalnum(c) || c=='_';};
+        for (const auto& [name,value] : definitions_)
+        {
+            if (value.empty()) continue;
+            std::string out;
+            size_t copied=0;
+            for (size_t pos=line.find(name); pos!=std::string::npos; pos=line.find(name,pos+name.size()))
+            {
+                const auto end=pos+name.size();
+                if ((pos!=0 && inWord(line[pos-1])) || (end<line.size() && inWord(line[end]))) continue;
+                if (out.size()+(pos-copied)+value.size()>=(1u<<20))
+                    throw std::runtime_error(where+" macro expansion limit");
+                out.append(line,copied,pos-copied);
+                out+=value;
+                copied=end;
+            }
+            if (copied)
+            {
+                require(out.size()+line.size()-copied<(1u<<20),where+" macro expansion limit");
+                out.append(line,copied);
+                line.swap(out);
+            }
+        }
     }
     void read(const fs::path& path, unsigned depth)
     {
@@ -332,7 +366,7 @@ class Reader
                 if (cmd == "ifdef" || cmd == "ifndef")
                 {
                     require(macroName(arg), where + " invalid conditional");
-                    const bool use = (definitions_.count(arg) != 0) == (cmd == "ifdef");
+                    const bool use = (findDefinition(arg)!=definitions_.end()) == (cmd == "ifdef");
                     branches.push_back({enabled,use,false});
                     enabled = enabled && use;
                 }
@@ -373,34 +407,47 @@ class Reader
                     const auto name = arg.substr(0,e);
                     require(macroName(name),where + " invalid macro name");
                     const std::string value = e == std::string::npos ? "" : trim(arg.substr(e));
-                    auto r = definitions_.emplace(name,value);
-                    require(r.second || r.first->second == value, where + " conflicting #define " + name);
+                    define(name,value);
                 }
                 else if (cmd == "undef" && enabled)
                 {
                     require(macroName(arg),where + " invalid macro name");
-                    definitions_.erase(arg);
+                    const auto it=findDefinition(arg);
+                    if (it!=definitions_.end()) definitions_.erase(it);
                 }
                 else if (enabled || (cmd != "include" && cmd != "define" && cmd != "undef" && cmd != "error"))
                     throw std::runtime_error(where + " unsupported preprocessor directive " + s);
                 continue;
             }
             if (!enabled) continue;
+            const auto initial=s.size();
+            expand(s,where);
+            if (s.size()>initial) total_+=s.size()-initial;
+            require(total_ <= (size_t(256)<<20), "expanded topology too large");
             Words fields;
             if (s.front() == '[')
             {
                 require(s.back() == ']' && s.find(']') == s.size()-1, where + " malformed section");
                 fields = {"[", key(trim(s.substr(1,s.size()-2)))};
             }
-            else for (const auto& w : words(s)) expand(w,fields,0,where);
+            else
+            {
+                std::istringstream stream(s);
+                for (std::string field; stream >> field;)
+                {
+                    if (fields.size()>=8192) throw std::runtime_error(where+" macro expansion limit");
+                    fields.push_back(std::move(field));
+                }
+            }
             if (!fields.empty()) out_.push_back({where,std::move(fields)});
         }
         require(branches.empty(),path.string() + ": missing #endif");
         require(!f.bad(),"cannot read topology " + path.string());
     }
 public:
-    explicit Reader(const AaMdp& m): definitions_(m.defines)
+    explicit Reader(const AaMdp& m)
     {
+        for (const auto& item : m.defines) define(item.first,item.second);
         for (const auto& p : m.includeDirs) search_.emplace_back(p);
         if (const char* lib = std::getenv("GMXLIB"))
         {

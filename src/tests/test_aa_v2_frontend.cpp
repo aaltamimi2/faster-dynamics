@@ -92,6 +92,39 @@ static void includeCases(const fs::path& dir)
     check(fetch("")=="PARENT","follow directory symlink before parent traversal");
 }
 
+static void macroCases(const fs::path& dir)
+{
+    const auto path=dir/"macro.itp", mdp=dir/"macro.mdp";
+    const auto resolve=[&](const std::string& text,const std::string& flags="") {
+        put(mdp,"dt=.002\ncoulombtype=PME\ndefine="+flags+"\n");
+        put(path,text);
+        const auto lines=aa_input::Reader(readAaMdp(mdp.string())).load(path.string());
+        check(lines.size()==1,"expected one active macro test row");
+        return lines.front().fields;
+    };
+    using aa_input::Words;
+    check(resolve("#define A B\n#define B C\nA B C")==Words{"C","C","C"},"forward definition");
+    check(resolve("#define B C\n#define A B\nA B C")==Words{"B","C","C"},"earlier macro stays unexpanded");
+    check(resolve("Z A","-DZ=A -DA=1")==Words{"1","1"},"MDP definition order");
+    check(resolve("Z A","-DA=1 -DZ=A")==Words{"A","1"},"reverse MDP definition order");
+    check(resolve("#define A B\nA","-DB=5")==Words{"B"},"MDP definitions precede topology");
+    check(resolve("#ifdef ON\nON\n#endif","-DON")==Words{"ON"},"empty conditional leaves token");
+    check(resolve("#define B C\n#define A B\n#define B D\nA B")==Words{"B","D"},"replacement keeps order");
+    check(resolve("#define B C\n#define A B\n#undef B\n#define B D\nA B")==Words{"D","D"},"undef resets order");
+    check(resolve("#define A B\n#define B A\nA B")==Words{"A","A"},"one pass per definition");
+    check(resolve("#define A B\n2A A2 A_A A+ -A A-A")==Words{"2A","A2","A_A","B+","-B","B-B"},
+          "macro word boundaries");
+    check(resolve("#define L 0.123 45.6\n1 2 1 L")==Words{"1","2","1","0.123","45.6"},"multiple values");
+    check(resolve("#define VARIABLES atoms\n[ VARIABLES ]")==Words{"[","atoms"},"expand before section parsing");
+    std::string chain;
+    for (int i=0;i<21;++i)
+    {
+        const auto next="F"+std::to_string(i+1);
+        chain+="#define F"+std::to_string(i)+" "+next+" "+next+"\n";
+    }
+    rejects([&]{resolve(chain+"F0");},"macro expansion limit");
+}
+
 static void inputCases(const fs::path& dir)
 {
     fs::create_directories(dir/"inc");
@@ -952,6 +985,7 @@ int main() try
     if (!::mkdtemp(tmp.data())) throw std::runtime_error("mkdtemp failed");
     struct Cleanup {fs::path path; ~Cleanup(){std::error_code ec;fs::remove_all(path,ec);}} cleanup{tmp};
     includeCases(tmp);
+    macroCases(tmp);
     inputCases(tmp);
     dihedralCases();
     sparseCases();
