@@ -1,6 +1,6 @@
 // AA-V2 water half list on the GPU (ATLAS): whole waters in bricks, every pair of waters exactly once.
 //
-// A brick is one block of the force kernel (aa_v2_water_half_nb.cuh). Planes cut the box into bricks with equal numbers of waters: slabs in x,
+// A brick is one block of the force kernel (aa_v2_water_half_nb.cuh). Planes cut the box into bricks of equal volume: slabs in x,
 // strips of a slab in y, bricks of a strip in z. A pair of waters belongs to the brick that holds the midpoint of its two oxygens. A brick
 // therefore needs only the waters within half a list radius around it, and no pair can be listed twice or by nobody: midpoints are integers
 // (fractions of the box in units of 2^-32) that do not depend on who computes them, and the planes leave no gap.
@@ -216,14 +216,14 @@ AA_D size_t aaShdColumnPlace(uint32_t col, uint32_t k)
     return (size_t(col >> 5) * 64u + (k >> 3) * 32u + (col & 31u)) * 8u + (k & 7u);
 }
 
-// One warp cuts a histogram into `parts` runs of about equal sums. plane[p]: first bin of run p; start[p]: base + sum before it.
+// One warp cuts a histogram into `parts` runs of equal length. plane[p]: first bin of run p; start[p]: base + sum before it.
+// Not into runs of equal sums: next to a micelle or a protein such a brick would reach across the hole in the water, and see too many waters.
 AA_D void aaShdCut(const uint32_t* __restrict__ hist, uint32_t* __restrict__ part, int parts, uint32_t base, uint32_t* __restrict__ plane, uint32_t* __restrict__ start)
 {
     const int lane  = threadIdx.x & 31;
     uint32_t  total = 0u;
     for (int r = 0; r < kShdBins; r += 32) total += hist[r + lane];
     for (int o = 16; o > 0; o >>= 1) total += __shfl_xor_sync(0xffffffffu, total, o);
-    const uint64_t twice = 2u * uint64_t(total > 0u ? total : 1u);
     uint32_t       below = 0u;  // sum of the rows before
     int            last  = -1;  // run of the bin before this row
     for (int r = 0; r < kShdBins; r += 32)
@@ -236,8 +236,7 @@ AA_D void aaShdCut(const uint32_t* __restrict__ hist, uint32_t* __restrict__ par
             if (lane >= o) s += z;
         }
         const uint32_t before = below + s - c;
-        // by the middle of the bin: never decreases from bin to bin
-        const int run  = min(int((2u * uint64_t(before) + c) * uint64_t(parts) / twice), parts - 1);
+        const int run  = (2 * (r + lane) + 1) * parts / (2 * kShdBins); // by the middle of the bin
         const int left = __shfl_up_sync(0xffffffffu, run, 1);
         part[r + lane] = uint32_t(run);
         for (int p = (lane == 0 ? last : left) + 1; p <= run; ++p)
@@ -1042,8 +1041,8 @@ inline double aaShdAround(const double e[3], double far, double density)
     return density * (e[0] * e[1] * e[2] + 2.0 * far * (e[0] * e[1] + e[1] * e[2] + e[2] * e[0]) + kPi * far * far * (e[0] + e[1] + e[2]) + 4.0 / 3.0 * kPi * far * far * far);
 }
 
-// The same where the box also holds solute or vacuum. Bricks hold equal numbers of waters, so where the water is as dense as in the bulk they
-// are smaller than the mean brick: along one edge (a slab) or along all (a droplet). The worst of these cases counts.
+// The same for bricks with equal numbers of waters where the box also holds solute or vacuum. The bricks have equal volumes now, aaShdFull gives
+// at least the density of the bulk, and the four cases are the same.
 constexpr double kShdBulk = 34.0; // waters per nm^3
 inline double aaShdAroundDense(const double e[3], double far, double density)
 {
@@ -1160,6 +1159,12 @@ inline double aaShdActive(const double (&e)[3], const AaListConfig& lcfg, double
 
 constexpr double kShdRoom = 1.25; // the waters in the lists of a brick have a standard deviation of 3 % of the mean: again at least 8 of these
 
+// Bricks have equal volumes, so grid and sizes are those of a box full of water, whatever else it holds.
+inline int32_t aaShdFull(int nWaters, const AaBoxState& box)
+{
+    return int32_t(std::min(std::max(double(nWaters), kShdBulk * box.box.x * box.box.y * box.box.z), double(kShdWaterMask)));
+}
+
 // Sizes of all arrays for nx * ny * nz bricks.
 inline AaShdView aaShdSizes(int nWaters, const AaBoxState& box, const AaListConfig& lcfg, int nx, int ny, int nz)
 {
@@ -1167,8 +1172,8 @@ inline AaShdView aaShdSizes(int nWaters, const AaBoxState& box, const AaListConf
     v.nWaters = nWaters, v.nBricks = nx * ny * nz, v.nx = nx, v.ny = ny, v.nz = nz;
     const double L[3] = {box.box.x, box.box.y, box.box.z}, e[3] = {L[0] / nx, L[1] / ny, L[2] / nz}, density = nWaters / (L[0] * L[1] * L[2]);
     const double pairs = 0.5 * nWaters * std::max(density, kShdBulk) * 4.0 / 3.0 * kPi / v.nBricks;
-    // Bricks hold equal numbers of waters, so their volumes differ, and the pairs in them have a standard deviation of 0.5 / sqrt(waters of a
-    // brick) of the mean. The limits lie at least 8 of these above it: a run asks 1e7 to 1e9 times.
+    // The pairs in bricks of equal volume have a standard deviation of about 0.25 / sqrt(waters of a brick) of the mean. The limits lie at
+    // least 8 of these above it: a run asks 1e7 to 1e9 times.
     const double wide  = 1.0 + 4.0 / std::sqrt(double(nWaters) / v.nBricks);
     const auto   even  = [](double n, int most) { return int32_t(std::min<int64_t>((int64_t(n) + 32) / 32 * 32, most)); };
     v.capSlots  = even(1.4 * aaShdAroundDense(e, 0.5 * lcfg.rOuterOO, density), kShdMaxSlots); // bricks at a solute are longer than others
@@ -1239,14 +1244,14 @@ inline bool allocateShdListWorkspace(AaShdListWorkspace& sws, int32_t nWaters, i
     int32_t(&grid)[3] = sws.cfg.grid;
     if (grid[0] <= 0 || grid[1] <= 0 || grid[2] <= 0)
     {
-        if (!aaShdPickGrid(nWaters, box0, sws.smCount, sws.smemLimit, lcfg, sws.cfg.watersPerBrick, grid)) return false;
+        if (!aaShdPickGrid(aaShdFull(nWaters, box0), box0, sws.smCount, sws.smemLimit, lcfg, sws.cfg.watersPerBrick, grid)) return false;
     }
     sws.nBricks = sws.maxBricks = grid[0] * grid[1] * grid[2];
 
     sws.impl     = new AaShdListWorkspace::Impl;
     AaShdView& v = sws.impl->v;
-    v         = aaShdSizes(nWaters, box0, lcfg, grid[0], grid[1], grid[2]);
-    v.nSolute = nSolute, v.dt = params.dt;
+    v          = aaShdSizes(aaShdFull(nWaters, box0), box0, lcfg, grid[0], grid[1], grid[2]);
+    v.nWaters  = nWaters, v.nSolute = nSolute, v.dt = params.dt;
 
     bool       ok   = true;
     const auto make = [&](auto*& p, size_t n) {

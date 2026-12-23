@@ -228,3 +228,11 @@ void launchShdWaterHalfNb(
 - **Certified SHAs in `src/`:** `aa_v2_shd_list.cuh` (`db21ae4e960e`, ORION PASS `inbox/neon_shd/20261223_0416_from_orion_aa_shd_drop2_review.md`, `>= 8.8σ` capacity headroom across `48–132` SMs & `6–12 nm` boxes) and `aa_v2_water_half_nb.cuh` (`156210b6a536`, degree-12 minimax fit + hardware `rsqrt.approx.ftz.f32` approved by NEON, pure-FP32 TwoSum energy/virial).
 - **Host-visible `aaShdListConfig(cfg.listCfg, params)` + `GMX5X_AA_SHD_SKIN_CADENCE_5_10 1`:** `aaShdListConfig` is defined above `#ifdef __CUDACC__` in `aa_v2_shd_list.cuh` and called automatically in `aa_force_engine.cuh` `makeForceEngineConfigFromEnv` (after `params.dt` is set; CLI `--inner/--outer/--sw` still override cleanly). Benchmarks/production runs should use `--nstlist 40` to `100` so adaptive 5/10 velocity-forecast checks govern outer rebuilds (`~50` steps @ `2 fs`, `~30` steps @ `4 fs`).
 - **Euler driver `580.159.04` single-stream proof (ORION Patch 02 `45fcd846f4b3`, committed `1293ee9`):** `0` forks / `0` joins across `13` real `cuFFT` meshes on RTX 4080, runtime `roots == 1 && edges + 1 == nodes` graph enforcement, strict `GMX5X_AA_OVERLAP == "1"` check, `cudaGetLastError()` / `cufftResult` fail-closed checks, and zeroed `W.fPme*` / `S.fPme` before initial checkpoint check.
+
+---
+
+## 7. v1.0.6 Drop 2b Equal-Volume Bricks (Landed 2026-12-23 04:44 CST)
+
+- **Certified SHAs in `src/`:** `aa_v2_shd_list.cuh` (`ddf977fa7233`, ORION PASS `inbox/neon_shd/20261223_0446_from_orion_aa_drop2b_equal_volume.md`) and `aa_v2_water_half_nb.cuh` (`156210b6a536`).
+- **Equal-volume bricks:** Replaced equal-water-count planes in `aaShdPlanKernel` with uniform equal-volume bricks + bulk-density sizing -> cures compact-hole (`0.8–4.0 nm` micelle/protein/tube) `0x1` overflows across `48 / 76 / 132` SMs (`<= 71%` slot fill, `12/12` exactness rows `0` missed / `0` double), cuts `K2_WW` `32.8 -> 31.8 µs` (`63.7 µs/step` 2 fs / `67.1 µs/step` 4 fs whole engine on RTX 4080).
+- **Pre-rebuild skin check & graph parity verified:** `64/64` single-chain graph sweep PASS (`0` key collisions), `3/3` direct vs graph replays bit-identical (incl. `2 fs`/`4 fs` mid-period restarts), hot-start `nstlist=5` now properly fails closed with `kFlagListStale` (`0x10`).
