@@ -4,14 +4,14 @@
 # Usage:
 #   ./container/build_and_publish_sif.sh <tag> [patch_path] [--publish-r] [--publish-euler] [--publish-delta] [--publish-chtc]
 # Example:
-#   ./container/build_and_publish_sif.sh v76_cd6f7d44 patches/gromacs-05a553da8a-gmx5x-v76.patch --publish-r --publish-euler --publish-delta
+#   ./container/build_and_publish_sif.sh v76_1b_f1f3af34 patches/gromacs-05a553da8a-gmx5x-v76_1b.patch --publish-r --publish-euler --publish-delta
 
 set -euo pipefail
 
 TAG="${1:?Usage: build_and_publish_sif.sh <tag> [patch_path] [--publish-r] [--publish-euler] [--publish-delta] [--publish-chtc]}"
 shift
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-PATCH_PATH="${ROOT}/patches/gromacs-05a553da8a-gmx5x-v76.patch"
+PATCH_PATH="${ROOT}/patches/gromacs-05a553da8a-gmx5x-v76_1b.patch"
 if [[ $# -gt 0 && "$1" != --* ]]; then
     PATCH_PATH="$1"
     shift

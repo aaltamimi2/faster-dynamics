@@ -1,7 +1,7 @@
 # Production HTCondor submit template for UW-Madison CHTC GPU + OSPool (Faster Dynamics V76)
 # Uses ONE lightweight multi-arch .sif via OSDF + eviction-safe checkpoint persistence
 universe                = container
-container_image         = osdf:///chtc/staging/a/aaltamimi2/gmx5x_sif/v76_cd6f7d44/gmx5x_v76_cd6f7d44_sm70-90.sif
+container_image         = osdf:///chtc/staging/a/aaltamimi2/gmx5x_sif/v76_1b_f1f3af34/gmx5x_v76_1b_f1f3af34_sm70-90.sif
 
 executable              = /opt/gmx5x/bin/gmx5x_hpc_run.sh
 # This program exists only inside the container, so HTCondor must not look for it on the submit machine:

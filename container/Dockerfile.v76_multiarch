@@ -89,8 +89,8 @@ RUN mkdir -p /opt/gmx5x/py39 \
 # -----------------------------------------------------------------------------
 FROM runtime-base AS runtime
 
-ARG PATCH_TAG="v76_cd6f7d44"
-ARG PATCH_SHA="cd6f7d44751330483a44f5548efbe2e2ca83624d6e6b959cf5a2c874ff364224"
+ARG PATCH_TAG="v76_1b_f1f3af34"
+ARG PATCH_SHA="f1f3af3432a98cd9c645e9a76b1f696d12767299c9040145728afc9e73811973"
 
 COPY --from=builder /opt/gmx5x /opt/gmx5x
 COPY --from=builder /build/patch.diff /tmp/patch.diff

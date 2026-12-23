@@ -4,7 +4,7 @@
 
 <a name="start-with-the-evidence"></a><a name="throughput-against-stock-gromacs"></a><a name="technical-index"></a>**[How it works](docs/validation/ENGINE.md)** · **[Benchmarks & validation (`V76`)](docs/validation/README.md)** · **[All-atom CUDA solver (`aa-gpu-kernel`)](https://github.com/aaltamimi2/faster-dynamics/tree/aa-gpu-kernel)**
 
-**Current official release:** Unified **`V76`** (`patches/gromacs-05a553da8a-gmx5x-v76.patch`, SHA-256 `cd6f7d44751330483a44f5548efbe2e2ca83624d6e6b959cf5a2c874ff364224`; multi-arch container `gmx5x_v76_cd6f7d44_sm70-90.sif`, SHA-256 `0eae177dc6a0d5c95647e35d3fe5e78f478e7a37847c8783af3cd8ebe7e57747`). The standalone all-atom CHARMM36/TIP3P CUDA solver lives separately on branch [`aa-gpu-kernel`](https://github.com/aaltamimi2/faster-dynamics/tree/aa-gpu-kernel).
+**Current official release:** Unified **`V76.1b`** (`patches/gromacs-05a553da8a-gmx5x-v76_1b.patch`, SHA-256 `f1f3af3432a98cd9c645e9a76b1f696d12767299c9040145728afc9e73811973`; multi-arch container `gmx5x_v76_1b_f1f3af34_sm70-90.sif`, SHA-256 `5feaddc26a74a85f428330a4a2ccb1b016762d3303891b6a518427c4b97b633f`). The standalone all-atom CHARMM36/TIP3P CUDA solver lives separately on branch [`aa-gpu-kernel`](https://github.com/aaltamimi2/faster-dynamics/tree/aa-gpu-kernel).
 
 ## Architecture walkthrough (2:54, silent)
 

@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
-"""Do the constraints of a bulk system match what V76 was certified with? Reads the output of `gmx dump -s`.
+"""Do the constraints of a bulk system match what V76.1 was certified with? Reads the output of `gmx dump -s`.
 
 Usage:  gmx dump -s prod.tpr 2>/dev/null | python3 check_rings.py
         python3 check_rings.py a.dump b.dump ...
 
 It checks ONLY the conditions on constraints and rigid rings. All other conditions of the certificate still apply.
+Rings in a system without any charged bead are covered only from V76.1 on: with a pressure tolerance of 0.5 bar, V73 failed the
+energy drift test with such rings (SURF1149), and V76 failed it in neutral bulk without rings (System B).
 
 Exit code: 0 = no constraints, or rings as certified; 1 = not covered; 2 = input not readable.
 """
@@ -16,8 +18,8 @@ MIN_BEADS, MAX_TYPES = 32768, 16
 
 
 def read(lines):
-    """Molecule blocks, and for every molecule type its charges and interactions"""
-    blocks, types, cur, ntypes, total, end = [], {}, None, None, None, False
+    """Molecule blocks, for every molecule type its charges and interactions, and the electrostatics"""
+    blocks, types, cur, ntypes, total, coulomb, end = [], {}, None, None, None, None, False
     for l in lines:
         if m := re.match(r"\s+atom\[\s*\d+\]=\{type=.*?\bq=\s*([-+.\deE]+)", l):
             types[cur]["q"].append(float(m[1]))
@@ -36,13 +38,15 @@ def read(lines):
             ntypes = int(m[1])
         elif m := re.match(r"\s+#atoms\s+=\s+(\d+)", l):
             total = int(m[1])
+        elif m := re.match(r"\s+coulombtype\s+=\s+(\S+)", l):
+            coulomb = m[1]
         elif l.startswith("Group statistics"):
             end = True
-    if not end or not blocks or ntypes is None or total is None or any(n is None or t not in types for t, n in blocks):
+    if not end or not blocks or ntypes is None or total is None or coulomb is None or any(n is None or t not in types for t, n in blocks):
         raise ValueError("this is not the complete output of gmx dump -s")
     if sum(n * len(types[t]["q"]) for t, n in blocks) != total:
         raise ValueError("the number of beads does not add up")
-    return blocks, types, ntypes, total
+    return blocks, types, ntypes, total, coulomb
 
 
 def groups(pairs):
@@ -63,7 +67,7 @@ def groups(pairs):
     return out
 
 
-def judge(blocks, types, ntypes, total):
+def judge(blocks, types, ntypes, total, coulomb):
     used = [(n, types[t]) for t, n in blocks if n > 0]
     names = {k for _, t in used for k, _ in t["inter"]}
     charged = sum(n * sum(q != 0 for q in t["q"]) for n, t in used)
@@ -84,15 +88,18 @@ def judge(blocks, types, ntypes, total):
             bad.append(f"virtual sites ({k})")
         elif k in ("SETTLE", "CONSTRNC"):
             bad.append(f"{k}: V76 refuses this type")
-    if not charged:
-        bad.append("no charged beads: rings in neutral bulk were not tested")
+    dihedrals = bool(names & {"PDIHS", "PIDIHS"})
+    if not charged and dihedrals:
+        bad.append("no charged beads, but proper dihedrals: not tested together with rings")
+    if not charged and coulomb != "Reaction-Field":
+        bad.append(f"no charged beads, and coulombtype {coulomb}: tested only with Reaction-Field")
     if total < MIN_BEADS:
         bad.append(f"{total} beads: fewer than {MIN_BEADS}")
     if ntypes > MAX_TYPES:
         bad.append(f"{ntypes} bead types: more than {MAX_TYPES}")
     if bad:
         return False, "NOT COVERED: " + "; ".join(dict.fromkeys(bad))
-    row = "row 2c, needs screen_dihedrals.py" if names & {"PDIHS", "PIDIHS"} else "row 2b"
+    row = "row 2c, needs screen_dihedrals.py" if dihedrals else "row 2b" if charged else "neutral, V76.1 or later only"
     return True, f"rings as certified ({row}): {rings} rings, {charged} charged beads, {total} beads, {ntypes} types"
 
 

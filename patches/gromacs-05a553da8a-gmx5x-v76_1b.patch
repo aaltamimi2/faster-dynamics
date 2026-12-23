@@ -1,5 +1,6 @@
---- a/src/gromacs/CMakeLists.txt
-+++ b/src/gromacs/CMakeLists.txt
+diff -ruN stock/src/gromacs/CMakeLists.txt patched/src/gromacs/CMakeLists.txt
+--- a/src/gromacs/CMakeLists.txt	2026-12-20 17:27:08.000000000 -0600
++++ b/src/gromacs/CMakeLists.txt	2026-12-22 23:15:32.680478082 -0600
 @@ -610,3 +610,65 @@
  
  include(GenerateExportHeader)
@@ -66,8 +67,9 @@
 +    target_sources(libgromacs PRIVATE "${_cg_obj}")
 +endforeach()
 +endif()
---- a/src/gromacs/fileio/checkpoint.cpp
-+++ b/src/gromacs/fileio/checkpoint.cpp
+diff -ruN stock/src/gromacs/fileio/checkpoint.cpp patched/src/gromacs/fileio/checkpoint.cpp
+--- a/src/gromacs/fileio/checkpoint.cpp	2026-12-20 17:27:00.000000000 -0600
++++ b/src/gromacs/fileio/checkpoint.cpp	2026-12-22 23:15:32.680478082 -0600
 @@ -37,6 +37,7 @@
  #include "gmxpre.h"
  
@@ -116,8 +118,9 @@
      int ret;
  
      t_state state;
---- a/src/gromacs/fileio/gmxfio.cpp
-+++ b/src/gromacs/fileio/gmxfio.cpp
+diff -ruN stock/src/gromacs/fileio/gmxfio.cpp patched/src/gromacs/fileio/gmxfio.cpp
+--- a/src/gromacs/fileio/gmxfio.cpp	2026-12-20 17:27:00.000000000 -0600
++++ b/src/gromacs/fileio/gmxfio.cpp	2026-12-22 23:15:32.680478082 -0600
 @@ -61,6 +61,19 @@
  #include "gromacs/utility/smalloc.h"
  
@@ -167,8 +170,9 @@
      int rc = 0;
      if (fio->xdr == nullptr)
      {
---- /dev/null
-+++ b/src/gromacs/gmx5x/astra_bond_math.cuh
+diff -ruN stock/src/gromacs/gmx5x/astra_bond_math.cuh patched/src/gromacs/gmx5x/astra_bond_math.cuh
+--- a/src/gromacs/gmx5x/astra_bond_math.cuh	1969-12-31 18:00:00.000000000 -0600
++++ b/src/gromacs/gmx5x/astra_bond_math.cuh	2026-12-22 23:15:32.680478082 -0600
 @@ -0,0 +1,57 @@
 +// Additional Martini terms. This header is also compiled by the host derivative tests.
 +#ifndef GMX5X_V73_BOND_MATH_CUH
@@ -227,8 +231,9 @@
 +}
 +} // namespace gmx5x::opus_bonded
 +#endif
---- /dev/null
-+++ b/src/gromacs/gmx5x/astra_census.hpp
+diff -ruN stock/src/gromacs/gmx5x/astra_census.hpp patched/src/gromacs/gmx5x/astra_census.hpp
+--- a/src/gromacs/gmx5x/astra_census.hpp	1969-12-31 18:00:00.000000000 -0600
++++ b/src/gromacs/gmx5x/astra_census.hpp	2026-12-22 23:15:32.680478082 -0600
 @@ -0,0 +1,281 @@
 +// Independent FP64 spatial join for the guard binary. Never consumes
 +// engine neighbor lists, masks or pruning codes to build its reference.
@@ -511,8 +516,9 @@
 +}
 +} // namespace gmx5x::guard
 +#endif
---- /dev/null
-+++ b/src/gromacs/gmx5x/astra_census_gpu.cuh
+diff -ruN stock/src/gromacs/gmx5x/astra_census_gpu.cuh patched/src/gromacs/gmx5x/astra_census_gpu.cuh
+--- a/src/gromacs/gmx5x/astra_census_gpu.cuh	1969-12-31 18:00:00.000000000 -0600
++++ b/src/gromacs/gmx5x/astra_census_gpu.cuh	2026-12-22 23:15:32.680478082 -0600
 @@ -0,0 +1,158 @@
 +// Device recorder for an untimed GMX5X_GUARD_TEST run. All stream
 +// branches join before download. No extra graph nodes or host polling
@@ -672,8 +678,9 @@
 +} // namespace gmx5x::guard
 +#endif
 +#endif
---- /dev/null
-+++ b/src/gromacs/gmx5x/astra_charge.hpp
+diff -ruN stock/src/gromacs/gmx5x/astra_charge.hpp patched/src/gromacs/gmx5x/astra_charge.hpp
+--- a/src/gromacs/gmx5x/astra_charge.hpp	1969-12-31 18:00:00.000000000 -0600
++++ b/src/gromacs/gmx5x/astra_charge.hpp	2026-12-22 23:15:32.680478082 -0600
 @@ -0,0 +1,135 @@
 +// V73. Orthorhombic compact charge cells and stock reaction-field terms.
 +// Only charged beads enter these cells. The LJ topology remains unchanged.
@@ -810,8 +817,9 @@
 +} // namespace gmx5x::charge
 +#undef GMX5X_CH_HD
 +#endif
---- /dev/null
-+++ b/src/gromacs/gmx5x/astra_charge_cells.cuh
+diff -ruN stock/src/gromacs/gmx5x/astra_charge_cells.cuh patched/src/gromacs/gmx5x/astra_charge_cells.cuh
+--- a/src/gromacs/gmx5x/astra_charge_cells.cuh	1969-12-31 18:00:00.000000000 -0600
++++ b/src/gromacs/gmx5x/astra_charge_cells.cuh	2026-12-22 23:15:32.680478082 -0600
 @@ -0,0 +1,243 @@
 +// Charged-subset cell lists. Positions are gathered at each force
 +// evaluation. No reliance on a retained LJ neighbor or a guessed cutoff.
@@ -1056,8 +1064,9 @@
 +} // namespace gmx5x::charge
 +#endif
 +#endif
---- /dev/null
-+++ b/src/gromacs/gmx5x/astra_compact_nb.cuh
+diff -ruN stock/src/gromacs/gmx5x/astra_compact_nb.cuh patched/src/gromacs/gmx5x/astra_compact_nb.cuh
+--- a/src/gromacs/gmx5x/astra_compact_nb.cuh	1969-12-31 18:00:00.000000000 -0600
++++ b/src/gromacs/gmx5x/astra_compact_nb.cuh	2026-12-22 23:15:32.680478082 -0600
 @@ -0,0 +1,353 @@
 +// Dedicated force consumer for packed directed atom lists. V5 uses
 +// signed offsets. V9 stores LJ indices and periodic images at pruning.
@@ -1412,8 +1421,9 @@
 +}
 +} // namespace gmx5x::compact
 +#endif
---- /dev/null
-+++ b/src/gromacs/gmx5x/astra_device_list.cu
+diff -ruN stock/src/gromacs/gmx5x/astra_device_list.cu patched/src/gromacs/gmx5x/astra_device_list.cu
+--- a/src/gromacs/gmx5x/astra_device_list.cu	1969-12-31 18:00:00.000000000 -0600
++++ b/src/gromacs/gmx5x/astra_device_list.cu	2026-12-22 23:15:32.680478082 -0600
 @@ -0,0 +1,1336 @@
 +// Particle sorting, outer Verlet search and inner pruning on a single GPU.
 +// Device-only counts, offsets and descriptors keep graph arguments stable.
@@ -2751,8 +2761,9 @@
 +    return result[0] | result[1];
 +}
 +} // namespace gmx5x
---- /dev/null
-+++ b/src/gromacs/gmx5x/astra_device_list.cuh
+diff -ruN stock/src/gromacs/gmx5x/astra_device_list.cuh patched/src/gromacs/gmx5x/astra_device_list.cuh
+--- a/src/gromacs/gmx5x/astra_device_list.cuh	1969-12-31 18:00:00.000000000 -0600
++++ b/src/gromacs/gmx5x/astra_device_list.cuh	2026-12-22 23:15:32.680478082 -0600
 @@ -0,0 +1,79 @@
 +// GPU-resident Verlet pair search for the gmx5x single-rank mdrun path.
 +#ifndef GMX5X_ASTRA_DEVICE_LIST_CUH
@@ -2833,8 +2844,9 @@
 +} // namespace gmx5x
 +#endif
 +#endif
---- /dev/null
-+++ b/src/gromacs/gmx5x/astra_epoch_window.hpp
+diff -ruN stock/src/gromacs/gmx5x/astra_epoch_window.hpp patched/src/gromacs/gmx5x/astra_epoch_window.hpp
+--- a/src/gromacs/gmx5x/astra_epoch_window.hpp	1969-12-31 18:00:00.000000000 -0600
++++ b/src/gromacs/gmx5x/astra_epoch_window.hpp	2026-12-22 23:15:32.680478082 -0600
 @@ -0,0 +1,51 @@
 +#ifndef GMX5X_ASTRA_EPOCH_WINDOW_HPP
 +#define GMX5X_ASTRA_EPOCH_WINDOW_HPP
@@ -2887,8 +2899,9 @@
 +};
 +} // namespace gmx5x
 +#endif
---- /dev/null
-+++ b/src/gromacs/gmx5x/astra_events.cuh
+diff -ruN stock/src/gromacs/gmx5x/astra_events.cuh patched/src/gromacs/gmx5x/astra_events.cuh
+--- a/src/gromacs/gmx5x/astra_events.cuh	1969-12-31 18:00:00.000000000 -0600
++++ b/src/gromacs/gmx5x/astra_events.cuh	2026-12-22 23:15:32.684478149 -0600
 @@ -0,0 +1,75 @@
 +// Guard binary only. Instrument the live branches of the LJ and
 +// electrostatic force kernels. A row counter counts accepted LJ hits,
@@ -2965,8 +2978,9 @@
 +} // namespace gmx5x::guard
 +#endif
 +#endif
---- /dev/null
-+++ b/src/gromacs/gmx5x/astra_ewald.cuh
+diff -ruN stock/src/gromacs/gmx5x/astra_ewald.cuh patched/src/gromacs/gmx5x/astra_ewald.cuh
+--- a/src/gromacs/gmx5x/astra_ewald.cuh	1969-12-31 18:00:00.000000000 -0600
++++ b/src/gromacs/gmx5x/astra_ewald.cuh	2026-12-22 23:15:32.684478149 -0600
 @@ -0,0 +1,40 @@
 +// Sparse electrostatics interface. All arrays are device-resident except
 +// the launch record itself. Compact indices are ordered by original atom id.
@@ -3008,8 +3022,9 @@
 +};
 +}
 +#endif
---- /dev/null
-+++ b/src/gromacs/gmx5x/astra_ghost_span.hpp
+diff -ruN stock/src/gromacs/gmx5x/astra_ghost_span.hpp patched/src/gromacs/gmx5x/astra_ghost_span.hpp
+--- a/src/gromacs/gmx5x/astra_ghost_span.hpp	1969-12-31 18:00:00.000000000 -0600
++++ b/src/gromacs/gmx5x/astra_ghost_span.hpp	2026-12-22 23:15:32.684478149 -0600
 @@ -0,0 +1,17 @@
 +// Allocation policy for circular 16-bit neighbour offsets.
 +#ifndef GMX5X_ASTRA_GHOST_SPAN_HPP
@@ -3028,9 +3043,10 @@
 +}
 +} // namespace gmx5x
 +#endif
---- /dev/null
-+++ b/src/gromacs/gmx5x/astra_gmx_system.hpp
-@@ -0,0 +1,221 @@
+diff -ruN stock/src/gromacs/gmx5x/astra_gmx_system.hpp patched/src/gromacs/gmx5x/astra_gmx_system.hpp
+--- a/src/gromacs/gmx5x/astra_gmx_system.hpp	1969-12-31 18:00:00.000000000 -0600
++++ b/src/gromacs/gmx5x/astra_gmx_system.hpp	2026-12-22 23:15:32.692478284 -0600
+@@ -0,0 +1,228 @@
 +// GROMACS main 05a553da8a, single PP rank, real=float, orthorhombic PBC.
 +#ifndef GMX5X_ASTRA_GMX_SYSTEM_HPP
 +#define GMX5X_ASTRA_GMX_SYSTEM_HPP
@@ -3219,6 +3235,13 @@
 +                        require(b.nParams==NR_RBDIHS, "Unexpected Ryckaert-Bellemans record");
 +                        for(int q=0;q<NR_RBDIHS;++q) b.p[q]=p.rbdihs.rbcA[q];
 +                    }
++                    else if (ft==InteractionFunction::CombinedBendingTorsionPotential)
++                    {
++                        // k, a0 ... a4
++                        static_assert(NR_CBTDIHS==6);
++                        require(b.nParams==NR_CBTDIHS, "Unexpected combined bending-torsion record");
++                        for(int q=0;q<NR_CBTDIHS;++q) b.p[q]=p.cbtdihs.cbtcA[q];
++                    }
 +                    else if (ft==InteractionFunction::VirtualSiteN)
 +                    {
 +                        b.nParams=2;
@@ -3252,8 +3275,9 @@
 +}
 +} // namespace gmx5x
 +#endif
---- /dev/null
-+++ b/src/gromacs/gmx5x/astra_group_nb.cuh
+diff -ruN stock/src/gromacs/gmx5x/astra_group_nb.cuh patched/src/gromacs/gmx5x/astra_group_nb.cuh
+--- a/src/gromacs/gmx5x/astra_group_nb.cuh	1969-12-31 18:00:00.000000000 -0600
++++ b/src/gromacs/gmx5x/astra_group_nb.cuh	2026-12-22 23:15:32.684478149 -0600
 @@ -0,0 +1,156 @@
 +// Half-list evaluation on exact 4-by-1 rows, one thread per candidate j.
 +// The lane accumulates all four i contributions and scatters j only once.
@@ -3411,8 +3435,9 @@
 +#endif
 +} // namespace gmx5x::grouped
 +#endif
---- /dev/null
-+++ b/src/gromacs/gmx5x/astra_guard_request.hpp
+diff -ruN stock/src/gromacs/gmx5x/astra_guard_request.hpp patched/src/gromacs/gmx5x/astra_guard_request.hpp
+--- a/src/gromacs/gmx5x/astra_guard_request.hpp	1969-12-31 18:00:00.000000000 -0600
++++ b/src/gromacs/gmx5x/astra_guard_request.hpp	2026-12-22 23:15:32.684478149 -0600
 @@ -0,0 +1,71 @@
 +// Offline proof hooks are absent from the production engine. Refuse their
 +// environment variables there instead of silently running an untested arm.
@@ -3485,8 +3510,9 @@
 +}
 +} // namespace gmx5x::guard
 +#endif
---- /dev/null
-+++ b/src/gromacs/gmx5x/astra_import_digest.hpp
+diff -ruN stock/src/gromacs/gmx5x/astra_import_digest.hpp patched/src/gromacs/gmx5x/astra_import_digest.hpp
+--- a/src/gromacs/gmx5x/astra_import_digest.hpp	1969-12-31 18:00:00.000000000 -0600
++++ b/src/gromacs/gmx5x/astra_import_digest.hpp	2026-12-22 23:15:32.684478149 -0600
 @@ -0,0 +1,186 @@
 +// Optional pre-step diagnostics. Never used to authenticate a checkpoint.
 +// Hash scalars in order, preserving signs of zero and all IEEE mantissa bits.
@@ -3674,9 +3700,10 @@
 +}
 +} // namespace gmx5x::seam
 +#endif
---- /dev/null
-+++ b/src/gromacs/gmx5x/astra_md_entry.inc
-@@ -0,0 +1,347 @@
+diff -ruN stock/src/gromacs/gmx5x/astra_md_entry.inc patched/src/gromacs/gmx5x/astra_md_entry.inc
+--- a/src/gromacs/gmx5x/astra_md_entry.inc	1969-12-31 18:00:00.000000000 -0600
++++ b/src/gromacs/gmx5x/astra_md_entry.inc	2026-12-22 23:15:32.684478149 -0600
+@@ -0,0 +1,367 @@
 +// Inside LegacySimulator::do_md, after the stock initial constraints, COM
 +// removal, initial compute_globals, wallclock start, and handler setup.
 +if (nativeRequested)
@@ -3831,6 +3858,16 @@
 +                                             t0+step*ir->delta_t,ir,state_,stateGlobal_,observablesHistory_,
 +                                             topGlobal_,fr_,outf,energyOutput,ekind_,f.view().force(),
 +                                             virtualSites_,true,bRerunMD,false,mdrunOptions_.writeConfout);
++                    if(nativeEwaldPlan.coulomb=="pme")
++                    {
++                        if(const char* cpoPath=opt2fn("-cpo",nFile_,fnm_))
++                        {
++                            const auto stamp=gmx5x::updateLivePlanStamp(nativeEwaldPlan,state_->box);
++                            gmx5x::restart::writePlanSidecarForCheckpoint(
++                                    cpoPath,mdrunOptions_.checkpointOptions.keepAndNumberCheckpointFiles,
++                                    step,stamp);
++                        }
++                    }
 +                    if(first.doXtc) ++frames;
 +                }
 +                // Re-enter through the same importer as -cpi. This resets
@@ -3958,6 +3995,16 @@
 +                                         (checkpoint==offset || flags.bGStat) ? ekind_ : nullptr,
 +                                         force,virtualSites_,checkpoint==offset,bRerunMD,flags.isLastStep,
 +                                         mdrunOptions_.writeConfout);
++                if((checkpoint==offset || flags.isLastStep) && nativeEwaldPlan.coulomb=="pme")
++                {
++                    if(const char* cpoPath=opt2fn("-cpo",nFile_,fnm_))
++                    {
++                        const auto stamp=gmx5x::updateLivePlanStamp(nativeEwaldPlan,state_->box);
++                        gmx5x::restart::writePlanSidecarForCheckpoint(
++                                cpoPath,mdrunOptions_.checkpointOptions.keepAndNumberCheckpointFiles,
++                                saved,stamp);
++                    }
++                }
 +                if(flags.doXtc) ++frames;
 +            }
 +            if(earlier<packet.numSamples)
@@ -4024,9 +4071,10 @@
 +        gmx_fatal(FARGS,"gmx5x native path failed: %s",error.what());
 +    }
 +}
---- /dev/null
-+++ b/src/gromacs/gmx5x/astra_md_gpu.cu
-@@ -0,0 +1,2054 @@
+diff -ruN stock/src/gromacs/gmx5x/astra_md_gpu.cu patched/src/gromacs/gmx5x/astra_md_gpu.cu
+--- a/src/gromacs/gmx5x/astra_md_gpu.cu	1969-12-31 18:00:00.000000000 -0600
++++ b/src/gromacs/gmx5x/astra_md_gpu.cu	2026-12-22 23:15:32.696478350 -0600
+@@ -0,0 +1,2073 @@
 +// CUDA implementation of the opt-in single-rank GROMACS mdrun path.
 +#include "astra_md_gpu.hpp"
 +#include "astra_epoch_window.hpp"
@@ -4080,6 +4128,7 @@
 +#include <algorithm>
 +#include <array>
 +#include <cmath>
++#include <limits>
 +#include <memory>
 +#include <numeric>
 +#include <stdexcept>
@@ -4470,7 +4519,7 @@
 +    shd::OrigCopy atOrig{};
 +    int brickGeneration=0;
 +    int forkMode=1; // charge and bonded passes: 1 beside the nonbonded kernel on their own stream(s), 0 after it on the same stream,
-+                    // 2 after it on their own stream(s), SHD only
++                    // 2 after it on their own stream(s), SHD only. V74 kernels use 1, or 0 on request
 +    std::string nbNote="V74 kernels";
 +    // Keep the full 64-bit schedule key. The predecessor's deferred work
 +    // and the current epoch's flush rule are additional graph dimensions.
@@ -4548,7 +4597,10 @@
 +        for(int i=0;i<n;++i)
 +        {
 +            need(h.mass[i]>0 || ((opt.constrained || linearSites) && h.mass[i]==0),"Invalid particle mass");
-+            need(h.mass[i] ? 1.f/h.v[i].invMass==h.mass[i] : h.v[i].invMass==0.f,
++            // The kernels rebuild masses as 1/invMass for kinetic energy and
++            // momentum. Some, such as 63, come back one float32 ulp off.
++            need(h.mass[i] ? std::abs(1.f/h.v[i].invMass-h.mass[i])<=h.mass[i]*std::numeric_limits<float>::epsilon()
++                           : h.v[i].invMass==0.f,
 +                 "Cannot reconstruct the TPR mass from the slot reciprocal");
 +        }
 +        params=mem.array<CouplingParams>(1,&p);
@@ -4666,7 +4718,7 @@
 +        k.tcGroup=mem.array<unsigned short>(n,tc.data());
 +        if(opt.b72.hybrid)
 +        {
-+            // The exact invMass->mass round trip was checked above.
++            // The invMass->mass round trip was checked above.
 +            fastBlocks=std::max(1,std::min((n+kFastBlock-1)/kFastBlock,256));
 +            // The first step after import can precede the next search.
 +            // Start with original-order groups, as for origOfSlot.
@@ -4778,7 +4830,7 @@
 +        {
 +            planMoving=p.pcoupleType!=PCoupleType::None;
 +            if(planMoving) probes=mem.host<PlanProbe>(c_probeLag+1);
-+            electroPlan.reset(createSparseEwaldPlan(electro,h.box.data(),stream));
++            electroPlan.reset(createSparseEwaldPlan(electro,h.box.data(),stream,nullptr,opt.nbFork==0));
 +            need(electroPlan!=nullptr,"Failed to allocate sparse electrostatics plan");
 +            electro.plan=electroPlan.get();
 +        }
@@ -4802,6 +4854,7 @@
 +#endif
 +#endif
 +        setupBricks(h,device);
++        if(!bricks && opt.nbFork==0) { forkMode=0; nbNote+=", charge and bonded passes after the kernel"; }
 +    }
 +
 +    // opt.nbPath: 0 choose, 1 V74 kernels, 2 SHD bricks. opt.nbFork: a value for forkMode, or -1 to choose here.
@@ -4835,7 +4888,7 @@
 +        else
 +        {
 +            std::unique_ptr<shd::BrickSource> source;
-+            try { source=shd::makeBrickSource(h,opt.list.inner,card); }
++            try { source=shd::makeBrickSource(h,opt.list.inner,card,opt.nbExtra); }
 +            catch(const std::exception& e) { why=e.what(); }
 +            if(source)
 +            {
@@ -4848,6 +4901,7 @@
 +        if(!bricks)
 +        {
 +            if(opt.nbPath==2) throw std::runtime_error("GMX5X_NB=shd: "+why);
++            if(opt.nbExtra>0) throw std::runtime_error("GMX5X_SHD_EXTRA_BRICKS needs SHD bricks: "+why);
 +            nbNote="V74 kernels ("+why+")";
 +            return;
 +        }
@@ -4871,7 +4925,8 @@
 +        nbNote="SHD bricks, "+std::to_string(l.view.nBricks)+" of "+std::to_string(card.sms)+" SMs, "+std::to_string(l.slotStride)+" slots ("
 +               +std::to_string(l.rawStride)+" raw), "+std::to_string(bytes)+" bytes of shared memory, lists from the "
 +               +(bricks->onDevice() ? "device" : "host")+", bonded and charge passes "
-+               +(forkMode==1 ? "beside the kernel" : forkMode==0 ? "after the kernel" : "after the kernel on their own stream");
++               +(forkMode==1 ? "beside the kernel" : forkMode==0 ? "after the kernel" : "after the kernel on their own stream")
++               +(opt.nbExtra>0 ? ", GMX5X_SHD_EXTRA_BRICKS="+std::to_string(opt.nbExtra) : std::string());
 +    }
 +
 +    // Neighbour search with SHD bricks: new slot order, then x, v and the maps in that order.
@@ -4937,7 +4992,7 @@
 +        if(!host->planExpired && !ewald::boxGrowthTrips(b[0],b[1],b[2],old.planBox,old.recip.margin))
 +            return;
 +        const char* refusal=nullptr;
-+        decltype(electroPlan) replacement{createSparseEwaldPlan(electro,b,stream,&refusal),
++        decltype(electroPlan) replacement{createSparseEwaldPlan(electro,b,stream,&refusal,opt.nbFork==0),
 +                                          &destroySparseEwaldPlan};
 +        if(!replacement)
 +            throw std::runtime_error(std::string("GMX5X_PLAN_REFUSED reason=")
@@ -5379,7 +5434,7 @@
 +                else
 +#endif
 +                putInBox<<<blocks,c_couplingBlockSize,0,stream>>>(k.nAtoms,k.slots.x,k.box,k.failure);
-+                const bool early=opt.b72.earlyRemap && parallelForces(f);
++                const bool early=!bricks && forkMode && opt.b72.earlyRemap && parallelForces(f); // the brick search does not record `permuted`
 +                if(bricks) searchBricks();
 +                else
 +                list.rebuild(k.slots,k.box,ex,stream,(i==0 && across) ? aux->readDone.event : nullptr,
@@ -5984,6 +6039,18 @@
 +    :impl_(std::make_unique<Impl>(h,p,s,opt)) {}
 +MdGpu::~MdGpu()=default;
 +
++// Seen on RTX A4500 (sm_86) and RTX 4000 SFF Ada (sm_89) with driver 580.159.04 and three processes per GPU, for V74 and SHD kernels.
++// Not seen with one chain of kernels, without graphs or with one process, nor on sm_89 with driver 617.24.
++// Older GPUs are left out: our V100 jobs run one process at a time, and several have not been tried there.
++bool needsOneChain()
++{
++    int device=0,major=0,driver=0;
++    engine::gpu(cudaGetDevice(&device));
++    engine::gpu(cudaDeviceGetAttribute(&major,cudaDevAttrComputeCapabilityMajor,device));
++    engine::gpu(cudaDriverGetVersion(&driver));
++    return major>=8 && driver/10==1300; // the 580 drivers report CUDA 13.0
++}
++
 +void checkEarlyInvDt(float dt)
 +{
 +#if defined(GMX5X_OPUS_BONDED) && defined(GMX5X_OPUS_LINCS)
@@ -6081,9 +6148,10 @@
 +int64_t MdGpu::pruneCount() const { return impl_->prunes; }
 +int64_t MdGpu::energyCount() const { return impl_->energies; }
 +} // namespace gmx5x
---- /dev/null
-+++ b/src/gromacs/gmx5x/astra_md_gpu.hpp
-@@ -0,0 +1,112 @@
+diff -ruN stock/src/gromacs/gmx5x/astra_md_gpu.hpp patched/src/gromacs/gmx5x/astra_md_gpu.hpp
+--- a/src/gromacs/gmx5x/astra_md_gpu.hpp	1969-12-31 18:00:00.000000000 -0600
++++ b/src/gromacs/gmx5x/astra_md_gpu.hpp	2026-12-22 23:15:32.696478350 -0600
+@@ -0,0 +1,119 @@
 +// Narrow CPU / CUDA boundary for the single-rank mdrun engine.
 +// No CUDA types escape into the GROMACS CPU translation unit.
 +#ifndef GMX5X_ASTRA_MD_GPU_HPP
@@ -6124,7 +6192,10 @@
 +    v72a::Setup  a72{};
 +    v72b::Options b72{};
 +    int          nbPath = 0;  // GMX5X_NB: 0 auto, 1 V74 kernels, 2 SHD bricks
-+    int          nbFork = -1; // GMX5X_SHD_FORK: charge and bonded passes beside (1) or after (0, 2) the SHD kernel, -1 default
++    // GMX5X_SHD_FORK: charge and bonded passes beside (1) or after (0, 2) the SHD kernel, -1 default. 0 also holds for the
++    // V74 kernels, SPME and the small-system schedule: every kernel then waits for the one before it, on one stream.
++    int          nbFork = -1;
++    int          nbExtra = 0; // GMX5X_SHD_EXTRA_BRICKS: 0 to 3 more bricks per SM than the start test asks for
 +#ifdef GMX5X_GUARD_TEST
 +    guard::Request test{};
 +#endif
@@ -6133,10 +6204,12 @@
 +// The two independently compiled translation units must agree before
 +// starting the output manager, including in an incremental build.
 +// First entry: layout revision. 73 = V73, 74 = Ryckaert-Bellemans slot, 75 = COM pull slot and rows,
-+// 76 = 31-bit rows, 77 = V74 unified (31-bit + V72D/O2/O5 + freePeriods), 78 = V75 SHD bricks.
++// 76 = 31-bit rows, 77 = V74 unified (31-bit + V72D/O2/O5 + freePeriods), 78 = V75 SHD bricks,
++// 79 = V76.1 neutral inner pair-list margin + cross-binary SPME .cpt plan guard,
++// 80 = V76.1b unified (CBTDIHS + mass-63 ULP + SHD hardening + multi-block LINCS + dihedral SIMD limiter + dt<20fs/rounding).
 +constexpr std::array<std::size_t,5> hostAbi() noexcept
 +{
-+    return {{78,sizeof(CgListConfig),sizeof(EngineOptions),sizeof(RawEnergySample),sizeof(CouplingState)}};
++    return {{80,sizeof(CgListConfig),sizeof(EngineOptions),sizeof(RawEnergySample),sizeof(CouplingState)}};
 +}
 +std::array<std::size_t,5> cudaAbi() noexcept;
 +
@@ -6164,6 +6237,8 @@
 +// Host-only validation in the translation unit that owns the bonded plan.
 +void checkBondedPlan(const HostSystem& host);
 +void checkEarlyInvDt(float dt);
++// True if captured graphs with branches can stop with "illegal memory access" here once several processes share the GPU.
++bool needsOneChain();
 +
 +class MdGpu
 +{
@@ -6196,9 +6271,10 @@
 +};
 +} // namespace gmx5x
 +#endif
---- /dev/null
-+++ b/src/gromacs/gmx5x/astra_md_preflight.inc
-@@ -0,0 +1,94 @@
+diff -ruN stock/src/gromacs/gmx5x/astra_md_preflight.inc patched/src/gromacs/gmx5x/astra_md_preflight.inc
+--- a/src/gromacs/gmx5x/astra_md_preflight.inc	1969-12-31 18:00:00.000000000 -0600
++++ b/src/gromacs/gmx5x/astra_md_preflight.inc	2026-12-22 23:15:32.684478149 -0600
+@@ -0,0 +1,106 @@
 +// LegacySimulator::do_md, before init_mdoutf. On -cpi the output manager
 +// still holds the verified descriptors and anonymous startup log. No file
 +// through the checkpoint (or beyond it) has been modified.
@@ -6206,6 +6282,7 @@
 +const bool nativeHistoryRestart = nativeRequested
 +                                 && startingBehavior_ != StartingBehavior::NewSimulation;
 +std::array<double,3> nativePlanBox{};
++gmx5x::restart::EwaldPlanStamp nativeEwaldPlan{};
 +int64_t nativeReferenceStep=-1;
 +bool nativeCompanion=false;
 +if (nativeRequested)
@@ -6258,7 +6335,18 @@
 +        const auto probe = gmx5x::importSystem(topGlobal_, *stateGlobal_, *fr_->ic, *ir);
 +        gmx5x::checkNative(probe.nTypes > 0 && probe.nTypes <= 32,
 +                           "unsupported number of LJ types in packed rows");
-+        nativePlanBox=gmx5x::preflightEwald(probe,ftp2fn(efTPR,nFile_,fnm_));
++        nativeEwaldPlan=gmx5x::preflightEwald(probe,ftp2fn(efTPR,nFile_,fnm_));
++        nativePlanBox=nativeEwaldPlan.anchorBox;
++        if (nativeHistoryRestart)
++        {
++            const char* cpiPath = opt2fn("-cpi", nFile_, fnm_);
++            if (const std::string planErr = gmx5x::restart::verifyPlanSidecar(
++                        cpiPath ? std::string(cpiPath) : std::string(), nativeEwaldPlan);
++                !planErr.empty())
++            {
++                throw std::invalid_argument(planErr);
++            }
++        }
 +        [[maybe_unused]] const auto proposed=gmx5x::optionsFor(*ir, topGlobal_, *stateGlobal_,
 +                                                              probe,config,nullptr);
 +#ifdef GMX5X_GUARD_TEST
@@ -6293,9 +6381,10 @@
 +        gmx_fatal(FARGS, "GMX5X_START_REFUSED before init_mdoutf: %s", error.what());
 +    }
 +}
---- /dev/null
-+++ b/src/gromacs/gmx5x/astra_mesh.hpp
-@@ -0,0 +1,159 @@
+diff -ruN stock/src/gromacs/gmx5x/astra_mesh.hpp patched/src/gromacs/gmx5x/astra_mesh.hpp
+--- a/src/gromacs/gmx5x/astra_mesh.hpp	1969-12-31 18:00:00.000000000 -0600
++++ b/src/gromacs/gmx5x/astra_mesh.hpp	2026-12-22 23:15:32.684478149 -0600
+@@ -0,0 +1,165 @@
 +// V73 charged-subset particle mesh planner and interpolation math.
 +// A rectangular, three-dimensional, tin-foil system only. No boxes,
 +// charges, or grid choices are inferred from a benchmark name.
@@ -6328,6 +6417,9 @@
 +constexpr float chargeInverse=0x1p-36f;
 +constexpr int maxAxis=512;
 +constexpr int maxPoints=16*1024*1024;
++constexpr double defaultSpacingProduct=0.285;
++constexpr double defaultS=3.42;
++constexpr double defaultMaxRadius=3.4;
 +
 +enum class Tier { Automatic, Direct, Spme, Invalid };
 +inline Tier requested(const char* input)
@@ -6351,6 +6443,8 @@
 +struct Choice
 +{
 +    Grid grid{};
++    Grid anchorGrid{};
++    double maxRadius=defaultMaxRadius;
 +    double rc=0,alpha=0;
 +    double directUs=0,meshUs=0;
 +    bool useMesh=false;
@@ -6374,14 +6468,17 @@
 +// a growing box the grid can change, but the Ewald splitting stays fixed.
 +// Timing is a crossover estimate only, never a measured speedup.
 +inline Choice choose(Tier preference,int m,const double* anchor,const double* planBox,double margin,
-+                     double spacingProduct=0.285,double s=3.42,double maxRadius=3.4)
++                     double spacingProduct=defaultSpacingProduct,double s=defaultS,
++                     double maxRadius=defaultMaxRadius)
 +{
 +    Choice r;
++    r.maxRadius=maxRadius;
 +    const double lmin=std::min(anchor[0],std::min(anchor[1],anchor[2]));
 +    r.rc=std::min(maxRadius,0.45*lmin);
 +    r.alpha=s/r.rc;
-+    auto dims=[&](int d) { return extent(planBox[d]*(1+margin)*r.alpha/spacingProduct); };
-+    r.grid={dims(0),dims(1),dims(2)};
++    auto dims=[&](const double* b,int d) { return extent(b[d]*(1+margin)*r.alpha/spacingProduct); };
++    r.grid={dims(planBox,0),dims(planBox,1),dims(planBox,2)};
++    r.anchorGrid={dims(anchor,0),dims(anchor,1),dims(anchor,2)};
 +    const int size=r.grid.size();
 +    r.fits=size>0 && size<=maxPoints;
 +    // Time of the charge kernels in a plain step, fitted to 19 pairs of timings with 300 to 16384 charges
@@ -6390,9 +6487,7 @@
 +    // pressure coupling changes the size of the sampled mesh.
 +    const double waves=1309.0*anchor[0]*anchor[1]*anchor[2]/(lmin*lmin*lmin);
 +    r.directUs=7.8+0.0029*waves+1.99e-6*m*waves+3.1e-6*m*m;
-+    const double n0=double(extent(anchor[0]*(1+margin)*r.alpha/spacingProduct))*
-+                    extent(anchor[1]*(1+margin)*r.alpha/spacingProduct)*
-+                    extent(anchor[2]*(1+margin)*r.alpha/spacingProduct);
++    const double n0=double(r.anchorGrid.nx)*r.anchorGrid.ny*r.anchorGrid.nz;
 +    r.meshUs=26.1+0.0029*m+0.0000239*n0;
 +    r.useMesh=preference==Tier::Spme || (preference==Tier::Automatic && n0>0 && n0<=maxPoints
 +                                        && r.directUs>r.meshUs);
@@ -6455,9 +6550,10 @@
 +#undef GMX5X_MESH_INLINE
 +#endif
 +
---- /dev/null
-+++ b/src/gromacs/gmx5x/astra_mesh_gpu.cuh
-@@ -0,0 +1,1002 @@
+diff -ruN stock/src/gromacs/gmx5x/astra_mesh_gpu.cuh patched/src/gromacs/gmx5x/astra_mesh_gpu.cuh
+--- a/src/gromacs/gmx5x/astra_mesh_gpu.cuh	1969-12-31 18:00:00.000000000 -0600
++++ b/src/gromacs/gmx5x/astra_mesh_gpu.cuh	2026-12-22 23:15:32.696478350 -0600
+@@ -0,0 +1,1016 @@
 +// V76. Charge-only, graph-capturable SPME for rectangular PME systems.
 +// The charges have an order of their own along a space-filling curve, independent of the
 +// LJ list and of atom permutation. The FFT uses unnormalized R2C / C2R.
@@ -7259,6 +7355,7 @@
 +    Data d{};
 +    ewald::SparseEwaldParams params{};
 +    cudaStream_t fft=nullptr;
++    bool ownStream=false;
 +    cudaEvent_t ready=nullptr,done=nullptr;
 +    cufftHandle forward=0,inverse=0;
 +    std::vector<void*> allocations;
@@ -7317,8 +7414,11 @@
 +            arrange<<<(c.size+31)/32,32*rankWarps,0,stream>>>(d,s,e.chargedOrig,e.chargedQ);
 +        }
 +        locate<<<nc,128,0,stream>>>(d,s);
-+        check(cudaEventRecord(ready,stream));
-+        check(cudaStreamWaitEvent(fft,ready,0));
++        if(fft!=stream)
++        {
++            check(cudaEventRecord(ready,stream));
++            check(cudaStreamWaitEvent(fft,ready,0));
++        }
 +        realSpace<Energy,Virial,Trace><<<c.clusters,32*realWarps,0,stream>>>(d,s,e,params);
 +        axes<<<dim3((maxAxis+127)/128,3),128,0,fft>>>(d,s.box,pa,params.ke);
 +        const Grid& b=d.bricks.count;
@@ -7326,8 +7426,11 @@
 +        check(cufftExecR2C(forward,d.rho,d.fourier));
 +        solve<Energy,Virial,Trace><<<nb,blockSize,0,fft>>>(d,s,params);
 +        check(cufftExecC2R(inverse,d.fourier,d.rho));
-+        check(cudaEventRecord(done,fft));
-+        check(cudaStreamWaitEvent(stream,done,0));
++        if(fft!=stream)
++        {
++            check(cudaEventRecord(done,fft));
++            check(cudaStreamWaitEvent(stream,done,0));
++        }
 +        gather<<<na,blockSize,0,stream>>>(d,s.slots.f,s.failure);
 +        if constexpr(Virial) totals<Energy,Trace><<<1,blockSize,0,stream>>>(d,s,params);
 +        check(cudaPeekAtLastError());
@@ -7340,7 +7443,7 @@
 +    {
 +        if(forward) (void)cufftDestroy(forward);
 +        if(inverse) (void)cufftDestroy(inverse);
-+        if(fft) (void)cudaStreamDestroy(fft);
++        if(ownStream) (void)cudaStreamDestroy(fft);
 +        if(ready) (void)cudaEventDestroy(ready);
 +        if(done) (void)cudaEventDestroy(done);
 +        for(auto a:allocations) (void)cudaFree(a);
@@ -7354,7 +7457,9 @@
 +        return static_cast<T*>(allocations.back());
 +    }
 +
-+    void create(const Choice& choice,const double* planBox,double margin,const ewald::SparseEwaldParams& p)
++    // With `on` the transforms run in order on that stream, without it on a stream of their own.
++    void create(const Choice& choice,const double* planBox,double margin,const ewald::SparseEwaldParams& p,
++                cudaStream_t on=nullptr)
 +    {
 +        if(fft || !choice.fits || !choice.useMesh || !(p.rcStock<=p.rcElec) || p.numCharged>maxClusters*clusterSize
 +           // A charge adds at most 2^17 to a lower part and 0.1664*2^18*|q| to an upper one. sum |q| <= sqrt(m*sumQ2)
@@ -7381,9 +7486,14 @@
 +        c.groups=(c.clusters+groupSize-1)/groupSize;
 +        d.stride=c.clusters+nb;
 +        // The transforms are the longest chain of a step. Do not let them wait behind the large LJ kernel.
-+        int least=0,greatest=0;
-+        check(cudaDeviceGetStreamPriorityRange(&least,&greatest));
-+        check(cudaStreamCreateWithPriority(&fft,cudaStreamNonBlocking,greatest));
++        if(on) fft=on;
++        else
++        {
++            int least=0,greatest=0;
++            check(cudaDeviceGetStreamPriorityRange(&least,&greatest));
++            check(cudaStreamCreateWithPriority(&fft,cudaStreamNonBlocking,greatest));
++            ownStream=true;
++        }
 +        check(cudaEventCreateWithFlags(&ready,cudaEventDisableTiming));
 +        check(cudaEventCreateWithFlags(&done,cudaEventDisableTiming));
 +        // The same FFT plan is used in serial steps and in PP-overlap
@@ -7460,9 +7570,10 @@
 +} // namespace gmx5x::mesh
 +#endif
 +
---- /dev/null
-+++ b/src/gromacs/gmx5x/astra_native.hpp
-@@ -0,0 +1,514 @@
+diff -ruN stock/src/gromacs/gmx5x/astra_native.hpp patched/src/gromacs/gmx5x/astra_native.hpp
+--- a/src/gromacs/gmx5x/astra_native.hpp	1969-12-31 18:00:00.000000000 -0600
++++ b/src/gromacs/gmx5x/astra_native.hpp	2026-12-22 23:15:32.696478350 -0600
+@@ -0,0 +1,570 @@
 +// GROMACS 05a553da8a only. Include after md.cpp's standard headers.
 +#ifndef GMX5X_ASTRA_NATIVE_HPP
 +#define GMX5X_ASTRA_NATIVE_HPP
@@ -7501,7 +7612,8 @@
 +    for(const auto* key:{"types_exceed_32","charged_sites_exceed_M_max","charged_site_magnitude",
 +                         "ewald_net_charge","rf_net_charge","ewald_triclinic","ewald_geometry",
 +                         "ewald_box_too_small","ewald_mesh_exceeds_capacity","invalid_ewald_tier",
-+                         "unsupported_fourier_dihedral","unsupported_pull"})
++                         "unsupported_fourier_dihedral","unsupported_pull",
++                         "spme_plan_missing","spme_plan_mismatch","spme_plan_corrupt"})
 +        if(std::strstr(text,key)) { code=key;break; }
 +    std::fprintf(stderr,"GMX5X_V73 REFUSE code=%s\n",code);
 +    std::fflush(stderr);
@@ -7795,14 +7907,22 @@
 +    const real share=1.F;
 +#endif
 +    real outer=calcVerletBufferSize(top,density,ir,p*share,ns,ns-1,-1,geometry);
++    real loss=verletBufferPressureError(top,density,ir,ns,false,outer,geometry);
++    for(int bump=0;bump<8 && !(loss<p && loss<=p*share);++bump)
++    {
++        outer+=0.001F;
++        loss=verletBufferPressureError(top,density,ir,ns,false,outer,geometry);
++    }
 +    if(schedule.generalized) checkSwarmBox(h.box.data(),outer);
-+    const real loss=verletBufferPressureError(top,density,ir,ns,false,outer,geometry);
 +    // A synchronous refresh at s is used on s through s+stride-1.
 +    // Preserve the original (one extra step) neutral RF estimate where
 +    // no pressure split was used. Sparse electrostatics refreshes synchronously.
 +    const int lifetime=share<1 || !h.qAllZero ? std::max(1,stride-1) : stride;
 +    checkNative(lifetime>0 && loss<p,"invalid inner-list lifetime or pressure budget");
-+    const real inner=calcVerletBufferSize(top,density,ir,p-loss,stride,lifetime,-1,geometry);
++    const bool tightInner=((share<1 && h.qAllZero) || (isotropic && !h.qAllZero && ir.delta_t<0.0199))
++                          && !schedule.generalized;
++    const real innerBudget=tightInner ? std::min<real>(p-loss,0.004F*p) : (p-loss);
++    const real inner=calcVerletBufferSize(top,density,ir,innerBudget,stride,lifetime,-1,geometry);
 +    if(share<1 || !h.qAllZero)
 +    {
 +        const real residual=verletBufferPressureError(top,density,ir,stride,false,inner,geometry);
@@ -7871,6 +7991,15 @@
 +    options.nbPath=!nb || !std::strcmp(nb,"auto") ? 0 : !std::strcmp(nb,"i16") ? 1 : !std::strcmp(nb,"shd") ? 2 : -1;
 +    checkNative(options.nbPath>=0,"GMX5X_NB must be auto, i16 or shd");
 +    options.nbFork=option("GMX5X_SHD_FORK",-1,{-1,0,1,2});
++    options.nbExtra=option("GMX5X_SHD_EXTRA_BRICKS",0,{0,1,2,3});
++    if(!std::getenv("GMX5X_SHD_FORK") && options.enableGraph && needsOneChain())
++    {
++        options.nbFork=0;
++        if(log) std::fprintf(log,"GMX5X_ONE_CHAIN active: with this driver, graphs with branches can stop with an illegal memory access when "
++                                 "several processes share the GPU. For one process per GPU, GMX5X_SHD_FORK=-1 turns this off.\n");
++    }
++    if(options.nbFork==0) // one chain of kernels: the small-system schedule must not use its own streams either
++        options.b72.rng=options.b72.kinetic=options.b72.carry=options.b72.earlyRemap=false;
 +    const auto hooks=guard::request(h,full,ci,!schedule.generalized,ir.init_step,ir.nsteps,
 +                                    std::getenv("GMX5X_VERIFY_MULTIPLICITY"),
 +                                    std::getenv("GMX5X_TRACE_STEP"),std::getenv("GMX5X_TEST_PAIR"));
@@ -7937,10 +8066,17 @@
 +{
 +// The checkpoint box remains the live box. Only static Ewald plan generation
 +// uses the original TPR dimensions. A continuation must see the same k-set.
-+inline std::array<double, 3> preflightEwald(const HostSystem& h, const char* tpr)
++inline restart::EwaldPlanStamp preflightEwald(const HostSystem& h, const char* tpr)
 +{
-+    std::array<double, 3> anchor{};
-+    if (h.qAllZero || !h.usePme) return anchor;
++    restart::EwaldPlanStamp stamp{};
++    stamp.format=1;
++    stamp.hostAbi=hostAbi()[0];
++    if (h.qAllZero || !h.usePme)
++    {
++        stamp.coulomb=h.qAllZero ? "none" : "rf";
++        stamp.tier=stamp.coulomb;
++        return stamp;
++    }
 +    if (!tpr) throw std::invalid_argument("missing TPR for sparse Ewald");
 +    matrix box{};
 +    int natoms=0;
@@ -7961,6 +8097,7 @@
 +    s.betaStock=h.betaStock;
 +    s.rcStock=h.rcStock;
 +    s.shiftStock=h.shiftStock;
++    std::array<double, 3> anchor{};
 +    for (int i=0; i<3; ++i)
 +    {
 +        for (int j=0; j<3; ++j)
@@ -7972,13 +8109,44 @@
 +    if (d.reason!=c04::PlanReason::Ok || !d.tprAnchored)
 +        throw std::invalid_argument(std::string("GMX5X_PLAN_REFUSED reason=")
 +                                    +c04::planReasonName(d.reason));
-+    return anchor;
++    stamp.coulomb="pme";
++    stamp.tier=d.meshChoice.useMesh ? "spme" : "direct";
++    stamp.spmeMaxRadius=d.meshChoice.maxRadius;
++    stamp.spmeRc=d.rp.rcElec;
++    stamp.spmeAlpha=d.rp.alpha;
++    if (d.meshChoice.useMesh)
++    {
++        stamp.anchorGrid={ d.meshChoice.anchorGrid.nx, d.meshChoice.anchorGrid.ny, d.meshChoice.anchorGrid.nz };
++        stamp.liveGrid={ d.meshChoice.grid.nx, d.meshChoice.grid.ny, d.meshChoice.grid.nz };
++    }
++    stamp.anchorBox=anchor;
++    stamp.nCharged=s.nCharged;
++    stamp.planDigest=restart::computePlanDigest(stamp);
++    return stamp;
++}
++
++inline restart::EwaldPlanStamp updateLivePlanStamp(const restart::EwaldPlanStamp& base, const matrix box)
++{
++    restart::EwaldPlanStamp out=base;
++    if (out.coulomb!="pme" || out.tier!="spme") return out;
++    const double liveBox[3]={ box[XX][XX], box[YY][YY], box[ZZ][ZZ] };
++    double planBox[3]={ out.anchorBox[0], out.anchorBox[1], out.anchorBox[2] };
++    const double margin=ewald::planTunables().margin;
++    if (ewald::boxGrowthTrips(liveBox[0],liveBox[1],liveBox[2],planBox,margin))
++    {
++        for (int d=0; d<3; ++d) planBox[d]=std::max(planBox[d],liveBox[d]);
++    }
++    for (int d=0; d<3; ++d)
++        out.liveGrid[d]=mesh::extent(planBox[d]*(1.0+margin)*out.spmeAlpha/mesh::defaultSpacingProduct);
++    out.planDigest=restart::computePlanDigest(out);
++    return out;
 +}
 +} // namespace gmx5x
 +#endif
 +#endif
---- /dev/null
-+++ b/src/gromacs/gmx5x/astra_pair_audit.cuh
+diff -ruN stock/src/gromacs/gmx5x/astra_pair_audit.cuh patched/src/gromacs/gmx5x/astra_pair_audit.cuh
+--- a/src/gromacs/gmx5x/astra_pair_audit.cuh	1969-12-31 18:00:00.000000000 -0600
++++ b/src/gromacs/gmx5x/astra_pair_audit.cuh	2026-12-22 23:15:32.684478149 -0600
 @@ -0,0 +1,301 @@
 +// Separate, untimed list audit for the cubic B fixture. Build independent
 +// current-coordinate cells every force step. No search, radius, membership
@@ -8281,8 +8449,9 @@
 +    }
 +}
 +} // namespace gmx5x::pair_audit
---- /dev/null
-+++ b/src/gromacs/gmx5x/astra_pairlist.cuh
+diff -ruN stock/src/gromacs/gmx5x/astra_pairlist.cuh patched/src/gromacs/gmx5x/astra_pairlist.cuh
+--- a/src/gromacs/gmx5x/astra_pairlist.cuh	1969-12-31 18:00:00.000000000 -0600
++++ b/src/gromacs/gmx5x/astra_pairlist.cuh	2026-12-22 23:15:32.684478149 -0600
 @@ -0,0 +1,489 @@
 +#ifndef GMX5X_LIST_V70
 +#define GMX5X_LIST_V70
@@ -8773,8 +8942,9 @@
 +
 +#undef GMX5X_PL_HD
 +#endif
---- /dev/null
-+++ b/src/gromacs/gmx5x/astra_pbc.cuh
+diff -ruN stock/src/gromacs/gmx5x/astra_pbc.cuh patched/src/gromacs/gmx5x/astra_pbc.cuh
+--- a/src/gromacs/gmx5x/astra_pbc.cuh	1969-12-31 18:00:00.000000000 -0600
++++ b/src/gromacs/gmx5x/astra_pbc.cuh	2026-12-22 23:15:32.684478149 -0600
 @@ -0,0 +1,20 @@
 +// GROMACS NBNXM uses c_pbcShiftBackward, i.e. a non-central shift index
 +// lower than the central one. For an orthorhombic box, z then y then x
@@ -8796,8 +8966,9 @@
 +}
 +} // namespace gmx5x
 +#endif
---- /dev/null
-+++ b/src/gromacs/gmx5x/astra_pending_output.hpp
+diff -ruN stock/src/gromacs/gmx5x/astra_pending_output.hpp patched/src/gromacs/gmx5x/astra_pending_output.hpp
+--- a/src/gromacs/gmx5x/astra_pending_output.hpp	1969-12-31 18:00:00.000000000 -0600
++++ b/src/gromacs/gmx5x/astra_pending_output.hpp	2026-12-22 23:15:32.684478149 -0600
 @@ -0,0 +1,219 @@
 +// Linux / single-rank V71. Keep the upstream log lock and every checked
 +// descriptor. Stage only startup bytes, never copy the old trajectory.
@@ -9018,8 +9189,9 @@
 +}
 +} // namespace gmx5x::restart
 +#endif
---- /dev/null
-+++ b/src/gromacs/gmx5x/astra_print_forces.hpp
+diff -ruN stock/src/gromacs/gmx5x/astra_print_forces.hpp patched/src/gromacs/gmx5x/astra_print_forces.hpp
+--- a/src/gromacs/gmx5x/astra_print_forces.hpp	1969-12-31 18:00:00.000000000 -0600
++++ b/src/gromacs/gmx5x/astra_print_forces.hpp	2026-12-22 23:15:32.684478149 -0600
 @@ -0,0 +1,15 @@
 +// Common declaration for the unmodified stock step-zero diagnostic.
 +#ifndef GMX5X_ASTRA_PRINT_FORCES_HPP
@@ -9036,8 +9208,9 @@
 +                        ArrayRef<const RVec>, ArrayRef<const RVec>);
 +}
 +#endif
---- /dev/null
-+++ b/src/gromacs/gmx5x/astra_ref_kernels.cuh
+diff -ruN stock/src/gromacs/gmx5x/astra_ref_kernels.cuh patched/src/gromacs/gmx5x/astra_ref_kernels.cuh
+--- a/src/gromacs/gmx5x/astra_ref_kernels.cuh	1969-12-31 18:00:00.000000000 -0600
++++ b/src/gromacs/gmx5x/astra_ref_kernels.cuh	2026-12-22 23:15:32.684478149 -0600
 @@ -0,0 +1,321 @@
 +// Scalar, auditable CUDA oracle for the native engine and L5/L6 ablations.
 +// Use one thread per i atom or bonded interaction. All energy and atomic
@@ -9360,18 +9533,32 @@
 +}
 +} // namespace gmx5x::ref
 +#endif
---- /dev/null
-+++ b/src/gromacs/gmx5x/astra_restart_guard.hpp
-@@ -0,0 +1,128 @@
+diff -ruN stock/src/gromacs/gmx5x/astra_restart_guard.hpp patched/src/gromacs/gmx5x/astra_restart_guard.hpp
+--- a/src/gromacs/gmx5x/astra_restart_guard.hpp	1969-12-31 18:00:00.000000000 -0600
++++ b/src/gromacs/gmx5x/astra_restart_guard.hpp	2026-12-22 23:15:32.684478149 -0600
+@@ -0,0 +1,690 @@
 +// Pure V71 restart checks. All steps are absolute, including on -cpi.
 +#ifndef GMX5X_ASTRA_RESTART_GUARD_HPP
 +#define GMX5X_ASTRA_RESTART_GUARD_HPP
 +
 +#include <algorithm>
++#include <array>
++#include <cerrno>
 +#include <cmath>
 +#include <cstdint>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <fstream>
 +#include <limits>
 +#include <numeric>
++#include <sstream>
++#include <stdexcept>
++#include <string>
++#include <sys/stat.h>
++#ifndef _WIN32
++#    include <unistd.h>
++#endif
 +
 +namespace gmx5x::restart
 +{
@@ -9489,10 +9676,560 @@
 +    }
 +    return nullptr;
 +}
++
++// V76.1: cross-binary Ewald/SPME checkpoint plan sidecar (<cpt>.gmx5x_plan).
++// Keeps stock .cpt binary format untouched while refusing any silent SPME plan
++// mismatch (e.g. legacy V73 2.56 nm / 98x98x98 vs V76.1 3.4 nm / 80x80x80) or
++// tier flip before init_mdoutf.
++struct EwaldPlanStamp
++{
++    int                  format        = 1;
++    std::size_t          hostAbi       = 0;
++    std::string          coulomb;      // "pme" | "rf" | "none"
++    std::string          tier;         // "spme" | "direct" | "rf" | "none"
++    double               spmeMaxRadius = 0.0;
++    double               spmeRc        = 0.0;
++    double               spmeAlpha     = 0.0;
++    std::array<int, 3>   anchorGrid    = { 0, 0, 0 };
++    std::array<int, 3>   liveGrid      = { 0, 0, 0 };
++    std::array<double,3> anchorBox     = { 0.0, 0.0, 0.0 };
++    int                  nCharged      = 0;
++    std::string          planDigest;
++};
++
++inline std::uint64_t fnv1a64(const std::string& data) noexcept
++{
++    std::uint64_t h = 14695981039346656037ULL;
++    for (const char ch : data)
++    {
++        h ^= static_cast<unsigned char>(ch);
++        h *= 1099511628211ULL;
++    }
++    return h;
++}
++
++inline std::string hex64(std::uint64_t v)
++{
++    char buf[24];
++    std::snprintf(buf, sizeof(buf), "%016llx", static_cast<unsigned long long>(v));
++    return buf;
++}
++
++inline std::string formatDouble17(double v)
++{
++    char buf[64];
++    for (int prec = 15; prec <= 17; ++prec)
++    {
++        std::snprintf(buf, sizeof(buf), "%.*g", prec, v);
++        char* end = nullptr;
++        if (std::strtod(buf, &end) == v && end != buf && *end == '\0')
++        {
++            return buf;
++        }
++    }
++    std::snprintf(buf, sizeof(buf), "%.17g", v);
++    return buf;
++}
++
++inline std::string formatGrid(const std::array<int, 3>& g)
++{
++    return std::to_string(g[0]) + "x" + std::to_string(g[1]) + "x" + std::to_string(g[2]);
++}
++
++inline std::string formatBox(const std::array<double, 3>& b)
++{
++    return formatDouble17(b[0]) + "," + formatDouble17(b[1]) + "," + formatDouble17(b[2]);
++}
++
++inline std::string canonicalPlanBody(const EwaldPlanStamp& s)
++{
++    std::string out;
++    out.reserve(320);
++    out += "format=" + std::to_string(s.format) + "\n";
++    out += "host_abi=" + std::to_string(s.hostAbi) + "\n";
++    out += "coulomb=" + s.coulomb + "\n";
++    out += "tier=" + s.tier + "\n";
++    out += "spme_max_radius=" + formatDouble17(s.spmeMaxRadius) + "\n";
++    out += "spme_rc=" + formatDouble17(s.spmeRc) + "\n";
++    out += "spme_alpha=" + formatDouble17(s.spmeAlpha) + "\n";
++    out += "anchor_grid=" + formatGrid(s.anchorGrid) + "\n";
++    out += "live_grid=" + formatGrid(s.liveGrid) + "\n";
++    out += "anchor_box=" + formatBox(s.anchorBox) + "\n";
++    out += "n_charged=" + std::to_string(s.nCharged) + "\n";
++    return out;
++}
++
++inline std::string computePlanDigest(const EwaldPlanStamp& s)
++{
++    return hex64(fnv1a64(canonicalPlanBody(s)));
++}
++
++inline std::string serializePlanStamp(const EwaldPlanStamp& s)
++{
++    EwaldPlanStamp copy = s;
++    if (copy.planDigest.empty())
++    {
++        copy.planDigest = computePlanDigest(copy);
++    }
++    return canonicalPlanBody(copy) + "plan_digest=" + copy.planDigest + "\n";
++}
++
++inline std::string summarizePlanStamp(const EwaldPlanStamp& s)
++{
++    std::string out;
++    out += "coulomb=" + s.coulomb;
++    out += " tier=" + s.tier;
++    out += " spme_max_radius=" + formatDouble17(s.spmeMaxRadius);
++    out += " spme_rc=" + formatDouble17(s.spmeRc);
++    out += " spme_alpha=" + formatDouble17(s.spmeAlpha);
++    out += " anchor_grid=" + formatGrid(s.anchorGrid);
++    out += " live_grid=" + formatGrid(s.liveGrid);
++    out += " anchor_box=" + formatBox(s.anchorBox);
++    out += " n_charged=" + std::to_string(s.nCharged);
++    return out;
++}
++
++inline bool parseStrictDouble(const std::string& token, double& out)
++{
++    if (token.empty() || token[0] == ' ' || token[0] == '\t')
++    {
++        return false;
++    }
++    char*        end = nullptr;
++    errno            = 0;
++    const double v   = std::strtod(token.c_str(), &end);
++    if (errno != 0 || end != token.c_str() + token.size() || !std::isfinite(v))
++    {
++        return false;
++    }
++    out = v;
++    return true;
++}
++
++inline bool parseStrictInt(const std::string& token, int& out)
++{
++    if (token.empty() || token[0] == ' ' || token[0] == '\t' || token[0] == '+')
++    {
++        return false;
++    }
++    char*      end = nullptr;
++    errno          = 0;
++    const long v   = std::strtol(token.c_str(), &end, 10);
++    if (errno != 0 || end != token.c_str() + token.size()
++        || v < std::numeric_limits<int>::min() || v > std::numeric_limits<int>::max())
++    {
++        return false;
++    }
++    out = static_cast<int>(v);
++    return true;
++}
++
++inline bool parseStrictSize(const std::string& token, std::size_t& out)
++{
++    if (token.empty() || token[0] < '0' || token[0] > '9')
++    {
++        return false;
++    }
++    char*                    end = nullptr;
++    errno                        = 0;
++    const unsigned long long v   = std::strtoull(token.c_str(), &end, 10);
++    if (errno != 0 || end != token.c_str() + token.size())
++    {
++        return false;
++    }
++    out = static_cast<std::size_t>(v);
++    return true;
++}
++
++inline bool parseGrid(const std::string& token, std::array<int, 3>& out)
++{
++    const std::size_t p1 = token.find('x');
++    if (p1 == std::string::npos) return false;
++    const std::size_t p2 = token.find('x', p1 + 1);
++    if (p2 == std::string::npos || token.find('x', p2 + 1) != std::string::npos) return false;
++    int a = 0, b = 0, c = 0;
++    if (!parseStrictInt(token.substr(0, p1), a)
++        || !parseStrictInt(token.substr(p1 + 1, p2 - p1 - 1), b)
++        || !parseStrictInt(token.substr(p2 + 1), c) || a < 0 || b < 0 || c < 0)
++    {
++        return false;
++    }
++    out = { a, b, c };
++    return true;
++}
++
++inline bool parseBox(const std::string& token, std::array<double, 3>& out)
++{
++    const std::size_t p1 = token.find(',');
++    if (p1 == std::string::npos) return false;
++    const std::size_t p2 = token.find(',', p1 + 1);
++    if (p2 == std::string::npos || token.find(',', p2 + 1) != std::string::npos) return false;
++    double a = 0.0, b = 0.0, c = 0.0;
++    if (!parseStrictDouble(token.substr(0, p1), a)
++        || !parseStrictDouble(token.substr(p1 + 1, p2 - p1 - 1), b)
++        || !parseStrictDouble(token.substr(p2 + 1), c) || !(a > 0.0 && b > 0.0 && c > 0.0))
++    {
++        return false;
++    }
++    out = { a, b, c };
++    return true;
++}
++
++inline bool isHex16(const std::string& s)
++{
++    if (s.size() != 16) return false;
++    for (const char ch : s)
++    {
++        const bool ok = (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f');
++        if (!ok) return false;
++    }
++    return true;
++}
++
++inline bool parsePlanStamp(const std::string& content, EwaldPlanStamp& out, std::string& error)
++{
++    out = EwaldPlanStamp{};
++    error.clear();
++    std::istringstream in(content);
++    std::string        line;
++    std::uint32_t      seen = 0;
++    auto mark = [&](unsigned bit, const char* name) -> bool {
++        if (seen & (1U << bit))
++        {
++            error = std::string("duplicate key ") + name;
++            return false;
++        }
++        seen |= (1U << bit);
++        return true;
++    };
++    while (std::getline(in, line))
++    {
++        if (!line.empty() && line.back() == '\r') line.pop_back();
++        if (line.empty()) continue;
++        const std::size_t eq = line.find('=');
++        if (eq == std::string::npos || eq == 0)
++        {
++            error = "malformed line";
++            return false;
++        }
++        const std::string key = line.substr(0, eq);
++        const std::string val = line.substr(eq + 1);
++        if (key == "format")
++        {
++            if (!mark(0, "format") || !parseStrictInt(val, out.format) || out.format != 1)
++            {
++                if (error.empty()) error = "invalid format";
++                return false;
++            }
++        }
++        else if (key == "host_abi")
++        {
++            if (!mark(1, "host_abi") || !parseStrictSize(val, out.hostAbi))
++            {
++                if (error.empty()) error = "invalid host_abi";
++                return false;
++            }
++        }
++        else if (key == "coulomb")
++        {
++            if (!mark(2, "coulomb") || val != "pme")
++            {
++                if (error.empty()) error = "invalid coulomb";
++                return false;
++            }
++            out.coulomb = val;
++        }
++        else if (key == "tier")
++        {
++            if (!mark(3, "tier") || (val != "spme" && val != "direct"))
++            {
++                if (error.empty()) error = "invalid tier";
++                return false;
++            }
++            out.tier = val;
++        }
++        else if (key == "spme_max_radius")
++        {
++            if (!mark(4, "spme_max_radius") || !parseStrictDouble(val, out.spmeMaxRadius)
++                || !(out.spmeMaxRadius > 0.0))
++            {
++                if (error.empty()) error = "invalid spme_max_radius";
++                return false;
++            }
++        }
++        else if (key == "spme_rc")
++        {
++            if (!mark(5, "spme_rc") || !parseStrictDouble(val, out.spmeRc) || !(out.spmeRc > 0.0))
++            {
++                if (error.empty()) error = "invalid spme_rc";
++                return false;
++            }
++        }
++        else if (key == "spme_alpha")
++        {
++            if (!mark(6, "spme_alpha") || !parseStrictDouble(val, out.spmeAlpha)
++                || !(out.spmeAlpha > 0.0))
++            {
++                if (error.empty()) error = "invalid spme_alpha";
++                return false;
++            }
++        }
++        else if (key == "anchor_grid")
++        {
++            if (!mark(7, "anchor_grid") || !parseGrid(val, out.anchorGrid))
++            {
++                if (error.empty()) error = "invalid anchor_grid";
++                return false;
++            }
++        }
++        else if (key == "live_grid")
++        {
++            if (!mark(8, "live_grid") || !parseGrid(val, out.liveGrid))
++            {
++                if (error.empty()) error = "invalid live_grid";
++                return false;
++            }
++        }
++        else if (key == "anchor_box")
++        {
++            if (!mark(9, "anchor_box") || !parseBox(val, out.anchorBox))
++            {
++                if (error.empty()) error = "invalid anchor_box";
++                return false;
++            }
++        }
++        else if (key == "n_charged")
++        {
++            if (!mark(10, "n_charged") || !parseStrictInt(val, out.nCharged) || out.nCharged <= 0)
++            {
++                if (error.empty()) error = "invalid n_charged";
++                return false;
++            }
++        }
++        else if (key == "plan_digest")
++        {
++            if (!mark(11, "plan_digest") || !isHex16(val))
++            {
++                if (error.empty()) error = "invalid plan_digest";
++                return false;
++            }
++            out.planDigest = val;
++        }
++        else
++        {
++            error = "unknown key " + key;
++            return false;
++        }
++    }
++    if (seen != ((1U << 12) - 1U))
++    {
++        error = "missing required fields";
++        return false;
++    }
++    if (out.tier == "spme")
++    {
++        for (int d = 0; d < 3; ++d)
++        {
++            if (out.anchorGrid[d] <= 0 || out.liveGrid[d] <= 0)
++            {
++                error = "non-positive spme grid";
++                return false;
++            }
++        }
++    }
++    else
++    {
++        for (int d = 0; d < 3; ++d)
++        {
++            if (out.anchorGrid[d] != 0 || out.liveGrid[d] != 0)
++            {
++                error = "non-zero direct grid";
++                return false;
++            }
++        }
++    }
++    return true;
++}
++
++inline bool doubleClose(double a, double b) noexcept
++{
++    if (!std::isfinite(a) || !std::isfinite(b)) return false;
++    const double scale = std::max(1.0, std::max(std::abs(a), std::abs(b)));
++    return std::abs(a - b) <= 1e-12 * scale;
++}
++
++inline std::string planMismatchError(const EwaldPlanStamp& recorded, const EwaldPlanStamp& active)
++{
++    const bool boxMatch = doubleClose(recorded.anchorBox[0], active.anchorBox[0])
++                          && doubleClose(recorded.anchorBox[1], active.anchorBox[1])
++                          && doubleClose(recorded.anchorBox[2], active.anchorBox[2]);
++    // Check physics-invariant fields first so tampered plan parameters report
++    // an explicit spme_plan_mismatch naming recorded vs active values.
++    // liveGrid may legitimately differ after NPT box growth if the anchor matches.
++    if (recorded.format != 1 || active.format != 1 || recorded.coulomb != active.coulomb
++        || recorded.tier != active.tier
++        || !doubleClose(recorded.spmeMaxRadius, active.spmeMaxRadius)
++        || !doubleClose(recorded.spmeRc, active.spmeRc)
++        || !doubleClose(recorded.spmeAlpha, active.spmeAlpha)
++        || recorded.anchorGrid != active.anchorGrid || !boxMatch
++        || recorded.nCharged != active.nCharged)
++    {
++        return "GMX5X_RESTART_REFUSED spme_plan_mismatch recorded("
++               + summarizePlanStamp(recorded) + ") active(" + summarizePlanStamp(active) + ")";
++    }
++    const std::string expectedDigest = computePlanDigest(recorded);
++    if (recorded.planDigest != expectedDigest)
++    {
++        return "GMX5X_RESTART_REFUSED spme_plan_corrupt digest_mismatch recorded_digest="
++               + recorded.planDigest + " computed_digest=" + expectedDigest + " recorded("
++               + summarizePlanStamp(recorded) + ")";
++    }
++    return {};
++}
++
++inline std::string planSidecarPath(const std::string& cptPath)
++{
++    return cptPath + ".gmx5x_plan";
++}
++
++inline std::string insertBeforeExtension(const std::string& path, const std::string& suffix)
++{
++    const std::size_t slash = path.find_last_of("/\\");
++    const std::size_t dot   = path.find_last_of('.');
++    if (dot != std::string::npos && (slash == std::string::npos || dot > slash))
++    {
++        return path.substr(0, dot) + suffix + path.substr(dot);
++    }
++    return path + suffix;
++}
++
++inline std::string prevCheckpointPath(const std::string& cptPath)
++{
++    return insertBeforeExtension(cptPath, "_prev");
++}
++
++inline std::string numberedCheckpointPath(const std::string& cptPath, std::int64_t step)
++{
++    return insertBeforeExtension(cptPath, "_step" + std::to_string(step));
++}
++
++inline bool fileExists(const std::string& path) noexcept
++{
++    if (path.empty()) return false;
++    struct stat st{};
++    return ::stat(path.c_str(), &st) == 0 && S_ISREG(st.st_mode);
++}
++
++inline void writeFileAtomic(const std::string& targetPath, const std::string& payload)
++{
++    const std::string tmpPath = targetPath + ".tmp";
++    FILE*             fp      = std::fopen(tmpPath.c_str(), "wb");
++    if (!fp)
++    {
++        throw std::runtime_error("cannot open SPME plan sidecar temp file: " + tmpPath);
++    }
++    const bool wrote = payload.empty()
++                       || std::fwrite(payload.data(), 1, payload.size(), fp) == payload.size();
++    const bool flushed = wrote && std::fflush(fp) == 0;
++#ifndef _WIN32
++    const bool synced = flushed && ::fsync(fileno(fp)) == 0;
++#else
++    const bool synced = flushed;
++#endif
++    const bool closed = std::fclose(fp) == 0;
++    if (!synced || !closed)
++    {
++        std::remove(tmpPath.c_str());
++        throw std::runtime_error("failed writing SPME plan sidecar: " + targetPath);
++    }
++    if (std::rename(tmpPath.c_str(), targetPath.c_str()) != 0)
++    {
++        std::remove(tmpPath.c_str());
++        throw std::runtime_error("failed renaming SPME plan sidecar into place: " + targetPath);
++    }
++}
++
++inline void writePlanSidecarForCheckpoint(const std::string&    cpoPath,
++                                          bool                  numbered,
++                                          std::int64_t          step,
++                                          const EwaldPlanStamp& stamp)
++{
++    if (cpoPath.empty() || stamp.coulomb != "pme")
++    {
++        return;
++    }
++    const std::string payload = serializePlanStamp(stamp);
++    if (numbered)
++    {
++        const std::string numPath = numberedCheckpointPath(cpoPath, step);
++        if (fileExists(numPath))
++        {
++            writeFileAtomic(planSidecarPath(numPath), payload);
++        }
++    }
++    if (fileExists(cpoPath))
++    {
++        writeFileAtomic(planSidecarPath(cpoPath), payload);
++    }
++    const std::string prevPath = prevCheckpointPath(cpoPath);
++    if (fileExists(prevPath))
++    {
++        writeFileAtomic(planSidecarPath(prevPath), payload);
++    }
++}
++
++inline std::string verifyPlanSidecar(const std::string& cpiPath, const EwaldPlanStamp& active)
++{
++    const bool activeIsSpme = (active.coulomb == "pme" && active.tier == "spme");
++    if (cpiPath.empty())
++    {
++        return activeIsSpme
++                       ? ("GMX5X_RESTART_REFUSED spme_plan_missing sidecar=<empty> active("
++                          + summarizePlanStamp(active) + ")")
++                       : std::string{};
++    }
++    const std::string sidecar = planSidecarPath(cpiPath);
++    if (!fileExists(sidecar))
++    {
++        if (activeIsSpme)
++        {
++            return "GMX5X_RESTART_REFUSED spme_plan_missing sidecar=" + sidecar + " active("
++                   + summarizePlanStamp(active) + ")";
++        }
++        return {};
++    }
++    std::ifstream in(sidecar, std::ios::binary);
++    if (!in)
++    {
++        return "GMX5X_RESTART_REFUSED spme_plan_corrupt sidecar=" + sidecar
++               + " error=unreadable active(" + summarizePlanStamp(active) + ")";
++    }
++    std::string content;
++    content.reserve(512);
++    char chunk[1024];
++    while (in.read(chunk, sizeof(chunk)) || in.gcount() > 0)
++    {
++        content.append(chunk, static_cast<std::size_t>(in.gcount()));
++        if (content.size() > 65536)
++        {
++            return "GMX5X_RESTART_REFUSED spme_plan_corrupt sidecar=" + sidecar
++                   + " error=oversized active(" + summarizePlanStamp(active) + ")";
++        }
++    }
++    EwaldPlanStamp recorded{};
++    std::string    parseErr;
++    if (!parsePlanStamp(content, recorded, parseErr))
++    {
++        return "GMX5X_RESTART_REFUSED spme_plan_corrupt sidecar=" + sidecar + " error="
++               + parseErr + " active(" + summarizePlanStamp(active) + ")";
++    }
++    return planMismatchError(recorded, active);
++}
 +} // namespace gmx5x::restart
 +#endif
---- /dev/null
-+++ b/src/gromacs/gmx5x/astra_restart_plan.hpp
+diff -ruN stock/src/gromacs/gmx5x/astra_restart_plan.hpp patched/src/gromacs/gmx5x/astra_restart_plan.hpp
+--- a/src/gromacs/gmx5x/astra_restart_plan.hpp	1969-12-31 18:00:00.000000000 -0600
++++ b/src/gromacs/gmx5x/astra_restart_plan.hpp	2026-12-22 23:15:32.684478149 -0600
 @@ -0,0 +1,97 @@
 +// A wall-time stop can be requested only after the previous epoch is queued.
 +// Preserve the full half-step tensor at every potential checkpoint boundary.
@@ -9591,8 +10328,9 @@
 +}
 +} // namespace gmx5x
 +#endif
---- /dev/null
-+++ b/src/gromacs/gmx5x/astra_roll_schedule.hpp
+diff -ruN stock/src/gromacs/gmx5x/astra_roll_schedule.hpp patched/src/gromacs/gmx5x/astra_roll_schedule.hpp
+--- a/src/gromacs/gmx5x/astra_roll_schedule.hpp	1969-12-31 18:00:00.000000000 -0600
++++ b/src/gromacs/gmx5x/astra_roll_schedule.hpp	2026-12-22 23:15:32.684478149 -0600
 @@ -0,0 +1,31 @@
 +// Rolling refresh uses coordinates of step s for force evaluations from
 +// s+1 through s+stride. The estimator already uses listLifetime=stride.
@@ -9625,8 +10363,9 @@
 +};
 +}
 +#endif
---- /dev/null
-+++ b/src/gromacs/gmx5x/astra_s3_a_live.cuh
+diff -ruN stock/src/gromacs/gmx5x/astra_s3_a_live.cuh patched/src/gromacs/gmx5x/astra_s3_a_live.cuh
+--- a/src/gromacs/gmx5x/astra_s3_a_live.cuh	1969-12-31 18:00:00.000000000 -0600
++++ b/src/gromacs/gmx5x/astra_s3_a_live.cuh	2026-12-22 23:15:32.684478149 -0600
 @@ -0,0 +1,106 @@
 +// Optional A lab. Reuse a directed shift from the prune, but measure
 +// corrections against the current coordinates and current box, not a
@@ -9734,8 +10473,9 @@
 +}
 +#undef ASTRA_IMG_HD
 +#endif
---- /dev/null
-+++ b/src/gromacs/gmx5x/astra_search4.cuh
+diff -ruN stock/src/gromacs/gmx5x/astra_search4.cuh patched/src/gromacs/gmx5x/astra_search4.cuh
+--- a/src/gromacs/gmx5x/astra_search4.cuh	1969-12-31 18:00:00.000000000 -0600
++++ b/src/gromacs/gmx5x/astra_search4.cuh	2026-12-22 23:15:32.684478149 -0600
 @@ -0,0 +1,279 @@
 +// Included inside gmx5x::list_impl. 4 x 1 directed B outer list.
 +// A warp loads 32 ordered, disjoint x strips (one y,z pair per strip,
@@ -10016,8 +10756,9 @@
 +    out.finish(row,used);
 +}
 +#endif
---- /dev/null
-+++ b/src/gromacs/gmx5x/astra_step.cuh
+diff -ruN stock/src/gromacs/gmx5x/astra_step.cuh patched/src/gromacs/gmx5x/astra_step.cuh
+--- a/src/gromacs/gmx5x/astra_step.cuh	1969-12-31 18:00:00.000000000 -0600
++++ b/src/gromacs/gmx5x/astra_step.cuh	2026-12-22 23:15:32.684478149 -0600
 @@ -0,0 +1,75 @@
 +// Host launch arguments for L5/6. Included in a single CUDA translation unit
 +// with the graph recorder. Device pointers have fixed addresses across replays.
@@ -10094,8 +10835,9 @@
 +} // namespace gmx5x
 +#endif
 +#endif
---- /dev/null
-+++ b/src/gromacs/gmx5x/astra_swarm_pressure.hpp
+diff -ruN stock/src/gromacs/gmx5x/astra_swarm_pressure.hpp patched/src/gromacs/gmx5x/astra_swarm_pressure.hpp
+--- a/src/gromacs/gmx5x/astra_swarm_pressure.hpp	1969-12-31 18:00:00.000000000 -0600
++++ b/src/gromacs/gmx5x/astra_swarm_pressure.hpp	2026-12-22 23:15:32.684478149 -0600
 @@ -0,0 +1,107 @@
 +// Isotropic first-order pressure coupling, GROMACS 05a553da8a, mixed precision.
 +// The CPU gate and the CUDA update compile the same scalar functions.
@@ -10204,8 +10946,9 @@
 +}
 +} // namespace gmx5x::swarm
 +#endif
---- /dev/null
-+++ b/src/gromacs/gmx5x/astra_swarm_update.cuh
+diff -ruN stock/src/gromacs/gmx5x/astra_swarm_update.cuh patched/src/gromacs/gmx5x/astra_swarm_update.cuh
+--- a/src/gromacs/gmx5x/astra_swarm_update.cuh	1969-12-31 18:00:00.000000000 -0600
++++ b/src/gromacs/gmx5x/astra_swarm_update.cuh	2026-12-22 23:15:32.684478149 -0600
 @@ -0,0 +1,256 @@
 +// One isotropic group. New runtime schedule path only.
 +// SC13 keeps its original compile-time specialization table and kernels.
@@ -10463,8 +11206,9 @@
 +#endif
 +} // namespace gmx5x::swarm
 +#endif
---- /dev/null
-+++ b/src/gromacs/gmx5x/astra_system.hpp
+diff -ruN stock/src/gromacs/gmx5x/astra_system.hpp patched/src/gromacs/gmx5x/astra_system.hpp
+--- a/src/gromacs/gmx5x/astra_system.hpp	1969-12-31 18:00:00.000000000 -0600
++++ b/src/gromacs/gmx5x/astra_system.hpp	2026-12-22 23:15:32.684478149 -0600
 @@ -0,0 +1,215 @@
 +// Host interchange between the GROMACS topology adapter, CUDA kernels and
 +// standalone correctness/performance tests. Never a replacement for a TPR.
@@ -10681,8 +11425,9 @@
 +};
 +} // namespace gmx5x
 +#endif
---- /dev/null
-+++ b/src/gromacs/gmx5x/astra_trace.inc
+diff -ruN stock/src/gromacs/gmx5x/astra_trace.inc patched/src/gromacs/gmx5x/astra_trace.inc
+--- a/src/gromacs/gmx5x/astra_trace.inc	1969-12-31 18:00:00.000000000 -0600
++++ b/src/gromacs/gmx5x/astra_trace.inc	2026-12-22 23:15:32.684478149 -0600
 @@ -0,0 +1,176 @@
 +// Test binary only, in MdGpu::Impl. Read this at the join of step N+k
 +// before the integrator consumes any force. No test output replaces a
@@ -10860,8 +11605,9 @@
 +        }
 +    }
 +#endif
---- /dev/null
-+++ b/src/gromacs/gmx5x/astra_trace_replay.hpp
+diff -ruN stock/src/gromacs/gmx5x/astra_trace_replay.hpp patched/src/gromacs/gmx5x/astra_trace_replay.hpp
+--- a/src/gromacs/gmx5x/astra_trace_replay.hpp	1969-12-31 18:00:00.000000000 -0600
++++ b/src/gromacs/gmx5x/astra_trace_replay.hpp	2026-12-22 23:15:32.684478149 -0600
 @@ -0,0 +1,81 @@
 +// In-memory same-prefix controls. Keep the runtime estimator, GPU flags,
 +// trajectory boundaries and list schedule of the ordinary continuation.
@@ -10944,8 +11690,9 @@
 +} // namespace gmx5x::guard
 +#endif
 +#endif
---- /dev/null
-+++ b/src/gromacs/gmx5x/astra_uniform.cuh
+diff -ruN stock/src/gromacs/gmx5x/astra_uniform.cuh patched/src/gromacs/gmx5x/astra_uniform.cuh
+--- a/src/gromacs/gmx5x/astra_uniform.cuh	1969-12-31 18:00:00.000000000 -0600
++++ b/src/gromacs/gmx5x/astra_uniform.cuh	2026-12-22 23:15:32.684478149 -0600
 @@ -0,0 +1,199 @@
 +// Specialization of the full, atom-masked search for a four-atom row
 +// within one yz column. Split off rows requiring arbitrary exclusions or
@@ -11146,8 +11893,9 @@
 +    out.finish(row,used);
 +}
 +#endif
---- /dev/null
-+++ b/src/gromacs/gmx5x/astra_v72a.hpp
+diff -ruN stock/src/gromacs/gmx5x/astra_v72a.hpp patched/src/gromacs/gmx5x/astra_v72a.hpp
+--- a/src/gromacs/gmx5x/astra_v72a.hpp	1969-12-31 18:00:00.000000000 -0600
++++ b/src/gromacs/gmx5x/astra_v72a.hpp	2026-12-22 23:15:32.684478149 -0600
 @@ -0,0 +1,156 @@
 +// Experimental opt-in for the neutral, small, directed full-list path.
 +// Keep the policy in host code. Graph capture selects each entry once.
@@ -11305,8 +12053,9 @@
 +}
 +} // namespace gmx5x::v72a
 +#endif
---- /dev/null
-+++ b/src/gromacs/gmx5x/astra_v72a_nb.cuh
+diff -ruN stock/src/gromacs/gmx5x/astra_v72a_nb.cuh patched/src/gromacs/gmx5x/astra_v72a_nb.cuh
+--- a/src/gromacs/gmx5x/astra_v72a_nb.cuh	1969-12-31 18:00:00.000000000 -0600
++++ b/src/gromacs/gmx5x/astra_v72a_nb.cuh	2026-12-22 23:15:32.684478149 -0600
 @@ -0,0 +1,185 @@
 +// Directed A list consumer. The same distance, cutoff, reciprocal and
 +// summation order are used on plain, virial and energy calls.
@@ -11493,8 +12242,9 @@
 +} // namespace gmx5x::v72a
 +#endif
 +#endif
---- /dev/null
-+++ b/src/gromacs/gmx5x/astra_v72a_prune.cuh
+diff -ruN stock/src/gromacs/gmx5x/astra_v72a_prune.cuh patched/src/gromacs/gmx5x/astra_v72a_prune.cuh
+--- a/src/gromacs/gmx5x/astra_v72a_prune.cuh	1969-12-31 18:00:00.000000000 -0600
++++ b/src/gromacs/gmx5x/astra_v72a_prune.cuh	2026-12-22 23:15:32.684478149 -0600
 @@ -0,0 +1,138 @@
 +// A-list pruning lab. This file is deliberately separate from the release.
 +// A row of the outer list covers four sorted atoms. Assign one, two or
@@ -11634,8 +12384,9 @@
 +} // namespace gmx5x::a_prune
 +#endif
 +#endif
---- /dev/null
-+++ b/src/gromacs/gmx5x/astra_v72a_search.cuh
+diff -ruN stock/src/gromacs/gmx5x/astra_v72a_search.cuh patched/src/gromacs/gmx5x/astra_v72a_search.cuh
+--- a/src/gromacs/gmx5x/astra_v72a_search.cuh	1969-12-31 18:00:00.000000000 -0600
++++ b/src/gromacs/gmx5x/astra_v72a_search.cuh	2026-12-22 23:15:32.684478149 -0600
 @@ -0,0 +1,250 @@
 +// Standalone lab generated from 1602d0bbf21589b534ecaf39f5c638d2d0417eea56928df0144d8b89c1133659
 +template<int Access>
@@ -11887,8 +12638,9 @@
 +    }
 +    out.finish(row,used);
 +}
---- /dev/null
-+++ b/src/gromacs/gmx5x/astra_v72b.hpp
+diff -ruN stock/src/gromacs/gmx5x/astra_v72b.hpp patched/src/gromacs/gmx5x/astra_v72b.hpp
+--- a/src/gromacs/gmx5x/astra_v72b.hpp	1969-12-31 18:00:00.000000000 -0600
++++ b/src/gromacs/gmx5x/astra_v72b.hpp	2026-12-22 23:15:32.684478149 -0600
 @@ -0,0 +1,194 @@
 +// Optional RF A scheduling. Every KE operation, including the artificial
 +// Full6 at an epoch boundary, is preserved in original slot order.
@@ -12084,8 +12836,9 @@
 +}
 +} // namespace gmx5x::v72b
 +#endif
---- /dev/null
-+++ b/src/gromacs/gmx5x/astra_v72b_sort.cuh
+diff -ruN stock/src/gromacs/gmx5x/astra_v72b_sort.cuh patched/src/gromacs/gmx5x/astra_v72b_sort.cuh
+--- a/src/gromacs/gmx5x/astra_v72b_sort.cuh	1969-12-31 18:00:00.000000000 -0600
++++ b/src/gromacs/gmx5x/astra_v72b_sort.cuh	2026-12-22 23:15:32.684478149 -0600
 @@ -0,0 +1,136 @@
 +// Included in gmx5x::list_impl after keyForSort. The 8-bit coarsening
 +// takes precisely the same bits as SortRange{15,23}. Morton suffix bits
@@ -12223,8 +12976,9 @@
 +}
 +} // namespace cell8
 +#endif
---- /dev/null
-+++ b/src/gromacs/gmx5x/astra_witness.hpp
+diff -ruN stock/src/gromacs/gmx5x/astra_witness.hpp patched/src/gromacs/gmx5x/astra_witness.hpp
+--- a/src/gromacs/gmx5x/astra_witness.hpp	1969-12-31 18:00:00.000000000 -0600
++++ b/src/gromacs/gmx5x/astra_witness.hpp	2026-12-22 23:15:32.684478149 -0600
 @@ -0,0 +1,62 @@
 +// Untimed guard streams. Exact native words on the little-endian validation
 +// host. Each record is labelled and length-delimited. Do not hash C++
@@ -12288,8 +13042,9 @@
 +} // namespace gmx5x::guard
 +#endif
 +#endif
---- /dev/null
-+++ b/src/gromacs/gmx5x/atlas_bricks.cuh
+diff -ruN stock/src/gromacs/gmx5x/atlas_bricks.cuh patched/src/gromacs/gmx5x/atlas_bricks.cuh
+--- a/src/gromacs/gmx5x/atlas_bricks.cuh	1969-12-31 18:00:00.000000000 -0600
++++ b/src/gromacs/gmx5x/atlas_bricks.cuh	2026-12-22 23:15:32.696478350 -0600
 @@ -0,0 +1,222 @@
 +// V75 stage 75-L2: brick lists on the device (ATLAS): layout, arrays and launches of the sort (atlas_ns.cuh) and the prune (atlas_rows.cuh).
 +//
@@ -12383,14 +13138,14 @@
 +        s.cut = array<int>(cols * static_cast<std::size_t>(g.most + 1)), s.leafAt = table(leafAt), s.bricks = table(bricks), s.xq = table(xq), s.yq = table(yq);
 +        s.typeOf = table(type), s.exclHdrOf = table(excl), s.exclAtoms = table(h.exclAtoms), s.nExcl = static_cast<int>(partners);
 +        s.slotToOrig = array<int>(N), s.origToSlot = array<int>(N), s.exclHdr = array<uint32_t>(N), s.exclSlot = array<int>(partners);
-+        s.leaf = array<int2>(leaves), s.tileFlag = array<uint32_t>(leaves * kLeafTile), s.status = array<uint32_t>(1);
++        s.leaf = array<int2>(leaves), s.leafMid = array<uint4>(leaves), s.tileFlag = array<uint32_t>(leaves * kLeafTile), s.status = array<uint32_t>(1);
 +
 +        setRadius(k, rin);
 +        k.nLeaf = g.nLeaf, k.slotStride = y.slotStride, k.rawStride = y.rawStride, k.haloStride = y.haloStride, k.groupRows = y.groupRows, k.waterType = g.waterType;
-+        k.leaf = s.leaf, k.tileFlag = s.tileFlag, k.exclHdr = s.exclHdr, k.exclSlot = s.exclSlot, k.status = s.status;
++        k.leaf = s.leaf, k.leafMid = s.leafMid, k.tileFlag = s.tileFlag, k.exclHdr = s.exclHdr, k.exclSlot = s.exclSlot, k.status = s.status;
 +        k.boxC = array<uint4>(leaves * kLeafTile), k.boxH = array<float4>(leaves * kLeafTile), k.leafC = array<uint4>(leaves), k.leafH = array<float4>(leaves);
 +        k.desc = array<gmx5x::shd::BrickHaloDesc>(blocks), k.center = array<uint4>(blocks), k.haloIdx = array<int>(blocks * static_cast<std::size_t>(y.haloStride));
-+        k.meta = array<int4>(blocks * 32), k.words = array<uint32_t>(blocks * 64 * static_cast<std::size_t>(y.groupRows) * 64), k.clk = array<long long>(16);
++        k.meta = array<int4>(blocks * 32), k.words = array<uint32_t>((blocks * 64 * static_cast<std::size_t>(y.groupRows) + kSpareRows) * 64), k.clk = array<long long>(16);
 +        ok(cudaFuncSetAttribute(brickRowsKernel<0>, cudaFuncAttributeMaxDynamicSharedMemorySize, static_cast<int>(kRowShared)), "shared memory");
 +        ok(cudaStreamSynchronize(nullptr), "upload");
 +    }
@@ -12398,7 +13153,7 @@
 +    {
 +#ifdef ATLAS_SEEN
 +        static int seen[kSeenAll][256];
-+        const char* name[kSeenAll] = { "atoms per cell", "atoms per column and brick", "atoms per leaf", "leaves near a brick", "tiles near a brick", "slots", "raw records", "queue rows", "queue rows, reduced", "rows of a group", "exclusive rows", "queue rows of first halves", "column atoms / bricks", "slots before a tight halo" };
++        const char* name[kSeenAll] = { "atoms per cell", "atoms per column and brick", "atoms per leaf", "leaves near a brick", "tiles near a brick", "slots", "raw records", "queue rows", "queue rows, reduced", "rows of a group", "exclusive rows", "queue rows of split tiles", "column atoms / bricks", "slots before a tight halo" };
 +        const int   width[kSeenAll] = { 1, 2, 1, 8, 2, 16, 16, 1, 1, 1, 1, 1, 2, 16 }, limit[kSeenAll] = { kCell, 2 * kLeaf, kLeaf, kNearLeaves, kHaloTiles, k.slotStride, k.rawStride, kFullQueue, kTestRows, k.groupRows, 31, kFullQueue, 2 * kLeaf, k.slotStride };
 +        if (cudaMemcpyFromSymbol(seen, gSeen, sizeof(seen)) == cudaSuccess)
 +            for (int q = 0; q < kSeenAll; ++q)
@@ -12513,9 +13268,10 @@
 +
 +} // namespace atlas75
 +#endif // ATLAS_BRICKS_CUH
---- /dev/null
-+++ b/src/gromacs/gmx5x/atlas_ns.cuh
-@@ -0,0 +1,465 @@
+diff -ruN stock/src/gromacs/gmx5x/atlas_ns.cuh patched/src/gromacs/gmx5x/atlas_ns.cuh
+--- a/src/gromacs/gmx5x/atlas_ns.cuh	1969-12-31 18:00:00.000000000 -0600
++++ b/src/gromacs/gmx5x/atlas_ns.cuh	2026-12-22 23:15:32.696478350 -0600
+@@ -0,0 +1,467 @@
 +// V75 stage 75-L2: GPU counting sort into bricks of equal work (ATLAS).
 +//
 +// A brick, one block of the consumer, is cut out by planes: slabs in x, strips of a slab in y, bricks of a strip in z, all of equal weight.
@@ -12557,7 +13313,7 @@
 +constexpr uint32_t kSpecial    = 0x80000000u; // with an id: other atom than water, or with exclusions
 +
 +// Lab builds with ATLAS_SEEN count how full everything with a limit gets; BrickBuilder prints it at its end. Nothing otherwise.
-+enum Seen { kSeenCell, kSeenColumn, kSeenLeaf, kSeenNear, kSeenTiles, kSeenSlots, kSeenRaw, kSeenQueue, kSeenTest, kSeenRows, kSeenExclusive, kSeenHalves, kSeenFill, kSeenTight, kSeenAll };
++enum Seen { kSeenCell, kSeenColumn, kSeenLeaf, kSeenNear, kSeenTiles, kSeenSlots, kSeenRaw, kSeenQueue, kSeenTest, kSeenRows, kSeenExclusive, kSeenParts, kSeenFill, kSeenTight, kSeenAll };
 +#ifdef ATLAS_SEEN
 +__device__ int gSeen[kSeenAll][256];
 +#    define ATLAS_NOTE(what, value, width) atomicAdd(&gSeen[what][min(static_cast<int>(value) / (width), 255)], 1)
@@ -12600,6 +13356,7 @@
 +    uint32_t* exclHdr;  // [n] by slot
 +    int*      exclSlot; // [nExcl] partner slots
 +    int2*     leaf;     // [nLeaf] (first slot, atoms)
++    uint4*    leafMid;  // [nLeaf] middle of the range that the leaf was cut from; unused for empty leaves
 +    uint32_t* tileFlag; // [nLeaf * 8] bit 0: has exclusions, bit 1: has other atoms than water
 +    uint32_t* status;
 +};
@@ -12860,7 +13617,7 @@
 +    const int s0 = static_cast<int>(part[0] + part[1] + part[2] + part[3]), n = min(upTo - from, kLeaf);
 +    if (t == 0)
 +    {
-+        s.leaf[l] = make_int2(s0, n);
++        s.leaf[l] = make_int2(min(s0, g.n - 1), n); // the empty leaves at the end start at the last atom: boxKernel and the prune read there
 +        ATLAS_NOTE(kSeenLeaf, upTo - from, 1);
 +        if (upTo - from > kLeaf) atomicOr(s.status, gmx5x::shd::kShdFailListOverflow);
 +    }
@@ -12877,6 +13634,7 @@
 +        return z;
 +    };
 +    const int zA = cellOf(from), zB = cellOf(from + n - 1), base = below[zA], many = min(below[zB + 1] - base, 2 * kLeaf);
++    if (t == 0) s.leafMid[l] = make_uint4(x0 + (x1 - x0) / 2u, y0 + (y1 - y0) / 2u, (static_cast<uint32_t>(zA) << 24) + (static_cast<uint32_t>(zB - zA + 1) << 23), 0u);
 +    int       lo[2] = { 0, 0 }, hi[2] = { 0, 0 }; // entries of the cell
 +#pragma unroll
 +    for (int k = 0; k < 2; ++k)
@@ -12981,9 +13739,10 @@
 +
 +} // namespace atlas75
 +#endif // ATLAS_NS_CUH
---- /dev/null
-+++ b/src/gromacs/gmx5x/atlas_rows.cuh
-@@ -0,0 +1,980 @@
+diff -ruN stock/src/gromacs/gmx5x/atlas_rows.cuh patched/src/gromacs/gmx5x/atlas_rows.cuh
+--- a/src/gromacs/gmx5x/atlas_rows.cuh	1969-12-31 18:00:00.000000000 -0600
++++ b/src/gromacs/gmx5x/atlas_rows.cuh	2026-12-22 23:15:32.696478350 -0600
+@@ -0,0 +1,1023 @@
 +// V75 stage 75-L2: brick halo and inner list for interface v1.3.1 (enc 4, consumer shdForceKernel), in one pass from the sorted slots.
 +//
 +// boxKernel        boxes of the 16-atom tiles and of the leaves at the current positions.
@@ -13013,6 +13772,7 @@
 +constexpr int   kQueueRows  = 80;   // rows of a tile's queue
 +constexpr int   kFullQueue  = kQueueRows - 3; // no more hits are stored from here on
 +constexpr int   kTestRows   = 64;   // rows that the result words can hold
++constexpr int   kSpareRows  = 4;    // behind the list words of the last group: the force kernel loads two rows ahead
 +constexpr int   kPool       = 16;   // per atom: partners passed between the lanes of its cluster
 +constexpr int   kHaloTiles  = 400;
 +constexpr int   kNearLeaves = 1024;
@@ -13031,6 +13791,7 @@
 +    int           waterType;
 +    const uint4*    p;
 +    const int2*     leaf;     // (first slot, atoms)
++    const uint4*    leafMid;  // origin of the offsets in a leaf
 +    const uint32_t* tileFlag; // 1 exclusions, 2 other atoms than water
 +    uint4 *         boxC, *leafC; // U32 centre; .w = first slot
 +    float4 *        boxH, *leafH; // half extents in list units; .w = atoms | tileFlag << 8
@@ -13040,7 +13801,7 @@
 +    uint4*          center;
 +    int*            haloIdx;  // [nBrick * haloStride]
 +    int4*           meta;     // [nBrick * 32]
-+    uint32_t*       words;    // [nBrick * 64 * groupRows * 64]
++    uint32_t*       words;    // [(nBrick * 64 * groupRows + kSpareRows) * 64]
 +    uint32_t*       status;
 +    long long*      clk;      // phase cycles summed over warps (only with ATLAS_CLK)
 +};
@@ -13089,7 +13850,7 @@
 +constexpr uint32_t kAtTab     = kAtTile + 64 * 32;            // halo tiles: first global slot | atoms taken | first local slots
 +constexpr uint32_t kAtCount   = kAtTab + 3 * kHaloTiles * 4;
 +constexpr uint32_t kAtNext    = kAtCount + 2 * kRowWarps * 4;
-+constexpr uint32_t kRowShared = kAtNext + 16;                 // next tile, -, tiles taken in two halves (64 bits)
++constexpr uint32_t kRowShared = kAtNext + 16 * 8;             // next tile, rounds with parts | for o = 1 .. 15: tiles with a part from atom o on (64 bits)
 +constexpr uint32_t kAtNearBox = 4 * kNearLeaves;              // boxes of the own leaves; like the near leaves only until the queues are used
 +static_assert(kAtRec % 16 == 0 && kAtNearBox + 8 * 32 <= kAtRec && kAtRec + 256 * 256 <= kRowShared && kRowShared <= 98304, "layout");
 +
@@ -13127,29 +13888,27 @@
 +    const int      t = threadIdx.x, l = blockIdx.x, q = t >> 4;
 +    const int2     lf  = k.leaf[l];
 +    const int      cnt = min(max(lf.y - q * kTile, 0), kTile);
-+    const uint4    r0 = __ldg(k.p + lf.x + (cnt ? q * kTile : 0)), rl = __ldg(k.p + lf.x);
-+    int            lo[3] = { 0, 0, 0 }, hi[3] = { 0, 0, 0 };
-+    if (t < lf.y)
-+    {
-+        const uint4 u = __ldg(k.p + lf.x + t);
-+        lo[0] = hi[0] = static_cast<int>(u.x - r0.x), lo[1] = hi[1] = static_cast<int>(u.y - r0.y), lo[2] = hi[2] = static_cast<int>(u.z - r0.z);
-+    }
++    // A leaf that reaches across an empty region can be longer than half the box. Offsets from one of its atoms, or sums of two offsets, would then
++    // wrap; so all of them are taken from the middle of the leaf's range at the sort. hi - lo is unsigned and never more than the whole box. Even if
++    // an offset wraps, in a leaf as long as the box, every atom has a periodic image between lo and hi, which is all that the tests of boxes need.
++    const uint4    mid = __ldg(k.leafMid + l), u = __ldg(k.p + lf.x + (t < lf.y ? t : cnt ? q * kTile : 0)); // lanes without an atom repeat the first one
++    int            lo[3] = { static_cast<int>(u.x - mid.x), static_cast<int>(u.y - mid.y), static_cast<int>(u.z - mid.z) }, hi[3] = { lo[0], lo[1], lo[2] };
 +#pragma unroll
 +    for (int o = 1; o < 16; o <<= 1)
 +#pragma unroll
 +        for (int d = 0; d < 3; ++d) lo[d] = min(lo[d], __shfl_xor_sync(0xffffffffu, lo[d], o)), hi[d] = max(hi[d], __shfl_xor_sync(0xffffffffu, hi[d], o));
 +    // Half extents are rounded up: one unit for the halving, a relative margin for the conversion.
-+    auto half = [](int a, int b, float s) { return (static_cast<float>(b - a) * 0.5f + 1.0f) * s * 1.000001f; };
-+    auto mid  = [](uint32_t r, int a, int b) { return r + static_cast<uint32_t>(a + (b - a) / 2); };
++    auto span   = [](int a, int b) { return static_cast<uint32_t>(b) - static_cast<uint32_t>(a); };
++    auto half   = [&](int a, int b, float s) { return (static_cast<float>(span(a, b)) * 0.5f + 1.0f) * s * 1.000001f; };
++    auto centre = [&](uint32_t r, int a, int b) { return r + static_cast<uint32_t>(a) + span(a, b) / 2u; };
 +    if ((t & 15) == 0)
 +    {
 +        const float3 s = unitsOf(k.box, k.perBox);
 +        const int    g = l * kLeafTile + q;
-+        k.boxC[g] = make_uint4(mid(r0.x, lo[0], hi[0]), mid(r0.y, lo[1], hi[1]), mid(r0.z, lo[2], hi[2]), static_cast<uint32_t>(lf.x + q * kTile));
++        k.boxC[g] = make_uint4(centre(mid.x, lo[0], hi[0]), centre(mid.y, lo[1], hi[1]), centre(mid.z, lo[2], hi[2]), static_cast<uint32_t>(lf.x + q * kTile));
 +        k.boxH[g] = make_float4(half(lo[0], hi[0], s.x), half(lo[1], hi[1], s.y), half(lo[2], hi[2], s.z), __uint_as_float(static_cast<uint32_t>(cnt) | (k.tileFlag[g] << 8)));
-+        const int o[3] = { static_cast<int>(r0.x - rl.x), static_cast<int>(r0.y - rl.y), static_cast<int>(r0.z - rl.z) };
 +#pragma unroll
-+        for (int d = 0; d < 3; ++d) sb[q][d] = cnt ? o[d] + lo[d] : 0, sb[q][3 + d] = cnt ? o[d] + hi[d] : 0;
++        for (int d = 0; d < 3; ++d) sb[q][d] = lo[d], sb[q][3 + d] = hi[d];
 +    }
 +    __syncthreads();
 +    if (t == 0)
@@ -13157,11 +13916,8 @@
 +        const float3 s = unitsOf(k.box, k.perBox);
 +#pragma unroll
 +        for (int d = 0; d < 3; ++d)
-+        {
-+            lo[d] = hi[d] = 0;
-+            for (int a = 0; a < kLeafTile; ++a) lo[d] = min(lo[d], sb[a][d]), hi[d] = max(hi[d], sb[a][3 + d]);
-+        }
-+        k.leafC[l] = make_uint4(mid(rl.x, lo[0], hi[0]), mid(rl.y, lo[1], hi[1]), mid(rl.z, lo[2], hi[2]), static_cast<uint32_t>(lf.x));
++            for (int a = 1; a < kLeafTile; ++a) lo[d] = min(lo[d], sb[a][d]), hi[d] = max(hi[d], sb[a][3 + d]);
++        k.leafC[l] = make_uint4(centre(mid.x, lo[0], hi[0]), centre(mid.y, lo[1], hi[1]), centre(mid.z, lo[2], hi[2]), static_cast<uint32_t>(lf.x));
 +        k.leafH[l] = make_float4(half(lo[0], hi[0], s.x), half(lo[1], hi[1], s.y), half(lo[2], hi[2], s.z), __uint_as_float(static_cast<uint32_t>(lf.y)));
 +    }
 +}
@@ -13384,7 +14140,9 @@
 +        ATLAS_NOTE(kSeenRows, rows, 1);
 +        ATLAS_NOTE(kSeenExclusive, nX, 1);
 +    }
-+    start      = second ? boundary : boundary - static_cast<size_t>(rows);
++    // Without room nothing is written and the group gets code 0, which ends the row loop of its warp: the force kernel runs on these lists before
++    // the engine reads the status. The start stays inside the words as well.
++    start      = second || !room ? boundary : boundary - static_cast<size_t>(rows);
 +    uint2* out = reinterpret_cast<uint2*>(k.words) + (start * 32 + static_cast<size_t>(lane));
 +
 +    const uint32_t absent = static_cast<uint32_t>(pad + 1);
@@ -13435,7 +14193,7 @@
 +        out += 32;
 +    }
 +    __syncwarp();
-+    return packEnc4Group(nS, nX, pure);
++    return room ? packEnc4Group(nS, nX, pure) : 0;
 +}
 +
 +template<int Dummy>
@@ -13450,6 +14208,9 @@
 +#endif
 +    uint32_t fail = 0u;
 +    // ---- Own box and centre from the leaf boxes; tiles are numbered through the leaves.
++    // In the frame of the centre nothing is periodic any more. That is right as long as all own and all halo atoms are closer to the centre than
++    // `safe` = (box - r_in) / 2 on every axis: no two of them can then be near each other through another image. Anything else is reported.
++    const float3 safe = make_float3(2147483648.0f * s.x - 0.50001f, 2147483648.0f * s.y - 0.50001f, 2147483648.0f * s.z - 0.50001f);
 +    int    s0, nOwn, nGroups, leafTiles, tilesBefore = 0;
 +    uint4  cen;
 +    float3 H;
@@ -13474,14 +14235,17 @@
 +            sum += y;
 +        }
 +        s0 = static_cast<int>(c0.w), nOwn = sum & 0xffff, nGroups = sum >> 16;
-+        auto at = [&](uint32_t u, int d, float unit) __attribute__((always_inline)) { return u + static_cast<uint32_t>(__float2int_rn(0.5f * (lo[d] + hi[d]) * __frcp_rn(unit))); };
++        auto at = [&](uint32_t u, int d, float unit) __attribute__((always_inline)) { return u + static_cast<uint32_t>(__float2ll_rn(0.5f * (lo[d] + hi[d]) * __frcp_rn(unit))); };
 +        cen = make_uint4(at(c0.x, 0, s.x), at(c0.y, 1, s.y), at(c0.z, 2, s.z), 0u);
 +        H   = make_float3(0.5f * (hi[0] - lo[0]) + 3e-6f, 0.5f * (hi[1] - lo[1]) + 3e-6f, 0.5f * (hi[2] - lo[2]) + 3e-6f);
 +        if (tid < 8)
 +        {
++            // Where the halo reaches half a box from the centre (H + 1 > box / 2), offsets of its atoms may have wrapped, away from the leaf they are
++            // near. There a leaf counts with the extent of the brick, whose far side then finds them, so that they are reported.
 +            const float3 m = relUnit(c, cen, s);
-+            sh<float4>(kAtNearBox + 32 * tid)      = n ? make_float4(m.x, m.y, m.z, 0.0f) : make_float4(kOut, kOut, kOut, 0.0f);
-+            sh<float4>(kAtNearBox + 32 * tid + 16) = make_float4(q.x + 3e-6f, q.y + 3e-6f, q.z + 3e-6f, 0.0f);
++            const bool   wx = H.x > safe.x - 0.5f, wy = H.y > safe.y - 0.5f, wz = H.z > safe.z - 0.5f;
++            sh<float4>(kAtNearBox + 32 * tid)      = n ? make_float4(wx ? 0.0f : m.x, wy ? 0.0f : m.y, wz ? 0.0f : m.z, 0.0f) : make_float4(kOut, kOut, kOut, 0.0f);
++            sh<float4>(kAtNearBox + 32 * tid + 16) = make_float4(wx ? H.x : q.x + 3e-6f, wy ? H.y : q.y + 3e-6f, wz ? H.z : q.z + 3e-6f, 0.0f);
 +        }
 +    }
 +    auto put = [&](int at, const float3& r, uint32_t type) __attribute__((always_inline)) {
@@ -13532,11 +14296,10 @@
 +    __syncthreads();
 +    ATLAS_PHASE(1)
 +
-+    // A halo that does not fit is taken once more, then close to the eight leaf boxes instead of the brick's box: an atom that has moved far
-+    // widens one leaf, not a side of the brick. That halo is 3 to 10 % smaller, but takes longer to find.
++    // A halo that does not fit, or has too many tiles, is taken once more, then close to the eight leaf boxes instead of the brick's box: an atom
++    // that has moved far widens one leaf, not a side of the brick. That halo is 3 to 10 % smaller, but takes longer to find.
 +    const int    top  = min(k.slotStride, (k.haloStride + nOwn) & ~15);
 +    int*         hOut = k.haloIdx + static_cast<size_t>(b) * k.haloStride;
-+    const float3 safe = make_float3(2147483648.0f * s.x - 0.50001f, 2147483648.0f * s.y - 0.50001f, 2147483648.0f * s.z - 0.50001f); // (box - r_in) / 2
 +    int          nTl, pad, low; // pad = first slot behind the shell; far atoms: [low, top)
 +#pragma unroll 1
 +    for (bool tight = false;; tight = true)
@@ -13563,10 +14326,21 @@
 +                    const int g = in[u] ? sh<int>(4 * (q >> 3)) * 8 + (q & 7) : 0;
 +                    c[u] = __ldg(k.boxC + g), h[u] = __ldg(k.boxH + g);
 +                }
++                // Each leaf from its own centre: seen from the brick's, the centre of a tile can lie beyond half the box, on the wrong side.
++                bool close[4] = { !tight, !tight, !tight, !tight };
++#pragma unroll 1
++                for (int l = 0; tight && l < 8; ++l)
++                {
++                    const uint4  lc = __ldg(k.leafC + leaf0 + l);
++                    const float4 lh = __ldg(k.leafH + leaf0 + l);
++#pragma unroll
++                    for (int u = 0; u < 4; ++u)
++                        close[u] = close[u] || (__float_as_uint(lh.w) != 0u && farOff(relUnit(c[u], lc, s), make_float3(lh.x + h[u].x + 3e-6f, lh.y + h[u].y + 3e-6f, lh.z + h[u].z + 3e-6f)) < 1.0f);
++                }
 +#pragma unroll
 +                for (int u = 0; u < 4; ++u)
 +                {
-+                    in[u]              = in[u] && (__float_as_uint(h[u].w) & 0xffu) != 0u && farOff(relUnit(c[u], cen, s), grown(h[u])) < 1.0f;
++                    in[u]              = in[u] && close[u] && (__float_as_uint(h[u].w) & 0xffu) != 0u && farOff(relUnit(c[u], cen, s), grown(h[u])) < 1.0f;
 +                    const uint32_t bal = __ballot_sync(0xffffffffu, in[u]);
 +                    at[u]              = n + __popc(bal & lt);
 +                    n += __popc(bal);
@@ -13583,19 +14357,20 @@
 +            if (tid + kRowThreads < nOwn) put(tid + kRowThreads, relUnit(o1, cen, s), o1.w);
 +            if (tid < 64 && (tid >> 3) < leafTiles)
 +            {
-+                const uint32_t f = __float_as_uint(ownH.w), i0 = static_cast<uint32_t>(static_cast<int>(ownC.w) - s0), at = kAtTile + 32 * (tilesBefore + (tid >> 3));
++                const uint32_t f = __float_as_uint(ownH.w), i0 = static_cast<uint32_t>(min(static_cast<int>(ownC.w) - s0, last)), at = kAtTile + 32 * (tilesBefore + (tid >> 3));
 +                const float3   r = relUnit(ownC, cen, s);
 +                sh<float4>(at)      = make_float4(r.x, r.y, r.z, __uint_as_float(i0 | (f << 16)));
 +                sh<float4>(at + 16) = make_float4(ownH.x + 2e-6f, ownH.y + 2e-6f, ownH.z + 2e-6f, 0.0f);
 +            }
 +        }
 +        if (tid == 0) ATLAS_NOTE(kSeenTiles, nTl, 2);
++        __syncthreads();
 +        if (nTl > kHaloTiles)
 +        {
++            if (!tight) continue;
 +            fail |= kShdFailHaloOverflow;
 +            nTl = kHaloTiles;
 +        }
-+        __syncthreads();
 +        ATLAS_PHASE(2)
 +
 +        // ---- Halo atoms. A warp takes consecutive tiles, so one sum over the warps numbers a whole batch.
@@ -13641,11 +14416,11 @@
 +            {
 +                const bool shell = (bs[u] >> lane) & 1u, far = (bf[u] >> lane) & 1u;
 +                const int  slot = shell ? aS + __popc(bs[u] & lt) : aF - __popc(bf[u] & lt);
++                if ((shell || far) && !(fabsf(r3[u].x) < safe.x && fabsf(r3[u].y) < safe.y && fabsf(r3[u].z) < safe.z)) fail |= kShdFailFrameUnsafe;
 +                if ((shell && slot < k.rawStride - 2) || (far && slot > nOwn))
 +                {
 +                    put(slot, r3[u], u4[u].w);
 +                    hOut[slot - nOwn] = gs[u];
-+                    if (!(fabsf(r3[u].x) < safe.x && fabsf(r3[u].y) < safe.y && fabsf(r3[u].z) < safe.z)) fail |= kShdFailFrameUnsafe;
 +                }
 +                const int t = from + (warp * per + u) * 2 + (lane >> 4);
 +                if ((lane & 15) == 0 && u < per && t < nTl)
@@ -13661,8 +14436,10 @@
 +        pad = nOwn + nShell, low = top - nFar;
 +        if (tight || (pad + 2 <= k.rawStride && low >= pad + 2)) break;
 +        if (tid == 0) ATLAS_NOTE(kSeenTight, (pad + 2 + nFar) / 16, 1);
++        fail &= ~kShdFailFrameUnsafe; // the second pass finds all atoms that count, and tests them again
 +        __syncthreads();
 +    }
++    if (!(H.x < safe.x && H.y < safe.y && H.z < safe.z)) fail |= kShdFailFrameUnsafe; // the box holds all own atoms and, below `safe`, all boxes of own tiles
 +    if (tid == 0)
 +    {
 +        ATLAS_NOTE(kSeenSlots, pad + 2 + top - low, 16);
@@ -13683,9 +14460,9 @@
 +    for (int i = pad + tid; i < low; i += kRowThreads) hOut[i - nOwn] = -1;
 +    for (int i = top - nOwn + tid; i < k.haloStride; i += kRowThreads) hOut[i] = -1;
 +    if (tid < 32 && 2 * tid + 1 >= nGroups) k.meta[b * 32 + tid] = make_int4(0, 0, 0, 0);
++    if (tid < 16) sh<unsigned long long>(kAtNext + 8 * tid) = tid == 0 ? static_cast<unsigned long long>(kRowWarps) : 0ull;
 +    if (tid == 0)
 +    {
-+        sh<int>(kAtNext) = kRowWarps, sh<unsigned long long>(kAtNext + 8) = 0ull;
 +        k.desc[b]   = BrickHaloDesc{ s0, nOwn, b * k.haloStride, top, b * 32, nGroups, packBrickFlags(false, 2u, 4u, kShdOrderBank128, false, false, false, true), 0u };
 +        k.center[b] = make_uint4(cen.x, cen.y, cen.z, static_cast<uint32_t>(pad));
 +    }
@@ -13727,39 +14504,62 @@
 +    const Brick    br{ s0, nOwn, nTl };
 +    const uint32_t pad2 = (static_cast<uint32_t>(pad) << 4) * 0x10001u;
 +    if (lane < 2) sh<uint4>(area + 16 * lane) = make_uint4(pad2, pad2, pad2, pad2);
-+    // A wide tile with too many partners is taken in two halves (half = 1, 2). The second ones become groups behind the others, in the order
-+    // of their tiles, when all tiles are done: which warp comes first must not show in the lists.
-+    int half = 0, extra = warp;
++    // A wide tile with too many partners is split: its group keeps the first 8 atoms, or the first 4, 2 or 1 if those are still too many. The rests
++    // become groups behind the others. A rest from atom o on has as many atoms as the lowest bit of o; it is taken in round popc(o), after the end
++    // of the round before, in the order of o and of the tiles: which warp comes first must not show in the lists.
++    int round = 0, place = warp, before = 0; // place in the round, groups of the earlier rounds
++    int idx = 0, from = 0, most = 0;         // this group: atoms from .. from + most - 1 of tile idx; most = 0: take the next one
 +#pragma unroll 1
-+    for (int idx = warp;;)
++    for (;;)
 +    {
-+        int group = idx;
-+        if (idx >= nGroups && half == 0)
++        if (most == 0)
 +        {
-+            __syncthreads();
-+            half = 2;
-+        }
-+        if (half == 2)
-+        {
-+            unsigned long long wide = sh<unsigned long long>(kAtNext + 8);
-+            if (extra >= __popcll(wide)) break;
-+            for (int q = 0; q < extra; ++q) wide &= wide - 1ull;
-+            idx = __ffsll(static_cast<long long>(wide)) - 1, group = nGroups + extra;
-+            if (group >= 64)
++            int all = nGroups;
++            idx = place, from = 0;
++            if (round != 0)
 +            {
-+                fail |= kShdFailListOverflow;
-+                break;
++                all = 0;
++#pragma unroll 1
++                for (int o = 15; o > 0; --o)
++                {
++                    if (__popc(static_cast<uint32_t>(o)) != round) continue;
++                    unsigned long long tiles = sh<unsigned long long>(kAtNext + 8 * o);
++                    const int          many = __popcll(tiles), nth = place - all;
++                    if (nth >= 0 && nth < many)
++                    {
++#pragma unroll 1
++                        for (int q = 0; q < nth; ++q) tiles &= tiles - 1ull;
++                        idx = __ffsll(static_cast<long long>(tiles)) - 1, from = o;
++                    }
++                    all += many;
++                }
 +            }
-+            if (lane == 0) atomicMax(&k.desc[b].groupCount, group + 1);
-+            extra += kRowWarps;
++            if (place >= all)
++            {
++                __syncthreads();
++                ++round, before += all, place = warp;
++                if (((sh<uint32_t>(kAtNext + 4) >> round) & 1u) == 0u) break;
++                continue;
++            }
++            if (round != 0)
++            {
++                if (before + place >= 64)
++                {
++                    fail |= kShdFailListOverflow, place += kRowWarps;
++                    continue;
++                }
++                if (lane == 0) atomicMax(&k.desc[b].groupCount, before + place + 1);
++            }
++            most = from != 0 ? from & -from : 16;
 +        }
++        const int group = before + place;
 +        float4         tc = sh<float4>(kAtTile + 32 * idx), te = sh<float4>(kAtTile + 32 * idx + 16);
 +        const uint32_t tw = __float_as_uint(tc.w);
 +        Tile           t;
 +        t.i0 = static_cast<int>(tw & 0xffffu), t.cnt = static_cast<int>((tw >> 16) & 0xffu), t.flags = tw >> 24;
-+        if (half != 0)
++        if (most < 16)
 +        {
-+            t.i0 += half == 2 ? 8 : 0, t.cnt = half == 2 ? t.cnt - 8 : 8;
++            t.i0 += from, t.cnt = min(t.cnt - from, most);
 +            const float4 a = sh<float4>(kAtRec + 16 * (t.i0 + min(bank, t.cnt - 1)));
 +            float        lo[3] = { a.x, a.y, a.z }, hi[3] = { a.x, a.y, a.z };
 +#pragma unroll
@@ -13820,7 +14620,7 @@
 +#pragma unroll
 +        for (int o = 1; o < 8; o <<= 1) rows = max(rows, __shfl_xor_sync(0xffffffffu, rows, o));
 +        if (lane == 0) ATLAS_NOTE(kSeenQueue, rows, 1);
-+        if (lane == 0 && half == 1) ATLAS_NOTE(kSeenHalves, rows, 1);
++        if (lane == 0 && most < 16) ATLAS_NOTE(kSeenParts, rows, 1);
 +        if (rows > kTestRows && rows <= kFullQueue)
 +        {
 +            // Too long for the result words: keep the candidates that are partners of at least one atom.
@@ -13854,15 +14654,15 @@
 +            __syncwarp();
 +        }
 +#ifdef ATLAS_SPLIT_AT // lab builds: splits many tiles, to test that path
-+        if (rows > (half == 0 && t.cnt > 8 ? ATLAS_SPLIT_AT : kTestRows))
++        if (rows > (t.cnt > 1 ? ATLAS_SPLIT_AT : kTestRows))
 +#else
 +        if (rows > kTestRows)
 +#endif
 +        {
-+            if (half == 0 && t.cnt > 8)
++            if (t.cnt > 1)
 +            {
-+                if (lane == 0) atomicOr(&sh<unsigned long long>(kAtNext + 8), 1ull << idx);
-+                half = 1;
++                most = t.cnt > 8 ? 8 : (t.cnt > 4 ? 4 : (t.cnt > 2 ? 2 : 1));
++                if (lane == 0) atomicOr(&sh<unsigned long long>(kAtNext + 8 * (from + most)), 1ull << idx), atomicOr(&sh<uint32_t>(kAtNext + 4), 2u << round);
 +                continue;
 +            }
 +            fail |= kShdFailListOverflow, rows = kTestRows, t.len = min(t.len, kTestRows);
@@ -13942,12 +14742,14 @@
 +            if (group & 1) m[1] = make_int2(code, 0);
 +            else m[0] = make_int2(static_cast<int>(start * 64), code);
 +        }
-+        if (half != 2)
++        most = 0;
++        if (round == 0)
 +        {
 +            int next = 0;
 +            if (lane == 0) next = atomicAdd(&sh<int>(kAtNext), 1);
-+            half = 0, idx = __shfl_sync(0xffffffffu, next, 0);
++            place = __shfl_sync(0xffffffffu, next, 0);
 +        }
++        else place += kRowWarps;
 +        ATLAS_PHASE(8)
 +    }
 +    if (fail) atomicOr(k.status, fail);
@@ -13964,9 +14766,10 @@
 +
 +} // namespace atlas75
 +#endif // ATLAS_ROWS_CUH
---- /dev/null
-+++ b/src/gromacs/gmx5x/atlas_shd_bricks.cuh
-@@ -0,0 +1,82 @@
+diff -ruN stock/src/gromacs/gmx5x/atlas_shd_bricks.cuh patched/src/gromacs/gmx5x/atlas_shd_bricks.cuh
+--- a/src/gromacs/gmx5x/atlas_shd_bricks.cuh	1969-12-31 18:00:00.000000000 -0600
++++ b/src/gromacs/gmx5x/atlas_shd_bricks.cuh	2026-12-22 23:15:32.696478350 -0600
+@@ -0,0 +1,85 @@
 +// V75 stage 75-L2 (ATLAS): the device sort and prune as BrickSource of the engine. v75_shd_bricks.cuh includes this file behind the
 +// definition of BrickSource if it is there. Needs atlas_bricks.cuh, atlas_rows.cuh and atlas_ns.cuh beside it.
 +#ifndef GMX5X_ATLAS_SHD_BRICKS_CUH
@@ -13990,15 +14793,18 @@
 +    static constexpr int kSlotRoom = 16, kRawRoom = 20, kLeafRoom = 4;
 +
 +    // As few bricks per SM as the leaves allow, or up to three more. Throws if none fits; the engine then keeps its other kernels.
-+    DeviceBricks(const HostSystem& h, float inner, const NbDevice& dev)
++    // `extra` (0 to 3) passes over that many sizes that fit and takes the next one: for boxes whose dense regions may fill a brick later.
++    DeviceBricks(const HostSystem& h, float inner, const NbDevice& dev, int extra = 0)
 +    {
++        if (extra < 0 || extra > 3) throw std::runtime_error("SHD bricks: 0 to 3 extra bricks per SM");
 +        auto      y     = layoutFor(h, dev);
 +        const int least = y.nBricks / dev.sms;
-+        for (int m = least; m < least + 4 && !builder_; ++m)
++        int       skip  = extra;
++        for (int m = least; m < least + 4 + extra && !builder_; ++m)
 +        {
 +            y.nBricks = m * dev.sms;
 +            auto b    = std::make_unique<atlas75::BrickBuilder>(h, inner, y);
-+            if (b->fits(h, kSlotRoom, kRawRoom, kLeafRoom)) builder_ = std::move(b);
++            if (b->fits(h, kSlotRoom, kRawRoom, kLeafRoom) && skip-- == 0) builder_ = std::move(b);
 +        }
 +        if (!builder_) throw std::runtime_error("no brick size fits into the shared memory of a block");
 +        publish(h);
@@ -14049,8 +14855,156 @@
 +} // namespace shd
 +} // namespace gmx5x
 +#endif
---- /dev/null
-+++ b/src/gromacs/gmx5x/kira_pull_output.hpp
+diff -ruN stock/src/gromacs/gmx5x/kira_cbtdihs.cuh patched/src/gromacs/gmx5x/kira_cbtdihs.cuh
+--- a/src/gromacs/gmx5x/kira_cbtdihs.cuh	1969-12-31 18:00:00.000000000 -0600
++++ b/src/gromacs/gmx5x/kira_cbtdihs.cuh	2026-12-22 23:15:32.696478350 -0600
+@@ -0,0 +1,143 @@
++// [KIRA] Combined bending-torsion dihedrals (CBTDIHS, topology function 11).
++//
++// Potential of GROMACS main 05a553da8a, listed_forces/restcbt.cpp, compute_factors_cbtdihs():
++//   V = k sin^3(t1) sin^3(t2) S(u),   S(u) = a0 + a1 u + a2 u^2 + a3 u^3 + a4 u^4,   u = cos(phi),
++// with the bond angles t1 at j and t2 at k. The parameters are k, a0 ... a4 in this order.
++//
++// With a = x_j - x_i, b = x_k - x_j, c = x_l - x_k, m = a x b, n = b x c, s = |m||n|, T = a.n and
++// w = k / (|a| |b|^2 |c|)^3:
++//   u = m.n / s,   V = w s^3 S(u),
++//   dV/da = w |n|^2 (-S'(u) T |b|^2 m  +  3 S(u) s (a.b)/|a|^2 (a x m)),
++//   dV/db = w (S'(u) T ((a.b) |n|^2 m + (b.c) |m|^2 n)  +  3 S(u) s ((a.b) |n|^2 (m x b) + (b.c) |m|^2 (b x n)) / |b|^2),
++//   dV/dc = w |m|^2 (-S'(u) T |b|^2 n  +  3 S(u) s (b.c)/|c|^2 (n x c)).
++// Everything fades out when three beads come into line, so no tolerance is needed. Stock divides by sin^2 and limits the
++// denominators at GMX_REAL_EPS; in FP64 that is the same.
++//
++// The arithmetic is FP64. Fitted coefficients are hundreds of kJ/mol and cancel near the minimum of V. With FP32 the forces
++// of SURF477 were good to 6e-7 over thermal geometries, but only to 7e-6 in its start structure, where they are small.
++// Blocks have one warp, because a GPU with few FP64 units then spreads the terms over its SMs.
++//
++// Table, helpers and energy slot are those of the Ryckaert-Bellemans terms. Therefore a topology may contain RBDIHS or
++// CBTDIHS, not both; neon_energy_replay.hpp reports the slot under the name of the one that is there. The kernel is
++// separate, and a topology without CBTDIHS allocates nothing and launches nothing here.
++#ifndef GMX5X_KIRA_CBTDIHS_CUH
++#define GMX5X_KIRA_CBTDIHS_CUH
++
++#include "kira_rbdihs.cuh"
++
++namespace gmx5x::kira_cbt
++{
++using namespace kira_rb;
++
++constexpr int         c_lanes     = 32; // block size
++constexpr const char* c_bothKinds = "opus_bonded: RBDIHS and CBTDIHS in one topology (they share an energy slot)";
++
++//! One term. p = k, a0 ... a4
++GMX5X_RB_HD Result<double> bendingTorsion(const Vec<double>& a, const Vec<double>& b, const Vec<double>& c, const float* p)
++{
++    Result<double>    out{};
++    const Vec<double> m  = cross(a, b), n = cross(b, c);
++    const double      mm = dot(m, m), nn = dot(n, n), s2 = mm * nn;
++    if (!(s2 > 0.0)) { return out; } // three beads in line
++    const double invA = 1.0 / dot(a, a), bb = dot(b, b), invB = 1.0 / bb, invC = 1.0 / dot(c, c);
++    const double ab = dot(a, b), bc = dot(b, c);
++    const double s = squareRoot(s2);
++    const double u = dot(m, n) / s;
++
++    // Horner for S(u) and S'(u)
++    double value = p[5], slope = 0;
++#ifdef __CUDA_ARCH__
++#    pragma unroll
++#endif
++    for (int j = 4; j >= 1; --j)
++    {
++        slope = mad(slope, u, value);
++        value = mad(value, u, double(p[j]));
++    }
++
++    const double R = invA * invB * invB * invC;
++    const double w = p[0] * R * squareRoot(R);
++    out.energy     = w * s2 * s * value;
++    // Torsion (S') along m and n, bending (S) in the planes of the two angles
++    const double      g = w * dot(a, n) * slope, h = 3.0 * w * s * value;
++    const double      gm = g * nn, gn = g * mm, hm = h * nn * ab, hn = h * mm * bc;
++    const Vec<double> am = cross(a, m), mb = cross(m, b), bn = cross(b, n), nc = cross(n, c);
++    const double      ma = -gm * bb, mb1 = gm * ab, nb1 = gn * bc, nd = -gn * bb;
++    const double      ha = hm * invA, hb1 = hm * invB, hc1 = hn * invB, hd = hn * invC;
++    const Vec<double> da{ ma * m.x + ha * am.x, ma * m.y + ha * am.y, ma * m.z + ha * am.z };
++    const Vec<double> db{ mb1 * m.x + nb1 * n.x + hb1 * mb.x + hc1 * bn.x, mb1 * m.y + nb1 * n.y + hb1 * mb.y + hc1 * bn.y,
++                          mb1 * m.z + nb1 * n.z + hb1 * mb.z + hc1 * bn.z };
++    const Vec<double> dc{ nd * n.x + hd * nc.x, nd * n.y + hd * nc.y, nd * n.z + hd * nc.z };
++    out.fi = da;
++    out.fj = { db.x - da.x, db.y - da.y, db.z - da.z };
++    out.fk = { dc.x - db.x, dc.y - db.y, dc.z - db.z };
++    out.fl = { -dc.x, -dc.y, -dc.z };
++    addVirial(out.virial, a, Vec<double>{ -da.x, -da.y, -da.z });
++    addVirial(out.virial, b, Vec<double>{ -db.x, -db.y, -db.z });
++    addVirial(out.virial, c, out.fl);
++    return out;
++}
++
++#ifdef __CUDACC__
++template<bool VIR, bool ENER>
++__global__ void __launch_bounds__(c_lanes)
++        cbtKernel(const float4* __restrict__ x, float4* f, const int* __restrict__ slotOfOrig,
++                  const Atoms* __restrict__ atoms, const Coefficients* __restrict__ coefficients, int n,
++                  const double* box, double* forceVir6, double* potTerms6)
++{
++    const int               t      = blockIdx.x * blockDim.x + threadIdx.x;
++    [[maybe_unused]] double red[7] = { 0, 0, 0, 0, 0, 0, 0 }; // virial (6), energy
++    if (t < n)
++    {
++        const Vec<double>  L{ box[0], box[1], box[2] };
++        const Vec<double>  invL{ 1.0 / L.x, 1.0 / L.y, 1.0 / L.z };
++        const Atoms        a = atoms[t];
++        const Coefficients p = coefficients[t];
++        const int          i = slotOfOrig[a.i], j = slotOfOrig[a.j], k = slotOfOrig[a.k], l = slotOfOrig[a.l];
++        const float4       xi = x[i], xj = x[j], xk = x[k], xl = x[l];
++        const Vec<double>  ri{ xi.x, xi.y, xi.z }, rj{ xj.x, xj.y, xj.z }, rk{ xk.x, xk.y, xk.z }, rl{ xl.x, xl.y, xl.z };
++        const Result<double> h = bendingTorsion(displacement(rj, ri, L, invL), displacement(rk, rj, L, invL),
++                                                displacement(rl, rk, L, invL), p.c);
++        auto add = [f](int slot, const Vec<double>& v) {
++            atomicAdd(&f[slot].x, float(v.x));
++            atomicAdd(&f[slot].y, float(v.y));
++            atomicAdd(&f[slot].z, float(v.z));
++        };
++        add(i, h.fi);
++        add(j, h.fj);
++        add(k, h.fk);
++        add(l, h.fl);
++        if constexpr (VIR)
++        {
++            for (int q = 0; q < 6; ++q) { red[q] = h.virial[q]; }
++        }
++        if constexpr (ENER) { red[6] = h.energy; }
++    }
++    if constexpr (VIR || ENER)
++    {
++        for (int q = VIR ? 0 : 6; q < (ENER ? 7 : 6); ++q)
++        {
++            for (int o = c_lanes / 2; o > 0; o >>= 1) { red[q] += __shfl_xor_sync(0xffffffffU, red[q], o); }
++            if (threadIdx.x == 0) { atomicAdd(q < 6 ? &forceVir6[q] : &potTerms6[c_energySlot], q < 6 ? -0.5 * red[q] : red[q]); }
++        }
++    }
++}
++
++//! Adds forces, and the virial (bCalcVir) and energy (bCalcEner), behind the other bonded terms and before any
++//! virtual-site spread. No-op without CBTDIHS.
++inline void launch(const CgStep& step, const StepFlags& flags, const Table& t, cudaStream_t stream)
++{
++    if (t.n == 0) { return; }
++    const int grid = (t.n + c_lanes - 1) / c_lanes;
++    auto      go   = [&](auto kernel) {
++        kernel<<<grid, c_lanes, 0, stream>>>(step.slots.x, step.slots.f, step.slots.slotOfOrig, t.d_atoms,
++                                             t.d_coefficients, t.n, step.box, step.forceVir6, step.potTerms6);
++    };
++    if (flags.bCalcVir && flags.bCalcEner) { go(cbtKernel<true, true>); }
++    else if (flags.bCalcVir) { go(cbtKernel<true, false>); }
++    else if (flags.bCalcEner) { go(cbtKernel<false, true>); }
++    else { go(cbtKernel<false, false>); }
++}
++#endif // __CUDACC__
++} // namespace gmx5x::kira_cbt
++#endif
+diff -ruN stock/src/gromacs/gmx5x/kira_pull_output.hpp patched/src/gromacs/gmx5x/kira_pull_output.hpp
+--- a/src/gromacs/gmx5x/kira_pull_output.hpp	1969-12-31 18:00:00.000000000 -0600
++++ b/src/gromacs/gmx5x/kira_pull_output.hpp	2026-12-22 23:15:32.688478216 -0600
 @@ -0,0 +1,204 @@
 +// [KIRA] W2b, GROMACS side: which pull setups run natively, the plan for the engine, and pullx/pullf output.
 +//
@@ -14256,8 +15210,9 @@
 +};
 +} // namespace gmx5x::kira_pull
 +#endif
---- /dev/null
-+++ b/src/gromacs/gmx5x/kira_pull_umbrella.cuh
+diff -ruN stock/src/gromacs/gmx5x/kira_pull_umbrella.cuh patched/src/gromacs/gmx5x/kira_pull_umbrella.cuh
+--- a/src/gromacs/gmx5x/kira_pull_umbrella.cuh	1969-12-31 18:00:00.000000000 -0600
++++ b/src/gromacs/gmx5x/kira_pull_umbrella.cuh	2026-12-22 23:15:32.688478216 -0600
 @@ -0,0 +1,420 @@
 +// [KIRA] W2b: one umbrella on the distance between two centers of mass, for PMF windows.
 +//
@@ -14679,9 +15634,10 @@
 +#endif // __CUDACC__
 +} // namespace gmx5x::kira_pull
 +#endif
---- /dev/null
-+++ b/src/gromacs/gmx5x/kira_rbdihs.cuh
-@@ -0,0 +1,302 @@
+diff -ruN stock/src/gromacs/gmx5x/kira_rbdihs.cuh patched/src/gromacs/gmx5x/kira_rbdihs.cuh
+--- a/src/gromacs/gmx5x/kira_rbdihs.cuh	1969-12-31 18:00:00.000000000 -0600
++++ b/src/gromacs/gmx5x/kira_rbdihs.cuh	2026-12-22 23:15:32.696478350 -0600
+@@ -0,0 +1,308 @@
 +// [KIRA] W2a: Ryckaert-Bellemans dihedrals (RBDIHS, topology function 3).
 +//
 +// Formulas: GROMACS main 05a553da8a, listed_forces/bonded.cpp, dih_angle(), rbdihs() and do_dih_fup().
@@ -14695,7 +15651,8 @@
 +// and psi = phi -+ pi flips both signs. Do not replace |m x n| by the triple product |r_kj| (r_ij.n): it is equal,
 +// but its rounding error grows as 1/sin^2 instead of 1/sin when both bond angles approach 180 degrees.
 +// Collinear bonds (m = 0 or n = 0) give stock's atan2(0, 0) = 0, i.e. cos(psi) = -1: the energy is counted and
-+// do_dih_fup's tolerance skips the force.
++// do_dih_fup's tolerance skips the force. Without energy and virial stock runs its SIMD rbdihs(), which limits |m|^2 and
++// |n|^2 in dih_angle_simd() instead of skipping the force; Limited selects that.
 +//
 +// Separate kernel on purpose: opus_bonded::bondedKernel already spills on sm_90, and a topology without
 +// RBDIHS allocates nothing and launches nothing here.
@@ -14800,14 +15757,14 @@
 +}
 +
 +//! One dihedral. r_ij = x_i - x_j, r_kj = x_k - x_j, r_kl = x_k - x_l, as in dih_angle().
-+template<typename Real>
++template<typename Real, bool Limited = false>
 +GMX5X_RB_HD Result<Real> evaluate(const Vec<Real>& rij, const Vec<Real>& rkj, const Vec<Real>& rkl, const float* c)
 +{
 +    Result<Real>    out{};
 +    const Vec<Real> m      = cross(rij, rkj);
 +    const Vec<Real> n      = cross(rkj, rkl);
-+    const Real      mm     = dot(m, m);
-+    const Real      nn     = dot(n, n);
++    Real            mm     = dot(m, m);
++    Real            nn     = dot(n, n);
 +    const Real      rkj2   = dot(rkj, rkj);
 +    const Real      invRkj = rkj2 > Real(0) ? invSqrt(rkj2) : Real(0);
 +    const Real      lenRkj = rkj2 * invRkj;
@@ -14840,6 +15797,11 @@
 +
 +    // do_dih_fup(). The tolerance is GMX_REAL_EPS of the working precision.
 +    const Real tolerance = rkj2 * (sizeof(Real) == 4 ? Real(1.1920929e-07) : Real(2.2204460492503131e-16));
++    if constexpr (Limited)
++    {
++        mm = mm > 2 * tolerance ? mm : 2 * tolerance;
++        nn = nn > 2 * tolerance ? nn : 2 * tolerance;
++    }
 +    if (mm > tolerance && nn > tolerance)
 +    {
 +        const Real      a = -dVdphi * lenRkj / mm;
@@ -14929,7 +15891,7 @@
 +        const float4       xi = x[i], xj = x[j], xk = x[k], xl = x[l];
 +        const Vec<float>   ri{ xi.x, xi.y, xi.z }, rj{ xj.x, xj.y, xj.z }, rk{ xk.x, xk.y, xk.z }, rl{ xl.x, xl.y, xl.z };
 +        const Result<float> h =
-+                evaluate(displacement(ri, rj, L, invL), displacement(rk, rj, L, invL), displacement(rk, rl, L, invL), c.c);
++                evaluate<float, !VIR && !ENER>(displacement(ri, rj, L, invL), displacement(rk, rj, L, invL), displacement(rk, rl, L, invL), c.c);
 +        auto add = [f](int slot, const Vec<float>& v) {
 +            atomicAdd(&f[slot].x, v.x);
 +            atomicAdd(&f[slot].y, v.y);
@@ -14984,8 +15946,9 @@
 +#endif // __CUDACC__
 +} // namespace gmx5x::kira_rb
 +#endif
---- /dev/null
-+++ b/src/gromacs/gmx5x/neon_coupling_kernels.cuh
+diff -ruN stock/src/gromacs/gmx5x/neon_coupling_kernels.cuh patched/src/gromacs/gmx5x/neon_coupling_kernels.cuh
+--- a/src/gromacs/gmx5x/neon_coupling_kernels.cuh	1969-12-31 18:00:00.000000000 -0600
++++ b/src/gromacs/gmx5x/neon_coupling_kernels.cuh	2026-12-22 23:15:32.688478216 -0600
 @@ -0,0 +1,5058 @@
 +// GPU-resident V-rescale, C-rescale, Stop-CM, Ekin/Pressure reduction, and
 +// FP64 online energy ring buffer matching GROMACS v2026.4 (6c69f720aa).
@@ -20045,9 +21008,10 @@
 +} // namespace gmx5x
 +
 +#endif // GMX5X_NEON_COUPLING_KERNELS_CUH
---- /dev/null
-+++ b/src/gromacs/gmx5x/neon_energy_replay.hpp
-@@ -0,0 +1,475 @@
+diff -ruN stock/src/gromacs/gmx5x/neon_energy_replay.hpp patched/src/gromacs/gmx5x/neon_energy_replay.hpp
+--- a/src/gromacs/gmx5x/neon_energy_replay.hpp	1969-12-31 18:00:00.000000000 -0600
++++ b/src/gromacs/gmx5x/neon_energy_replay.hpp	2026-12-22 23:15:32.696478350 -0600
+@@ -0,0 +1,477 @@
 +// Host-side lossless replay of GPU-recorded RawEnergySample[] into GROMACS
 +// origin/main (05a553da8a) EnergyOutput, yielding 100% native .edr / .log files
 +// (exact running averages, sum2, Density, Volume, Enthalpy, Pres-*, Vir-*, T-*,
@@ -20285,6 +21249,8 @@
 +        }
 +        enerd->term[InteractionFunction::RyckaertBellemansDihedrals] = static_cast<real>(smp.rbDihedral);
 +        epot += smp.rbDihedral;
++        // The same slot: a topology has RBDIHS or CBTDIHS, never both, and only a term it has is written.
++        enerd->term[InteractionFunction::CombinedBendingTorsionPotential] = static_cast<real>(smp.rbDihedral);
 +        enerd->term[InteractionFunction::CenterOfMassPullingEnergy] = static_cast<real>(smp.comPull);
 +        epot += smp.comPull;
 +#endif
@@ -20523,8 +21489,9 @@
 +} // namespace gmx5x
 +
 +#endif // GMX5X_NEON_ENERGY_REPLAY_HPP
---- /dev/null
-+++ b/src/gromacs/gmx5x/neon_epoch_scheduler.hpp
+diff -ruN stock/src/gromacs/gmx5x/neon_epoch_scheduler.hpp patched/src/gromacs/gmx5x/neon_epoch_scheduler.hpp
+--- a/src/gromacs/gmx5x/neon_epoch_scheduler.hpp	1969-12-31 18:00:00.000000000 -0600
++++ b/src/gromacs/gmx5x/neon_epoch_scheduler.hpp	2026-12-22 23:15:32.688478216 -0600
 @@ -0,0 +1,327 @@
 +// Whole-NS-period CUDA-graph epoch schedule generator matching GROMACS
 +// origin/main (05a553da8a) md.cpp step flags identically, including
@@ -20853,9 +21820,10 @@
 +} // namespace gmx5x
 +
 +#endif // GMX5X_NEON_EPOCH_SCHEDULER_HPP
---- /dev/null
-+++ b/src/gromacs/gmx5x/neon_ewald_plan.cuh
-@@ -0,0 +1,804 @@
+diff -ruN stock/src/gromacs/gmx5x/neon_ewald_plan.cuh patched/src/gromacs/gmx5x/neon_ewald_plan.cuh
+--- a/src/gromacs/gmx5x/neon_ewald_plan.cuh	1969-12-31 18:00:00.000000000 -0600
++++ b/src/gromacs/gmx5x/neon_ewald_plan.cuh	2026-12-22 23:15:32.696478350 -0600
+@@ -0,0 +1,805 @@
 +// Integrated sparse-charge Ewald plan lifecycle and launch wrapper (System C+).
 +//
 +// Separate top-level header including both src/neon_sparse_ewald.cuh (gather, real-space,
@@ -21341,7 +22309,8 @@
 +inline void* createSparseEwaldPlan(const CgEwaldInput& e,
 +                                   const double*       initBox,
 +                                   cudaStream_t        stream,
-+                                   const char**        refusalReason = nullptr)
++                                   const char**        refusalReason = nullptr,
++                                   bool                oneStream     = false) // SPME transforms on `stream`, too
 +{
 +    using ::gmx5x::c04::PlanReason;
 +    if (refusalReason != nullptr)
@@ -21410,7 +22379,7 @@
 +        try
 +        {
 +            p->spme=std::make_unique<mesh::Workspace>();
-+            p->spme->create(how,d.planBox,d.rp.margin,p->params);
++            p->spme->create(how,d.planBox,d.rp.margin,p->params,oneStream ? stream : nullptr);
 +        }
 +        catch(const std::exception& failure)
 +        {
@@ -21660,8 +22629,9 @@
 +#    endif // defined(__CUDACC__)
 +#endif     // defined(GMX5X_EWALD)
 +#endif     // GMX5X_NEON_EWALD_PLAN_CUH
---- /dev/null
-+++ b/src/gromacs/gmx5x/neon_i16_nb.cuh
+diff -ruN stock/src/gromacs/gmx5x/neon_i16_nb.cuh patched/src/gromacs/gmx5x/neon_i16_nb.cuh
+--- a/src/gromacs/gmx5x/neon_i16_nb.cuh	1969-12-31 18:00:00.000000000 -0600
++++ b/src/gromacs/gmx5x/neon_i16_nb.cuh	2026-12-22 23:15:32.688478216 -0600
 @@ -0,0 +1,699 @@
 +// Ghost-padded circular int16_t delta + Anton-style uint32 wrapped fractional coordinate
 +// 1x1 directed LJ-only (potential-shift) nonbonded force consumer & coordinate packer.
@@ -22362,8 +23332,9 @@
 +} // namespace gmx5x
 +#endif
 +#endif
---- /dev/null
-+++ b/src/gromacs/gmx5x/neon_sparse_ewald.cuh
+diff -ruN stock/src/gromacs/gmx5x/neon_sparse_ewald.cuh patched/src/gromacs/gmx5x/neon_sparse_ewald.cuh
+--- a/src/gromacs/gmx5x/neon_sparse_ewald.cuh	1969-12-31 18:00:00.000000000 -0600
++++ b/src/gromacs/gmx5x/neon_sparse_ewald.cuh	2026-12-22 23:15:32.688478216 -0600
 @@ -0,0 +1,1444 @@
 +// Exact re-split sparse-charge Ewald real-space, gather/remap, exclusion, and
 +// energy-split helpers for neutral-solvent PME Martini 3 simulations (System C+).
@@ -23809,9 +24780,10 @@
 +#undef GMX5X_EW_INLINE
 +
 +#endif // GMX5X_NEON_SPARSE_EWALD_CUH
---- /dev/null
-+++ b/src/gromacs/gmx5x/opus_bonded.cuh
-@@ -0,0 +1,3291 @@
+diff -ruN stock/src/gromacs/gmx5x/opus_bonded.cuh patched/src/gromacs/gmx5x/opus_bonded.cuh
+--- a/src/gromacs/gmx5x/opus_bonded.cuh	1969-12-31 18:00:00.000000000 -0600
++++ b/src/gromacs/gmx5x/opus_bonded.cuh	2026-12-22 23:15:32.696478350 -0600
+@@ -0,0 +1,3321 @@
 +// [OPUS] L6: device-resident CG bonded topology, bonded kernel, and the System-A path
 +// (VS3OUT virtual sites + warp-packed triangle LINCS + leapfrog) for the gmx5x engine.
 +//
@@ -23837,6 +24809,12 @@
 +// (g_lincsPath == 1) is refused, host-side, before any launch. bondedPlanRefusal(s, forceWarpPath, warpCeiling)
 +// takes the ceiling explicitly, which keeps it host-only. The default (-1) queries the current device, and only
 +// when the plan needs the warp path. Kernels, formulas and every other path are byte-identical to V71.1.
++//
++// V76.2 (ATLAS, 2026-12-22): the warp LINCS kernel spans as many 128-thread blocks as the topology needs, so the 14-
++// and 32-warp limits described above are gone: every component that fits one warp is accepted, whatever their number.
++// The last LINCS block adds the virial and RMSD terms with v72::v0Tree. The warp kernel now also takes topologies of
++// small components that are not all triangles; the register path remains for fused VS3OUT sites and tests. The solver
++// arithmetic, UpdateArgs and the triangle kernels are unchanged.
 +// Covers the terms present in the two benchmarks (Astra's TPR export, 2026-12-17):
 +//   B: BONDS (harmonic) 2170, ANGLES (harmonic in theta) 1953
 +//   A: BONDS 1920, ANGLES 1632, IDIHS (harmonic improper) 96, CONSTR 288 (96 triangles), VSITE3OUT 480
@@ -23863,7 +24841,9 @@
 +#include <algorithm>
 +#include <cmath>
 +#include <cstdint>
++#include <cstdio>
 +#include <cstring>
++#include <map>
 +#include <numeric>
 +#include <stdexcept>
 +#include <string>
@@ -23873,6 +24853,7 @@
 +#include "astra_system.hpp"
 +#include "astra_bond_math.cuh"
 +#include "kira_rbdihs.cuh" // RBDIHS: own table, kernel and energy slot
++#include "kira_cbtdihs.cuh" // CBTDIHS: own table and kernel, energy slot of RBDIHS
 +#include "vera_linear_vsites.hpp"
 +
 +namespace gmx5x
@@ -23880,8 +24861,12 @@
 +
 +constexpr int c_lincsMaxCoupled = 8;  // couplings per constraint (CHOL triangles: 2)
 +constexpr int c_lincsWarpAtoms  = 64; // local atoms per LINCS warp
-+//! Per-warp LINCS scratch in floats: x,y,z new; x,y,z old; vx,vy,vz; invM (64 atoms) + rc (3x32) + rhs (2x32)
-+constexpr int c_lincsWarpFloats = 10 * c_lincsWarpAtoms + 5 * 32;
++//! Per-warp LINCS scratch in floats: x,y,z new; x,y,z old; vx,vy,vz; invM (64 atoms)
++constexpr int c_lincsWarpFloats = 10 * c_lincsWarpAtoms;
++//! V76.2: warps with constraints in one 128-thread LINCS block (2,560 B of dynamic shared memory each)
++constexpr int c_lincsWarpsPerBlock = 1;
++//! V76.2: floats per warp in d_conRed, the entry layout of v72::v0Tree: 0-5 virial, 12 squared relative deviations
++constexpr int c_lincsRed = 13;
 +//! md.cpp c_virtualSiteVelocityUpdateInterval: stock (re)constructs vsite velocities only at step % 1000 == 0
 +constexpr int c_vsiteVelocityInterval = 1000;
 +//! Triangle path: at most this many virtual sites built on one constraint triangle (CHOL: 5)
@@ -23909,7 +24894,7 @@
 +    int*   d_lvParent = nullptr;
 +    float* d_lvWeight = nullptr;
 +
-+    // System A: LINCS, coupled-constraint components packed into warps of one block
++    // System A: LINCS, coupled-constraint components packed into warps
 +    int            nAtoms = 0, nConstraints = 0, nConWarps = 0, lincsOrder = 0, lincsIter = 0;
 +    bool           hasTriangles       = false;
 +    float          lincsWfac          = 0.0F; // cos(lincs-warnangle)^2, as lincs.cpp
@@ -23917,13 +24902,15 @@
 +    int2*          d_conLocal         = nullptr; // [nConWarps*32] local atom indices (-1 idle lane)
 +    float*         d_conLength        = nullptr; // [nConWarps*32]
 +    int*           d_conCount         = nullptr; // [nConWarps*32]
-+    int*           d_conTriBits       = nullptr; // [nConWarps*32] bit n: coupling n closes a triangle
++    int*           d_conTriBits       = nullptr; // [nConWarps*32] bit n < 8: coupling n closes a triangle; V76.2: 8-13
++                                                 // write level; for the whole warp: 14-19 levels, 20-23 most couplings
++                                                 // of a constraint, 24 a triangle is present
 +    int*           d_conCoupledLane   = nullptr; // [nConWarps*32*c_lincsMaxCoupled]
 +    float*         d_conMassFactor    = nullptr; // [nConWarps*32*c_lincsMaxCoupled]
 +    unsigned char* d_isConstrainedOrig = nullptr; // [nAtoms]
-+    bool           warpPathUnavailable = false;   // V71.1: > 32 LINCS warps; register/triangle path only
-+                                                  // V71.2: also nConWarps > warpCeiling (nConWarps kept)
-+    int            warpCeiling         = 32;      // V71.2: warpLaunchCeiling() when a warp path was built
++    float*         d_conRed            = nullptr; // [nConWarps*c_lincsRed] V76.2: virial/RMSD terms of each warp
++    unsigned int*  d_conRetire         = nullptr; // V76.2: last-LINCS-block retirement counter (reset to 0)
++    std::string    lincsShapes;                   // V76.2: component census for the log, "beads b/constraints e:count"
 +
 +    // Register path: every coupled-constraint component has <= 3 constraints on <= 3 atoms (A: 96 CHOL
 +    // triangles). One thread per component, whole LINCS solve in registers (same math as the warp path).
@@ -23956,6 +24943,7 @@
 +    unsigned int*  d_triRetire = nullptr; // last-triangle-block retirement counter (reset to 0)
 +
 +    kira_rb::Table rb; // Ryckaert-Bellemans dihedrals, not part of total(); ORIGINAL indices, never remapped
++    kira_rb::Table cbt; // combined bending-torsion dihedrals, likewise
 +};
 +
 +namespace opus_bonded
@@ -24120,8 +25108,15 @@
 +            if constexpr (ENER) { eIdih += 0.5F * p.y * dp * dp; }
 +            ddphi = p.y * dp;
 +        }
-+        const float iprm = dot3(m, m), iprn = dot3(n, n), nrkj2 = dot3(rkj, rkj);
++        float       iprm = dot3(m, m), iprn = dot3(n, n);
++        const float nrkj2 = dot3(rkj, rkj);
 +        const float toler = nrkj2 * 1.1920929e-07F; // GMX_REAL_EPS (float)
++        if constexpr (Extended && !VIR && !ENER)
++        {
++            // Without energy and virial stock runs its SIMD pdihs(): near a straight angle dih_angle_simd() limits
++            // |m|^2 and |n|^2, where the plain-C code skips the force. idihs() has no SIMD version.
++            if (mult) { iprm = fmaxf(iprm, 2.0F * toler); iprn = fmaxf(iprn, 2.0F * toler); }
++        }
 +        if (iprm > toler && iprn > toler)
 +        {
 +            const float  nrkj_1 = rsqrtf(nrkj2);
@@ -24412,19 +25407,22 @@
 +};
 +
 +//! LINCS block: warp w owns whole coupled components; leapfrog of its atoms, LINCS (main GPU algorithm
-+//! incl. triangle extra expansion), velocity correction, virial, RMSD (lincs.cpp cconerr), zero f.
++//! incl. triangle extra expansion), velocity correction, virial and RMSD terms (lincs.cpp cconerr), zero f.
++//! V76.2 changes only the latency, not the arithmetic or its order: loads of one level are issued together, warps
++//! without couplings or triangles skip expansions that add zeros, and constraints that share an atom add to it level
++//! by level in lane order instead of with shared-memory atomics.
 +template<bool APPLY, bool VIR, bool ENER>
-+__device__ void lincsBlock(const UpdateArgs& u, float* smem)
++__device__ void lincsBlock(const UpdateArgs& u, float* smem, float* conRed)
 +{
-+    constexpr int A    = c_lincsWarpAtoms;
-+    const int     lane = threadIdx.x & 31, w = threadIdx.x >> 5;
-+    const float3  L    = make_float3(float(u.box[0]), float(u.box[1]), float(u.box[2]));
-+    const float3  iL   = make_float3(1.0F / L.x, 1.0F / L.y, 1.0F / L.z);
++    constexpr int A     = c_lincsWarpAtoms;
++    const int     lane  = threadIdx.x & 31, local = threadIdx.x >> 5;
++    const int     w     = int(blockIdx.x) * c_lincsWarpsPerBlock + local; // warp of the whole topology
++    const bool    holds = local < c_lincsWarpsPerBlock && w < u.nConWarps;
 +    [[maybe_unused]] float red[7] = { 0, 0, 0, 0, 0, 0, 0 };
 +    bool          warn   = false;
-+    if (w < u.nConWarps)
++    if (holds)
 +    {
-+        float* sx  = smem + w * c_lincsWarpFloats;
++        float* sx  = smem + local * c_lincsWarpFloats;
 +        float* sy  = sx + A;
 +        float* sz  = sy + A;
 +        float* sox = sz + A;
@@ -24434,41 +25432,69 @@
 +        float* svy = svx + A;
 +        float* svz = svy + A;
 +        float* sim = svz + A;
-+        float* srx = sim + A;
-+        float* sry = srx + 32;
-+        float* srz = sry + 32;
-+        float* srh = srz + 32; // [2][32]
-+        for (int k = lane; k < A; k += 32)
++        static_assert(A == 64 && c_lincsMaxCoupled == 8, "two atoms and eight couplings per lane");
++        const int c = w * 32 + lane;
++        int       orig[2], slot[2];
++        float4    xx[2], vv[2], ff[2];
++        float     lam[2];
++#pragma unroll
++        for (int a = 0; a < 2; a++)
 +        {
-+            const int orig = u.conAtomOrig[w * A + k];
-+            if (orig >= 0)
++            orig[a] = u.conAtomOrig[w * A + lane + 32 * a];
++        }
++        const int2   la      = u.conLocal[c];
++        const float  lenAll  = u.conLength[c];
++        const int    info    = u.conTriBits[c];
++        const int4*  cl4     = reinterpret_cast<const int4*>(u.conCoupledLane) + 2 * c;
++        const float4* mf4    = reinterpret_cast<const float4*>(u.conMassFactor) + 2 * c;
++        const int4   cl0 = cl4[0], cl1 = cl4[1]; // unused entries: the lane itself, factor 0
++        const float4 mf0 = mf4[0], mf1 = mf4[1];
++        const double bx = u.box[0], by = u.box[1], bz = u.box[2];
++#pragma unroll
++        for (int a = 0; a < 2; a++)
++        {
++            const int o = max(orig[a], 0); // unused entries read atom 0 and write nothing
++            slot[a]     = u.slotOfOrig[o];
++            lam[a]      = APPLY ? u.lambda[u.tcGroup[o]] : 1.0F;
++        }
++#pragma unroll
++        for (int a = 0; a < 2; a++)
++        {
++            xx[a] = u.x[slot[a]];
++            vv[a] = u.v[slot[a]];
++            ff[a] = u.f[slot[a]];
++        }
++        // the divisions wait for the box and may take a slow path: only now, with every load under way
++        const float3 L     = make_float3(float(bx), float(by), float(bz));
++        const float3 iL    = make_float3(1.0F / L.x, 1.0F / L.y, 1.0F / L.z);
++        const float  invdt = 1.0F / u.dt;
++#pragma unroll
++        for (int a = 0; a < 2; a++)
++        {
++            const int   k  = lane + 32 * a;
++            const float im = vv[a].w;
++            sim[k]         = orig[a] >= 0 ? im : -1.0F; // negative: unused entry, nothing to write back
++            if (orig[a] >= 0)
 +            {
-+                const int    slot = u.slotOfOrig[orig];
-+                const float4 xx = u.x[slot], vv = u.v[slot], ff = u.f[slot];
-+                const float  im  = vv.w;
-+                const float  lam = APPLY ? u.lambda[u.tcGroup[orig]] : 1.0F;
-+                const float  nvx = lam * vv.x + ff.x * im * u.dt;
-+                const float  nvy = lam * vv.y + ff.y * im * u.dt;
-+                const float  nvz = lam * vv.z + ff.z * im * u.dt;
-+                sox[k] = xx.x;
-+                soy[k] = xx.y;
-+                soz[k] = xx.z;
-+                sx[k]  = xx.x + nvx * u.dt;
-+                sy[k]  = xx.y + nvy * u.dt;
-+                sz[k]  = xx.z + nvz * u.dt;
++                const float nvx = lam[a] * vv[a].x + ff[a].x * im * u.dt;
++                const float nvy = lam[a] * vv[a].y + ff[a].y * im * u.dt;
++                const float nvz = lam[a] * vv[a].z + ff[a].z * im * u.dt;
++                sox[k] = xx[a].x;
++                soy[k] = xx[a].y;
++                soz[k] = xx[a].z;
++                sx[k]  = xx[a].x + nvx * u.dt;
++                sy[k]  = xx[a].y + nvy * u.dt;
++                sz[k]  = xx[a].z + nvz * u.dt;
 +                svx[k] = nvx;
 +                svy[k] = nvy;
 +                svz[k] = nvz;
-+                sim[k] = im;
-+                u.f[slot] = make_float4(0.0F, 0.0F, 0.0F, ff.w);
++                u.f[slot[a]] = make_float4(0.0F, 0.0F, 0.0F, ff[a].w);
 +            }
 +        }
 +        __syncwarp();
-+        const int  c      = w * 32 + lane;
-+        const int2 la     = u.conLocal[c];
 +        const bool active = la.x >= 0;
 +        const int  i = active ? la.x : 0, j = active ? la.y : 0;
-+        const float len = active ? u.conLength[c] : 0.0F;
++        const float len = active ? lenAll : 0.0F;
 +        const float imi = active ? sim[i] : 0.0F, imj = active ? sim[j] : 0.0F;
 +        const float sqrtRM = active ? rsqrtf(imi + imj) : 0.0F;
 +        float3      rc     = make_float3(0.0F, 0.0F, 0.0F);
@@ -24478,60 +25504,77 @@
 +            const float  rl = rsqrtf(d.x * d.x + d.y * d.y + d.z * d.z);
 +            rc              = make_float3(rl * d.x, rl * d.y, rl * d.z);
 +        }
-+        srx[lane] = rc.x;
-+        sry[lane] = rc.y;
-+        srz[lane] = rc.z;
-+        __syncwarp();
-+        const int count   = active ? u.conCount[c] : 0;
-+        const int triBits = active ? u.conTriBits[c] : 0;
-+        int       cl[c_lincsMaxCoupled];
-+        float     coef[c_lincsMaxCoupled];
++        const int  level = (info >> 8) & 63, levels = (info >> 14) & 63, most = (info >> 20) & 15;
++        const bool closed = ((info >> 24) & 1) != 0;
++        const int  cl[8]  = { cl0.x, cl0.y, cl0.z, cl0.w, cl1.x, cl1.y, cl1.z, cl1.w };
++        float      coef[8] = { mf0.x, mf0.y, mf0.z, mf0.w, mf1.x, mf1.y, mf1.z, mf1.w }, triCoef[8];
 +#pragma unroll
-+        for (int n = 0; n < c_lincsMaxCoupled; n++)
++        for (int n = 0; n < 8; n++)
 +        {
-+            cl[n]   = lane;
-+            coef[n] = 0.0F;
-+            if (n < count)
++            if (n < 4 || most > 4) // the same for all lanes
 +            {
-+                cl[n]   = u.conCoupledLane[c * c_lincsMaxCoupled + n];
-+                coef[n] = u.conMassFactor[c * c_lincsMaxCoupled + n]
-+                          * (rc.x * srx[cl[n]] + rc.y * sry[cl[n]] + rc.z * srz[cl[n]]);
++                const float bx2 = __shfl_sync(c_fullMask, rc.x, cl[n]), by2 = __shfl_sync(c_fullMask, rc.y, cl[n]);
++                const float bz2 = __shfl_sync(c_fullMask, rc.z, cl[n]);
++                coef[n]         = coef[n] * (rc.x * bx2 + rc.y * by2 + rc.z * bz2);
 +            }
++            triCoef[n] = (info & (1 << n)) ? coef[n] : 0.0F;
 +        }
-+        // Neumann expansion, double-buffered rhs exactly as lincs_gpu_internal.cu (incl. triangle pass)
-+        auto expand = [&](float sol) {
-+            for (int rec = 0; rec < u.order; rec++)
-+            {
-+                __syncwarp();
-+                float mvb = 0.0F;
++        // sum of k * r over the coupled lanes in table order; unused entries add 0
++        auto couple = [&](float r, const float (&k)[8]) {
++            float q[8], sum = 0.0F;
 +#pragma unroll
-+                for (int n = 0; n < c_lincsMaxCoupled; n++)
-+                {
-+                    if (n < count)
-+                    {
-+                        mvb = mvb + coef[n] * srh[32 * (rec % 2) + cl[n]];
-+                    }
-+                }
-+                srh[lane + 32 * ((rec + 1) % 2)] = mvb;
-+                sol                              = sol + mvb;
++            for (int n = 0; n < 4; n++)
++            {
++                q[n] = __shfl_sync(c_fullMask, r, cl[n]);
 +            }
-+            if (u.hasTriangles)
-+            {
-+                for (int rec = 0; rec < u.order; rec++)
-+                {
-+                    __syncwarp();
-+                    float mvb = 0.0F;
 +#pragma unroll
-+                    for (int n = 0; n < c_lincsMaxCoupled; n++)
-+                    {
-+                        if (n < count && (triBits & (1 << n)))
-+                        {
-+                            mvb = mvb + coef[n] * srh[32 * ((u.order + rec) % 2) + cl[n]];
-+                        }
-+                    }
-+                    srh[lane + 32 * ((u.order + rec + 1) % 2)] = mvb;
-+                    sol                                        = sol + mvb;
++            for (int n = 0; n < 4; n++)
++            {
++                sum = sum + k[n] * q[n];
++            }
++            if (most > 4)
++            {
++#pragma unroll
++                for (int n = 4; n < 8; n++)
++                {
++                    q[n] = __shfl_sync(c_fullMask, r, cl[n]);
 +                }
++#pragma unroll
++                for (int n = 4; n < 8; n++)
++                {
++                    sum = sum + k[n] * q[n];
++                }
++            }
++            return sum;
++        };
++        // p[i] -= d * imi, p[j] += d * imj; constraints of one level share no atom
++        auto spread = [&](float* px, float* py, float* pz, float3 d) {
++            for (int lv = 0; lv < levels; lv++)
++            {
++                if (active && lv == level)
++                {
++                    px[i] = __fadd_rn(px[i], __fmul_rn(-d.x, imi));
++                    py[i] = __fadd_rn(py[i], __fmul_rn(-d.y, imi));
++                    pz[i] = __fadd_rn(pz[i], __fmul_rn(-d.z, imi));
++                    px[j] = __fadd_rn(px[j], __fmul_rn(d.x, imj));
++                    py[j] = __fadd_rn(py[j], __fmul_rn(d.y, imj));
++                    pz[j] = __fadd_rn(pz[j], __fmul_rn(d.z, imj));
++                }
++                __syncwarp();
++            }
++        };
++        // Neumann expansion as lincs_gpu_internal.cu (incl. triangle pass)
++        auto expand = [&](float sol) {
++            float r = sol;
++            for (int rec = 0; most > 0 && rec < u.order; rec++)
++            {
++                r   = couple(r, coef);
++                sol = sol + r;
++            }
++            for (int rec = 0; closed && rec < u.order; rec++)
++            {
++                r   = couple(r, triCoef);
++                sol = sol + r;
 +            }
 +            return sol;
 +        };
@@ -24541,19 +25584,10 @@
 +            const float3 d = pbcDx3(make_float3(sx[i], sy[i], sz[i]), make_float3(sx[j], sy[j], sz[j]), L, iL);
 +            sol            = sqrtRM * ((rc.x * d.x + rc.y * d.y + rc.z * d.z) - len);
 +        }
-+        srh[lane]  = sol;
 +        sol        = expand(sol);
 +        float lagr = sqrtRM * sol;
-+        if (active)
-+        {
-+            const float3 tmp = make_float3(rc.x * lagr, rc.y * lagr, rc.z * lagr);
-+            atomicAdd(&sx[i], -tmp.x * imi);
-+            atomicAdd(&sy[i], -tmp.y * imi);
-+            atomicAdd(&sz[i], -tmp.z * imi);
-+            atomicAdd(&sx[j], tmp.x * imj);
-+            atomicAdd(&sy[j], tmp.y * imj);
-+            atomicAdd(&sz[j], tmp.z * imj);
-+        }
++        __syncwarp();
++        spread(sx, sy, sz, make_float3(rc.x * lagr, rc.y * lagr, rc.z * lagr));
 +        for (int it = 0; it < u.iter; it++)
 +        {
 +            __syncwarp();
@@ -24566,32 +25600,15 @@
 +                warn              = warn || (dlen2 < u.wfac * len2);
 +                proj = (dlen2 > 0.0F) ? sqrtRM * (len - dlen2 * rsqrtf(dlen2)) : sqrtRM * len;
 +            }
-+            srh[lane]         = proj;
 +            const float s2    = expand(proj);
 +            const float smsol = sqrtRM * s2;
 +            lagr += smsol;
-+            if (active)
-+            {
-+                const float3 tmp = make_float3(rc.x * smsol, rc.y * smsol, rc.z * smsol);
-+                atomicAdd(&sx[i], -tmp.x * imi);
-+                atomicAdd(&sy[i], -tmp.y * imi);
-+                atomicAdd(&sz[i], -tmp.z * imi);
-+                atomicAdd(&sx[j], tmp.x * imj);
-+                atomicAdd(&sy[j], tmp.y * imj);
-+                atomicAdd(&sz[j], tmp.z * imj);
-+            }
++            __syncwarp();
++            spread(sx, sy, sz, make_float3(rc.x * smsol, rc.y * smsol, rc.z * smsol));
 +        }
-+        __syncwarp();
++        spread(svx, svy, svz, make_float3(rc.x * invdt * lagr, rc.y * invdt * lagr, rc.z * invdt * lagr));
 +        if (active)
 +        {
-+            const float invdt = 1.0F / u.dt;
-+            const float3 tv   = make_float3(rc.x * invdt * lagr, rc.y * invdt * lagr, rc.z * invdt * lagr);
-+            atomicAdd(&svx[i], -tv.x * imi);
-+            atomicAdd(&svy[i], -tv.y * imi);
-+            atomicAdd(&svz[i], -tv.z * imi);
-+            atomicAdd(&svx[j], tv.x * imj);
-+            atomicAdd(&svy[j], tv.y * imj);
-+            atomicAdd(&svz[j], tv.z * imj);
 +            if constexpr (VIR)
 +            {
 +                const float mult = len * lagr;
@@ -24609,15 +25626,15 @@
 +                red[6]          = dd * dd;
 +            }
 +        }
-+        __syncwarp();
-+        for (int k = lane; k < A; k += 32)
++#pragma unroll
++        for (int a = 0; a < 2; a++)
 +        {
-+            const int orig = u.conAtomOrig[w * A + k];
-+            if (orig >= 0)
++            const int   k  = lane + 32 * a;
++            const float im = sim[k];
++            if (im >= 0.0F)
 +            {
-+                const int slot = u.slotOfOrig[orig];
-+                u.x[slot]      = make_float4(sx[k], sy[k], sz[k], u.x[slot].w);
-+                u.v[slot]      = make_float4(svx[k], svy[k], svz[k], sim[k]);
++                u.x[slot[a]] = make_float4(sx[k], sy[k], sz[k], xx[a].w);
++                u.v[slot[a]] = make_float4(svx[k], svy[k], svz[k], im);
 +            }
 +        }
 +    }
@@ -24627,7 +25644,6 @@
 +    }
 +    if constexpr (VIR || ENER)
 +    {
-+        __shared__ double s_r[32][7];
 +#pragma unroll
 +        for (int k = 0; k < 7; k++)
 +        {
@@ -24636,31 +25652,12 @@
 +            {
 +                red[k] += __shfl_xor_sync(c_fullMask, red[k], o);
 +            }
-+            if (lane == 0)
++            if (lane == 0 && holds)
 +            {
-+                s_r[w][k] = red[k];
++                conRed[w * c_lincsRed + (k < 6 ? k : 12)] = red[k];
 +            }
 +        }
-+        __syncthreads();
-+        if (threadIdx.x < 7)
-+        {
-+            double sum = 0.0;
-+            for (int w2 = 0; w2 < int(blockDim.x / 32); w2++)
-+            {
-+                sum += s_r[w2][threadIdx.x];
-+            }
-+            if (threadIdx.x < 6)
-+            {
-+                if constexpr (VIR)
-+                {
-+                    atomicAdd(&u.shakeVir6[threadIdx.x], 0.5 / (double(u.dt) * double(u.dt)) * sum);
-+                }
-+            }
-+            else if constexpr (ENER)
-+            {
-+                u.constrRmsd[0] = u.nConstraints > 0 ? float(sqrt(sum / u.nConstraints)) : 0.0F;
-+            }
-+        }
++        __threadfence();
 +    }
 +}
 +
@@ -24693,23 +25690,6 @@
 +    u.x[slot] = xx;
 +    u.v[slot] = vv;
 +    u.f[slot] = make_float4(0.0F, 0.0F, 0.0F, ff.w);
-+}
-+
-+//! Warp path. Blocks [0, nLeapBlocks): leap-frog of every atom not owned by LINCS; last block: LINCS.
-+template<bool APPLY, bool VIR, bool ENER>
-+__global__ void constrainedUpdateKernel(UpdateArgs u)
-+{
-+    extern __shared__ float s_lincs[];
-+    if (blockIdx.x == 0 && threadIdx.x == 0 && u.vsFresh != nullptr)
-+    {
-+        *u.vsFresh = 0; // launchConstructVsitesA rebuilds the vsites at the next step
-+    }
-+    if (int(blockIdx.x) < u.nLeapBlocks)
-+    {
-+        leapfrogSlot<APPLY>(u, u.isConstrainedOrig, blockIdx.x);
-+        return;
-+    }
-+    lincsBlock<APPLY, VIR, ENER>(u, s_lincs);
 +}
 +
 +// ------------- Register path: small isolated constraint components (A: 96 CHOL triangles) -------------
@@ -25921,6 +26901,55 @@
 +}
 +} // namespace v72
 +
++static_assert(c_lincsRed == v72::c_red, "the warp terms use v0Tree's entry layout");
++struct WarpArgs
++{
++    UpdateArgs    u;                      // nSmall = nConWarps, the entries v0Tree adds
++    int           nLincsBlocks = 0;
++    float*        red          = nullptr; // [nConWarps * c_lincsRed], columns 6-11 stay 0
++    unsigned int* retire       = nullptr; // zero at entry; reset by the last LINCS block
++};
++
++//! Warp path (V76.2). Blocks [0, nLincsBlocks): LINCS; the rest: leap-frog of every atom not owned by LINCS.
++//! Virial/energy steps: the last LINCS block to retire adds the terms of all warps, as in the V72 triangle kernel.
++template<bool APPLY, bool VIR, bool ENER>
++__global__ void __launch_bounds__(c_smallBlock) constrainedUpdateKernel(WarpArgs a)
++{
++    extern __shared__ float s_lincs[];
++    const UpdateArgs& u = a.u;
++    if (blockIdx.x == 0 && threadIdx.x == 0 && u.vsFresh != nullptr)
++    {
++        *u.vsFresh = 0; // launchConstructVsitesA rebuilds the vsites at the next step
++    }
++    if (int(blockIdx.x) >= a.nLincsBlocks)
++    {
++        leapfrogSlot<APPLY>(u, u.isConstrainedOrig, int(blockIdx.x) - a.nLincsBlocks);
++        return;
++    }
++    lincsBlock<APPLY, VIR, ENER>(u, s_lincs, a.red);
++    if constexpr (VIR || ENER)
++    {
++        __shared__ bool s_last;
++        __syncthreads();
++        if (threadIdx.x == 0)
++        {
++            __threadfence();
++            s_last = atomicAdd(a.retire, 1U) == static_cast<unsigned int>(a.nLincsBlocks) - 1U;
++        }
++        __syncthreads();
++        if (!s_last)
++        {
++            return;
++        }
++        __threadfence();
++        v72::v0Tree<VIR, ENER>(u, a.red);
++        if (threadIdx.x == 0)
++        {
++            *a.retire = 0U;
++        }
++    }
++}
++
 +} // namespace opus_bonded
 +
 +namespace opus_bonded
@@ -25948,6 +26977,7 @@
 +    int         warps        = 0;
 +    bool        allSmall     = false;
 +    bool        hasTriangles = false;
++    std::string shapes; // V76.2: "2b/1e:289 3b/3e:867"
 +    std::string refusal;
 +};
 +inline LincsPlan planLincs(const HostSystem& s, const std::vector<int2>& con)
@@ -26007,6 +27037,7 @@
 +    int    warps = 0;
 +    size_t lanes = 0, slots = 0;
 +    bool   allSmall = true;
++    std::map<std::pair<size_t, size_t>, int> shapes;
 +    for (const auto& comp : comps)
 +    {
 +        std::vector<int> atoms;
@@ -26029,7 +27060,13 @@
 +        }
 +        lanes += comp.size();
 +        slots += atoms.size();
++        shapes[{ atoms.size(), comp.size() }]++;
 +        allSmall = allSmall && comp.size() <= 3 && atoms.size() <= 3;
++    }
++    for (const auto& q : shapes)
++    {
++        plan.shapes += (plan.shapes.empty() ? "" : " ") + std::to_string(q.first.first) + "b/"
++                       + std::to_string(q.first.second) + "e:" + std::to_string(q.second);
 +    }
 +    plan.warps = warps; // kept on the coupling refusal below: buildLincs compares it before its own throw
 +    bool tri   = false;
@@ -26057,7 +27094,7 @@
 +            }
 +        }
 +        allSmall = allSmall && cnt <= 2; // buildSmall: a third coupling = duplicate constraints
-+        if (cnt > c_lincsMaxCoupled && warps <= 32)
++        if (cnt > c_lincsMaxCoupled)
 +        {
 +            plan.refusal = "opus_bonded: too many coupled constraints";
 +            return plan;
@@ -26065,10 +27102,6 @@
 +    }
 +    plan.allSmall     = allSmall;
 +    plan.hasTriangles = tri;
-+    if (warps > 32 && !allSmall)
-+    {
-+        plan.refusal = "opus_bonded: more constraint warps than one LINCS block holds";
-+    }
 +    return plan;
 +}
 +
@@ -26165,14 +27198,7 @@
 +        throw std::logic_error("opus_bonded: planLincs disagrees with the LINCS warp packing");
 +    }
 +    t->hasTriangles = plan.hasTriangles;
-+    if (warps.size() > 32)
-+    {
-+        // V71.1: more components than one LINCS block holds. The register/triangle path may still cover every
-+        // component (buildSmall); createBondedTopology refuses only when it does not.
-+        t->warpPathUnavailable = true;
-+        t->nConWarps           = 0;
-+        return;
-+    }
++    t->lincsShapes  = plan.shapes;
 +    const int nw = static_cast<int>(warps.size());
 +    t->nConWarps = nw;
 +    std::vector<int>           atomOrig(size_t(nw) * c_lincsWarpAtoms, -1);
@@ -26242,6 +27268,26 @@
 +            count[idx] = cnt;
 +            t->hasTriangles = t->hasTriangles || tri[idx] != 0;
 +        }
++        // V76.2: write levels in lane order (a constraint follows all earlier ones that share an atom) and warp totals
++        std::vector<int> next(warps[w].atoms.size(), 0);
++        int              levels = 0, most = 0, closed = 0;
++        for (size_t l = 0; l < warps[w].cons.size(); l++)
++        {
++            const int idx = w * 32 + static_cast<int>(l), lv = std::max(next[local[idx].x], next[local[idx].y]);
++            next[local[idx].x] = next[local[idx].y] = lv + 1;
++            closed |= tri[idx] != 0;
++            most   = std::max(most, count[idx]);
++            levels = std::max(levels, lv + 1);
++            tri[idx] |= lv << 8;
++        }
++        for (int l = 0; l < 32; l++)
++        {
++            tri[w * 32 + l] |= (levels << 14) | (most << 20) | (closed << 24);
++            for (int n = count[w * 32 + l]; n < c_lincsMaxCoupled; n++) // unused: never read another component
++            {
++                cLane[(w * 32 + l) * c_lincsMaxCoupled + n] = l;
++            }
++        }
 +        for (int a : warps[w].atoms)
 +        {
 +            loc[a] = -1;
@@ -26255,6 +27301,10 @@
 +    t->d_conCoupledLane    = upload(cLane, stream);
 +    t->d_conMassFactor     = upload(mf, stream);
 +    t->d_isConstrainedOrig = upload(isCon, stream);
++    const std::vector<float>        red(size_t(nw) * c_lincsRed, 0.0F);
++    const std::vector<unsigned int> retire(1, 0U);
++    t->d_conRed    = upload(red, stream);
++    t->d_conRetire = upload(retire, stream);
 +    check(cudaStreamSynchronize(stream), "sync");
 +}
 +
@@ -26588,6 +27638,7 @@
 +    {
 +        for (void* q : { (void*)t->d_atomsOrig, (void*)t->d_atoms, (void*)t->d_params, (void*)t->d_mult, (void*)t->d_vsAtoms,
 +                         (void*)t->d_vsParams, (void*)t->d_conAtomOrig, (void*)t->d_conLocal, (void*)t->d_conLength,
++                         (void*)t->d_conRed, (void*)t->d_conRetire,
 +                         (void*)t->d_conCount, (void*)t->d_conTriBits, (void*)t->d_conCoupledLane,
 +                         (void*)t->d_conMassFactor, (void*)t->d_isConstrainedOrig, (void*)t->d_smAtom, (void*)t->d_smInfo,
 +                         (void*)t->d_smLen, (void*)t->d_smMf, (void*)t->d_smSkipOrig, (void*)t->d_smVsStart,
@@ -26595,6 +27646,7 @@
 +                         (void*)t->d_triLen, (void*)t->d_triMf, (void*)t->d_triVsOrig, (void*)t->d_triVsPar,
 +                         (void*)t->d_lvSite, (void*)t->d_lvOffset, (void*)t->d_lvParent, (void*)t->d_lvWeight,
 +                         (void*)t->rb.d_atoms, (void*)t->rb.d_coefficients,
++                         (void*)t->cbt.d_atoms, (void*)t->cbt.d_coefficients,
 +                         (void*)t->d_triHead, (void*)t->d_triVsSlot, (void*)t->d_triTc, (void*)t->d_triRed,
 +                         (void*)t->d_triRetire })
 +        {
@@ -26604,41 +27656,12 @@
 +    }
 +}
 +
-+//! V71.2: the largest nConWarps that launchConstrainedUpdateA can launch the warp LINCS kernel with on the CURRENT
-+//! device (block 32*max(4, w) threads, w*c_lincsWarpFloats floats of dynamic shared memory, no opt-in), over all 8
-+//! instantiations, so no step flag can exceed it: min(maxThreadsPerBlock/32, maxDynamicSharedSizeBytes/3200, 32),
-+//! or 0 when even the 4-warp minimum block does not fit. cudaFuncGetAttributes only (no launch, no allocation);
-+//! not cached (thread-MPI ranks may sit on different devices). sm_89, CUDA 11.4-12.x: 14.
-+inline int warpLaunchCeiling()
++//! The register and triangle kernels run boxes of triangles only and boxes with fused VS3OUT sites; the warp kernel runs
++//! every other topology with constraints (V76.2). g_lincsPath != 0 forces a path in standalone tests.
++inline bool smallPathTaken(const CgBondedTopology* t)
 +{
-+    int  ceiling = 32;
-+    auto one     = [&](auto kernel) {
-+        cudaFuncAttributes fa{};
-+        opus_bonded::check(cudaFuncGetAttributes(&fa, kernel), "cudaFuncGetAttributes");
-+        const int byThreads = fa.maxThreadsPerBlock >= 128 ? fa.maxThreadsPerBlock / 32 : 0;
-+        const int bySmem    = fa.maxDynamicSharedSizeBytes > 0
-+                                      ? static_cast<int>(size_t(fa.maxDynamicSharedSizeBytes)
-+                                                         / (size_t(c_lincsWarpFloats) * sizeof(float)))
-+                                      : 0;
-+        ceiling = std::min(ceiling, std::min(byThreads, bySmem));
-+    };
-+    one(opus_bonded::constrainedUpdateKernel<false, false, false>);
-+    one(opus_bonded::constrainedUpdateKernel<true, false, false>);
-+    one(opus_bonded::constrainedUpdateKernel<false, true, false>);
-+    one(opus_bonded::constrainedUpdateKernel<true, true, false>);
-+    one(opus_bonded::constrainedUpdateKernel<false, false, true>);
-+    one(opus_bonded::constrainedUpdateKernel<true, false, true>);
-+    one(opus_bonded::constrainedUpdateKernel<false, true, true>);
-+    one(opus_bonded::constrainedUpdateKernel<true, true, true>);
-+    return ceiling;
-+}
-+
-+//! V71.2: the refusal for a warp-path topology above the device launch ceiling (bondedPlanRefusal,
-+//! createBondedTopology and launchConstrainedUpdateA give this same text).
-+inline std::string warpCeilingRefusal(int warps, int ceiling)
-+{
-+    return "opus_bonded: " + std::to_string(warps) + " constraint warps exceed the warp LINCS launch ceiling ("
-+           + std::to_string(ceiling) + " on this device)";
++    return t->nSmall > 0 && opus_bonded::g_lincsPath != 1
++           && (opus_bonded::g_lincsPath != 0 || t->triPath || t->nVsites > 0);
 +}
 +
 +inline CgBondedTopology* createBondedTopology(const HostSystem& s, cudaStream_t stream, bool enableV72 = false)
@@ -26650,7 +27673,7 @@
 +    std::vector<float4> vsP;
 +    std::vector<int2>   con;
 +    std::vector<float>  conLen;
-+    kira_rb::HostTerms  rb;
++    kira_rb::HostTerms  rb, cbt;
 +    for (const CgInteraction& b : s.bonded)
 +    {
 +        const std::string name(b.name);
@@ -26695,12 +27718,18 @@
 +            if (!kira_rb::valid(b)) throw std::runtime_error("invalid RBDIHS");
 +            rb.add(b);
 +        }
++        else if (name == "CBTDIHS")
++        {
++            if (!kira_rb::valid(b)) throw std::runtime_error("invalid CBTDIHS");
++            cbt.add(b);
++        }
 +        else if (isLinearVsite(b)) {} // grouped and checked by buildLinearVsites below
 +        else
 +        {
 +            throw std::runtime_error(kira_rb::unsupportedReason(name));
 +        }
 +    }
++    if (!rb.atoms.empty() && !cbt.atoms.empty()) throw std::runtime_error(kira_cbt::c_bothKinds);
 +    // Vsites must be massless and built only from real atoms (no nesting: spread order is irrelevant).
 +    std::vector<unsigned char> isVs(s.size(), 0);
 +    for (const int4& a : vsA)
@@ -26736,6 +27765,9 @@
 +        t->rb.n              = static_cast<int>(rb.atoms.size());
 +        t->rb.d_atoms        = opus_bonded::upload(rb.atoms, stream);
 +        t->rb.d_coefficients = opus_bonded::upload(rb.coefficients, stream);
++        t->cbt.n              = static_cast<int>(cbt.atoms.size());
++        t->cbt.d_atoms        = opus_bonded::upload(cbt.atoms, stream);
++        t->cbt.d_coefficients = opus_bonded::upload(cbt.coefficients, stream);
 +        t->nVsites     = static_cast<int>(vsA.size());
 +        t->d_vsAtoms   = opus_bonded::upload(vsA, stream);
 +        t->d_vsParams  = opus_bonded::upload(vsP, stream);
@@ -26749,21 +27781,11 @@
 +        }
 +        opus_bonded::buildLincs(s, con, conLen, t, stream);
 +        opus_bonded::buildSmall(s, con, conLen, vsA, vsP, t, stream);
-+        if (t->warpPathUnavailable && t->nSmall == 0)
++        if (t->nConstraints > 0)
 +        {
-+            throw std::runtime_error("opus_bonded: more constraint warps than one LINCS block holds");
-+        }
-+        if (t->nConWarps > 0) // V71.2: a warp path was built (<= 32 warps); can this device launch it?
-+        {
-+            t->warpCeiling = warpLaunchCeiling();
-+            if (t->nConWarps > t->warpCeiling)
-+            {
-+                if (t->nSmall == 0)
-+                {
-+                    throw std::runtime_error(warpCeilingRefusal(t->nConWarps, t->warpCeiling));
-+                }
-+                t->warpPathUnavailable = true; // all-small: register/triangle path; a forced warp path throws
-+            }
++            std::fprintf(stderr, "GMX5X_LINCS kernel=%s shapes=%s warps=%d order=%d iter=%d\n",
++                         !smallPathTaken(t) ? "warp" : t->triPath ? "triangle" : "register", t->lincsShapes.c_str(),
++                         t->nConWarps, t->lincsOrder, t->lincsIter);
 +        }
 +        if (t->nVsites > 0)
 +        {
@@ -26786,14 +27808,12 @@
 +
 +//! V71.1 host-only preflight: the message createBondedTopology(s) would throw, or "" when it would succeed (same
 +//! interaction, virtual-site and LINCS rules; no CUDA calls), so an engine can refuse before opening any output.
-+//! forceWarpPath: the caller will set g_lincsPath = 1 (standalone tests only).
-+//! V71.2: warpCeiling = the device's warpLaunchCeiling(); pass it explicitly to stay host-only. The default (-1)
-+//! queries the current device (cudaFuncGetAttributes), and only when the plan needs the warp path: forced, or not
-+//! all-small with at least one warp.
-+inline std::string bondedPlanRefusal(const HostSystem& s, bool forceWarpPath = false, int warpCeiling = -1)
++//! V76.2: the warp path has no limit on the number of warps, so forcing it (g_lincsPath = 1) changes no verdict.
++inline std::string bondedPlanRefusal(const HostSystem& s, bool /*forceWarpPath*/ = false)
 +{
 +    std::vector<int4> vsA;
 +    std::vector<int2> con;
++    bool              hasRb = false, hasCbt = false;
 +    for (const CgInteraction& b : s.bonded)
 +    {
 +        const std::string name(b.name);
@@ -26816,6 +27836,12 @@
 +        else if (name == "RBDIHS")
 +        {
 +            if (!kira_rb::valid(b)) return "invalid Ryckaert-Bellemans dihedral";
++            hasRb = true;
++        }
++        else if (name == "CBTDIHS")
++        {
++            if (!kira_rb::valid(b)) return "invalid combined bending-torsion dihedral";
++            hasCbt = true;
 +        }
 +        else if (name.compare(0, 5, "VSITE") == 0 && !isLinearVsite(b))
 +        {
@@ -26826,6 +27852,7 @@
 +            return kira_rb::unsupportedReason(name);
 +        }
 +    }
++    if (hasRb && hasCbt) return kira_cbt::c_bothKinds;
 +    std::vector<unsigned char> isVs(s.size(), 0);
 +    for (const int4& a : vsA)
 +    {
@@ -26840,24 +27867,7 @@
 +    }
 +    const LinearVsites linear = buildLinearVsites(s);
 +    if (!linear.refusal.empty()) return linear.refusal;
-+    const opus_bonded::LincsPlan plan = opus_bonded::planLincs(s, con);
-+    if (!plan.refusal.empty())
-+    {
-+        return plan.refusal;
-+    }
-+    if (forceWarpPath && plan.warps > 32)
-+    {
-+        return "opus_bonded: warp LINCS path unavailable for this topology (more than 32 constraint warps)";
-+    }
-+    if ((forceWarpPath || !plan.allSmall) && plan.warps > 0) // V71.2: the warp kernel will be launched
-+    {
-+        const int ceiling = warpCeiling >= 0 ? warpCeiling : warpLaunchCeiling();
-+        if (plan.warps > ceiling)
-+        {
-+            return warpCeilingRefusal(plan.warps, ceiling);
-+        }
-+    }
-+    return "";
++    return opus_bonded::planLincs(s, con).refusal;
 +}
 +
 +inline void remapBondedToSlots(CgBondedTopology* t, const int* d_slotOfOrig, cudaStream_t stream)
@@ -26942,6 +27952,7 @@
 +        else { go(opus_bonded::bondedKernel<false, false>); }
 +    }
 +    kira_rb::launch(step, flags, t->rb, stream); // before the spread: a term may act on a virtual site
++    kira_cbt::launch(step, flags, t->cbt, stream);
 +    if (t->nVsites > 0 && !fusedSpreadThisStep(flags, t))
 +    {
 +        const int grid = (t->nVsites + opus_bonded::c_blockSize - 1) / opus_bonded::c_blockSize;
@@ -26965,14 +27976,6 @@
 +inline void launchConstrainedUpdateA(const CgStep& step, const StepFlags& flags, const CgBondedTopology* t,
 +                                     cudaStream_t stream)
 +{
-+    if (t->warpPathUnavailable && (t->nSmall == 0 || opus_bonded::g_lincsPath == 1))
-+    {
-+        // V71.1: never reached through the engine (g_lincsPath stays 0); standalone tests must check
-+        // bondedPlanRefusal(s, true) first. V71.2: nConWarps > 0 here means the device launch ceiling.
-+        throw std::runtime_error(t->nConWarps > 0 ? warpCeilingRefusal(t->nConWarps, t->warpCeiling)
-+                                                  : std::string("opus_bonded: warp LINCS path unavailable for this "
-+                                                                "topology (more than 32 constraint warps)"));
-+    }
 +    opus_bonded::UpdateArgs u{};
 +    u.x = step.slots.x;
 +    u.v = step.slots.v;
@@ -27005,7 +28008,7 @@
 +    u.forceVir6 = step.forceVir6;
 +    u.epochStartStep = step.epochStartStep;
 +    u.epochOffset = step.epochOffset;
-+    if (t->nSmall > 0 && opus_bonded::g_lincsPath != 1)
++    if (smallPathTaken(t))
 +    {
 +        u.smAtom      = t->d_smAtom;
 +        u.smInfo      = t->d_smInfo;
@@ -27071,23 +28074,22 @@
 +        }
 +        return;
 +    }
-+    if (t->nConWarps > t->warpCeiling) // V71.2: host-side, before any launch (createBondedTopology refuses first)
-+    {
-+        throw std::runtime_error(warpCeilingRefusal(t->nConWarps, t->warpCeiling));
-+    }
-+    const int    block = 32 * std::max(4, t->nConWarps);
-+    u.nLeapBlocks      = (step.nAtoms + block - 1) / block;
-+    const int    grid  = u.nLeapBlocks + (t->nConWarps > 0 ? 1 : 0);
-+    const size_t shmem = size_t(t->nConWarps) * c_lincsWarpFloats * sizeof(float);
-+    if (flags.bCalcVir && t->nConWarps > 0)
-+    {
-+        opus_bonded::check(cudaMemsetAsync(step.shakeVir6, 0, 6 * sizeof(double), stream), "memset");
-+    }
++    // Warp path. shakeVir6 needs no memset: the last LINCS block writes all six components.
++    constexpr int         block = opus_bonded::c_smallBlock;
++    constexpr size_t      shmem = size_t(c_lincsWarpsPerBlock) * c_lincsWarpFloats * sizeof(float);
++    opus_bonded::WarpArgs a{};
++    u.nLeapBlocks  = (step.nAtoms + block - 1) / block;
++    u.nSmall       = t->nConWarps;
++    a.u            = u;
++    a.nLincsBlocks = (t->nConWarps + c_lincsWarpsPerBlock - 1) / c_lincsWarpsPerBlock;
++    a.red          = t->d_conRed;
++    a.retire       = t->d_conRetire;
++    const int grid = a.nLincsBlocks + u.nLeapBlocks;
 +    const int key = int(flags.doTC) | (int(flags.bCalcVir) << 1) | (int(flags.bCalcEner) << 2);
 +    switch (key)
 +    {
 +#define OPUS_UPD(k, A, V, E) \
-+    case k: opus_bonded::constrainedUpdateKernel<A, V, E><<<grid, block, shmem, stream>>>(u); break
++    case k: opus_bonded::constrainedUpdateKernel<A, V, E><<<grid, block, shmem, stream>>>(a); break
 +        OPUS_UPD(0, false, false, false);
 +        OPUS_UPD(1, true, false, false);
 +        OPUS_UPD(2, false, true, false);
@@ -27103,8 +28105,9 @@
 +} // namespace gmx5x
 +
 +#endif // GMX5X_OPUS_BONDED_CUH
---- /dev/null
-+++ b/src/gromacs/gmx5x/opus_bonded_v72d_slim.cuh
+diff -ruN stock/src/gromacs/gmx5x/opus_bonded_v72d_slim.cuh patched/src/gromacs/gmx5x/opus_bonded_v72d_slim.cuh
+--- a/src/gromacs/gmx5x/opus_bonded_v72d_slim.cuh	1969-12-31 18:00:00.000000000 -0600
++++ b/src/gromacs/gmx5x/opus_bonded_v72d_slim.cuh	2026-12-22 23:15:32.688478216 -0600
 @@ -0,0 +1,654 @@
 +// [OPUS] V72D-slim: additive bitwise System A triangle-update header (S3-3-OPUS-01, 2026-12-18).
 +//
@@ -27760,8 +28763,9 @@
 +} // namespace gmx5x
 +
 +#endif // GMX5X_OPUS_BONDED_V72D_SLIM_CUH
---- /dev/null
-+++ b/src/gromacs/gmx5x/opus_c04_ewald_host.hpp
+diff -ruN stock/src/gromacs/gmx5x/opus_c04_ewald_host.hpp patched/src/gromacs/gmx5x/opus_c04_ewald_host.hpp
+--- a/src/gromacs/gmx5x/opus_c04_ewald_host.hpp	1969-12-31 18:00:00.000000000 -0600
++++ b/src/gromacs/gmx5x/opus_c04_ewald_host.hpp	2026-12-22 23:15:32.688478216 -0600
 @@ -0,0 +1,123 @@
 +// C04 sparse-Ewald host contract (S3-3-OPUS-04, OPUS). Install as src/gromacs/gmx5x/opus_c04_ewald_host.hpp.
 +//
@@ -27886,8 +28890,9 @@
 +} // namespace gmx5x
 +
 +#endif // GMX5X_OPUS_C04_EWALD_HOST_HPP
---- /dev/null
-+++ b/src/gromacs/gmx5x/opus_ewald_recip.cuh
+diff -ruN stock/src/gromacs/gmx5x/opus_ewald_recip.cuh patched/src/gromacs/gmx5x/opus_ewald_recip.cuh
+--- a/src/gromacs/gmx5x/opus_ewald_recip.cuh	1969-12-31 18:00:00.000000000 -0600
++++ b/src/gromacs/gmx5x/opus_ewald_recip.cuh	2026-12-22 23:15:32.688478216 -0600
 @@ -0,0 +1,984 @@
 +// Exact re-split Ewald reciprocal-space sum for sparse-charge boxes (System C+), CUDA + host FP64 reference.
 +//
@@ -28873,8 +29878,9 @@
 +#endif
 +
 +#endif // GMX5X_OPUS_EWALD_RECIP_CUH
---- /dev/null
-+++ b/src/gromacs/gmx5x/opus_fast_prune.cuh
+diff -ruN stock/src/gromacs/gmx5x/opus_fast_prune.cuh patched/src/gromacs/gmx5x/opus_fast_prune.cuh
+--- a/src/gromacs/gmx5x/opus_fast_prune.cuh	1969-12-31 18:00:00.000000000 -0600
++++ b/src/gromacs/gmx5x/opus_fast_prune.cuh	2026-12-22 23:15:32.688478216 -0600
 @@ -0,0 +1,338 @@
 +// [OPUS] Fast inner-list prune (built for System B): V10 directed atom lists from Ci=4 full outer rows (AtomExact),
 +// stripe layout typedIndex(i,k,cap,n) for n >= 32768. Drop-in for list_impl::splitInner<4> with an identical
@@ -29214,8 +30220,9 @@
 +} // namespace gmx5x
 +#endif // __CUDACC__ && GMX5X_LIST_V10
 +#endif // GMX5X_OPUS_FAST_PRUNE_CUH
---- /dev/null
-+++ b/src/gromacs/gmx5x/opus_initial_prune.cuh
+diff -ruN stock/src/gromacs/gmx5x/opus_initial_prune.cuh patched/src/gromacs/gmx5x/opus_initial_prune.cuh
+--- a/src/gromacs/gmx5x/opus_initial_prune.cuh	1969-12-31 18:00:00.000000000 -0600
++++ b/src/gromacs/gmx5x/opus_initial_prune.cuh	2026-12-22 23:15:32.688478216 -0600
 @@ -0,0 +1,242 @@
 +// [OPUS] NS-step (initial) short prune for System B (Astra request 2026-12-17 15:49): the same T4 V1 int16 list,
 +// start/end metadata, descriptor, fail-closed rule and pureWater as gmx5x::launchShortPrune (opus_short_prune.cuh v2
@@ -29459,8 +30466,9 @@
 +} // namespace gmx5x
 +#endif // __CUDACC__ && GMX5X_LIST_V10
 +#endif // GMX5X_OPUS_INITIAL_PRUNE_CUH
---- /dev/null
-+++ b/src/gromacs/gmx5x/opus_nonbonded.cuh
+diff -ruN stock/src/gromacs/gmx5x/opus_nonbonded.cuh patched/src/gromacs/gmx5x/opus_nonbonded.cuh
+--- a/src/gromacs/gmx5x/opus_nonbonded.cuh	1969-12-31 18:00:00.000000000 -0600
++++ b/src/gromacs/gmx5x/opus_nonbonded.cuh	2026-12-22 23:15:32.688478216 -0600
 @@ -0,0 +1,734 @@
 +// [OPUS] L5: CG-tuned, zero-charge, LJ-only (potential-shift) nonbonded kernels for the gmx5x engine.
 +//
@@ -30196,8 +31204,9 @@
 +} // namespace gmx5x
 +
 +#endif // GMX5X_OPUS_NONBONDED_CUH
---- /dev/null
-+++ b/src/gromacs/gmx5x/opus_o2_o5_split_cap.hpp
+diff -ruN stock/src/gromacs/gmx5x/opus_o2_o5_split_cap.hpp patched/src/gromacs/gmx5x/opus_o2_o5_split_cap.hpp
+--- a/src/gromacs/gmx5x/opus_o2_o5_split_cap.hpp	1969-12-31 18:00:00.000000000 -0600
++++ b/src/gromacs/gmx5x/opus_o2_o5_split_cap.hpp	2026-12-22 23:15:32.688478216 -0600
 @@ -0,0 +1,515 @@
 +// opus_o2_o5_split_cap.hpp (S3-3-OPUS-06, OPUS): host-only policy for the inner (split) row capacity (O2) and the
 +// attribution of list failures to the outer or the inner producers (O5). No CUDA, no device code: including it
@@ -30714,8 +31723,9 @@
 +} // namespace o2
 +} // namespace gmx5x
 +#endif // GMX5X_OPUS_O2_O5_SPLIT_CAP_HPP
---- /dev/null
-+++ b/src/gromacs/gmx5x/opus_short_prune.cuh
+diff -ruN stock/src/gromacs/gmx5x/opus_short_prune.cuh patched/src/gromacs/gmx5x/opus_short_prune.cuh
+--- a/src/gromacs/gmx5x/opus_short_prune.cuh	1969-12-31 18:00:00.000000000 -0600
++++ b/src/gromacs/gmx5x/opus_short_prune.cuh	2026-12-22 23:15:32.688478216 -0600
 @@ -0,0 +1,518 @@
 +// [OPUS] Short (int16) inner-list prune for System B, layout T4 V1 or T4 V2 (Astra i16 integration request,
 +// 2026-12-17). v3: leaner hot loop (validated as opus_short_v3_lab.cuh 94258bd6 shortPruneV3Kernel<Cap,2,1,V,16|12>,
@@ -31235,8 +32245,9 @@
 +} // namespace gmx5x
 +#endif // __CUDACC__ && GMX5X_LIST_V10
 +#endif // GMX5X_OPUS_SHORT_PRUNE_CUH
---- /dev/null
-+++ b/src/gromacs/gmx5x/shd_l1_l2_iface.cuh
+diff -ruN stock/src/gromacs/gmx5x/shd_l1_l2_iface.cuh patched/src/gromacs/gmx5x/shd_l1_l2_iface.cuh
+--- a/src/gromacs/gmx5x/shd_l1_l2_iface.cuh	1969-12-31 18:00:00.000000000 -0600
++++ b/src/gromacs/gmx5x/shd_l1_l2_iface.cuh	2026-12-22 23:15:32.688478216 -0600
 @@ -0,0 +1,181 @@
 +// Locked shared ABI between V75 Stage 75-L1 (ORION, SHD NB kernel) and Stage 75-L2 (ATLAS,
 +// GPU cell counting sort + direct 3x3x3 halo inner-list prune).
@@ -31419,8 +32430,9 @@
 +
 +#undef SHD_HD
 +#endif // GMX5X_SHD_L1_L2_IFACE_CUH
---- /dev/null
-+++ b/src/gromacs/gmx5x/v75_shd_bricks.cuh
+diff -ruN stock/src/gromacs/gmx5x/v75_shd_bricks.cuh patched/src/gromacs/gmx5x/v75_shd_bricks.cuh
+--- a/src/gromacs/gmx5x/v75_shd_bricks.cuh	1969-12-31 18:00:00.000000000 -0600
++++ b/src/gromacs/gmx5x/v75_shd_bricks.cuh	2026-12-22 23:15:32.696478350 -0600
 @@ -0,0 +1,117 @@
 +// V75 (ORION): SHD brick lists inside the engine. BrickSource is the hook for the device prune of Stage 75-L2 (ATLAS).
 +#ifndef GMX5X_V75_SHD_BRICKS_CUH
@@ -31527,20 +32539,21 @@
 +// that fits into the shared memory of a block.
 +constexpr int   kMostStride = 10;
 +constexpr float kMostInner  = 1.30F;
-+inline std::unique_ptr<BrickSource> makeBrickSource(const HostSystem& h, float listRadius, const NbDevice& card)
++inline std::unique_ptr<BrickSource> makeBrickSource(const HostSystem& h, float listRadius, const NbDevice& card, int extra = 0)
 +{
 +#ifdef GMX5X_SHD_DEVICE_PRUNE
-+    return std::make_unique<DeviceBricks>(h, listRadius, card);
++    return std::make_unique<DeviceBricks>(h, listRadius, card, extra);
 +#else
-+    (void)h, (void)listRadius, (void)card;
++    (void)h, (void)listRadius, (void)card, (void)extra;
 +    throw std::runtime_error("this build has no device prune for SHD bricks");
 +#endif
 +}
 +} // namespace shd
 +} // namespace gmx5x
 +#endif
---- /dev/null
-+++ b/src/gromacs/gmx5x/v75_shd_nb.cuh
+diff -ruN stock/src/gromacs/gmx5x/v75_shd_nb.cuh patched/src/gromacs/gmx5x/v75_shd_nb.cuh
+--- a/src/gromacs/gmx5x/v75_shd_nb.cuh	1969-12-31 18:00:00.000000000 -0600
++++ b/src/gromacs/gmx5x/v75_shd_nb.cuh	2026-12-22 23:15:32.692478284 -0600
 @@ -0,0 +1,565 @@
 +// V75 Stage 75-I1 (ORION): SHD nonbonded force kernel for the V73 engine, drop-in next to neon_i16_nb.cuh.
 +//
@@ -32107,8 +33120,9 @@
 +} // namespace gmx5x
 +#endif
 +#endif
---- /dev/null
-+++ b/src/gromacs/gmx5x/vera_linear_vsites.cuh
+diff -ruN stock/src/gromacs/gmx5x/vera_linear_vsites.cuh patched/src/gromacs/gmx5x/vera_linear_vsites.cuh
+--- a/src/gromacs/gmx5x/vera_linear_vsites.cuh	1969-12-31 18:00:00.000000000 -0600
++++ b/src/gromacs/gmx5x/vera_linear_vsites.cuh	2026-12-22 23:15:32.692478284 -0600
 @@ -0,0 +1,117 @@
 +// Kernels for linear virtual sites (VSITEN and VSITE2), upstream 05a553da8a
 +// mdlib/vsite.cpp: constr_vsiten, constr_vsite2, spread_vsiten, spread_vsite2.
@@ -32227,8 +33241,9 @@
 +} // namespace gmx5x
 +
 +#endif
---- /dev/null
-+++ b/src/gromacs/gmx5x/vera_linear_vsites.hpp
+diff -ruN stock/src/gromacs/gmx5x/vera_linear_vsites.hpp patched/src/gromacs/gmx5x/vera_linear_vsites.hpp
+--- a/src/gromacs/gmx5x/vera_linear_vsites.hpp	1969-12-31 18:00:00.000000000 -0600
++++ b/src/gromacs/gmx5x/vera_linear_vsites.hpp	2026-12-22 23:15:32.692478284 -0600
 @@ -0,0 +1,128 @@
 +// Linear virtual sites: VSITEN (functions 1, 2, 3) and VSITE2 (function 1).
 +// Flat host tables and every topology rule. No GROMACS or CUDA types, so the
@@ -32358,8 +33373,9 @@
 +}
 +} // namespace gmx5x
 +#endif
---- /dev/null
-+++ b/src/gromacs/gmx5x/vera_swarm_admission.hpp
+diff -ruN stock/src/gromacs/gmx5x/vera_swarm_admission.hpp patched/src/gromacs/gmx5x/vera_swarm_admission.hpp
+--- a/src/gromacs/gmx5x/vera_swarm_admission.hpp	1969-12-31 18:00:00.000000000 -0600
++++ b/src/gromacs/gmx5x/vera_swarm_admission.hpp	2026-12-22 23:15:32.692478284 -0600
 @@ -0,0 +1,46 @@
 +// Admission rule of the generalized (Swarm-CG) path.
 +// The preflight (astra_native.hpp) and the device constructor
@@ -32407,8 +33423,9 @@
 +}
 +} // namespace gmx5x::swarm
 +#endif
---- /dev/null
-+++ b/src/gromacs/gmx5x/vera_topology_census.hpp
+diff -ruN stock/src/gromacs/gmx5x/vera_topology_census.hpp patched/src/gromacs/gmx5x/vera_topology_census.hpp
+--- a/src/gromacs/gmx5x/vera_topology_census.hpp	1969-12-31 18:00:00.000000000 -0600
++++ b/src/gromacs/gmx5x/vera_topology_census.hpp	2026-12-22 23:15:32.692478284 -0600
 @@ -0,0 +1,64 @@
 +// Host-only census of the interactions that the engine imported.
 +// One log line per run. A launcher compares it with the audit of the TPR
@@ -32474,8 +33491,9 @@
 +}
 +} // namespace gmx5x
 +#endif
---- a/src/gromacs/mdlib/energyoutput.cpp
-+++ b/src/gromacs/mdlib/energyoutput.cpp
+diff -ruN stock/src/gromacs/mdlib/energyoutput.cpp patched/src/gromacs/mdlib/energyoutput.cpp
+--- a/src/gromacs/mdlib/energyoutput.cpp	2026-12-20 17:27:00.000000000 -0600
++++ b/src/gromacs/mdlib/energyoutput.cpp	2026-12-22 23:15:32.692478284 -0600
 @@ -865,7 +865,7 @@
      if (nCrmsd_)
      {
@@ -32485,8 +33503,9 @@
      }
      if (bDynBox_)
      {
---- a/src/gromacs/mdlib/energyoutput.h
-+++ b/src/gromacs/mdlib/energyoutput.h
+diff -ruN stock/src/gromacs/mdlib/energyoutput.h patched/src/gromacs/mdlib/energyoutput.h
+--- a/src/gromacs/mdlib/energyoutput.h	2026-12-20 17:27:00.000000000 -0600
++++ b/src/gromacs/mdlib/energyoutput.h	2026-12-22 23:15:32.692478284 -0600
 @@ -142,6 +142,7 @@
  class EnergyOutput
  {
@@ -32503,8 +33522,9 @@
  
      //! Is the periodic box dynamic
      bool bDynBox_ = false;
---- a/src/gromacs/mdlib/sim_util.cpp
-+++ b/src/gromacs/mdlib/sim_util.cpp
+diff -ruN stock/src/gromacs/mdlib/sim_util.cpp patched/src/gromacs/mdlib/sim_util.cpp
+--- a/src/gromacs/mdlib/sim_util.cpp	2026-12-20 17:27:00.000000000 -0600
++++ b/src/gromacs/mdlib/sim_util.cpp	2026-12-22 23:15:32.692478284 -0600
 @@ -141,6 +141,7 @@
  #include "gromacs/utility/vectypes.h"
  
@@ -32522,8 +33542,9 @@
                                 const MDAtoms&       mdAtoms,
                                 const gmx_domdec_t*  dd,
                                 int64_t              step,
---- a/src/gromacs/mdrun/md.cpp
-+++ b/src/gromacs/mdrun/md.cpp
+diff -ruN stock/src/gromacs/mdrun/md.cpp patched/src/gromacs/mdrun/md.cpp
+--- a/src/gromacs/mdrun/md.cpp	2026-12-20 17:27:01.000000000 -0600
++++ b/src/gromacs/mdrun/md.cpp	2026-12-22 23:15:32.692478284 -0600
 @@ -175,6 +175,10 @@
  #include "legacysimulator.h"
  #include "replicaexchange.h"
@@ -32558,8 +33579,9 @@
      while (!bLastStep)
      {
          /* Determine if this is a neighbor search step */
---- a/src/gromacs/mdrun/simulatorbuilder.cpp
-+++ b/src/gromacs/mdrun/simulatorbuilder.cpp
+diff -ruN stock/src/gromacs/mdrun/simulatorbuilder.cpp patched/src/gromacs/mdrun/simulatorbuilder.cpp
+--- a/src/gromacs/mdrun/simulatorbuilder.cpp	2026-12-20 17:27:01.000000000 -0600
++++ b/src/gromacs/mdrun/simulatorbuilder.cpp	2026-12-22 23:15:32.692478284 -0600
 @@ -42,6 +42,8 @@
  
  #include "simulatorbuilder.h"
@@ -32583,8 +33605,9 @@
          // NOLINTNEXTLINE(modernize-make-unique): make_unique does not work with private constructor
          return std::unique_ptr<ModularSimulator>(new ModularSimulator(
                  deviceStreamManager,
---- a/src/gromacs/mdrunutility/handlerestart.cpp
-+++ b/src/gromacs/mdrunutility/handlerestart.cpp
+diff -ruN stock/src/gromacs/mdrunutility/handlerestart.cpp patched/src/gromacs/mdrunutility/handlerestart.cpp
+--- a/src/gromacs/mdrunutility/handlerestart.cpp	2026-12-20 17:27:01.000000000 -0600
++++ b/src/gromacs/mdrunutility/handlerestart.cpp	2026-12-22 23:15:32.692478284 -0600
 @@ -49,6 +49,8 @@
  #include "gmxpre.h"
  
@@ -32664,8 +33687,9 @@
          // Open the log file, now that it has the right name
          logFileGuard = openLogFile(ftp2fn(efLOG, nfile, fnm),
                                     handler.startingBehavior == StartingBehavior::RestartWithAppending);
---- a/src/gromacs/nbnxm/nbnxm_gpu_data_mgmt.cpp
-+++ b/src/gromacs/nbnxm/nbnxm_gpu_data_mgmt.cpp
+diff -ruN stock/src/gromacs/nbnxm/nbnxm_gpu_data_mgmt.cpp patched/src/gromacs/nbnxm/nbnxm_gpu_data_mgmt.cpp
+--- a/src/gromacs/nbnxm/nbnxm_gpu_data_mgmt.cpp	2026-12-20 17:27:01.000000000 -0600
++++ b/src/gromacs/nbnxm/nbnxm_gpu_data_mgmt.cpp	2026-12-22 23:15:32.692478284 -0600
 @@ -644,7 +644,7 @@
                     const std::optional<size_t> nLambda)
  {

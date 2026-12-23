@@ -28,6 +28,8 @@ export LD_LIBRARY_PATH="${GMX5X_INSTALL}/lib:${GMX5X_INSTALL}/lib64:${GMX5X_ROOT
 export PATH="${GMX5X_INSTALL}/bin:${GMX5X_ROOT}/bin:${PATH}"
 
 MIN_SM=70
+GMX5X_SPME_MAX_RADIUS="3.4"
+GMX5X_ENGINE_SERIES="v76.1"
 
 log() {
     printf '[gmx5x-hpc %s] %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*" >&2
@@ -168,16 +170,18 @@ case "${cmd}" in
                     exit 83
                 fi
             done
+            local prev_sm prev_lib prev_spme
+            prev_sm="$(awk -F= '$1=="sm"{print $2}' "${meta}" 2>/dev/null || true)"
+            prev_lib="$(awk -F= '$1=="libgromacs"{print $2}' "${meta}" 2>/dev/null || true)"
+            prev_spme="$(awk -F= '$1=="spme_max_radius"{print $2}' "${meta}" 2>/dev/null || true)"
+            # Hard cross-binary SPME cutoff guard (never bypassed by --allow-arch-mismatch)
+            if [[ -z "${prev_spme}" || "${prev_spme}" != "${GMX5X_SPME_MAX_RADIUS}" ]]; then
+                log "FAIL-CLOSED (exit 84): checkpoint '${target}' SPME cutoff mismatch (prev spme_max_radius=${prev_spme:-missing/legacy} vs cur=${GMX5X_SPME_MAX_RADIUS}). Cross-binary SPME resume (e.g. 2.56 nm -> 3.4 nm) is refused."
+                exit 84
+            fi
             if (( ALLOW_ARCH_MISMATCH == 1 )); then
                 return 0
             fi
-            if [[ ! -f "${meta}" ]]; then
-                log "FAIL-CLOSED (exit 81): checkpoint '${target}' has no sidecar '${meta}' (cannot prove matching SM architecture & libgromacs hash). Pass --allow-arch-mismatch only if explicitly authorized."
-                exit 81
-            fi
-            local prev_sm prev_lib
-            prev_sm="$(awk -F= '$1=="sm"{print $2}' "${meta}" 2>/dev/null || true)"
-            prev_lib="$(awk -F= '$1=="libgromacs"{print $2}' "${meta}" 2>/dev/null || true)"
             if [[ -z "${prev_sm}" || "${prev_sm}" != "${CUR_SM}" || -z "${prev_lib}" || "${prev_lib}" != "${CUR_LIB_SHA}" ]]; then
                 log "FAIL-CLOSED (exit 81): checkpoint '${target}' metadata mismatch (prev sm=${prev_sm:-missing} lib=${prev_lib:-missing} vs cur sm=${CUR_SM} lib=${CUR_LIB_SHA}). Pass --allow-arch-mismatch only if explicitly authorized."
                 exit 81
@@ -208,9 +212,9 @@ case "${cmd}" in
             EXTRA+=(-cpi "${CPT_FILE}" "${APPEND_FLAG}")
         fi
 
-        # Record active SM architecture + libgromacs hash beside checkpoint (only after passing guard)
-        printf 'sm=%s\nlibgromacs=%s\ngpu=%s\ndriver=%s\nts=%s\n' \
-            "${CUR_SM}" "${CUR_LIB_SHA}" "${CUR_GPU_NAME}" "${CUR_DRIVER}" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "${CPT_META}.tmp" \
+        # Record active SM architecture, libgromacs hash, and SPME cutoff stamp beside checkpoint (only after passing guard)
+        printf 'sm=%s\nlibgromacs=%s\nengine=%s\nspme_max_radius=%s\ngpu=%s\ndriver=%s\nts=%s\n' \
+            "${CUR_SM}" "${CUR_LIB_SHA}" "${GMX5X_ENGINE_SERIES}" "${GMX5X_SPME_MAX_RADIUS}" "${CUR_GPU_NAME}" "${CUR_DRIVER}" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "${CPT_META}.tmp" \
             && mv -f "${CPT_META}.tmp" "${CPT_META}"
 
         PREEMPTED=0

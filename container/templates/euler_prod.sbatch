@@ -21,7 +21,7 @@
 #SBATCH --output=gmx5x_euler_%j.out
 
 set -euo pipefail
-SIF="${GMX5X_SIF:-$HOME/gmx5x_sif/v76_cd6f7d44/gmx5x_v76_cd6f7d44_sm70-90.sif}"
+SIF="${GMX5X_SIF:-$HOME/gmx5x_sif/v76_1b_f1f3af34/gmx5x_v76_1b_f1f3af34_sm70-90.sif}"
 TPR="${1:?Usage: sbatch euler_prod.sbatch <tpr_path> <workdir> [mdrun args...]}"
 WD="${2:?Usage: sbatch euler_prod.sbatch <tpr_path> <workdir> [mdrun args...]}"
 shift 2
@@ -31,8 +31,10 @@ cd "${WD}"
 
 echo "[euler-requeue $(date -u +%Y-%m-%dT%H:%M:%SZ)] START job=${SLURM_JOB_ID:-local} restart=${SLURM_RESTART_COUNT:-0} node=$(hostname) partition=${SLURM_JOB_PARTITION:-unknown} wd=${WD}"
 
-# Certified V76 environment (passed cleanly across --cleanenv; leaves GMX5X_EWALD_TIER/CI/PRUNE unset)
+# Certified V76.1b environment (passed cleanly across --cleanenv; leaves GMX5X_EWALD_TIER/CI/PRUNE unset)
 ENV_SPEC="CUDA_DISABLE_PTX_JIT=1,GMX5X_NATIVE=graph,GMX5X_FULL=1,GMX_DD_SINGLE_RANK=0,OMP_NUM_THREADS=1"
+if [[ -n "${GMX5X_SHD_EXTRA_BRICKS:-}" ]]; then ENV_SPEC="${ENV_SPEC},GMX5X_SHD_EXTRA_BRICKS=${GMX5X_SHD_EXTRA_BRICKS}"; fi
+if [[ -n "${GMX5X_SHD_FORK:-}" ]]; then ENV_SPEC="${ENV_SPEC},GMX5X_SHD_FORK=${GMX5X_SHD_FORK}"; fi
 
 WALLTIME_PREEMPT=0
 SLURM_TERM=0

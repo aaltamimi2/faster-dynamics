@@ -18,7 +18,7 @@ set -euo pipefail
 module purge
 module load singularitypro/4.1.2
 
-SIF="${GMX5X_SIF:-/expanse/lustre/scratch/$USER/temp_project/gmx5x_sif/v76_cd6f7d44/gmx5x_v76_cd6f7d44_sm70-90.sif}"
+SIF="${GMX5X_SIF:-/expanse/lustre/scratch/$USER/temp_project/gmx5x_sif/v76_1b_f1f3af34/gmx5x_v76_1b_f1f3af34_sm70-90.sif}"
 TPR="${1:?Usage: sbatch expanse_prod.sbatch <tpr_path> <workdir> [mdrun args...]}"
 WD="${2:?Usage: sbatch expanse_prod.sbatch <tpr_path> <workdir> [mdrun args...]}"
 shift 2
@@ -26,8 +26,10 @@ shift 2
 mkdir -p "${WD}"
 cd "${WD}"
 
-# Certified V76 full-list mode (passed cleanly across --cleanenv; leaves GMX5X_EWALD_TIER/CI/PRUNE unset)
+# Certified V76.1b full-list mode (passed cleanly across --cleanenv; leaves GMX5X_EWALD_TIER/CI/PRUNE unset)
 ENV_SPEC="CUDA_DISABLE_PTX_JIT=1,GMX5X_NATIVE=graph,GMX5X_FULL=1,GMX_DD_SINGLE_RANK=0,OMP_NUM_THREADS=1"
+if [[ -n "${GMX5X_SHD_EXTRA_BRICKS:-}" ]]; then ENV_SPEC="${ENV_SPEC},GMX5X_SHD_EXTRA_BRICKS=${GMX5X_SHD_EXTRA_BRICKS}"; fi
+if [[ -n "${GMX5X_SHD_FORK:-}" ]]; then ENV_SPEC="${ENV_SPEC},GMX5X_SHD_FORK=${GMX5X_SHD_FORK}"; fi
 
 CHILD=""
 SENT=0

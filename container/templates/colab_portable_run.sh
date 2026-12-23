@@ -2,7 +2,7 @@
 # Google Colab rootless / no-Singularity portable runner for Faster Dynamics V76
 # Supports EITHER:
 #   (a) Extracting directly from the exact same .sif via unsquashfs (zero duplicate builds)
-#   (b) Extracting the companion gmx5x_v76_cd6f7d44_colab_portable.tar.zst tarball
+#   (b) Extracting the companion gmx5x_v76_1b_f1f3af34_colab_portable.tar.zst tarball
 # Includes periodic mirror of the checkpoint AND output files to Google Drive (/content/drive/MyDrive/...)
 # so disconnects recover cleanly while still enforcing same-SM resume safety (exit 81 on GPU switch).
 set -euo pipefail
@@ -48,7 +48,7 @@ sync_out() {
     [[ -n "${DRIVE_SYNC}" && -s state.cpt ]] || return 0
     local f tag="tmp.${BASHPID}"
     cp state.cpt "${DRIVE_SYNC}/state.cpt.${tag}" || return 0
-    for f in "${OUTPUTS[@]}" state.cpt.meta; do
+    for f in "${OUTPUTS[@]}" state.cpt.meta state.cpt.gmx5x_plan; do
         [[ -s "${f}" ]] || continue
         cp "${f}" "${DRIVE_SYNC}/${f}.${tag}" && mv -f "${DRIVE_SYNC}/${f}.${tag}" "${DRIVE_SYNC}/${f}" || return 0
     done
@@ -57,7 +57,7 @@ sync_out() {
 
 # Restore the whole set: on a resume GROMACS stops if any output file named in the checkpoint is missing.
 if [[ -n "${DRIVE_SYNC}" && ! -s state.cpt && -s "${DRIVE_SYNC}/state.cpt" ]]; then
-    for f in state.cpt state.cpt.meta "${OUTPUTS[@]}"; do
+    for f in state.cpt state.cpt.meta state.cpt.gmx5x_plan "${OUTPUTS[@]}"; do
         if [[ -s "${DRIVE_SYNC}/${f}" ]]; then cp "${DRIVE_SYNC}/${f}" "${f}"; fi
     done
 fi
