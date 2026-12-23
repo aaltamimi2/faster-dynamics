@@ -190,6 +190,7 @@ inline AaOptions parseAaOptions(int argc,char** argv)
             m.nstcalcenergy>=0 && m.nstenergy>=0 && m.nstlog>=0 && m.nstcomm>=0 &&
             o.trrEvery>=0 && o.solTrrEvery>=0 && o.solXtcEvery>=0 && (!m.vrescale || m.nsttcouple>0) &&
             (!m.crescale || m.nstpcouple>0),"invalid step count or interval");
+    if (o.npme==2) aaCheckMtsIntervals(m); // Recheck effective CLI overrides.
     require(o.mode!="bench" || m.nsteps>0,"empty benchmark");
     for (std::istringstream ss(get("--spot-steps"));ss.good();)
     {

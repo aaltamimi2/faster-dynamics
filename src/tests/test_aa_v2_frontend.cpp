@@ -336,6 +336,35 @@ continuation = yes
         const std::string path=(dir/"implicit.mdp").string();
         const std::string base="dt=.002\ncoulombtype=PME\ntcoupl=V-rescale\ntc-grps=System\n"
             "tau-t=1\nref-t=300\npcoupl=C-rescale\ntau-p=5\nref-p=1\ncompressibility=4.5e-5\n";
+        for (const std::string field : {"tc-grps","tau-t","ref-t","ref-p","compressibility","tau-p"})
+        {
+            auto missing=base;
+            const auto pos=missing.find(field+"=");
+            missing.erase(pos,missing.find('\n',pos)-pos+1);
+            put(path,missing);
+            if (field=="tau-p") check(readAaMdp(path).tauP==5,"stock tau-p default");
+            else rejects([&] {readAaMdp(path);},"requires "+field);
+        }
+        const std::string explicitMts="mts=yes\nmts-level2-factor=2\nmts-level2-forces=longrange-nonbonded\n";
+        for (const std::string field : {"nstpcouple","nstcalcenergy","nstenergy","nstlog","nstfout"})
+        {
+            put(path,base+explicitMts+field+"=33\n");
+            rejects([&] {readAaMdp(path);},"even "+field);
+            put(path,base+field+"=33\n");
+            check(options({"aa","--mdp",path,"--npme","2"}).npme==2,"independent PME stride "+field);
+            put(path,base+explicitMts+field+"=32\n");
+            check(options({"aa","--mdp",path}).npme==2,"even explicit MTS "+field);
+            if (field!="nstfout")
+                rejects([&] {options({"aa","--mdp",path,"--"+field,"33"});},"even "+field);
+        }
+        put(path,base+explicitMts+"nstenergy=100\nnstcalcenergy=101\n");
+        rejects([&] {readAaMdp(path);},"even nstcalcenergy");
+        put(path,base+explicitMts+"nstcomm=79\nnstlist=25\nnsttcouple=33\nnstxout=5\nnstvout=5\n"
+                 "nstfout=0\nnstenergy=0\nnstcalcenergy=0\nnstlog=0\n");
+        check(readAaMdp(path).nsttcouple==33,"MTS with odd TC and disabled output");
+        put(path,base.substr(0,base.find("pcoupl="))+explicitMts+"pcoupl=no\nnstpcouple=33\n");
+        check(!readAaMdp(path).crescale,"MTS inactive pressure");
+        rejects([&] {options({"aa","--mdp",path,"--npt"});},"even nstpcouple");
         put(path,base+"nstcalcenergy=-1\nnstenergy=17\n");
         const auto raw=readAaMdp(path);
         check(raw.rcoulomb==1 && raw.rvdw==1 && raw.nstlist==10 && raw.nstcalcenergy==17 &&
@@ -367,7 +396,9 @@ continuation = yes
         put(dir/"bad.mdp",mdp+x);
         rejects([&] {readAaMdp((dir/"bad.mdp").string());},why);
     };
-    put(dir/"mts.mdp",mdp+"mts=yes\nmts-levels=2\nmts-level2-forces=longrange-nonbonded\nmts-level2-factor=2\n");
+    auto mtsMdp=mdp;
+    mtsMdp.replace(mtsMdp.find("nstenergy = 17"),std::string("nstenergy = 17").size(),"nstenergy = 18");
+    put(dir/"mts.mdp",mtsMdp+"mts=yes\nmts-levels=2\nmts-level2-forces=longrange-nonbonded\nmts-level2-factor=2\n");
     check(options({"aa","--mdp",(dir/"mts.mdp").string()}).npme==2,"MTS reciprocal stride");
     check(options({"aa","--mdp",(dir/"mts.mdp").string(),"--npme","1"}).npme==1,"explicit MTS override");
     bad("mts=yes\nmts-level2-forces=bond\n","unsupported");
@@ -395,6 +426,45 @@ continuation = yes
     rejects([&] { aaReadInputs(o); },"zero H-site LJ");
     put(dir/"bad.gro",mkGro().substr(0,86));
     rejects([&] { loadAaSystem(o.top,(dir/"bad.gro").string(),o.md); },"GRO");
+}
+
+// Reference selections from CPU grompp/dump on DDAO torsions 1-2-3-19
+// and 10-12-11-13. Resolve the declarations through the real topology parser.
+static void dihedralCases()
+{
+    auto terms=[](int fn,const std::string& defs) {
+        using namespace aa_input;
+        Topology top;
+        for (const auto* name:{"c3","hc","o","c","oh"})
+            top.addType({name,"12","0","A","0.31","0.2"});
+        std::vector<SourceLine> lines={{"types",{"[","dihedraltypes"}}};
+        std::istringstream in(defs);
+        for (std::string line;std::getline(in,line);)
+            if (!line.empty()) lines.push_back({"types",words(line)});
+        top.add(lines);
+        Molecule m;
+        m.name="SUR";
+        for (const auto& name:words(fn==1 || fn==9 ? "c3 c3 c3 hc" : "c3 o c oh"))
+            m.atoms.push_back({name,top.type(name),0,12,false});
+        Interaction t{"dihedrals","SUR",{"1","2","3","4",std::to_string(fn)}};
+        return top.resolve(m,t,4);
+    };
+    using Terms=std::vector<aa_input::Words>;
+    const std::string a="X c3 c3 hc 9 0 7 1\n",b="c3 c3 c3 X 9 180 9 3\n";
+    const std::string a2="X c3 c3 hc 9 180 8 2\n",p="o c 4 180 21 2\n";
+    const Terms first={{"0","7","1"}},second={{"180","9","3"}},multi={{"0","7","1"},{"180","8","2"}};
+    check(terms(9,a+b)==first && terms(9,b+a+a2)==second,"first tied wildcard block");
+    check(terms(9,a+a2+b)==multi && terms(1,a+p+a2+b)==multi,"one proper table for 1 and 9");
+    check(terms(9,"X c3 c3 hc 1 0 7 1\n")==first,"proper function 1 parameters with function 9");
+    check(terms(1,a+b+"hc c3 c3 c3 9 0 11 5\n")==Terms{{"0","11","5"}},"reversed exact match");
+    check(terms(9,"c3 c3 9 0 7 1\n")==first,"two middle proper types");
+    check(terms(4,p+"c3 oh 4 0 23 3\n")==Terms{{"180","21","2"}},"two middle periodic improper types");
+    check(terms(2,"c3 oh 2 -20 100\no c 2 -17 110\n")==Terms{{"-20","100"}},"two outer harmonic improper types");
+    check(terms(9,a+b+"hc c3 c3 X 9 0.0 7.0 1\n")==first,"single repeated definition across blocks");
+    rejects([&] { terms(9,a+b+a2); },"noncontiguous");
+    rejects([&] { terms(9,a+"hc c3 c3 X 9 180 8 2\n"); },"noncontiguous");
+    rejects([&] { terms(9,a+a); },"duplicate term");
+    rejects([&] { terms(4,"c3 oh 4 0 23 3\n"); },"no matching");
 }
 
 // Static host data structure checks only. No large coordinates or MD run.
@@ -838,6 +908,7 @@ int main() try
     if (!::mkdtemp(tmp.data())) throw std::runtime_error("mkdtemp failed");
     struct Cleanup {fs::path path; ~Cleanup(){std::error_code ec;fs::remove_all(path,ec);}} cleanup{tmp};
     inputCases(tmp);
+    dihedralCases();
     sparseCases();
     writerCases(tmp);
     checkpointCases(tmp);

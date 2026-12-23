@@ -126,6 +126,21 @@ inline int aaAutoCoupling(double tau, double dt, bool pressure, bool mts)
     return n;
 }
 
+// GROMACS checkMtsRequirements for reciprocal-only level 2, factor 2.
+// The independent --npme preset does not opt an MDP into stock MTS.
+inline void aaCheckMtsIntervals(const AaMdp& m)
+{
+    if (!m.mts) return;
+    const auto even=[](int32_t n,const char* field) {
+        if (n%2!=0) throw std::runtime_error(std::string("mts=yes requires even ")+field);
+    };
+    even(m.nstcalcenergy,"nstcalcenergy");
+    even(m.nstenergy,"nstenergy");
+    even(m.nstlog,"nstlog");
+    even(m.nstfout,"nstfout");
+    if (m.crescale) even(m.nstpcouple,"nstpcouple");
+}
+
 inline AaMdp readAaMdp(const std::string& path, double overrideDt=0)
 {
     using namespace aa_input;
@@ -226,10 +241,16 @@ inline AaMdp readAaMdp(const std::string& path, double overrideDt=0)
         require(!opts.count("mts-level2-forces") && !opts.count("mts-level2-factor") && !opts.count("mts-levels"),
                 "MTS levels require mts=yes");
     require(opts.count("coulombtype"),path+": explicit coulombtype = PME required (Cut-off default unsupported)");
+    // The no-MDP defaults are not substitutes for required coupling input.
+    if (m.vrescale)
+        for (const char* k : {"tc-grps","tau-t","ref-t"})
+            require(opts.count(k),path+": V-rescale requires "+k);
+    if (m.crescale)
+        for (const char* k : {"ref-p","compressibility"})
+            require(opts.count(k),path+": C-rescale requires "+k);
     if (overrideDt!=0) m.dt=overrideDt;
     if (!m.forceSwitch) m.rvdwSwitch = 0;
     if (m.nstcalcenergy==-1) m.nstcalcenergy=100;
-    if (m.nstenergy>0) m.nstcalcenergy=std::min(m.nstcalcenergy,m.nstenergy);
     require(m.massRepartitionFactor>=1 && m.massRepartitionFactor<=4,"invalid mass-repartition-factor");
     require(m.dt == .002 || m.dt == .004, "AA-V2 supports only 0.002 or 0.004 ps");
     require(m.nsteps >= 0 && m.nstlist > 0 && m.nstenergy >= 0 && m.nstlog >= 0 && m.nstcalcenergy >= 0 &&
@@ -241,6 +262,9 @@ inline AaMdp readAaMdp(const std::string& path, double overrideDt=0)
     require(!m.vrescale || (m.tauT > 0 && m.refT > 0 && m.nsttcouple > 0), "invalid V-rescale options");
     require(!m.crescale || (m.vrescale && m.tauP > 0 && m.compressibility > 0 && m.nstpcouple > 0),
             "C-rescale requires V-rescale and positive tau-p, compressibility and nstpcouple");
+    // Check the requested interval before a smaller nstenergy can hide it.
+    aaCheckMtsIntervals(m);
+    if (m.nstenergy>0) m.nstcalcenergy=std::min(m.nstcalcenergy,m.nstenergy);
     require(!m.genVel || (m.genTemp > 0 && !m.continuation), "gen-vel requires positive temperature and continuation=no");
     require(m.lincsOrder >= 1 && m.lincsOrder <= 64 && m.lincsIter >= 0 && m.lincsIter <= 32 &&
             m.lincsWarnAngle > 0 && m.lincsWarnAngle <= 90 && m.xtcPrecision > 0, "invalid LINCS or XTC parameter");

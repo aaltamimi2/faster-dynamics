@@ -92,6 +92,73 @@ inline LJ ljCoefficients(double sigma, double epsilon)
     return {c6,c12};
 }
 
+// GROMACS toppush.cpp stores functions 1 and 9 together. A wildcard
+// match chooses one block. Only its adjacent function-9 lines add terms.
+inline int dihedralTableId(int fn) { return fn==9 ? 1 : fn; }
+struct DihedralTable
+{
+    using Pattern=std::array<std::string,4>;
+    struct Block { Pattern pattern; std::vector<Words> terms; };
+    std::vector<Block> blocks;
+    std::map<Pattern,size_t> index;
+
+    void add(const Pattern& p,int fn,Words args)
+    {
+        const Pattern reverse={p[3],p[2],p[1],p[0]};
+        const auto [it,inserted]=index.emplace(std::min(p,reverse),blocks.size());
+        if (inserted) blocks.push_back({p,{}});
+        auto& block=blocks[it->second];
+        if (!inserted)
+        {
+            const auto same=[&](const Words& term) {
+                return std::equal(term.begin(),term.end(),args.begin(),args.end(),
+                    [](const auto& x,const auto& y) { return float(real(x))==float(real(y)); });
+            };
+            if (fn==9 && it->second+1==blocks.size() && block.pattern==p)
+            {
+                // Stock warns that an identical line doubles the potential.
+                require(std::none_of(block.terms.begin(),block.terms.end(),same),
+                        "duplicate term in dihedraltypes block");
+            }
+            else
+            {
+                // A single definition can recur across force-field files.
+                require(block.terms.size()==1 && same(block.terms.front()),
+                        "conflicting or noncontiguous dihedraltypes block");
+                return;
+            }
+        }
+        block.terms.push_back(std::move(args));
+    }
+
+    const std::vector<Words>& resolve(const Words& names,const std::string& molecule) const
+    {
+        const Block* selected=nullptr;
+        int best=-1;
+        for (const auto& block:blocks)
+        {
+            bool fwd=true,back=true;
+            int score=0;
+            for (size_t i=0;i<4;++i)
+            {
+                const auto& type=block.pattern[i];
+                if (type=="X") continue;
+                ++score;
+                fwd=fwd && type==names[i];
+                back=back && type==names[3-i];
+            }
+            if (score>best && (fwd || back))
+            {
+                selected=&block;
+                best=score;
+                if (score==4) break;
+            }
+        }
+        require(selected!=nullptr,"no matching dihedraltypes for "+molecule);
+        return selected->terms;
+    }
+};
+
 struct Topology
 {
     bool defaults = false, genPairs = true;
@@ -102,6 +169,7 @@ struct Topology
     std::vector<std::pair<std::string,int32_t>> blocks;
     std::map<Pair,LJ> nonbond, pairtypes;
     std::map<std::string,std::vector<Words>> parameters;
+    std::map<int,DihedralTable> dihedralTypes;
 
     int32_t type(const std::string& name) const
     {
@@ -182,17 +250,23 @@ struct Topology
                     const auto inserted=tab.emplace(id,value);
                     require(inserted.second || inserted.first->second == value, "ambiguous pair override");
                 }
-                else if (sec=="bondtypes" || sec=="constrainttypes" || sec=="dihedraltypes" || sec=="angletypes")
+                else if (sec=="dihedraltypes")
                 {
-                    Words row=v;
-                    if (sec=="dihedraltypes" && v.size()>=3 && (v[2]=="1" || v[2]=="4" || v[2]=="9" || v[2]=="2"))
-                    {
-                        // Two-type notation: central types for propers, outer for impropers.
-                        if (v[2]=="2" || v[2]=="4") row.insert(row.begin()+1,2,"X");
-                        else {row.insert(row.begin(),"X");row.insert(row.begin()+3,"X");}
-                    }
-                    parameters[sec].push_back(std::move(row));
+                    require(v.size()>=3,"incomplete dihedraltypes row");
+                    const bool shortForm=v[2].size()==1 && std::isdigit(static_cast<unsigned char>(v[2][0]));
+                    const int n=shortForm ? 2 : 4;
+                    require(v.size()>size_t(n+1),"incomplete dihedraltypes parameters");
+                    const int fn=integer(v[n],"dihedral function");
+                    // Only harmonic impropers (2) use the two outer types.
+                    // Periodic impropers (4) use the middle types like propers.
+                    DihedralTable::Pattern p;
+                    if (!shortForm) p={v[0],v[1],v[2],v[3]};
+                    else if (fn==2) p={v[0],"X","X",v[1]};
+                    else p={"X",v[0],v[1],"X"};
+                    dihedralTypes[dihedralTableId(fn)].add(p,fn,Words(v.begin()+n+1,v.end()));
                 }
+                else if (sec=="bondtypes" || sec=="constrainttypes" || sec=="angletypes")
+                    parameters[sec].push_back(v);
                 else if (sec=="moleculetype")
                 {
                     require(!mol && v.size()==2,"invalid moleculetype");
@@ -227,41 +301,34 @@ struct Topology
             catch (const std::exception& e) {throw std::runtime_error(line.where + ": " + e.what());}
         }
     }
-    // Select the most specific bonded parameter. Multiple matching type-9
-    // Fourier terms are all retained. Reject ambiguities in other tables.
     std::vector<Words> resolve(const Molecule& mol,const Interaction& t,int n) const
     {
         const auto& row=t.row;
         if (row.size()>size_t(n+1)) return {Words(row.begin()+n+1,row.end())};
         const auto section=t.section.substr(0,t.section.size()-1)+"types";
-        auto pos=parameters.find(section);
-        require(pos!=parameters.end(),"no "+section+" for "+mol.name);
         Words names;
         for (int a=0;a<n;++a)
         {
             const auto& atom=mol.atoms[size_t(integer(row[a])-1)];
             names.push_back(types[size_t(atom.type)].bonded);
         }
-        int best=-1;
+        if (n==4)
+        {
+            const auto table=dihedralTypes.find(dihedralTableId(integer(row[n],"dihedral function")));
+            require(table!=dihedralTypes.end(),"no dihedraltypes for "+mol.name);
+            return table->second.resolve(names,mol.name);
+        }
+        auto pos=parameters.find(section);
+        require(pos!=parameters.end(),"no "+section+" for "+mol.name);
         std::vector<Words> found;
         for (const auto& p:pos->second)
         {
             require(p.size()>size_t(n), "invalid "+section);
             if (p[n]!=row[n]) continue;
-            bool fwd=true, back=true;
-            int score=0;
-            for (int i=0;i<n;++i)
-            {
-                if (section=="dihedraltypes" && p[i]=="X") continue;
-                ++score;
-                fwd=fwd && p[i]==names[i];
-                back=back && p[i]==names[n-1-i];
-            }
-            if ((!fwd && !back) || score<best) continue;
-            if (score>best) found.clear();
-            best=score;
+            if (!std::equal(names.begin(),names.end(),p.begin()) &&
+                !std::equal(names.rbegin(),names.rend(),p.begin())) continue;
             Words args(p.begin()+n+1,p.end());
-            if (!found.empty() && !(n==4 && row[n]=="9"))
+            if (!found.empty())
             {
                 require(found.front()==args, "ambiguous " + section);
                 continue;
