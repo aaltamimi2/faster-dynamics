@@ -115,7 +115,9 @@ static bool runCase(int doPC, double targetBar, uint64_t seed)
     auto* dP   = dcopy(std::vector<gmx5x::CouplingParams>{ p });
     auto* dCs  = dcopy(std::vector<gmx5x::CouplingState>{ cs });
     auto* dAcc = dcopy(std::vector<AaAccumulators>{ acc });
-    auto* dFl  = dcopy(std::vector<AaStepFlags>{ fl });
+    AaFlagsTable flagsTable;  // every slot = fl
+    flagsTable.slots.assign(4, fl);
+    auto* dFl  = dcopy(flagsTable.deviceImage());
     auto* dBox = dcopy(std::vector<AaBoxState>{ hb });
     aaPcoupleKernel<<<1, 32>>>(dP, dCs, dFl, 100, dAcc, dBox);
     aaPcoupleScaleKernel<128><<<(nw + ns + 127) / 128, 128>>>(W, S, dCs, dFl, 100);

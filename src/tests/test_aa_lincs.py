@@ -1,6 +1,7 @@
 """aa_lincs.cuh (VERA, K6): host LINCS vs LYRA's FP64 oracle (lincs_gmx, constraint_virial) on DDAO-like solutes.
 
-The host path shares every per-constraint function with the device kernel; the device adds only lanes and syncs.
+The device works star by star (one heavy atom and its hydrogens per thread). Its solver is a host function too, and
+every run() below checks that it gives the reference step bit for bit.
 """
 import shutil
 import subprocess
@@ -80,11 +81,19 @@ def run(exe, x, v, f, m, cons, *, lam=1.0, tc=0):
             out["dev"] = [float(s) for s in t[1:5]]
         elif t[0] == "WARN":
             out["warn"] = int(t[1])
+        elif t[0] == "STAR":
+            out["star"] = {"n": int(t[1]), "differ": int(t[2]), "warn": int(t[3]), "vir": np.array([float(s) for s in t[4:]])}
+        elif t[0] == "STARREFUSED":
+            out["star_refused"] = ln
     n = len(x)
     if p.returncode == 0:
         out["x"] = np.array([out["x"][a] for a in range(n)])
         out["v"] = np.array([out["v"][a] for a in range(n)])
         out["lam"] = np.array([out["lam"][c] for c in range(len(cons))])
+        if "star" in out:
+            assert out["star"]["differ"] == 0 and out["star"]["warn"] == out["warn"], out["star"]
+            if np.isfinite(out["vir"]).all():
+                assert np.max(np.abs(out["star"]["vir"] - out["vir"])) <= 1e-13 * np.max(np.abs(out["vir"])) + 1e-300
     out["in"] = (x32.astype(np.float64), v32.astype(np.float64), f32.astype(np.float64),
                  im32.astype(np.float64), m32.astype(np.float64))
     return out
@@ -111,6 +120,7 @@ def test_lincs_matches_fp64_oracle(exe, seed):
     v, f = state(rng, x, m)
     res = run(exe, x, v, f, m, cons)
     assert res["rc"] == 0, res["err"]
+    assert res["star"]["n"] == 12  # one star per heavy atom, all atoms covered
     ref = reference(res, cons)
     # positions after LINCS (float vs FP64 of the same algorithm)
     assert np.max(np.abs(res["x"] - ref["x"])) < 2e-6
@@ -186,7 +196,38 @@ def test_lambda_scales_before_the_kick(exe):
     assert np.max(np.abs(a["x"] - b["x"])) < 2e-6 and np.max(np.abs(a["v"] - b["v"])) < 1e-4
 
 
-def test_refuses_triangles_and_oversize(exe):
+def test_any_number_of_molecules_and_all_star_shapes(exe):
+    """300 solutes of mixed size in one system (no 32-constraint / 256-atom limit), with constraints written either way
+    round and in shuffled order, plus CH4 / NH4+ (4 partners) and atoms without constraints."""
+    rng = np.random.default_rng(31)
+    xs, ms, cons, n = [], [], [], 0
+    tet = np.array([[1, 1, 1], [1, -1, -1], [-1, 1, -1], [-1, -1, 1]], float) / np.sqrt(3.0)
+    for k in range(300):
+        if k % 3 == 0:  # XH4
+            q, _ = np.linalg.qr(rng.normal(size=(3, 3)))
+            c = rng.uniform(0, L, 3)
+            x, m = np.vstack([c, c + DCH * tet @ q.T]), np.array([MC] + [MH] * 4)
+            local = [(0, h, DCH) for h in range(1, 5)]
+        elif k % 3 == 1:
+            x, m, local = molecule(rng, n_heavy=int(rng.integers(5, 14)))
+            x = x + rng.uniform(-3, 3, 3)
+        else:  # an ion or a united atom: no constraint
+            x, m, local = rng.uniform(0, L, (1, 3)), np.array([35.45]), []
+        cons += [(n + i, n + j, d) if rng.random() < 0.5 else (n + j, n + i, d) for i, j, d in local]
+        xs.append(x), ms.append(m)
+        n += len(x)
+    cons = [cons[k] for k in rng.permutation(len(cons))]
+    x, m = np.vstack(xs), np.concatenate(ms)
+    assert n > 1000 and len(cons) > 1000
+    v, f = state(rng, x, m)
+    res = run(exe, x, v, f, m, cons)
+    assert res["rc"] == 0, res["err"]
+    assert res["star"]["differ"] == 0 and res["warn"] == 0
+    ref = reference(res, cons)
+    assert np.max(np.abs(res["x"] - ref["x"])) < 3e-6
+
+
+def test_device_table_refuses_everything_but_stars(exe):
     x = np.array([[1.0, 1.0, 1.0], [1.1, 1.0, 1.0], [1.05, 1.08, 1.0]])
     m = np.array([MC, MH, MH])
     v, f = np.zeros_like(x), np.zeros_like(x)
@@ -194,9 +235,12 @@ def test_refuses_triangles_and_oversize(exe):
     res = run(exe, x, v, f, m, tri)
     assert res["rc"] == 3 and "triangle" in res["err"]
     ok = run(exe, x, v, f, m, tri[:2])
-    assert ok["rc"] == 0  # negative control: the same atoms without the closing constraint
+    assert ok["rc"] == 0 and ok["star"]["n"] == 1  # negative control: the same atoms without the closing constraint
     n = 34
-    xs = np.array([[1.0 + 0.2 * k, 1.0, 1.0] for k in range(n)])
-    big = [(k, k + 1, 0.2) for k in range(n - 1)]
-    res = run(exe, xs, np.zeros_like(xs), np.zeros_like(xs), np.full(n, MC), big)
-    assert res["rc"] == 3 and "32 constraints" in res["err"]
+    xs = np.array([[1.0 + 0.1 * k, 1.0, 1.0] for k in range(n)])
+    chain = [(k, k + 1, 0.1) for k in range(n - 1)]  # constraints = all-bonds
+    res = run(exe, xs, np.zeros_like(xs), np.zeros_like(xs), np.full(n, MC), chain)
+    assert res["rc"] == 0 and "star" not in res and "h-bonds" in res["star_refused"]
+    hub = np.vstack([[2.0, 2.0, 2.0], 2.0 + 0.1 * np.array([[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1.0]])])
+    res = run(exe, hub, np.zeros_like(hub), np.zeros_like(hub), np.array([MC] + [MH] * 5), [(0, k, 0.1) for k in range(1, 6)])
+    assert res["rc"] == 0 and "star" not in res and "more than 4" in res["star_refused"]

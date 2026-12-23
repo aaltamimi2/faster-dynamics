@@ -15,6 +15,9 @@
 // Before step 0: aaReduceKineticKernel + aaCommitInitialKineticKernel (stock's pre-loop compute_globals).
 // M3 plain steps (NOVA 0452): enqueueStepPlain launches only 2, 3 and 7, on steps where plainStepOk(rel) proves
 // every other kernel a no-op (see there); enqueueStepAuto picks per step. Captured graphs: key them by plainMask().
+// AA-V2 Mode 2 (SOLIS, notes/AA_V2_PME_RESPA_CONTRACT.md): cfg.nPme = 2 kicks with the PME mesh force on every second
+// absolute step, with weight 2. The caller runs PME where pmeNeeded(rel), hands pmeWeight(rel) to the update and adds
+// pmeMask() to the graph key. nPme = 1 is bit for bit the unsplit step.
 #ifndef GMX5X_AA_MD_GPU_HPP
 #define GMX5X_AA_MD_GPU_HPP
 
@@ -38,6 +41,7 @@ struct AaMdConfig
     double                dt       = 0.002;
     int64_t               initStep = 0;
     int64_t               nsteps   = 0;  // mdrun -nsteps N: step_rel 0..N
+    int                   nPme     = 1;  // PME force every nPme steps (1 or 2), as stock's mts-level2-factor
     gmx5x::ScheduleConfig sched;         // nstlist/prune, nsttcouple, nstcomm, nstcalcenergy, nstenergy, nstlog, ...
     // V-rescale (tc-grps = System)
     bool    vrescale = true;
@@ -143,15 +147,19 @@ public:
         invMH_ = float(1.0 / double(phys.mH));
         if (cfg.nsteps < 0)
         {
-            throw std::runtime_error("AaMdIntegrator: nsteps must be >= 0 (the flags table is finite)");
+            throw std::runtime_error("AaMdIntegrator: nsteps must be >= 0");
+        }
+        if (cfg.nPme != 1 && cfg.nPme != 2)
+        {
+            throw std::runtime_error("AaMdIntegrator: nPme must be 1 or 2");
         }
         gmx5x::ScheduleConfig sc = cfg.sched;
         sc.initStep              = cfg.initStep;
         sc.nsteps                = cfg.nsteps;
         sc.useTCouple            = cfg.vrescale;
         sc.usePCouple            = cfg.crescale;
-        flags_                               = aaBuildFlagsTable(sc);
-        const std::vector<AaStepFlags>& table = flags_;
+        flags_                               = aaBuildFlags(sc, cfg.nPme);
+        const std::vector<AaStepFlags> table = flags_.deviceImage();
 
         gmx5x::CouplingParams p{};
         p.ngtc        = 1;
@@ -243,13 +251,41 @@ public:
         AA_MD_CHECK(cudaGetLastError());
     }
 
+    // Split time step. The phase follows the absolute step (initStep + rel), as in stock, so a resumed run keeps it.
+    bool pmeStep(int64_t rel) const { return aaPmeStep(cfg_.initStep + rel, cfg_.nPme); }
+    // Weight of fPme in the kick of step rel: 1, or nPme on PME steps and 0 between.
+    float pmeWeight(int64_t rel) const { return aaPmeWeight(cfg_.initStep + rel, cfg_.nPme); }
+    // Must PME run on step rel? Also between two PME steps where the energy or the virial is due.
+    bool pmeNeeded(int64_t rel) const
+    {
+        return pmeStep(rel) || (rel >= 0 && size_t(rel) < flags_.size() && flags_[size_t(rel)].calcVir);
+    }
+    // Bit k = pmeStep(relBase + k), k < len <= 64: part of the captured epoch graph's key, next to plainMask().
+    uint64_t pmeMask(int64_t relBase, int len) const
+    {
+        if (len < 0 || len > 64)
+        {
+            throw std::runtime_error("AaMdIntegrator::pmeMask: 0 <= len <= 64");
+        }
+        uint64_t m = 0;
+        for (int k = 0; k < len; ++k)
+        {
+            if (pmeStep(relBase + k))
+            {
+                m |= uint64_t(1) << k;
+            }
+        }
+        return m;
+    }
+
     // Everything after the forces of the current device step (graph-capturable).
     // d_box: C-rescale writes the scaled box on doPC steps (the force kernels read it every step).
-    void enqueueStep(cudaStream_t stream, AaBoxState* d_box, AaAccumulators* d_acc) const
+    // wPme: pmeWeight(rel) of this step.
+    void enqueueStep(cudaStream_t stream, AaBoxState* d_box, AaAccumulators* d_acc, float wPme = 1.0f) const
     {
         const int n = W_.nWaters + S_.nSolute;
         gmx5x::updateVRescaleFromStateKernel<<<1, 32, 0, stream>>>(d_params_, d_state_);
-        enqueueUpdate(stream, d_box, d_acc);
+        enqueueUpdate(stream, d_box, d_acc, wPme);
         aaCommitKineticKernel<<<1, 32, 0, stream>>>(d_state_, d_flags_, cfg_.initStep);
         aaStopCmKernel<c_block><<<(n + c_block - 1) / c_block, c_block, 0, stream>>>(W_, S_, d_state_, d_flags_,
                                                                                     cfg_.initStep);
@@ -284,7 +320,8 @@ public:
                           int             plainBlock  = 64,
                           cudaStream_t    streamAux   = nullptr,
                           cudaEvent_t     evFork      = nullptr,
-                          cudaEvent_t     evJoin      = nullptr) const
+                          cudaEvent_t     evJoin      = nullptr,
+                          float           wPme        = 1.0f) const
     {
         const bool solute = S_.nSolute > 0;
         const bool conc   = solute && streamAux != nullptr && streamAux != stream;
@@ -295,7 +332,7 @@ public:
                 throw std::runtime_error("AaMdIntegrator::enqueueStepPlain: plainBlock 0 (the M3/M4 path) zeroes the "
                                          "water fNb and runs serially");
             }
-            enqueueUpdate(stream, d_box, d_acc);
+            enqueueUpdate(stream, d_box, d_acc, wPme);
             gmx5x::advanceStepKernel<<<1, 32, 0, stream>>>(d_state_);
             return;
         }
@@ -314,16 +351,15 @@ public:
         }
         switch (plainBlock)
         {
-            case 32: launchWaterPlain<32>(stream, d_box, d_acc, zeroWaterNb, !solute); break;
-            case 64: launchWaterPlain<64>(stream, d_box, d_acc, zeroWaterNb, !solute); break;
-            case 128: launchWaterPlain<128>(stream, d_box, d_acc, zeroWaterNb, !solute); break;
+            case 32: launchWaterPlain<32>(stream, d_box, d_acc, zeroWaterNb, !solute, wPme); break;
+            case 64: launchWaterPlain<64>(stream, d_box, d_acc, zeroWaterNb, !solute, wPme); break;
+            case 128: launchWaterPlain<128>(stream, d_box, d_acc, zeroWaterNb, !solute, wPme); break;
             default:
                 throw std::runtime_error("AaMdIntegrator::enqueueStepPlain: plainBlock must be 0, 32, 64 or 128");
         }
         if (solute)
         {
-            aaSoluteUpdateLincsPlainKernel<true><<<1, c_lincsThreads, 0, conc ? streamAux : stream>>>(
-                    S_, lincs_.view, dt_, invdt_, d_box, d_state_, d_acc);
+            launchSoluteUpdatePlain<true>(S_, lincs_, dt_, invdt_, d_box, d_state_, d_acc, conc ? streamAux : stream, wPme);
         }
         if (conc)
         {
@@ -389,11 +425,11 @@ public:
     {
         if (plainStepOk(rel))
         {
-            enqueueStepPlain(stream, d_box, d_acc, zeroWaterNb, plainBlock, streamAux, evFork, evJoin);
+            enqueueStepPlain(stream, d_box, d_acc, zeroWaterNb, plainBlock, streamAux, evFork, evJoin, pmeWeight(rel));
         }
         else
         {
-            enqueueStep(stream, d_box, d_acc);
+            enqueueStep(stream, d_box, d_acc, pmeWeight(rel));
         }
     }
 
@@ -437,19 +473,19 @@ public:
     }
 
     gmx5x::CouplingState* state() const { return d_state_; }
-    // Host copy of the device flags table, indexed by step - initStep (0..nsteps). Graph variants must set
+    // The device's step flags, indexed by step - initStep (0..nsteps). Graph variants must set
     // CalcEV = flags()[rel].calcVir (stock bCalcVir = bCalcEner || doPC, a superset of doEne/doLog/last step):
     // the update accumulates the constraint virial on exactly these steps, into the d_acc zeroed before them.
-    const std::vector<AaStepFlags>& flags() const { return flags_; }
+    const AaFlagsTable& flags() const { return flags_; }
     const AaSettleParams& settleParams() const { return sp_; }
 
 private:
     // Steps 2 + 3 of the header list, shared by enqueueStep and enqueueStepPlain (identical launches).
-    void enqueueUpdate(cudaStream_t stream, AaBoxState* d_box, AaAccumulators* d_acc) const
+    void enqueueUpdate(cudaStream_t stream, AaBoxState* d_box, AaAccumulators* d_acc, float wPme) const
     {
         const int nw = W_.nWaters;
         aaWaterUpdateSettleKernel<c_block><<<(nw + c_block - 1) / c_block, c_block, 0, stream>>>(
-                W_, sp_, dt_, invdt_, invMO_, invMH_, d_box, d_flags_, cfg_.initStep, d_state_, d_acc, 1);
+                W_, sp_, dt_, invdt_, invMO_, invMH_, d_box, d_flags_, cfg_.initStep, d_state_, d_acc, 1, wPme);
         if (S_.nSolute > 0)
         {
             if (!soluteReady_)
@@ -457,35 +493,41 @@ private:
                 throw std::runtime_error("AaMdIntegrator: call initSolute() before stepping a system with a solute");
             }
             // disjoint atoms from the water kernel; zeroes the solute fNb after reading it (as the water kernel)
-            aaSoluteUpdateLincsKernel<<<1, c_lincsThreads, 0, stream>>>(S_, lincs_.view, dt_, invdt_, d_box, d_flags_,
-                                                                        cfg_.initStep, d_state_, d_acc, 1);
+            if (wPme != 1.0f)  // split time step: the constraint virial from the plain force first, then the update
+            {
+                launchSoluteUpdate(S_, lincs_, dt_, invdt_, d_box, d_flags_, cfg_.initStep, d_state_, d_acc, stream, 1,
+                                   1.0f, c_solutePassVirial);
+            }
+            launchSoluteUpdate(S_, lincs_, dt_, invdt_, d_box, d_flags_, cfg_.initStep, d_state_, d_acc, stream, 1, wPme,
+                               wPme != 1.0f ? c_solutePassUpdate : c_solutePassFull);
         }
     }
 
     // M5 plain water kernel launch; at least one block, so the fused step increment also runs with no waters.
     template<int B>
-    void launchWaterPlain(cudaStream_t stream, AaBoxState* d_box, AaAccumulators* d_acc, bool zeroNb, bool incStep) const
+    void launchWaterPlain(cudaStream_t stream, AaBoxState* d_box, AaAccumulators* d_acc, bool zeroNb, bool incStep,
+                          float wPme) const
     {
         const int grid = std::max(1, (W_.nWaters + B - 1) / B);
         if (zeroNb && incStep)
         {
             aaWaterUpdateSettlePlainKernel<B, true, true>
-                    <<<grid, B, 0, stream>>>(W_, sp_, dt_, invdt_, invMO_, invMH_, d_box, d_state_, d_acc);
+                    <<<grid, B, 0, stream>>>(W_, sp_, dt_, invdt_, invMO_, invMH_, d_box, d_state_, d_acc, wPme);
         }
         else if (zeroNb)
         {
             aaWaterUpdateSettlePlainKernel<B, true, false>
-                    <<<grid, B, 0, stream>>>(W_, sp_, dt_, invdt_, invMO_, invMH_, d_box, d_state_, d_acc);
+                    <<<grid, B, 0, stream>>>(W_, sp_, dt_, invdt_, invMO_, invMH_, d_box, d_state_, d_acc, wPme);
         }
         else if (incStep)
         {
             aaWaterUpdateSettlePlainKernel<B, false, true>
-                    <<<grid, B, 0, stream>>>(W_, sp_, dt_, invdt_, invMO_, invMH_, d_box, d_state_, d_acc);
+                    <<<grid, B, 0, stream>>>(W_, sp_, dt_, invdt_, invMO_, invMH_, d_box, d_state_, d_acc, wPme);
         }
         else
         {
             aaWaterUpdateSettlePlainKernel<B, false, false>
-                    <<<grid, B, 0, stream>>>(W_, sp_, dt_, invdt_, invMO_, invMH_, d_box, d_state_, d_acc);
+                    <<<grid, B, 0, stream>>>(W_, sp_, dt_, invdt_, invMO_, invMH_, d_box, d_state_, d_acc, wPme);
         }
     }
 
@@ -496,7 +538,7 @@ private:
     }
 
     AaMdConfig             cfg_{};
-    std::vector<AaStepFlags> flags_;
+    AaFlagsTable           flags_;
     AaWaterArrays          W_{};
     AaSoluteArrays         S_{};
     AaLincsTopology        lincsTopo_{};

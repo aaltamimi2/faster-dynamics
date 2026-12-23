@@ -3,8 +3,10 @@
 //   natoms lines: x y z vx vy vz fx fy fz invMass mass   (float32 decimal, repr round-trip)
 //   ncons lines:  i j len
 // stdout: TOPO c n idx... factors...; X a x y z; V a vx vy vz; LAMBDA c value; VIRABI 6; DEV rms max (before/after);
-//         WARN count (constraints past lincs-warnangle + non-finite atoms)
+//         WARN count (constraints past lincs-warnangle + non-finite atoms);
+//         STAR stars atomsDifferent WARN virial(6), the same step star by star as on the device, or STARREFUSED why
 #include <cstdio>
+#include <cstring>
 #include <iostream>
 #include <vector>
 
@@ -50,6 +52,7 @@ int main()
         }
         const float3 box    = make_float3(L[0], L[1], L[2]);
         const float3 invBox = make_float3(1.0F / L[0], 1.0F / L[1], 1.0F / L[2]);
+        std::vector<float3> xs = x, vs = v;
         double       rms0, max0, rms1, max1, vir[6];
         int          warnings = 0;
         aaLincsDeviationHost(view, x, box, invBox, &rms0, &max0);
@@ -69,6 +72,25 @@ int main()
         std::printf("VIRABI %.17g %.17g %.17g %.17g %.17g %.17g\n", vir[0], vir[1], vir[2], vir[3], vir[4], vir[5]);
         std::printf("DEV %.9g %.9g %.9g %.9g\n", rms0, max0, rms1, max1);
         std::printf("WARN %d\n", warnings);
+        AaStarTable tab;
+        try
+        {
+            tab = aaBuildStarTable(t);
+        }
+        catch (const std::exception& e)
+        {
+            std::printf("STARREFUSED %s\n", e.what());
+            return 0;
+        }
+        int warnStar = 0, differ = 0;
+        aaSoluteStepStarsHost(tab, 4, 1, view.warnFac, dt, 1.0F / dt, lambda, doTC != 0, box, invBox, xs, vs, f, im, vir,
+                              &warnStar);
+        for (size_t a = 0; a < x.size(); ++a)  // bit for bit, NaN included
+        {
+            differ += std::memcmp(&xs[a], &x[a], sizeof(float3)) != 0 || std::memcmp(&vs[a], &v[a], sizeof(float3)) != 0;
+        }
+        std::printf("STAR %d %d %d %.17g %.17g %.17g %.17g %.17g %.17g\n", int(tab.atoms.size()), differ, warnStar, vir[0],
+                    vir[1], vir[2], vir[3], vir[4], vir[5]);
     }
     catch (const std::exception& e)
     {

@@ -17,14 +17,31 @@ namespace gmx5x
 namespace aa
 {
 
-// Compact solute exclusion bitset for small solutes (nSolute <= 512; AA DDAO has nSolute = 35).
-// Row i has ceil(nSolute / 32) uint32_t words; bit j is 1 iff (i, j) is excluded (1-2, 1-3, 1-4).
+// Excluded solute-solute pairs (1-2, 1-3, 1-4). The dense bit table needs nSolute^2 / 8 bytes, so the loader switches to
+// the sparse form for large solutes (ASTRA).
+#define GMX5X_AA_HAS_SPARSE_EXCLUSIONS 1
 struct AaSoluteExclTable
 {
     int       nSolute;
-    int       wordsPerRow;
-    uint32_t* d_mask; // [nSolute * wordsPerRow]
+    int       wordsPerRow; // dense: 32-bit words per atom; 0: sparse
+    uint32_t* d_mask;      // dense: [nSolute * wordsPerRow], bit j of row i = pair excluded.
+                           // sparse: d_mask[0 .. nSolute] = row starts, counted from d_mask[0]; row i is the list of all
+                           // atoms excluded for atom i (both directions stored)
 };
+
+AA_HD bool aaSoluteExcluded(const AaSoluteExclTable& t, int i, int j)
+{
+    if (t.wordsPerRow > 0)
+    {
+        return ((t.d_mask[size_t(i) * size_t(t.wordsPerRow) + size_t(j >> 5)] >> (j & 31)) & 1U) != 0;
+    }
+    const uint32_t end = t.d_mask[i + 1];
+    for (uint32_t k = t.d_mask[i]; k < end; ++k)
+    {
+        if (t.d_mask[k] == uint32_t(j)) return true;
+    }
+    return false;
+}
 
 // Reusable host+device Solute-atom vs Water-molecule interaction (1 LJ + 3 Coulomb).
 // Pillar C: UseLut=true uses minimax LUT1536 for direct Ewald force (exact Track-A <= 1e-6!)
@@ -232,7 +249,7 @@ __global__ void aaSoluteWaterNbKernel(
     AaSoluteArrays                 S,
     AaWaterArrays                  W,
     const AaBoxState* __restrict__ d_box,
-    const uint16_t* __restrict__   d_nbrSW,
+    const uint32_t* __restrict__   d_nbrSW,
     const int* __restrict__        d_countSW,
     int                            maxSolWater,
     AaPhysicsParams                p,
@@ -268,12 +285,12 @@ __global__ void aaSoluteWaterNbKernel(
     [[maybe_unused]] double vir[6] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
 
     const int cnt  = d_countSW[s];
-    const int base = s * maxSolWater;
+    const uint32_t* const nbrRow = d_nbrSW + size_t(s) * size_t(maxSolWater);
     const float rSW_cut  = p.rc + fmaxf(p.dOH, 0.105f) + 0.005f;
     const float rSW_cut2 = rSW_cut * rSW_cut;
     for (int k = tid; k < cnt; k += blockDim.x)
     {
-        const int w     = int(d_nbrSW[base + k]);
+        const int w     = int(nbrRow[k]);
         const float4 o4 = __ldg(&W.wO[w]);
         const float sx  = rintf((xs.x - o4.x) * b.invBox.x) * b.box.x;
         const float sy  = rintf((xs.y - o4.y) * b.invBox.y) * b.box.y;
@@ -426,7 +443,25 @@ __global__ void aaSoluteWaterApplyFixKernel(
     }
 }
 
+// All pairs i < j of the solute under one running index j*(j-1)/2 + i. 64 bits: 46,342 atoms have more than 2^31 pairs.
+AA_HD int64_t aaTrianglePairs(int n) { return int64_t(n) * (n - 1) / 2; }
+
+AA_HD void aaTrianglePair(int64_t pid, int& i, int& j)
+{
+    j = int(floorf(0.5f * (1.0f + sqrtf(1.0f + 8.0f * float(pid))))); // FP32 estimate, corrected below
+    while (aaTrianglePairs(j) > pid) --j;
+    while (aaTrianglePairs(j + 1) <= pid) ++j;
+    i = int(pid - aaTrianglePairs(j));
+}
+
+inline int aaSoluteSoluteBlocks(int nSolute) // 128 threads each
+{
+    const int64_t blocks = (aaTrianglePairs(nSolute) + 127) / 128;
+    return blocks < 32 ? int(blocks) : 32;
+}
+
 // Solute-Solute all-pairs kernel for small solutes (nSolute <= 512; AA DDAO = 595 pairs in 1 block!).
+// Correct for any size, but the work grows with the square of the solute.
 template<bool CalcEV>
 __global__ void aaSoluteSoluteAllPairsKernel(
     AaSoluteArrays                 S,
@@ -436,7 +471,7 @@ __global__ void aaSoluteSoluteAllPairsKernel(
     AaAccumulators* __restrict__   d_acc)
 {
     const int n      = S.nSolute;
-    const int nPairs = (n * (n - 1)) / 2;
+    const int64_t nPairs = aaTrianglePairs(n);
     const int tid    = blockIdx.x * blockDim.x + threadIdx.x;
     const int stride = gridDim.x * blockDim.x;
     const AaBoxState b = *d_box;
@@ -444,14 +479,10 @@ __global__ void aaSoluteSoluteAllPairsKernel(
     double eLj = 0.0, eCoul = 0.0, eExcl = 0.0;
     double vir[6] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
 
-    for (int pid = tid; pid < nPairs; pid += stride)
+    for (int64_t pid = tid; pid < nPairs; pid += stride)
     {
-        // Map linear upper-triangle index pid -> (i, j) with 0 <= i < j < n
-        // j = floor((1 + sqrt(1 + 8*pid)) / 2), i = pid - j*(j-1)/2
-        int j = int(floorf(0.5f * (1.0f + sqrtf(1.0f + 8.0f * float(pid)))));
-        while ((j * (j - 1)) / 2 > pid) --j;
-        while (((j + 1) * j) / 2 <= pid) ++j;
-        const int i = pid - (j * (j - 1)) / 2;
+        int i, j;
+        aaTrianglePair(pid, i, j);
 
         const float4 xqi = S.xq[i];
         const float4 xqj = S.xq[j];
@@ -459,7 +490,7 @@ __global__ void aaSoluteSoluteAllPairsKernel(
         const int tj = S.atomType[j];
         const float c6  = S.c6Table[ti * p.nAtomTypes + tj];
         const float c12 = S.c12Table[ti * p.nAtomTypes + tj];
-        const bool isExcl = ((excl.d_mask[i * excl.wordsPerRow + (j >> 5)] >> (j & 31)) & 1U) != 0;
+        const bool isExcl = aaSoluteExcluded(excl, i, j);
 
         float3 fi = make_float3(0.0f, 0.0f, 0.0f);
         float3 fj = make_float3(0.0f, 0.0f, 0.0f);
@@ -520,7 +551,7 @@ __global__ void aaSoluteWaterNbFastKernel(
     AaSoluteArrays                 S,
     AaWaterArrays                  W,
     const AaBoxState* __restrict__ d_box,
-    const uint16_t* __restrict__   d_nbrSW,
+    const uint32_t* __restrict__   d_nbrSW,
     const int* __restrict__        d_countSW,
     int                            maxSolWater,
     int                            blocksPerSol,
@@ -535,8 +566,10 @@ __global__ void aaSoluteWaterNbFastKernel(
     if (s >= S.nSolute) return;
 
     const int cnt = d_countSW[s];
+    // Whole blocks leave, never single threads: the sums below read all 32 lanes of a warp. (Solute atoms deep inside a
+    // large solute have fewer waters than a block has threads.)
+    if (chunk * 64 >= cnt && !CalcEV) return;
     const int kStart = chunk * 64 + tid;
-    if (kStart >= cnt && !CalcEV) return;
 
     const AaBoxState b = *d_box;
     const float4 xq    = S.xq[s];
@@ -551,7 +584,7 @@ __global__ void aaSoluteWaterNbFastKernel(
     [[maybe_unused]] double eLj    = 0.0, eCoul = 0.0;
     [[maybe_unused]] double vir[6] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
 
-    const int base       = s * maxSolWater;
+    const uint32_t* const nbrRow = d_nbrSW + size_t(s) * size_t(maxSolWater);
     const int stride     = blocksPerSol * 64;
     const float rSW_cut  = p.rc + fmaxf(p.dOH, 0.105f) + 0.005f;
     const float rSW_cut2 = rSW_cut * rSW_cut;
@@ -563,7 +596,7 @@ __global__ void aaSoluteWaterNbFastKernel(
 
     for (int k = kStart; k < cnt; k += stride)
     {
-        const int w     = int(__ldg(&d_nbrSW[base + k]));
+        const int w     = int(__ldg(&nbrRow[k]));
         const float4 o4 = __ldg(&W.wO[w]);
         const float sx  = rintf((xs.x - o4.x) * b.invBox.x) * b.box.x;
         const float sy  = rintf((xs.y - o4.y) * b.invBox.y) * b.box.y;
@@ -696,7 +729,7 @@ inline void launchSoluteNbFast(
     AaWaterArrays       W,
     AaSoluteExclTable   excl,
     const AaBoxState*   d_box,
-    const uint16_t*     d_nbrSW,
+    const uint32_t*     d_nbrSW,
     const int*          d_countSW,
     int                 maxSolWater,
     bool                calcEV,
@@ -729,9 +762,7 @@ inline void launchSoluteNbFast(
     }
     if (!skipSoluteSolute && S.nSolute > 1)
     {
-        const int nPairs = (S.nSolute * (S.nSolute - 1)) / 2;
-        const int blocks = (nPairs + 127) / 128;
-        const int capped = blocks < 32 ? blocks : 32;
+        const int capped = aaSoluteSoluteBlocks(S.nSolute);
         if (calcEV)
             aaSoluteSoluteAllPairsKernel<true><<<capped, 128, 0, stream>>>(S, excl, d_box, p, d_acc);
         else
@@ -744,7 +775,7 @@ inline void launchSoluteNb(
     AaWaterArrays       W,
     AaSoluteExclTable   excl,
     const AaBoxState*   d_box,
-    const uint16_t*     d_nbrSW,
+    const uint32_t*     d_nbrSW,
     const int*          d_countSW,
     int                 maxSolWater,
     bool                calcEV,
@@ -805,9 +836,7 @@ inline void launchSoluteNb(
     }
     if (!skipSoluteSolute && S.nSolute > 1)
     {
-        const int nPairs = (S.nSolute * (S.nSolute - 1)) / 2;
-        const int blocks = (nPairs + 127) / 128;
-        const int capped = blocks < 32 ? blocks : 32;
+        const int capped = aaSoluteSoluteBlocks(S.nSolute);
         if (calcEV)
             aaSoluteSoluteAllPairsKernel<true><<<capped, 128, 0, stream>>>(S, excl, d_box, p, d_acc);
         else

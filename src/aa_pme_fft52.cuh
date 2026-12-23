@@ -669,7 +669,8 @@ inline void launchPmeStepFft52(
     aaPmeFft52YKernel<+1><<<176, 128, 0, stream>>>(plan.d_cplxGrid);
     aaPmeFft52ZPairedC2rKernel<<<169, 128, 0, stream>>>(plan.d_cplxGrid, plan.d_realGrid);
 
-    // 3. Force gather: M5v Pillar 1 fused 2-thr/water gather OR m4ref per-atom gather
+    // 3. Force gather: fast per-atom gather (m5v fused2 gather retired under GMX5X_AA_LEGACY_M5_MODES)
+#ifdef GMX5X_AA_LEGACY_M5_MODES
     if (useFastPme)
     {
         const int wBlocks = (W.nWaters + 63) / 64;
@@ -681,6 +682,7 @@ inline void launchPmeStepFft52(
         }
     }
     else
+#endif
     {
         const int totAtoms = W.nWaters * 3 + S.nSolute;
         if (totAtoms > 0)

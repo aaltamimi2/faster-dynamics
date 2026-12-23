@@ -56,10 +56,27 @@ Implementation choices (recorded in every receipt under "conventions"; no engine
  C12 Every write_gro call checks the returned round-trip failure count and retries with 12, 13, 14 and 15 decimals
      (Addendum 1 A1.4); the precision used, or the failure, is recorded. C10-C12 were written after LYRA saw one W7018
      engine step-0 energy row (no virial, no DDAO; spec Addendum 1).
+
+AA-V2 (v2.0), fixed 2026-12-23 before any AA-V2 engine output was read; the locked spec stays in force:
+  R1  Same limits for every mode: those of the G0 calibration of record (29 checks for DDAO, 27 for W7018).
+  R2  Split PME step (npme N): the kick of an absolute step s is F_short + w F_pme with w = N if s % N == 0, else 0.
+      Reported forces, energies and virials are full and unscaled; the constraint virial belongs to the unscaled force
+      (separate pass, as in stock). The engine JSON must name npme.
+  R3  Repartitioned masses: stock's rule on solute and water; masses come from the topology. dt 0.004 only when no atom is
+      lighter than 3.0, with LINCS 6/2 or better; the JSON must name dt, hmr and the LINCS setting. The start frame may
+      be another one than the calibration's (--start-trr); its velocities must give 285 to 315 K with the new masses.
+      In every mode the engine's frame 0 may differ from the file given with --start-trr by whole box vectors (the engine
+      folds waters into the box; rule of Addendum 1 A1.1, one float32 step). Velocities must be bitwise the file's.
+  R4  Mesh: the .tpr's, or one at least as fine as stock's choice for the box, with factors 2, 3 and 5 only.
+  R5  Step-by-step comparison and time reversal of the integrator: aa_fp64_md.py, limits given there.
+  R6  Runs at 4 fs span the same physical time as at 2 fs; energies are sampled at PME steps (aa_dyn_score).
+  R7  A stock run is a reference only at the engine's own dt, PME interval and kind of masses (aa_dyn_score).
 """
 from __future__ import annotations
 
 import argparse
+import io
+import contextlib
 import gzip
 import hashlib
 import importlib.util
@@ -78,7 +95,7 @@ _HERE = Path(__file__).resolve().parent
 _ROOT = _HERE.parent
 ORACLE_PATH = _HERE / "aa_fp64_oracle.py"
 SPEC_PATH = _ROOT / "docs" / "aa_verification_spec.md"
-ORACLE_SHA256 = "d2795321be524175a061ca1133436044e26e998616a23cc77933706c4ed82ab1"
+ORACLE_SHA256 = "7071551fdcc6e942c66cc01b0f8d612eb3782aba83a40de4d7ae5976f553e09f"  # v2.0
 SPEC_SHA256 = "07d1afdf451af47f4e0bfcf6ffd28af37b8c76cb8c07f760b336fe26b679ca0f"  # v1.0 + Addenda 1-3
 SPEC_A1_SHA256 = "cd4df3ef1e4912fdf1a24cccd9177b331ab0fd44b07419af7d644704f1d91650"  # the v1.0 + Addendum 1 prefix
 SPEC_A1_BYTES = 38245
@@ -87,7 +104,7 @@ SPEC_A2_BYTES = 44364
 SPEC_V10_SHA256 = "b4f99b74f6505cdc6ff0cf385d0e0c3d3dbaf2f8766596b4a473b617e40bda1c"  # the locked v1.0 prefix
 SPEC_V10_BYTES = 33486
 ADDENDUM = "AA-SPEC-ADDENDUM-1 (2026-12-20 04:40 CST)"  # the G0-CAL addendum; Addendum 2 changes no G0-CAL rule
-SCORER_VERSION = "aa_gate_score/1.3"
+SCORER_VERSION = "aa_gate_score/2.1"
 TMP_DIR = _ROOT / ".work" / "lyra" / "tmp"
 
 
@@ -104,7 +121,7 @@ def sha256_bytes(b):
 
 
 if sha256_file(ORACLE_PATH) != ORACLE_SHA256:
-    raise SystemExit("aa_gate_score: oracle SHA-256 differs from the pinned v1.0; refusing (a new oracle version "
+    raise SystemExit("aa_gate_score: oracle SHA-256 differs from the pinned v2.0; refusing (a new oracle version "
                      "needs a spec addendum and a new scorer pin)")
 if not SPEC_PATH.is_file() or sha256_file(SPEC_PATH) != SPEC_SHA256:
     raise SystemExit("aa_gate_score: docs/aa_verification_spec.md is missing or differs from the LOCKED v1.0 + "
@@ -535,8 +552,18 @@ def oracle_frame(S, x32, H32, P):
     return _ORACLE_CACHE[key]
 
 
-def replay_step0(S, x0, v0, H, P, F, cfg):
-    """Leap-frog step 0 (C1, C2): stock-algorithm constraints; KE before, frame-1 v after COM removal."""
+def replay_step0(S, x0, v0, H, P, F, cfg, F_slow=None):
+    """Leap-frog step 0 (C1, C2): stock-algorithm constraints; KE before, frame-1 v after COM removal.
+
+    With cfg["npme"] = N > 1 (AA-V2 Mode 2) step 0 is a PME step: the update uses F + (N-1) F_slow, F_slow being the PME
+    mesh force, and the constraint virial comes from a second pass with the plain force F, as stock does."""
+    npme = int(cfg.get("npme", 1))
+    if npme > 1:
+        if F_slow is None:
+            raise ValueError("a split PME kick needs the mesh force")
+        out = replay_step0(S, x0, v0, H, P, F + (npme - 1) * F_slow, dict(cfg, npme=1))
+        out["vir_c"] = replay_step0(S, x0, v0, H, P, F, dict(cfg, npme=1))["vir_c"]
+        return out
     dt = P["dt"]
     m = S["mass"]
     vu = v0 + dt * F / m[:, None]
@@ -576,7 +603,7 @@ def oracle_raw(S, x32, H32, v32, P, cfg, forces=None):
     if v32 is not None and cfg["ok"]:
         H = H32.astype(np.float64)
         rp = replay_step0(S, x32.astype(np.float64), v32.astype(np.float64), H, P,
-                          F_o if forces is None else forces, cfg)
+                          F_o if forces is None else forces, cfg, R["F"]["PME_Recip"])
         vir_tot = raw["vir_nc"] + rp["vir_c"]
         Pt = 2.0 / abs(np.linalg.det(H)) * (rp["ekin"] - vir_tot) * O.PRESFAC
         raw.update(vir_tot=vir_tot, P=Pt, Ps=float(np.trace(Pt) / 3.0), T=rp["T"], x1=rp["x_new"], v1=rp["v_out"],
@@ -928,14 +955,21 @@ def list_check(S, x32, H32, ent, lst, radius, kind):
                 excluded_inter_entity_uncovered=int(len(np.setdiff1d(np.unique(k_inter[excl_inter]), have))))
 
 
+def read_u32(path):
+    """Strict little-endian uint32 dump (AA-V2 lists and entity maps)."""
+    b = _open_bytes(path)
+    if not b or len(b) % 4:
+        raise SystemExit(f"{Path(path).name}: {len(b)} bytes is no whole, non-empty uint32 file")
+    return np.frombuffer(b, dtype="<u4").astype(np.int64)
+
+
 def cmd_g0_list(a):
     _refuse(a.out)
     S = load_system(a.top, a.water_only)
     x32, H32, _ = load_frame(a.coords, a.frame)
     if len(x32) != S["natoms"]:
         raise SystemExit("coordinates and topology differ in atom count")
-    ent = np.fromfile(a.entity, dtype="<i4").astype(np.int64)
-    lst = np.fromfile(a.list, dtype="<i4").astype(np.int64)
+    ent, lst = read_u32(a.entity), read_u32(a.list)
     res = list_check(S, x32, H32, ent, lst, a.radius, a.kind)
     out = dict(scorer=SCORER_VERSION, scorer_sha256=sha256_file(__file__), oracle_sha256=ORACLE_SHA256,
                spec_sha256=SPEC_SHA256, kind=a.kind, radius=float(a.radius), step=a.step,
@@ -972,6 +1006,60 @@ def _vir6_to_33(v6):
     return T
 
 
+LINCS_4FS = (6, 2)  # PI rule for 4 fs: order and iterations at least these (one iteration leaves 9e-5 instead of 2e-6)
+
+
+def g0_mode(a, tp, P, cfg, H32, lightest):
+    """AA-V2 modes on top of the TPR's settings (rules R2-R4 above): what was asked for, plus the
+    reasons to refuse it. Changes P and cfg in place. Without the new options nothing changes."""
+    npme, factor = int(getattr(a, "npme", None) or 1), float(getattr(a, "hmr_factor", None) or 1.0)
+    tpr_grid, tpr_dt, why = list(P["grid"]), float(P["dt"]), []
+    if getattr(a, "dt", None):
+        P["dt"] = float(a.dt)
+    if getattr(a, "grid", None):
+        P["grid"] = [int(g) for g in a.grid]
+    if getattr(a, "lincs", None):
+        cfg["lincs"] = tuple(int(v) for v in a.lincs)
+    elif P["dt"] > 0.003:
+        cfg["lincs"] = LINCS_4FS
+    if P["dt"] > 0.003 and cfg["n_lincs"] and any(g < w for g, w in zip(cfg["lincs"], LINCS_4FS)):
+        why.append(f"dt 0.004 needs LINCS order >= 6 and >= 2 iterations, not {cfg['lincs']}")
+    cfg["npme"] = npme
+    stock = O.gmx_fft_grid(H32)
+    if npme not in (1, 2):
+        why.append(f"npme {npme} is not a qualified mode")
+    if not any(abs(P["dt"] - d) < 1e-12 for d in (0.002, 0.004, tpr_dt)):
+        why.append(f"dt {P['dt']} is not 0.002 or 0.004")
+    if P["dt"] > 0.003 and lightest * factor < 3.0 - 1e-6:
+        why.append(f"dt 0.004 needs repartitioned masses: the lightest atom has {lightest * factor:.3f}")
+    why += mesh_rule(P["grid"], tpr_grid, H32)
+    return dict(npme=npme, dt=P["dt"], hmr_factor=factor, grid=list(P["grid"]), tpr_grid=tpr_grid, stock_grid=stock,
+                lincs=list(cfg["lincs"])), why
+
+
+def mesh_rule(grid, tpr_grid, H32):
+    """R4: the .tpr's own mesh is always right; any other mesh must be at least as fine as stock's choice for the box in
+    every direction, with prime factors 2, 3 and 5 only."""
+    if list(grid) == list(tpr_grid):
+        return []
+    stock, why = O.gmx_fft_grid(H32), []
+    if any(g < s for g, s in zip(grid, stock)):
+        why.append(f"mesh {list(grid)} is coarser than stock's choice {stock} for this box")
+    if any(set(_factors(g)) - {2, 3, 5} for g in grid):
+        why.append(f"mesh {list(grid)} has prime factors above 5")
+    return why
+
+
+def _factors(n):
+    out, d = [], 2
+    while n > 1:
+        while n % d == 0:
+            out.append(d)
+            n //= d
+        d += 1
+    return out
+
+
 def cmd_g0_engine(a):
     _refuse(a.out)
     cal = json.loads(Path(a.cal).read_text())
@@ -987,26 +1075,56 @@ def cmd_g0_engine(a):
     solute = np.array(S["moltype"]) != "SOL"
     x32, H32, _ = load_frame(a.coords)
     H = H32.astype(np.float64)
-    blocked, checks = [], {}
+    lightest = float(S["mass"].min())
+    mode, blocked = g0_mode(a, tp, P, cfg, H32, lightest)
+    S = O.repartition_masses(S, mode["hmr_factor"])
+    grid, checks = P["grid"], {}
     if not cal.get("calibration_valid"):
         blocked.append("G0-CAL invalid: " + "; ".join(cal.get("blocked_reasons", [])))
     if sha256_file(a.tpr_dump) != cal["tpr_dump_sha256"]:
         blocked.append("TPR dump differs from the calibration's")
-    if frame_sha(x32, H32) != cal["frame_x32_sha256"]:
-        blocked.append("engine coordinates are not the calibration's gating frame (float32 x/box differ)")
+    heavy = lightest * mode["hmr_factor"] >= 3.0 - 1e-6
+    frame, frame_v, own_start, lat = cal["frame_x32_sha256"], cal["frame_v32_sha256"], False, None
+    here = frame_sha(x32, H32)
+    if getattr(a, "start_trr", None):  # rule R3
+        st = read_trr_any(a.start_trr)[0]
+        sx, sH = st["x"].astype(np.float32), st["box"].astype(np.float32)
+        given, mode["start_trr_sha256"] = frame_sha(sx, sH), sha256_file(a.start_trr)
+        own_start = heavy or given != frame
+        if given != frame and not heavy:
+            blocked.append("a start frame other than the calibration's is for repartitioned masses only")
+        if own_start:
+            frame, frame_v = given, [sha256_bytes(np.ascontiguousarray(st["v"].astype(np.float32), "<f4").tobytes())]
+        if here != given:  # the engine folds waters into the box when it builds its lists: Addendum 1 A1.1
+            lat = mode["start_frame_modulo_box"] = lattice_identity(sx, sH, x32, H32)
+    if here != frame and not (lat and lat["ok"]):
+        blocked.append("engine coordinates are not the " + ("given start frame" if own_start else
+                       "calibration's gating frame") + " (float32 x/box differ" +
+                       (", also modulo box vectors)" if lat else ")"))
     if counts != cal["counts"]:
         blocked.append("topology counts differ from the calibration's")
     v32, frs = None, None
     if a.trr01:
         frs = read_trr_any(a.trr01)
-        if frame_sha(frs[0]["x"].astype(np.float32), frs[0]["box"].astype(np.float32)) != cal["frame_x32_sha256"]:
-            blocked.append("engine trr frame 0 is not the gating frame")
+        if frame_sha(frs[0]["x"].astype(np.float32), frs[0]["box"].astype(np.float32)) != here:
+            blocked.append("engine trr frame 0 is not the frame of --coords")
+        if int(frs[0]["step"]) % mode["npme"]:
+            blocked.append(f"engine trr starts at step {frs[0]['step']}, not a PME step")
         if "v" in frs[0]:
             v32 = frs[0]["v"].astype(np.float32)
-            if sha256_bytes(np.ascontiguousarray(v32, "<f4").tobytes()) not in cal["frame_v32_sha256"]:
-                blocked.append("engine trr frame-0 v differs from the calibration's v(-dt/2)")
+            same_v = sha256_bytes(np.ascontiguousarray(v32, "<f4").tobytes()) in frame_v
+            if heavy:  # velocities of a run with normal masses would mean 580 K here
+                T0 = float(np.sum(S["mass"][:, None] * v32.astype(float) ** 2)) / (O.ndof(S) * O.BOLTZ)
+                mode["start_T"] = T0
+                if not 285.0 < T0 < 315.0:
+                    blocked.append(f"start velocities are {T0:.0f} K with the repartitioned masses")
+            if not same_v and (own_start or not heavy):
+                blocked.append("engine trr frame-0 v differs from the " + ("given start frame's" if own_start else
+                               "calibration's v(-dt/2)"))
     oraw, R, gv = oracle_raw(S, x32, H32, v32, P, cfg)
     for k, v in cal["oracle"]["gmx_energies"].items():
+        if own_start or lat or grid != mode["tpr_grid"] and k in ("Coul. recip.", "Potential"):
+            continue  # another frame, or another mesh: these two differ from the record by the mesh error
         if abs(oraw["E"][k] - v) > 1e-12 * max(1.0, abs(v)):
             blocked.append(f"oracle re-evaluation differs from the calibration record ({k})")
             break
@@ -1020,6 +1138,14 @@ def cmd_g0_engine(a):
                                     and not np.any(H32 - np.diag(np.diag(H32))))
     ident["natoms_equal"] = int(ej.get("n_solute", -1)) + 3 * int(ej.get("n_waters", -1)) == S["natoms"]
     ident["ndof_equal"] = int(ej.get("ndof", -1)) == O.ndof(S)
+    if "npme" in ej or mode["npme"] > 1:
+        ident["npme_equal"] = int(ej.get("npme", -1)) == mode["npme"]
+    if "dt" in ej or mode["dt"] > 0.003:
+        ident["dt_float_equal"] = np.float32(ej.get("dt", -1)) == np.float32(mode["dt"])
+    if counts["n_lincs"] and ("lincs_order" in ej or mode["dt"] > 0.003):
+        ident["lincs_equal"] = [ej.get("lincs_order"), ej.get("lincs_iter")] == mode["lincs"]
+    if "hmr" in ej or mode["dt"] > 0.003:
+        ident["hmr_equal"] = ej.get("hmr") is (lightest * mode["hmr_factor"] >= 2.0)
     blocked += [f"engine input identity: {k} is false" for k, v in ident.items() if not v]
     Fe = np.fromfile(a.forces, dtype="<f8")
     if Fe.size != 3 * S["natoms"]:
@@ -1033,19 +1159,19 @@ def cmd_g0_engine(a):
         eraw["vir_nc"] = _vir6_to_33(ej["virial_force"]) + _vir6_to_33(ej["virial_pme"])
         if "step0_virial_constraint" in ej:
             eraw["vir_tot"] = eraw["vir_nc"] + _vir6_to_33(ej["step0_virial_constraint"])
-    if "step0_pressure_tensor" in ej:
+    if ej.get("step0_pressure_tensor") is not None:
         eraw["P"] = np.asarray(ej["step0_pressure_tensor"], float).reshape(3, 3)
         eraw["Ps"] = float(ej.get("step0_pressure", np.trace(eraw["P"]) / 3.0))
-    if "step0_temperature" in ej:
+    if ej.get("step0_temperature") is not None:
         eraw["T"] = float(ej["step0_temperature"])
-    if "step0_constr_rmsd" in ej:
+    if ej.get("step0_constr_rmsd") is not None:
         eraw["rmsd"] = float(ej["step0_constr_rmsd"])
-    if frs is not None and len(frs) > 1 and frs[1]["step"] == 1:
+    if frs is not None and len(frs) > 1 and frs[1]["step"] == frs[0]["step"] + 1:
         eraw["x1"] = frs[1]["x"]
         if "v" in frs[1]:
             eraw["v1"] = frs[1]["v"]
     em = compare(eraw, oraw, solute, H)
-    lim = cal["limits"]
+    lim = {k: dict(v) for k, v in cal["limits"].items()}
     for mname in applicable_metrics(counts):
         L = lim.get(mname, {})
         if "limit" not in L:
@@ -1096,7 +1222,7 @@ def cmd_g0_engine(a):
         oks, why = [], []
         for path, r in gl[kind]:
             good = r["verdict"] == "PASS"
-            if r["frame_x32_sha256"] != cal["frame_x32_sha256"]:
+            if r["frame_x32_sha256"] != frame:
                 good = False
                 why.append(f"{path}: receipt frame is not the gating frame")
             if kind == "L0" and abs(r["radius"] - rc) > 1e-9:
@@ -1115,15 +1241,172 @@ def cmd_g0_engine(a):
     not_run = [k for k, c in checks.items() if c.get("status") == "NOT-RUN"]
     verdict = "BLOCKED" if blocked else "FAIL" if failing else "INCOMPLETE" if not_run else "PASS"
     out = dict(scorer=SCORER_VERSION, scorer_sha256=sha256_file(__file__), oracle_sha256=ORACLE_SHA256,
-               spec_sha256=SPEC_SHA256, conventions=CONVENTIONS, system=cal["system"], track="A",
+               spec_sha256=SPEC_SHA256, conventions=CONVENTIONS, system=cal["system"], track="A", mode=mode,
+               n_checks=sum(1 for c in checks.values() if not c.get("descriptive")),
+               n_ok=sum(1 for c in checks.values() if c.get("ok") is True),
                cal_sha256=sha256_file(a.cal), engine_json_sha256=sha256_file(a.json),
                engine_forces_sha256=sha256_file(a.forces), coords_sha256=sha256_file(a.coords),
                trr01_sha256=sha256_file(a.trr01) if a.trr01 else None, input_identity=ident, metrics=em,
                checks=checks, blocked_reasons=blocked, failing=failing, not_run=not_run, verdict=verdict)
     _write_json(a.out, out)
-    print(json.dumps(_jsonable(dict(system=cal["system"], verdict=verdict, blocked=blocked, failing=failing,
+    print(json.dumps(_jsonable(dict(system=cal["system"], mode=mode, verdict=verdict,
+                                    checks=f"{out['n_ok']}/{out['n_checks']}", blocked=blocked, failing=failing,
                                     not_run=not_run)), indent=1))
     return {"PASS": 0, "INCOMPLETE": 5, "FAIL": 4, "BLOCKED": 3}[verdict]
+
+
+def cmd_selftest_modes(a):
+    """AA-V2 controls on the real gating frame: synthetic engine dumps for every mode, written by the separate FP64
+    integrator (aa_fp64_md) in float32, must pass all checks (only the three list receipts are missing); planted errors
+    must fail or be refused."""
+    import aa_fp64_md as M
+    out = Path(a.out)
+    if out.exists():
+        raise SystemExit(f"{out} exists: refusing to overwrite")
+    out.mkdir(parents=True)
+    cal = json.loads(Path(a.cal).read_text())
+    S = load_system(a.top, cal.get("water_only", False))
+    tp = parse_tpr_dump(a.tpr_dump)
+    P, grid = params_from_tpr(tp)
+    fr = read_trr_any(a.trr)[0]
+    x32, v32, H32 = (fr[k].astype(np.float32) for k in ("x", "v", "box"))
+    n_sol = int(np.sum(np.array(S["moltype"]) != "SOL"))
+    memo, plain = {}, O.evaluate
+
+    def cached(S_, x_, H_, P_, *q, **kw):  # forces and energies do not depend on the mode: only x and the mesh count
+        key = (sha256_bytes(np.ascontiguousarray(x_).tobytes()), tuple(P_["grid"]), repr(q), repr(sorted(kw)))
+        if key not in memo:
+            memo[key] = plain(S_, x_, H_, P_, *q, **kw)
+        return memo[key]
+
+    S3 = O.repartition_masses(S, 3.0)
+    dry = dict(S3, mass=np.where(np.array(S["moltype"]) == "SOL", S["mass"], S3["mass"]))
+    heavyO = dict(S3, mass=np.where((np.array(S["moltype"]) == "SOL") & (S["mass"] > 2), S["mass"], S3["mass"]))
+    v3 = M.maxwell_start(S3, x32.astype(float), H32.astype(float), 300.0, np.random.default_rng(5)).astype(np.float32)
+    res = {}
+
+    def case(name, want, npme=1, dt=0.002, K=None, Se=None, factor=1.0, lincs=None, v0=None, scaled=False, kick=None,
+             js_edit=None, ask=None, x32=x32, step=0):
+        """Engine side: masses Se, kick factor kick, virial pass or not. Scorer side: npme, dt, factor, K."""
+        Se, K, v0 = S if Se is None else Se, list(K or grid), v32 if v0 is None else v0
+        lincs = lincs or (LINCS_4FS if dt > 0.003 else (4, 1))
+        FF = M.Forces(Se, H32.astype(float), dict(P, dt=dt, grid=K), threads=a.threads)
+        f = list(M.run(FF, x32.astype(float), v0.astype(float), 1, kick or npme, lincs, nstcomm=100, ev_every=1,
+                       f32=True, scaled_virial=scaled))
+        R = cached(S, x32.astype(np.float64), H32.astype(np.float64), dict(P, grid=K), True)
+        gv, inv = O.grouped_virials(R["V"]), {q: k for k, q in NOVA_JSON_TO_SLOT.items()}
+        E = {inv[k]: float(R["E"][k]) for k in O.NOVA_SLOTS}
+        if abs(float(np.sum(S["q"]))) <= UNCHARGED_Q:
+            E[inv["Coul_Bg"]] = 0.0
+        js = dict(GMX5X_AA_TRACK="A", n_solute=n_sol, n_waters=(S["natoms"] - n_sol) // 3, ndof=O.ndof(S), npme=npme,
+                  dt=float(np.float32(dt)), beta=float(np.float32(P["beta"])), grid=K, missed_pairs=0, overflow_flags=0,
+                  box=[float(H32[k, k]) for k in range(3)], energy=E, virial_force=O.vir6(gv["virialForce"]),
+                  virial_pme=O.vir6(gv["virialPme"]), step0_temperature=f[0]["T"], step0_constr_rmsd=f[0]["rmsd"],
+                  step0_pressure_tensor=list(np.asarray(f[0]["P"]).reshape(-1)),
+                  step0_pressure=float(np.trace(f[0]["P"]) / 3.0), step0_virial_constraint=O.vir6(f[0]["vir_c"]),
+                  hmr=bool(Se["mass"].min() >= 2.0), lincs_order=lincs[0], lincs_iter=lincs[1])
+        for k, q in (js_edit or {}).items():
+            js[k] = q
+            if q is None:
+                del js[k]
+        t = out / name
+        t.mkdir()
+        (t / "e.json").write_text(json.dumps(_jsonable(js)))
+        Fo = sum(R["F"][k] for k in O.TERMS)
+        np.asarray(Fo).astype(np.float32).astype("<f8").tofile(t / "f.f64")
+        for n_, q in enumerate(((x32, v0), (f[1]["x"], f[1]["v"]))):
+            O.write_trr(t / f"{n_}.trr", q[0], H32, v=q[1], step=step + n_, t=(step + n_) * dt)
+        (t / "x.trr").write_bytes((t / "0.trr").read_bytes() + (t / "1.trr").read_bytes())
+        ns = dict(cal=a.cal, top=a.top, tpr_dump=a.tpr_dump, coords=str(t / "0.trr"), json=str(t / "e.json"),
+                  forces=str(t / "f.f64"), trr01=str(t / "x.trr"), g0l=[], out=str(t / "score.json"), npme=npme, dt=dt,
+                  hmr_factor=factor, grid=K, lincs=None)
+        ns.update(ask or {})
+        with contextlib.redirect_stdout(io.StringIO()):
+            cmd_g0_engine(argparse.Namespace(**ns))
+        r = json.loads((t / "score.json").read_text())
+        lists = ["G0L_L0", "G0L_L1", "G0L_L2"]
+        good = r["verdict"] == "INCOMPLETE" and not r["failing"] and sorted(r["not_run"]) == lists
+        got = "OK" if good else r["verdict"]
+        ok = got == want if want in ("OK", "BLOCKED") else r["verdict"] == "FAIL" and set(want) <= set(r["failing"])
+        res[name] = dict(ok=ok, got=got, checks=f"{r['n_ok']}/{r['n_checks']}", failing=r["failing"],
+                         blocked=r["blocked_reasons"])
+        print(f"[{'PASS' if ok else 'FAIL'}] {name}: {got} {r['n_ok']}/{r['n_checks']} "
+              f"{', '.join(r['failing'][:6] or r['blocked_reasons'][:2])}"[:260], flush=True)
+        for q in ("x.trr", "f.f64", "0.trr", "1.trr"):
+            (t / q).unlink()
+
+    O.evaluate = cached
+    try:
+        m3 = dict(dt=0.004, factor=3.0, Se=S3, v0=v3)
+        case("mode1", "OK")
+        case("mode2", "OK", npme=2)
+        case("mode3", "OK", **m3)
+        if system_counts(S)["n_lincs"]:
+            case("mode3_lincs_8_2", "OK", lincs=(8, 2), ask=dict(lincs=[8, 2]), **m3)
+            case("bad_lincs_4_1", "BLOCKED", lincs=(4, 1), ask=dict(lincs=[4, 1]), **m3)
+            case("bad_lincs_4_1_in_json", "BLOCKED", lincs=(4, 1), **m3)
+            case("bad_lincs_4_1_not_told", ["U1", "C1"], lincs=(4, 1), js_edit=dict(lincs_order=6, lincs_iter=2), **m3)
+            case("bad_json_without_lincs", "BLOCKED", js_edit=dict(lincs_order=None), **m3)
+        case("mode3_npme2", "OK", npme=2, **m3)
+        two = list(M.run(M.Forces(S3, H32.astype(float), dict(P, dt=0.004), threads=a.threads), x32.astype(float),
+                         v3.astype(float), 2, 2))[-1]
+        x4 = two["x"].astype(np.float32)
+        v4 = (two["v"] * math.sqrt(300.0 / M.temperature(S3, two["v"]))).astype(np.float32)
+        O.write_trr(out / "start4.trr", x4, H32, v=v4, step=6250, t=25.0)
+        O.write_trr(out / "hot.trr", x4, H32, v=v32, step=6250, t=25.0)
+        own = dict(m3, npme=2, x32=x4, v0=v4, step=6250, ask=dict(start_trr=str(out / "start4.trr")))
+        case("mode3_own_start_frame", "OK", **own)
+        L = np.diag(H32)
+        far = x4.copy()  # as stock writes it: some waters outside the box, some split across a face
+        w = far[n_sol:].reshape(-1, 3, 3)
+        w[:25] -= np.array([L[0], 0, 0], np.float32)
+        w[25:50] += np.array([0, L[1], 0], np.float32)
+        w[50:60, 2] -= np.array([0, 0, L[2]], np.float32)
+        O.write_trr(out / "far.trr", far, H32, v=v4, step=6250, t=25.0)
+        fold = M.fold_waters(far, H32, n_sol)
+        off = fold.copy()
+        off[n_sol + 4, 1] += np.float32(2e-6)
+        told = dict(own, ask=dict(start_trr=str(out / "far.trr")))
+        case("mode3_start_folded", "OK", **dict(told, x32=fold))
+        case("bad_start_one_atom_moved_2e-6nm", "BLOCKED", **dict(told, x32=off))
+        case("bad_start_folded_other_velocities", "BLOCKED", **dict(told, x32=fold, v0=v3))
+        O.write_trr(out / "gating.trr", x32, H32, v=v32, step=0, t=0.0)
+        there = x32.copy()
+        there[n_sol:n_sol + 90] += np.array([0, 0, L[2]], np.float32)
+        case("mode2_other_image", "OK", npme=2, x32=there, ask=dict(start_trr=str(out / "gating.trr")))
+        case("bad_other_image_not_told", "BLOCKED", npme=2, x32=there)
+        case("bad_start_not_told", "BLOCKED", **dict(own, ask=None))
+        case("bad_start_other_frame", "BLOCKED", **dict(own, x32=x32))
+        case("bad_start_other_velocities", "BLOCKED", **dict(own, v0=v3))
+        case("bad_start_580K", "BLOCKED", **dict(own, v0=v32, ask=dict(start_trr=str(out / "hot.trr"))))
+        case("bad_start_odd_step", "BLOCKED", **dict(own, step=6251))
+        case("bad_start_in_mode1", "BLOCKED", x32=x4, v0=v4, ask=dict(start_trr=str(out / "start4.trr")))
+        case("bad_gating_frame_580K", "BLOCKED", **dict(m3, v0=v32))
+        fine = [54, 54, 54]
+        case("mesh_54", "OK", npme=2, K=fine)
+        case("bad_single_kick", ["U2", "U3"], npme=2, kick=1)
+        case("bad_double_kick_in_mode1", ["U2", "U3"], npme=1, kick=2)
+        case("bad_scaled_virial", ["V2", "P1"], npme=2, scaled=True)
+        case("bad_water_not_repartitioned", ["U3", "K1"], js_edit=dict(hmr=True), **dict(m3, Se=dry))
+        case("bad_oxygen_mass_kept", ["U3", "K1"], **dict(m3, Se=heavyO))
+        case("bad_json_without_npme", "BLOCKED", npme=2, js_edit=dict(npme=None))
+        case("bad_json_npme1", "BLOCKED", npme=2, js_edit=dict(npme=1))
+        case("bad_json_dt", "BLOCKED", js_edit=dict(dt=0.002), **m3)
+        case("bad_json_without_hmr", "BLOCKED", js_edit=dict(hmr=None), **m3)
+        case("bad_4fs_light_hydrogens", "BLOCKED", dt=0.004)
+        case("bad_mesh_48", "BLOCKED", K=[48, 48, 48])
+        case("bad_mesh_56", "BLOCKED", K=[56, 56, 56])
+        case("bad_mesh_not_told", "BLOCKED", K=fine, ask=dict(grid=None))
+    finally:
+        O.evaluate = plain
+    for q in ("start4.trr", "hot.trr", "far.trr", "gating.trr"):
+        (out / q).unlink()
+    n = sum(r["ok"] for r in res.values())
+    _write_json(out / "selftest_modes.json", dict(scorer=SCORER_VERSION, scorer_sha256=sha256_file(__file__),
+                                                  oracle_sha256=ORACLE_SHA256, system=cal["system"], n_pass=n,
+                                                  n_fail=len(res) - n, results=res))
+    print(f"SELFTEST-MODES {'PASS' if n == len(res) else 'FAIL'} {n}/{len(res)}")
+    return 0 if n == len(res) else 1
 
 
 def cmd_frame_dump(a):
@@ -1609,8 +1892,24 @@ def main(argv=None):
     s.add_argument("--forces", required=True, help="<f8 (N,3) total forces in canonical atom order")
     s.add_argument("--trr01", default="", help="engine trr with step 0 (x, v) and step 1 (x, v) for U1-U3")
     s.add_argument("--g0l", action="append", default=[], help="g0-list receipt (L0, L1 and L2 are required)")
+    s.add_argument("--npme", type=int, default=1, help="AA-V2 Mode 2: PME every N-th step with N times its kick")
+    s.add_argument("--dt", type=float, default=None, help="time step in ps if it differs from the .tpr (0.004: Mode 3)")
+    s.add_argument("--hmr-factor", type=float, default=1.0,
+                   help="stock's mass-repartition-factor, applied to the masses of --top (solute and water); leave it at "
+                        "1 when --top already holds repartitioned masses")
+    s.add_argument("--grid", type=int, nargs=3, default=None, help="PME mesh of the engine if it differs from the .tpr")
+    s.add_argument("--lincs", type=int, nargs=2, default=None, help="LINCS order and iterations of the engine")
+    s.add_argument("--start-trr", default=None, help="repartitioned masses: the start frame given to the engine")
     s.add_argument("--out", required=True)
     s.set_defaults(fn=cmd_g0_engine)
+    s = sp.add_parser("selftest-modes", help="AA-V2: synthetic engines of every mode and planted errors")
+    s.add_argument("--cal", required=True)
+    s.add_argument("--top", required=True)
+    s.add_argument("--tpr-dump", required=True)
+    s.add_argument("--trr", required=True, help="the calibration's gating frame")
+    s.add_argument("--threads", type=int, default=1)
+    s.add_argument("--out", required=True)
+    s.set_defaults(fn=cmd_selftest_modes)
     s = sp.add_parser("selftest")
     s.add_argument("--inputs", required=True, help="directory with the SURF74 top/itp files and pre_em.gro")
     s.add_argument("--lab-edr-root", default="",

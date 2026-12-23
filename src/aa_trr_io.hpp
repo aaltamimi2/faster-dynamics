@@ -264,9 +264,11 @@ inline void readTrrFrame0(const std::string& path, std::vector<float>& x, std::v
 class TrrWriter
 {
 public:
-    explicit TrrWriter(const std::string& path) : path_(path), part_(path + ".part")
+    // A live writer appends only after the checkpoint has verified the output prefix.
+    explicit TrrWriter(const std::string& path, bool append = false, bool live = false) :
+        path_(path), part_(live || append ? path : path + ".part")
     {
-        fp_ = std::fopen(part_.c_str(), "wb");
+        fp_ = std::fopen(part_.c_str(), append ? "ab" : "wb");
         if (!fp_)
         {
             throw std::runtime_error("trr: cannot create " + part_);
@@ -348,7 +350,7 @@ public:
     {
         if (fp_)
         {
-            std::fflush(fp_);
+            if (std::fflush(fp_) != 0) throw std::runtime_error("trr: flush failed on " + path_);
         }
     }
 
@@ -359,9 +361,9 @@ public:
             return;
         }
         const bool ok = std::fflush(fp_) == 0;
-        std::fclose(fp_);
+        const bool closed = std::fclose(fp_) == 0;
         fp_ = nullptr;
-        if (!ok || std::rename(part_.c_str(), path_.c_str()) != 0)
+        if (!ok || !closed || (part_ != path_ && std::rename(part_.c_str(), path_.c_str()) != 0))
         {
             throw std::runtime_error("trr: cannot finalize " + path_);
         }

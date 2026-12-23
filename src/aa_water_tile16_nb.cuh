@@ -49,14 +49,14 @@ struct AaTile16ListWorkspace
     uint32_t* d_tRange       = nullptr; // [maxTiles] packed (start << 5) | len (len in 1..16)
     float4*   d_tCenter      = nullptr; // [maxTiles] AABB center in primary box
     float4*   d_tHalf        = nullptr; // [maxTiles] AABB half-extents (hx, hy, hz, 0)
-    uint16_t* d_tOuter       = nullptr; // [maxTiles * kMaxTile16Outer]
+    uint32_t* d_tOuter       = nullptr; // [maxTiles * kMaxTile16Outer]
     int*      d_tOuterN      = nullptr; // [maxTiles]
-    uint16_t* d_tInner       = nullptr; // [maxTiles * kMaxTile16Inner]
+    uint32_t* d_tInner       = nullptr; // [maxTiles * kMaxTile16Inner]
     int*      d_tInnerN      = nullptr; // [maxTiles]
     // FullTurbo v2 Tile-K1 (full non-half tile AABB pre-filter for zero-atomic Full K2_WW!)
-    uint16_t* d_tFullOuter   = nullptr; // [maxTiles * kMaxTile16FullOuter]
+    uint32_t* d_tFullOuter   = nullptr; // [maxTiles * kMaxTile16FullOuter]
     int*      d_tFullOuterN  = nullptr; // [maxTiles]
-    uint16_t* d_tFullInner   = nullptr; // [maxTiles * kMaxTile16FullInner]
+    uint32_t* d_tFullInner   = nullptr; // [maxTiles * kMaxTile16FullInner]
     int*      d_tFullInnerN  = nullptr; // [maxTiles]
 };
 
@@ -70,6 +70,7 @@ inline bool allocateTile16ListWorkspace(AaTile16ListWorkspace& tws, int nWaters,
     tws.nWaters  = nWaters;
     tws.nxy      = nxy;
     tws.nCols    = nxy * nxy;
+    if (!aaColumnsCanHold(nWaters, tws.nCols)) return false; // 8 x 8 columns: 16,384 waters
     tws.maxTiles = (nWaters + kTile16Size - 1) / kTile16Size + tws.nCols + 4;
 
     const size_t nw = size_t(nWaters > 0 ? nWaters : 1);
@@ -84,13 +85,13 @@ inline bool allocateTile16ListWorkspace(AaTile16ListWorkspace& tws, int nWaters,
     if (cudaMalloc(&tws.d_tRange,      mt * sizeof(uint32_t)) != cudaSuccess) return false;
     if (cudaMalloc(&tws.d_tCenter,     mt * sizeof(float4)) != cudaSuccess) return false;
     if (cudaMalloc(&tws.d_tHalf,       mt * sizeof(float4)) != cudaSuccess) return false;
-    if (cudaMalloc(&tws.d_tOuter,      mt * kMaxTile16Outer * sizeof(uint16_t)) != cudaSuccess) return false;
+    if (cudaMalloc(&tws.d_tOuter,      mt * kMaxTile16Outer * sizeof(uint32_t)) != cudaSuccess) return false;
     if (cudaMalloc(&tws.d_tOuterN,     mt * sizeof(int)) != cudaSuccess) return false;
-    if (cudaMalloc(&tws.d_tInner,      mt * kMaxTile16Inner * sizeof(uint16_t)) != cudaSuccess) return false;
+    if (cudaMalloc(&tws.d_tInner,      mt * kMaxTile16Inner * sizeof(uint32_t)) != cudaSuccess) return false;
     if (cudaMalloc(&tws.d_tInnerN,     mt * sizeof(int)) != cudaSuccess) return false;
-    if (cudaMalloc(&tws.d_tFullOuter,  mt * kMaxTile16FullOuter * sizeof(uint16_t)) != cudaSuccess) return false;
+    if (cudaMalloc(&tws.d_tFullOuter,  mt * kMaxTile16FullOuter * sizeof(uint32_t)) != cudaSuccess) return false;
     if (cudaMalloc(&tws.d_tFullOuterN, mt * sizeof(int)) != cudaSuccess) return false;
-    if (cudaMalloc(&tws.d_tFullInner,  mt * kMaxTile16FullInner * sizeof(uint16_t)) != cudaSuccess) return false;
+    if (cudaMalloc(&tws.d_tFullInner,  mt * kMaxTile16FullInner * sizeof(uint32_t)) != cudaSuccess) return false;
     if (cudaMalloc(&tws.d_tFullInnerN, mt * sizeof(int)) != cudaSuccess) return false;
     return true;
 }
@@ -366,8 +367,8 @@ __global__ void aaBuildTile16HalfListKernel(
     const float4 hi    = tws.d_tHalf[ti];
     const float rOut2  = cfg.rOuterOO * cfg.rOuterOO;
     const float rIn2   = cfg.rInnerOO * cfg.rInnerOO;
-    const int outBase  = ti * kMaxTile16Outer;
-    const int inBase   = ti * kMaxTile16Inner;
+    const size_t outBase  = size_t(ti) * kMaxTile16Outer;
+    const size_t inBase   = size_t(ti) * kMaxTile16Inner;
     int nOut = 0, nIn = 0, overflow = 0;
 
     for (int tjBase = 0; tjBase < nT; tjBase += 32)
@@ -386,7 +387,7 @@ __global__ void aaBuildTile16HalfListKernel(
         if (inOut)
         {
             const int pos = nOut + __popc(outMask & ((1U << lane) - 1U));
-            if (pos < tws.maxTileOuter) tws.d_tOuter[outBase + pos] = uint16_t(tj);
+            if (pos < tws.maxTileOuter) tws.d_tOuter[outBase + pos] = uint32_t(tj);
             else overflow = 1;
         }
         nOut += __popc(outMask);
@@ -395,7 +396,7 @@ __global__ void aaBuildTile16HalfListKernel(
         if (inIn)
         {
             const int pos = nIn + __popc(inMask & ((1U << lane) - 1U));
-            if (pos < tws.maxTileInner) tws.d_tInner[inBase + pos] = uint16_t(tj);
+            if (pos < tws.maxTileInner) tws.d_tInner[inBase + pos] = uint32_t(tj);
             else overflow = 1;
         }
         nIn += __popc(inMask);
@@ -432,8 +433,8 @@ __global__ void aaPruneTile16InnerKernel(
     const float4 ci    = tws.d_tCenter[ti];
     const float4 hi    = tws.d_tHalf[ti];
     const int nOut     = tws.d_tOuterN[ti];
-    const int outBase  = ti * kMaxTile16Outer;
-    const int inBase   = ti * kMaxTile16Inner;
+    const size_t outBase  = size_t(ti) * kMaxTile16Outer;
+    const size_t inBase   = size_t(ti) * kMaxTile16Inner;
     const float rIn2   = cfg.rInnerOO * cfg.rInnerOO;
     int nIn = 0, overflow = 0;
 
@@ -453,7 +454,7 @@ __global__ void aaPruneTile16InnerKernel(
         if (keep)
         {
             const int pos = nIn + __popc(m & ((1U << lane) - 1U));
-            if (pos < tws.maxTileInner) tws.d_tInner[inBase + pos] = uint16_t(tj);
+            if (pos < tws.maxTileInner) tws.d_tInner[inBase + pos] = uint32_t(tj);
             else overflow = 1;
         }
         nIn += __popc(m);
@@ -494,8 +495,8 @@ __global__ void aaBuildTile16FullListKernel(
     const float4 hi    = tws.d_tHalf[ti];
     const float rOut2  = cfg.rOuterOO * cfg.rOuterOO;
     [[maybe_unused]] const float rIn2   = cfg.rInnerOO * cfg.rInnerOO;
-    const int outBase  = ti * kMaxTile16FullOuter;
-    [[maybe_unused]] const int inBase   = ti * kMaxTile16FullInner;
+    const size_t outBase  = size_t(ti) * kMaxTile16FullOuter;
+    [[maybe_unused]] const size_t inBase   = size_t(ti) * kMaxTile16FullInner;
     int nOut = 0, overflow = 0;
     [[maybe_unused]] int nIn = 0;
 
@@ -524,7 +525,7 @@ __global__ void aaBuildTile16FullListKernel(
         if (inOut)
         {
             const int pos = nOut + __popc(outMask & ((1U << lane) - 1U));
-            if (pos < tws.maxTileFullOuter) tws.d_tFullOuter[outBase + pos] = uint16_t(tj);
+            if (pos < tws.maxTileFullOuter) tws.d_tFullOuter[outBase + pos] = uint32_t(tj);
             else overflow = 1;
         }
         nOut += __popc(outMask);
@@ -535,7 +536,7 @@ __global__ void aaBuildTile16FullListKernel(
             if (inIn)
             {
                 const int pos = nIn + __popc(inMask & ((1U << lane) - 1U));
-                if (pos < tws.maxTileFullInner) tws.d_tFullInner[inBase + pos] = uint16_t(tj);
+                if (pos < tws.maxTileFullInner) tws.d_tFullInner[inBase + pos] = uint32_t(tj);
                 else overflow = 1;
             }
             nIn += __popc(inMask);
@@ -573,8 +574,8 @@ __global__ void aaPruneTile16FullInnerKernel(
     const float4 ci    = tws.d_tCenter[ti];
     const float4 hi    = tws.d_tHalf[ti];
     const int nOut     = tws.d_tFullOuterN[ti];
-    const int outBase  = ti * kMaxTile16FullOuter;
-    const int inBase   = ti * kMaxTile16FullInner;
+    const size_t outBase  = size_t(ti) * kMaxTile16FullOuter;
+    const size_t inBase   = size_t(ti) * kMaxTile16FullInner;
     const float rIn2   = cfg.rInnerOO * cfg.rInnerOO;
     int nIn = 0, overflow = 0;
 
@@ -601,7 +602,7 @@ __global__ void aaPruneTile16FullInnerKernel(
         if (keep)
         {
             const int pos = nIn + __popc(m & ((1U << lane) - 1U));
-            if (pos < tws.maxTileFullInner) tws.d_tFullInner[inBase + pos] = uint16_t(tj);
+            if (pos < tws.maxTileFullInner) tws.d_tFullInner[inBase + pos] = uint32_t(tj);
             else overflow = 1;
         }
         nIn += __popc(m);
@@ -617,14 +618,14 @@ __global__ void aaBuildPerWaterInnerFromTilesKernel(
     const float4* __restrict__     wO,
     AaTile16ListWorkspace          tws,
     const AaBoxState* __restrict__ d_box,
-    uint16_t* __restrict__         d_innerWW,
+    uint32_t* __restrict__         d_innerWW,
     int* __restrict__              d_innerCountWW,
     int* __restrict__              d_coreCountWW,
     AaListConfig                   cfg,
     AaAccumulators* __restrict__   d_acc)
 {
     __shared__ float4   s_jO[kTile16Size];
-    __shared__ uint16_t s_shell[kTile16Size][kPruneMaxShellSmem]; // 16 * 256 * 2 B = 8 KB smem!
+    __shared__ uint32_t s_shell[kTile16Size][kPruneMaxShellSmem]; // 16 * 320 * 4 B = 20 KB smem (retired mode)
 
     const int nT = *tws.d_nTiles;
     const int ti = blockIdx.x;
@@ -643,16 +644,16 @@ __global__ void aaBuildPerWaterInnerFromTilesKernel(
     const bool iValid   = (ii < iLen);
 
     float3 pi = make_float3(0.0f, 0.0f, 0.0f);
-    int inBase = 0;
+    size_t inBase = 0;
     if (iValid)
     {
         const float4 oi = __ldg(&wO[wi]);
         pi     = make_float3(oi.x, oi.y, oi.z);
-        inBase = wi * cfg.maxInnerWW;
+        inBase = size_t(wi) * size_t(cfg.maxInnerWW);
     }
 
     const int nTIn         = tws.d_tFullInnerN[ti];
-    const int tInBase      = ti * kMaxTile16FullInner;
+    const size_t tInBase      = size_t(ti) * kMaxTile16FullInner;
     const float rIn2       = cfg.rInnerOO * cfg.rInnerOO;
     const float rCorePrune = fmaxf(0.5f, cfg.rInnerOO - 0.190f);
     const float rCore2     = rCorePrune * rCorePrune;
@@ -695,7 +696,7 @@ __global__ void aaBuildPerWaterInnerFromTilesKernel(
             if (isCore)
             {
                 const int pos = nCore + __popc(cSub & ((1U << lane8) - 1U));
-                if (pos < cfg.maxInnerWW) d_innerWW[inBase + pos] = uint16_t(wj);
+                if (pos < cfg.maxInnerWW) d_innerWW[inBase + pos] = uint32_t(wj);
                 else overflow = 1;
             }
             nCore += __popc(cSub);
@@ -705,7 +706,7 @@ __global__ void aaBuildPerWaterInnerFromTilesKernel(
             if (isShell)
             {
                 const int pos = nShell + __popc(sSub & ((1U << lane8) - 1U));
-                s_shell[ii][pos] = uint16_t(wj);
+                s_shell[ii][pos] = uint32_t(wj);
             }
             nShell += __popc(sSub);
         }
@@ -734,16 +735,16 @@ __global__ void aaBuildPerWaterInnerFromTilesKernel(
 
 // M5v Pillar 3: FastK1 v2 — 256 thr/block (16 lanes/water x 16 waters/tile, 8 j-tiles/barrier = 1 pass/j-tile!).
 //   ZoneMode = 0: Flat d_outerWW + d_innerWW (ONLY 2 KB smem, 0 B partition buffer, 100% occupancy!)
-//   ZoneMode = 1: Legacy 2-Zone [Core | Shell] (12 KB smem, m5u backward compat)
-//   ZoneMode = 2: M5v 3-Zone [Core | Mid | Far] (14 KB smem, dual-frame/dual-cadence sized caps, fail-safe spill to Core!)
+//   ZoneMode = 1: Legacy 2-Zone [Core | Shell] (22 KB smem, m5u backward compat)
+//   ZoneMode = 2: M5v 3-Zone [Core | Mid | Far] (26 KB smem, dual-frame/dual-cadence sized caps, fail-safe spill to Core!)
 template<int ZoneMode = 1>
 __global__ void aaBuildPerWaterOuterInnerFromTilesKernel(
     const float4* __restrict__     wO,
     AaTile16ListWorkspace          tws,
     const AaBoxState* __restrict__ d_box,
-    uint16_t* __restrict__         d_outerWW,
+    uint32_t* __restrict__         d_outerWW,
     int* __restrict__              d_outerCountWW,
-    uint16_t* __restrict__         d_innerWW,
+    uint32_t* __restrict__         d_innerWW,
     int* __restrict__              d_innerCountWW,
     int* __restrict__              d_coreCountWW,
     int* __restrict__              d_midCountWW,
@@ -753,9 +754,9 @@ __global__ void aaBuildPerWaterOuterInnerFromTilesKernel(
     __shared__ float4   s_jO[8 * kTile16Size]; // 128 * 16 B = 2 KB (8 j-tiles per barrier!)
     __shared__ int      s_jStart[8];
     __shared__ int      s_jLen[8];
-    [[maybe_unused]] __shared__ uint16_t s_shell[(ZoneMode == 1) ? kTile16Size : 1][(ZoneMode == 1) ? kPruneMaxShellSmem : 1];
-    [[maybe_unused]] __shared__ uint16_t s_mid[(ZoneMode == 2) ? kTile16Size : 1][(ZoneMode == 2) ? kPruneMaxMidSmem : 1];
-    [[maybe_unused]] __shared__ uint16_t s_far[(ZoneMode == 2) ? kTile16Size : 1][(ZoneMode == 2) ? kPruneMaxFarSmem : 1];
+    [[maybe_unused]] __shared__ uint32_t s_shell[(ZoneMode == 1) ? kTile16Size : 1][(ZoneMode == 1) ? kPruneMaxShellSmem : 1];
+    [[maybe_unused]] __shared__ uint32_t s_mid[(ZoneMode == 2) ? kTile16Size : 1][(ZoneMode == 2) ? kPruneMaxMidSmem : 1];
+    [[maybe_unused]] __shared__ uint32_t s_far[(ZoneMode == 2) ? kTile16Size : 1][(ZoneMode == 2) ? kPruneMaxFarSmem : 1];
 
     const int nT = *tws.d_nTiles;
     const int ti = blockIdx.x;
@@ -774,18 +775,18 @@ __global__ void aaBuildPerWaterOuterInnerFromTilesKernel(
     const bool iValid   = (ii < iLen);
 
     float3 pi   = make_float3(0.0f, 0.0f, 0.0f);
-    int outBase = 0;
-    int inBase  = 0;
+    size_t outBase = 0;
+    size_t inBase  = 0;
     if (iValid)
     {
         const float4 oi = __ldg(&wO[wi]);
         pi      = make_float3(oi.x, oi.y, oi.z);
-        outBase = wi * cfg.maxOuterWW;
-        inBase  = wi * cfg.maxInnerWW;
+        outBase = size_t(wi) * size_t(cfg.maxOuterWW);
+        inBase  = size_t(wi) * size_t(cfg.maxInnerWW);
     }
 
     const int nTOut        = tws.d_tFullOuterN[ti];
-    const int tOutBase     = ti * kMaxTile16FullOuter;
+    const size_t tOutBase     = size_t(ti) * kMaxTile16FullOuter;
     const float rOut2      = cfg.rOuterOO * cfg.rOuterOO;
     const float rIn2       = cfg.rInnerOO * cfg.rInnerOO;
     [[maybe_unused]] const float rCorePrune = (ZoneMode == 2) ? kThreeZoneZ1 : fmaxf(0.5f, cfg.rInnerOO - 0.230f);
@@ -871,7 +872,7 @@ __global__ void aaBuildPerWaterOuterInnerFromTilesKernel(
             if (isOut)
             {
                 const int pos = nOut + __popc(oSub & ((1U << lane16) - 1U));
-                if (pos < cfg.maxOuterWW) d_outerWW[outBase + pos] = uint16_t(wj);
+                if (pos < cfg.maxOuterWW) d_outerWW[outBase + pos] = uint32_t(wj);
                 else overflow = 1;
             }
             nOut += __popc(oSub);
@@ -881,7 +882,7 @@ __global__ void aaBuildPerWaterOuterInnerFromTilesKernel(
             if (isCore)
             {
                 const int pos = nCore + __popc(cSub & ((1U << lane16) - 1U));
-                if (pos < cfg.maxInnerWW) d_innerWW[inBase + pos] = uint16_t(wj);
+                if (pos < cfg.maxInnerWW) d_innerWW[inBase + pos] = uint32_t(wj);
                 else overflow = 1;
             }
             nCore += __popc(cSub);
@@ -893,7 +894,7 @@ __global__ void aaBuildPerWaterOuterInnerFromTilesKernel(
                 if (isShell)
                 {
                     const int pos = nShell + __popc(sSub & ((1U << lane16) - 1U));
-                    s_shell[ii][pos] = uint16_t(wj);
+                    s_shell[ii][pos] = uint32_t(wj);
                 }
                 nShell += __popc(sSub);
             }
@@ -904,7 +905,7 @@ __global__ void aaBuildPerWaterOuterInnerFromTilesKernel(
                 if (isMid)
                 {
                     const int pos = nMid + __popc(mSub & ((1U << lane16) - 1U));
-                    s_mid[ii][pos] = uint16_t(wj);
+                    s_mid[ii][pos] = uint32_t(wj);
                 }
                 nMid += __popc(mSub);
 
@@ -913,7 +914,7 @@ __global__ void aaBuildPerWaterOuterInnerFromTilesKernel(
                 if (isFar)
                 {
                     const int pos = nFar + __popc(fSub & ((1U << lane16) - 1U));
-                    s_far[ii][pos] = uint16_t(wj);
+                    s_far[ii][pos] = uint32_t(wj);
                 }
                 nFar += __popc(fSub);
             }
@@ -1240,7 +1241,7 @@ __global__ void __launch_bounds__(64, MinBlocks) aaWaterTile16HalfKernel(
         __syncthreads();
 
         const int cnt  = tws.d_tInnerN[ti];
-        const int base = ti * kMaxTile16Inner;
+        const int base = ti * kMaxTile16Inner; // fits 32 bits: tile modes refuse more than 65,536 waters
 
         // Loop over assigned half of j-tiles (k = 0,2,4.. for part=0; k = 1,3,5.. for part=1),
         // PLUS 1 final self-tile pass on part == 0 (handles both even and odd cnt cleanly!).
@@ -1594,6 +1595,7 @@ inline void launchWaterTile16HalfNb(
     const float*           d_ewaldG = nullptr,
     const AaEwaldPoly13*   poly13 = nullptr)
 {
+#ifdef GMX5X_AA_LEGACY_M5_MODES
     if (W.nWaters <= 0) return;
     if (zeroForceBuffers)
     {
@@ -1617,6 +1619,10 @@ inline void launchWaterTile16HalfNb(
         if (calcEV) aaWaterTile16HalfKernel<true,  0><<<blocks, 64, 0, stream>>>(W, d_box, tws, p, d_acc);
         else        aaWaterTile16HalfKernel<false, 0><<<blocks, 64, 0, stream>>>(W, d_box, tws, p, d_acc);
     }
+#else
+    (void)W; (void)d_box; (void)tws; (void)calcEV; (void)p; (void)d_acc; (void)stream;
+    (void)zeroForceBuffers; (void)d_ewaldG; (void)poly13;
+#endif
 }
 
 #endif // __CUDACC__

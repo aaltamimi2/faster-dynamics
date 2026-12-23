@@ -1,20 +1,10 @@
-// Production AA M1/M2 Standalone MD Engine CLI (connects NOVA K1-K4 AaForceEngine + VERA K5-K6 AaMdIntegrator).
-// Owned by NOVA (0.5) & VERA (0.3) on branch experimental/aa-gpu-kernel.
-//
-// Modes:
-//   --mode g0      : Step-0 force/energy/virial/list dump + step-0 -> step-1 G0-U update (2-frame TRR + full §10 JSON)
-//   --mode g1-nve  : Exact NVE run (default 50,000 steps, 100-step CSV energy series, G0-T spot frames, optional TRR)
-//   --mode g1-nvt  : Exact V-rescale NVT run (default 260,000 steps = 520 ps, 100-step CSV, T5 TRR frames, G0-T spots)
-//   --mode bench   : Paired wall-time throughput benchmark (identical nstcalcenergy/nstenergy/nstcomm as stock M0!)
-//
-// Start state inputs:
-//   --frame-prefix <p> : Bitwise <f4 _x.f32, _v.f32, _box.f32 from LYRA's aa_gate_score.py frame-dump
-//   --trr <s0.trr>     : Bitwise float32 frame-0 x/v/box via VERA's src/aa_trr_io.hpp
-//   --gro <file.gro>   : Exact-float32 .gro (fallback when velocities are zero or from .gro)
-//
-// Build (sm_89 on gmx5x_aa_g2, ZERO -use_fast_math):
-//   nvcc -std=c++17 -O3 -arch=sm_89 -Isrc src/aa_md_cli.cu -o aa_md_cli -lcufft
-#include "aa_gro_top_loader.hpp"
+// AA-V2 CLI. G0 dumps the complete unscaled force before the first update.
+// Dynamics and benchmarks share one absolute-step schedule and one graph planner.
+#include "aa_v2_cli.hpp"
+#include "aa_v2_graph_plan.hpp"
+#include <csignal>
+#include <tuple>
+#include <type_traits>
 #include "aa_force_engine.cuh"
 #include "aa_list_audit.cuh"
 #include "aa_md_gpu.hpp"
@@ -43,8 +33,22 @@
 
 using namespace gmx5x::aa;
 
+// The capability comes from the list producer. Older headers keep their
+// every-step displacement check and both conditional launches.
+#if defined(GMX5X_AA_SHD_SKIN_CADENCE_5_10) && GMX5X_AA_SHD_SKIN_CADENCE_5_10
+static constexpr AaShdCadence shdCadence = AaShdCadence::select(true);
+#else
+static constexpr AaShdCadence shdCadence = AaShdCadence::select(false);
+#endif
+
+static int listCheckStride(const AaForceEngineConfig& cfg, const AaOptions& opt)
+{
+    return cfg.waterMode==WaterNbMode::ShdHalf ? shdCadence.checkStride : opt.prune;
+}
+
 static const char* waterModeName(WaterNbMode m)
 {
+    if (m == WaterNbMode::ShdHalf) return "shd_half";
     if (m == WaterNbMode::Half) return "half";
     if (m == WaterNbMode::Cluster4x8) return "cluster4x8";
     if (m == WaterNbMode::Quad4x8) return "quad4x8";
@@ -55,6 +59,7 @@ static const char* waterModeName(WaterNbMode m)
 
 static const char* pmeModeName(PmeMode m)
 {
+    if (m == PmeMode::General) return "general";
     return (m == PmeMode::Fft52) ? "fft52" : "cufft";
 }
 
@@ -79,49 +84,16 @@ static const char* ewaldModeName(EwaldForceMode m)
         }                                                                                        \
     } while (0)
 
-static void ensureDir(const std::string& path)
-{
-    if (path.empty()) return;
-    std::string cur;
-    for (size_t i = 0; i < path.size(); ++i)
-    {
-        cur.push_back(path[i]);
-        if (path[i] == '/' && cur.size() > 1)
-        {
-            ::mkdir(cur.c_str(), 0755);
-        }
-    }
-    ::mkdir(cur.c_str(), 0755);
-}
 
-// Overlay bitwise float32 start state (x, v, box) from frame 0 of a GROMACS .trr file via VERA's aa_trr_io.hpp.
-static void overlayTrrFrame0(AaLoadedSystem& sys, const std::string& trrPath)
+static volatile std::sig_atomic_t aaStop = 0;
+static void onSignal(int sig) { aaStop = sig; }
+
+static void checkWaterPermutation(const std::vector<int>& ids)
 {
-    std::vector<float> x, v;
-    float boxDiag[3] = {0.0f, 0.0f, 0.0f};
-    readTrrFrame0(trrPath, x, v, boxDiag);
-    const int nTot = sys.nSolute + 3 * sys.nWaters;
-    if (int(x.size()) != nTot * 3 || int(v.size()) != nTot * 3)
-    {
-        throw std::runtime_error("TRR natoms mismatch (" + std::to_string(x.size() / 3) +
-                                 " != " + std::to_string(nTot) + ")");
-    }
-    sys.box = makeAaBoxState(boxDiag[0], boxDiag[1], boxDiag[2]);
-    for (int i = 0; i < sys.nSolute; ++i)
-    {
-        sys.solXQ[i].x = x[i*3+0]; sys.solXQ[i].y = x[i*3+1]; sys.solXQ[i].z = x[i*3+2];
-        sys.solVM[i].x = v[i*3+0]; sys.solVM[i].y = v[i*3+1]; sys.solVM[i].z = v[i*3+2];
-    }
-    for (int w = 0; w < sys.nWaters; ++w)
-    {
-        const int b = sys.nSolute + 3 * w;
-        sys.wO[w]  = make_float4(x[(b+0)*3+0], x[(b+0)*3+1], x[(b+0)*3+2], 0.0f);
-        sys.wH1[w] = make_float4(x[(b+1)*3+0], x[(b+1)*3+1], x[(b+1)*3+2], 0.0f);
-        sys.wH2[w] = make_float4(x[(b+2)*3+0], x[(b+2)*3+1], x[(b+2)*3+2], 0.0f);
-        sys.vO[w]  = make_float4(v[(b+0)*3+0], v[(b+0)*3+1], v[(b+0)*3+2], 0.0f);
-        sys.vH1[w] = make_float4(v[(b+1)*3+0], v[(b+1)*3+1], v[(b+1)*3+2], 0.0f);
-        sys.vH2[w] = make_float4(v[(b+2)*3+0], v[(b+2)*3+1], v[(b+2)*3+2], 0.0f);
-    }
+    std::vector<unsigned char> used(ids.size());
+    for (int id:ids)
+        if (id<0 || size_t(id)>=used.size() || used[size_t(id)]++)
+            throw std::runtime_error("invalid canonical water permutation");
 }
 
 static double computeTotalMassAmu(const AaLoadedSystem& sys)
@@ -213,6 +185,7 @@ static void downloadCanonicalState(
     {
         std::vector<int> hOrig(W.nWaters);
         CUDA_CHK(cudaMemcpy(hOrig.data(), W.origIdx, size_t(W.nWaters) * sizeof(int), cudaMemcpyDeviceToHost));
+        checkWaterPermutation(hOrig);
         if (xOut)
         {
             std::vector<float4> o(W.nWaters), h1(W.nWaters), h2(W.nWaters);
@@ -269,6 +242,7 @@ static void downloadCanonicalState(
 
 // Dump LYRA spec §5.5 G0-L entity map + canonical inner (and optional outer) pair lists (+ L5-9 core dump for Full!).
 static void dumpG0Lists(
+    const AaLoadedSystem& sys,
     const std::string&    prefix,
     const AaWaterArrays&  W,
     const AaSoluteArrays& S,
@@ -285,13 +259,16 @@ static void dumpG0Lists(
         entity[S.nSolute + 3 * w + 1] = S.nSolute + w;
         entity[S.nSolute + 3 * w + 2] = S.nSolute + w;
     }
+    aaToInputOrder(sys,entity,1);
     {
         std::ofstream ef(prefix + "_entity.i32", std::ios::binary);
+        ef.exceptions(std::ios::badbit | std::ios::failbit);
         ef.write(reinterpret_cast<const char*>(entity.data()), std::streamsize(entity.size() * sizeof(int32_t)));
     }
     std::vector<int> hOrig(W.nWaters);
     if (W.nWaters > 0)
         CUDA_CHK(cudaMemcpy(hOrig.data(), W.origIdx, size_t(W.nWaters) * sizeof(int), cudaMemcpyDeviceToHost));
+    checkWaterPermutation(hOrig);
 
     std::vector<int32_t> innerPairs, outerPairs, corePairs;
     for (int i = 0; i < S.nSolute; ++i)
@@ -304,9 +281,9 @@ static void dumpG0Lists(
     {
         const int maxSW = eng.cfg.listCfg.maxSolWater;
         std::vector<int> hCntSW(S.nSolute);
-        std::vector<uint16_t> hNbrSW(size_t(S.nSolute) * maxSW);
+        std::vector<std::remove_pointer_t<decltype(eng.listWs.d_nbrSW)>> hNbrSW(size_t(S.nSolute) * maxSW);
         CUDA_CHK(cudaMemcpy(hCntSW.data(), eng.listWs.d_countSW, size_t(S.nSolute) * sizeof(int), cudaMemcpyDeviceToHost));
-        CUDA_CHK(cudaMemcpy(hNbrSW.data(), eng.listWs.d_nbrSW, hNbrSW.size() * sizeof(uint16_t), cudaMemcpyDeviceToHost));
+        CUDA_CHK(cudaMemcpy(hNbrSW.data(), eng.listWs.d_nbrSW, hNbrSW.size() * sizeof(hNbrSW[0]), cudaMemcpyDeviceToHost));
         for (int s = 0; s < S.nSolute; ++s)
             for (int k = 0; k < hCntSW[s]; ++k)
             {
@@ -317,6 +294,13 @@ static void dumpG0Lists(
     }
     if (W.nWaters > 0)
     {
+#if GMX5X_AA_HAS_SHD_HALF
+        if (eng.cfg.waterMode == WaterNbMode::ShdHalf)
+        {
+            exportShdWaterPairsHost(eng.shdWs, hOrig, S.nSolute, innerPairs, includeOuter ? &outerPairs : nullptr);
+        }
+        else
+#endif
         if (eng.cfg.waterMode == WaterNbMode::CellSlot)
         {
             std::vector<int> hCellStart(kCsCells), hInN(kCsCellPairs), hOutN(kCsCellPairs);
@@ -356,13 +340,13 @@ static void dumpG0Lists(
             CUDA_CHK(cudaMemcpy(&nT, eng.tile16Ws.d_nTiles, sizeof(int), cudaMemcpyDeviceToHost));
             std::vector<uint32_t> hRng(nT);
             std::vector<int> hInC(nT), hOutC(nT);
-            std::vector<uint16_t> hIn(size_t(nT) * kMaxTile16Inner), hOut(size_t(nT) * kMaxTile16Outer);
+            std::vector<std::remove_pointer_t<decltype(eng.tile16Ws.d_tInner)>> hIn(size_t(nT) * kMaxTile16Inner), hOut(size_t(nT) * kMaxTile16Outer);
             CUDA_CHK(cudaMemcpy(hRng.data(), eng.tile16Ws.d_tRange, size_t(nT) * sizeof(uint32_t), cudaMemcpyDeviceToHost));
             CUDA_CHK(cudaMemcpy(hInC.data(), eng.tile16Ws.d_tInnerN, size_t(nT) * sizeof(int), cudaMemcpyDeviceToHost));
             CUDA_CHK(cudaMemcpy(hOutC.data(), eng.tile16Ws.d_tOuterN, size_t(nT) * sizeof(int), cudaMemcpyDeviceToHost));
-            CUDA_CHK(cudaMemcpy(hIn.data(), eng.tile16Ws.d_tInner, hIn.size() * sizeof(uint16_t), cudaMemcpyDeviceToHost));
-            CUDA_CHK(cudaMemcpy(hOut.data(), eng.tile16Ws.d_tOuter, hOut.size() * sizeof(uint16_t), cudaMemcpyDeviceToHost));
-            auto expandT = [&](const std::vector<int>& cnts, const std::vector<uint16_t>& nbrs, int stride, std::vector<int32_t>& out) {
+            CUDA_CHK(cudaMemcpy(hIn.data(), eng.tile16Ws.d_tInner, hIn.size() * sizeof(hIn[0]), cudaMemcpyDeviceToHost));
+            CUDA_CHK(cudaMemcpy(hOut.data(), eng.tile16Ws.d_tOuter, hOut.size() * sizeof(hOut[0]), cudaMemcpyDeviceToHost));
+            auto expandT = [&](const std::vector<int>& cnts, const auto& nbrs, int stride, std::vector<int32_t>& out) {
                 for (int ti = 0; ti < nT; ++ti)
                 {
                     const int iSt = int(hRng[ti] >> 5), iLn = int(hRng[ti] & 31U);
@@ -396,13 +380,13 @@ static void dumpG0Lists(
             CUDA_CHK(cudaMemcpy(&nQ, eng.quadWs.cws.d_nClusters, sizeof(int), cudaMemcpyDeviceToHost));
             std::vector<uint32_t> hRng(nQ);
             std::vector<int> hInC(nQ), hOutC(nQ);
-            std::vector<uint16_t> hIn(size_t(nQ) * kMaxQuadInner), hOut(size_t(nQ) * kMaxQuadOuter);
+            std::vector<std::remove_pointer_t<decltype(eng.quadWs.d_qInner)>> hIn(size_t(nQ) * kMaxQuadInner), hOut(size_t(nQ) * kMaxQuadOuter);
             CUDA_CHK(cudaMemcpy(hRng.data(), eng.quadWs.cws.d_cRange, size_t(nQ) * sizeof(uint32_t), cudaMemcpyDeviceToHost));
             CUDA_CHK(cudaMemcpy(hInC.data(), eng.quadWs.d_qInnerN, size_t(nQ) * sizeof(int), cudaMemcpyDeviceToHost));
             CUDA_CHK(cudaMemcpy(hOutC.data(), eng.quadWs.d_qOuterN, size_t(nQ) * sizeof(int), cudaMemcpyDeviceToHost));
-            CUDA_CHK(cudaMemcpy(hIn.data(), eng.quadWs.d_qInner, hIn.size() * sizeof(uint16_t), cudaMemcpyDeviceToHost));
-            CUDA_CHK(cudaMemcpy(hOut.data(), eng.quadWs.d_qOuter, hOut.size() * sizeof(uint16_t), cudaMemcpyDeviceToHost));
-            auto expandQ = [&](const std::vector<int>& cnts, const std::vector<uint16_t>& nbrs, int stride, std::vector<int32_t>& out) {
+            CUDA_CHK(cudaMemcpy(hIn.data(), eng.quadWs.d_qInner, hIn.size() * sizeof(hIn[0]), cudaMemcpyDeviceToHost));
+            CUDA_CHK(cudaMemcpy(hOut.data(), eng.quadWs.d_qOuter, hOut.size() * sizeof(hOut[0]), cudaMemcpyDeviceToHost));
+            auto expandQ = [&](const std::vector<int>& cnts, const auto& nbrs, int stride, std::vector<int32_t>& out) {
                 for (int qi = 0; qi < nQ; ++qi)
                 {
                     const int iSt = int(hRng[qi] >> 3), iLn = int(hRng[qi] & 7U);
@@ -432,11 +416,11 @@ static void dumpG0Lists(
         {
             const int maxIn = eng.cfg.listCfg.maxInnerWW, maxOut = eng.cfg.listCfg.maxOuterWW;
             std::vector<int> hInC(W.nWaters), hOutC(W.nWaters);
-            std::vector<uint16_t> hIn(size_t(W.nWaters) * maxIn), hOut(size_t(W.nWaters) * maxOut);
+            std::vector<std::remove_pointer_t<decltype(eng.listWs.d_innerWW)>> hIn(size_t(W.nWaters) * maxIn), hOut(size_t(W.nWaters) * maxOut);
             CUDA_CHK(cudaMemcpy(hInC.data(), eng.listWs.d_innerCountWW, size_t(W.nWaters) * sizeof(int), cudaMemcpyDeviceToHost));
             CUDA_CHK(cudaMemcpy(hOutC.data(), eng.listWs.d_outerCountWW, size_t(W.nWaters) * sizeof(int), cudaMemcpyDeviceToHost));
-            CUDA_CHK(cudaMemcpy(hIn.data(), eng.listWs.d_innerWW, hIn.size() * sizeof(uint16_t), cudaMemcpyDeviceToHost));
-            CUDA_CHK(cudaMemcpy(hOut.data(), eng.listWs.d_outerWW, hOut.size() * sizeof(uint16_t), cudaMemcpyDeviceToHost));
+            CUDA_CHK(cudaMemcpy(hIn.data(), eng.listWs.d_innerWW, hIn.size() * sizeof(hIn[0]), cudaMemcpyDeviceToHost));
+            CUDA_CHK(cudaMemcpy(hOut.data(), eng.listWs.d_outerWW, hOut.size() * sizeof(hOut[0]), cudaMemcpyDeviceToHost));
             const bool emitCore = false; // M5-1b retired 3B Core/Shell; every atom pair checks r2 < p.rc2 branchlessly
             AaBoxState hb{};
             std::vector<float4> hWO;
@@ -479,10 +463,10 @@ static void dumpG0Lists(
                 CUDA_CHK(cudaMemcpy(&nT, eng.tile16Ws.d_nTiles, sizeof(int), cudaMemcpyDeviceToHost));
                 std::vector<uint32_t> hTRng(nT);
                 std::vector<int> hTOutC(nT);
-                std::vector<uint16_t> hTOut(size_t(nT) * kMaxTile16FullOuter);
+                std::vector<std::remove_pointer_t<decltype(eng.tile16Ws.d_tFullOuter)>> hTOut(size_t(nT) * kMaxTile16FullOuter);
                 CUDA_CHK(cudaMemcpy(hTRng.data(), eng.tile16Ws.d_tRange, size_t(nT) * sizeof(uint32_t), cudaMemcpyDeviceToHost));
                 CUDA_CHK(cudaMemcpy(hTOutC.data(), eng.tile16Ws.d_tFullOuterN, size_t(nT) * sizeof(int), cudaMemcpyDeviceToHost));
-                CUDA_CHK(cudaMemcpy(hTOut.data(), eng.tile16Ws.d_tFullOuter, hTOut.size() * sizeof(uint16_t), cudaMemcpyDeviceToHost));
+                CUDA_CHK(cudaMemcpy(hTOut.data(), eng.tile16Ws.d_tFullOuter, hTOut.size() * sizeof(hTOut[0]), cudaMemcpyDeviceToHost));
                 for (int ti = 0; ti < nT; ++ti)
                 {
                     const int iSt = int(hTRng[ti] >> 5), iLn = int(hTRng[ti] & 31U);
@@ -512,13 +496,13 @@ static void dumpG0Lists(
             CUDA_CHK(cudaMemcpy(&nC, eng.clusterWs.d_nClusters, sizeof(int), cudaMemcpyDeviceToHost));
             std::vector<uint32_t> hRng(nC);
             std::vector<int> hInC(nC), hOutC(nC);
-            std::vector<uint16_t> hIn(size_t(nC) * kMaxClusterInner), hOut(size_t(nC) * kMaxClusterOuter);
+            std::vector<std::remove_pointer_t<decltype(eng.clusterWs.d_cInner)>> hIn(size_t(nC) * kMaxClusterInner), hOut(size_t(nC) * kMaxClusterOuter);
             CUDA_CHK(cudaMemcpy(hRng.data(), eng.clusterWs.d_cRange, size_t(nC) * sizeof(uint32_t), cudaMemcpyDeviceToHost));
             CUDA_CHK(cudaMemcpy(hInC.data(), eng.clusterWs.d_cInnerN, size_t(nC) * sizeof(int), cudaMemcpyDeviceToHost));
             CUDA_CHK(cudaMemcpy(hOutC.data(), eng.clusterWs.d_cOuterN, size_t(nC) * sizeof(int), cudaMemcpyDeviceToHost));
-            CUDA_CHK(cudaMemcpy(hIn.data(), eng.clusterWs.d_cInner, hIn.size() * sizeof(uint16_t), cudaMemcpyDeviceToHost));
-            CUDA_CHK(cudaMemcpy(hOut.data(), eng.clusterWs.d_cOuter, hOut.size() * sizeof(uint16_t), cudaMemcpyDeviceToHost));
-            auto expand = [&](const std::vector<int>& cnts, const std::vector<uint16_t>& nbrs, int stride, std::vector<int32_t>& out) {
+            CUDA_CHK(cudaMemcpy(hIn.data(), eng.clusterWs.d_cInner, hIn.size() * sizeof(hIn[0]), cudaMemcpyDeviceToHost));
+            CUDA_CHK(cudaMemcpy(hOut.data(), eng.clusterWs.d_cOuter, hOut.size() * sizeof(hOut[0]), cudaMemcpyDeviceToHost));
+            auto expand = [&](const std::vector<int>& cnts, const auto& nbrs, int stride, std::vector<int32_t>& out) {
                 for (int ci = 0; ci < nC; ++ci)
                 {
                     const int iSt = int(hRng[ci] >> 3), iLn = int(hRng[ci] & 7U);
@@ -542,6 +526,8 @@ static void dumpG0Lists(
     }
     auto writeList = [](const std::string& p, const std::vector<int32_t>& pairs) {
         std::ofstream lf(p, std::ios::binary);
+        lf.exceptions(std::ios::failbit | std::ios::badbit);
+        if (pairs.size()%2 || pairs.size()/2>INT32_MAX) throw std::runtime_error("G0 pair count overflow");
         const int32_t cnt = int32_t(pairs.size() / 2);
         lf.write(reinterpret_cast<const char*>(&cnt), sizeof(int32_t));
         lf.write(reinterpret_cast<const char*>(pairs.data()), std::streamsize(pairs.size() * sizeof(int32_t)));
@@ -563,6 +549,7 @@ static void writeG0Json(
     int                         ndof,
     const AaAuditReport&        arep,
     bool                        hasStep0Update,
+    const AaOptions&            opt,
     double                      step0ConstrRmsd = 0.0)
 {
     const AaListConfig& lcfg = fcfg.listCfg;
@@ -573,6 +560,7 @@ static void writeG0Json(
         row.pres[4], row.pres[5], row.pres[2]
     };
     std::ofstream jf(path);
+    jf.exceptions(std::ios::failbit | std::ios::badbit);
     jf << std::setprecision(17);
     jf << "{\n"
        << "  \"GMX5X_AA_TRACK\": \"A\",\n"
@@ -582,7 +570,12 @@ static void writeG0Json(
        << "\", \"overlap\": " << (fcfg.overlap ? "true" : "false")
        << ", \"overlap_solute\": " << (fcfg.overlapSolute ? "true" : "false") << ",\n"
        << "  \"n_solute\": " << sys.nSolute << ", \"n_waters\": " << sys.nWaters << ", \"ndof\": " << ndof << ",\n"
+       << "  \"npme\": " << fcfg.npme << ", \"dt\": " << tp.dt << ", \"hmr\": "
+       << ((sys.params.mH >= 2 || sys.hydrogenMass >= 2) ? "true" : "false") << ",\n"
        << "  \"beta\": " << double(sys.params.ewaldBeta) << ", \"sh_ewald\": " << double(sys.params.ewaldShift) << ",\n"
+       << "  \"lincs_order\": " << opt.md.lincsOrder << ", \"lincs_iter\": " << opt.md.lincsIter << ",\n"
+       << "  \"nstlist\": " << opt.md.nstlist << ", \"prune_stride\": " << listCheckStride(fcfg,opt) << ",\n"
+       << "  \"rlist_outer_sw\": " << double(sys.params.rc + lcfg.bufOuterSW) << ",\n"
        << "  \"rlist_outer\": " << double(sys.params.rc + lcfg.bufOuterOO)
        << ", \"rlist_inner\": " << double(sys.params.rc + lcfg.bufInnerOO) << ",\n"
        << "  \"grid\": [" << sys.params.pmeNx << "," << sys.params.pmeNy << "," << sys.params.pmeNz << "],\n"
@@ -623,182 +616,77 @@ static void writeG0Json(
     jf << "\n}\n";
 }
 
-// Overlay bitwise float32 start state (x, v, box) from LYRA's frame-dump prefix (_x/_v/_box.f32).
-static void overlayFrameDump(AaLoadedSystem& sys, const std::string& prefix)
+
+int main(int argc, char** argv) try
 {
+    using aa_input::require;
+    if (argc==1 || std::string(argv[1])=="--help" || std::string(argv[1])=="help" || std::string(argv[1])=="-h")
+    {
+        std::fputs(aaUsage(),stdout);
+        return 0;
+    }
+    const AaOptions opt = parseAaOptions(argc,argv);
+    if (opt.checkpoint)
+    {
+        struct sigaction sa{};
+        sa.sa_handler = onSignal;
+        sa.sa_flags = SA_RESTART;
+        sigemptyset(&sa.sa_mask);
+        for (int sig : {SIGTERM,SIGINT,SIGUSR1})
+            require(::sigaction(sig,&sa,nullptr)==0,"cannot install checkpoint signal handler");
+    }
+    const auto& md = opt.md;
+    const auto& mode = opt.mode;
+    const auto& outDir = opt.out;
+    const auto& spotSteps = opt.spots;
+    const int64_t nsteps = md.nsteps;
+    const int nstlist = md.nstlist, nstcalcenergy = md.nstcalcenergy;
+    const int nsttcouple = md.nsttcouple, nstpcouple = md.nstpcouple, nstcomm = md.nstcomm;
+    const int nstlog = md.nstlog, nstenergy = md.nstenergy;
+    const int trrEvery = opt.trrEvery, solTrrEvery = opt.solTrrEvery, solXtcEvery = opt.solXtcEvery;
+    const int plainBlock = opt.plainBlock, plainConc = opt.plainConc;
+    const int overlapSolArg = opt.overlapSolute, threeZoneArg = opt.threeZone ? 1 : -1;
+    const float bufOuterArg=opt.outer, bufInnerArg=opt.inner, bufSwArg=opt.sw;
+    int warmupEpochs=opt.warmup;
+    AaLoadedSystem sys = aaReadInputs(opt);
+#if !defined(GMX5X_AA_HAS_SPARSE_EXCLUSIONS) || !GMX5X_AA_HAS_SPARSE_EXCLUSIONS
+    require(!sys.nSolute || sys.exclWordsPerRow,"this build lacks the sparse solute exclusion backend");
+#endif
     const int nTot = sys.nSolute + 3 * sys.nWaters;
-    std::vector<float> x(size_t(nTot) * 3), v(size_t(nTot) * 3), bx(9, 0.0f);
+    const int ndof = 3*sys.nSolute - int(sys.constraints.size()) + 6*sys.nWaters - (md.stopCM ? 3 : 0);
+    require(ndof>0,"invalid degrees of freedom");
+    aaPrepareStart(sys,opt,ndof);
+    const double initialBox[3]={sys.box.box.x,sys.box.box.y,sys.box.box.z};
+    const auto grid=aaSelectPmeGrid(initialBox,md.fourierSpacing,md.mesh,
+                                    opt.smooth ? AaPmeGridRule::Smooth : AaPmeGridRule::Stock);
+    sys.params.pmeNx=grid.nx;
+    sys.params.pmeNy=grid.ny;
+    sys.params.pmeNz=grid.nz;
+    if (opt.checkOnly)
     {
-        std::ifstream fx(prefix + "_x.f32", std::ios::binary);
-        if (!fx) throw std::runtime_error("Cannot open " + prefix + "_x.f32");
-        fx.read(reinterpret_cast<char*>(x.data()), std::streamsize(x.size() * sizeof(float)));
-    }
-    {
-        std::ifstream fv(prefix + "_v.f32", std::ios::binary);
-        if (!fv) throw std::runtime_error("Cannot open " + prefix + "_v.f32");
-        fv.read(reinterpret_cast<char*>(v.data()), std::streamsize(v.size() * sizeof(float)));
-    }
-    {
-        std::ifstream fb(prefix + "_box.f32", std::ios::binary);
-        if (!fb) throw std::runtime_error("Cannot open " + prefix + "_box.f32");
-        fb.seekg(0, std::ios::end);
-        const size_t bytes = size_t(fb.tellg());
-        fb.seekg(0, std::ios::beg);
-        if (bytes == 36)
-        {
-            fb.read(reinterpret_cast<char*>(bx.data()), 36);
-            sys.box = makeAaBoxState(bx[0], bx[4], bx[8]);
-        }
-        else if (bytes == 12)
-        {
-            fb.read(reinterpret_cast<char*>(bx.data()), 12);
-            sys.box = makeAaBoxState(bx[0], bx[1], bx[2]);
-        }
-        else throw std::runtime_error("Unexpected box.f32 size");
-    }
-    for (int i = 0; i < sys.nSolute; ++i)
-    {
-        sys.solXQ[i].x = x[i*3+0]; sys.solXQ[i].y = x[i*3+1]; sys.solXQ[i].z = x[i*3+2];
-        sys.solVM[i].x = v[i*3+0]; sys.solVM[i].y = v[i*3+1]; sys.solVM[i].z = v[i*3+2];
-    }
-    for (int w = 0; w < sys.nWaters; ++w)
-    {
-        const int b = sys.nSolute + 3 * w;
-        sys.wO[w]  = make_float4(x[(b+0)*3+0], x[(b+0)*3+1], x[(b+0)*3+2], 0.0f);
-        sys.wH1[w] = make_float4(x[(b+1)*3+0], x[(b+1)*3+1], x[(b+1)*3+2], 0.0f);
-        sys.wH2[w] = make_float4(x[(b+2)*3+0], x[(b+2)*3+1], x[(b+2)*3+2], 0.0f);
-        sys.vO[w]  = make_float4(v[(b+0)*3+0], v[(b+0)*3+1], v[(b+0)*3+2], 0.0f);
-        sys.vH1[w] = make_float4(v[(b+1)*3+0], v[(b+1)*3+1], v[(b+1)*3+2], 0.0f);
-        sys.vH2[w] = make_float4(v[(b+2)*3+0], v[(b+2)*3+1], v[(b+2)*3+2], 0.0f);
-    }
-}
-
-int main(int argc, char** argv)
-{
-    std::string mode        = "g0";
-    std::string inputDir    = ".work/aa_inputs/ddao";
-    std::string groFile     = "pre_em.gro";
-    std::string framePrefix = "";
-    std::string trrIn       = "";
-    std::string outDir      = ".work/m1_run";
-    std::string spotStepsS  = "";
-    bool    waterOnly      = true;
-    bool    useNpt         = false;
-    int64_t nsteps         = -1;
-    int     nstlist        = 100;
-    int     pruneStr       = 10;
-    int     nstcalcenergy  = 100;
-    int     nstenergy      = 100;
-    int     nstlog         = -1;
-    int     nsttcouple     = 100;
-    int     nstpcouple     = 100;
-    int     nstcomm        = 100;
-    int     trrEvery       = 0;
-    int     solTrrEvery    = 0;
-    int     solXtcEvery    = 0;
-    int64_t ldSeed         = 12345;
-    int     warmupEpochs   = 20;
-    float   bufOuterArg    = -1.0f;
-    float   bufInnerArg    = -1.0f;
-    float   bufSwArg       = -1.0f;
-    int     plainBlock     = 64;
-    int     plainConc      = 1;
-    int     overlapSolArg  = -1;
-    int     threeZoneArg   = -1;
-
-    for (int i = 1; i < argc; ++i)
-    {
-        std::string a = argv[i];
-        if (a == "--mode" && i + 1 < argc)              mode = argv[++i];
-        else if (a == "--dir" && i + 1 < argc)          inputDir = argv[++i];
-        else if (a == "--gro" && i + 1 < argc)          groFile = argv[++i];
-        else if (a == "--frame-prefix" && i + 1 < argc) framePrefix = argv[++i];
-        else if (a == "--trr" && i + 1 < argc)          trrIn = argv[++i];
-        else if (a == "--out-dir" && i + 1 < argc)      outDir = argv[++i];
-        else if (a == "--water-only")                   waterOnly = true;
-        else if (a == "--full-ddao")                    waterOnly = false;
-        else if (a == "--npt")                          useNpt = true;
-        else if (a == "--nsteps" && i + 1 < argc)       nsteps = std::atoll(argv[++i]);
-        else if (a == "--nstlist" && i + 1 < argc)      nstlist = std::atoi(argv[++i]);
-        else if (a == "--prune" && i + 1 < argc)        pruneStr = std::atoi(argv[++i]);
-        else if (a == "--buf-outer" && i + 1 < argc)    bufOuterArg = float(std::atof(argv[++i]));
-        else if (a == "--buf-inner" && i + 1 < argc)    bufInnerArg = float(std::atof(argv[++i]));
-        else if (a == "--buf-sw" && i + 1 < argc)       bufSwArg = float(std::atof(argv[++i]));
-        else if (a == "--plain-block" && i + 1 < argc)  plainBlock = std::atoi(argv[++i]);
-        else if (a == "--plain-conc" && i + 1 < argc)   plainConc = std::atoi(argv[++i]);
-        else if (a == "--overlap-solute" && i + 1 < argc) overlapSolArg = std::atoi(argv[++i]);
-        else if (a == "--3zone")                        threeZoneArg = 1;
-        else if (a == "--nstcalcenergy" && i + 1 < argc) nstcalcenergy = std::atoi(argv[++i]);
-        else if (a == "--nstenergy" && i + 1 < argc)    nstenergy = std::atoi(argv[++i]);
-        else if (a == "--nstlog" && i + 1 < argc)       nstlog = std::atoi(argv[++i]);
-        else if (a == "--nsttcouple" && i + 1 < argc)   nsttcouple = std::atoi(argv[++i]);
-        else if (a == "--nstpcouple" && i + 1 < argc)   nstpcouple = std::atoi(argv[++i]);
-        else if (a == "--nstcomm" && i + 1 < argc)      nstcomm = std::atoi(argv[++i]);
-        else if (a == "--trr-every" && i + 1 < argc)    trrEvery = std::atoi(argv[++i]);
-        else if (a == "--solute-trr-every" && i + 1 < argc) solTrrEvery = std::atoi(argv[++i]);
-        else if (a == "--solute-xtc-every" && i + 1 < argc) solXtcEvery = std::atoi(argv[++i]);
-        else if (a == "--ld-seed" && i + 1 < argc)      ldSeed = std::atoll(argv[++i]);
-        else if (a == "--warmup-epochs" && i + 1 < argc) warmupEpochs = std::atoi(argv[++i]);
-        else if (a == "--spot-steps" && i + 1 < argc)   spotStepsS = argv[++i];
+        std::printf("{\"status\":\"OK\",\"mode\":\"%s\",\"natoms\":%d,\"n_solute\":%d,\"n_waters\":%d,"
+                    "\"ndof\":%d,\"constraints\":%zu,\"nsteps\":%lld,\"dt\":%.9g,\"npme\":%d,"
+                    "\"lincs_order\":%d,\"lincs_iter\":%d,\"rcoulomb\":%.9g,\"rvdw\":%.9g,\"nstlist\":%d,\"grid\":[%d,%d,%d],"
+                    "\"hmr\":%s,\"mO\":%.9g,\"mH\":%.9g,\"mH_solute\":%.9g,\"vrescale\":%s,\"crescale\":%s}\n",
+                    mode.c_str(),nTot,sys.nSolute,sys.nWaters,ndof,sys.constraints.size(),(long long)nsteps,
+                    md.dt,opt.npme,md.lincsOrder,md.lincsIter,md.rcoulomb,md.rvdw,nstlist,grid.nx,grid.ny,grid.nz,
+                    (sys.params.mH>=2 || sys.hydrogenMass>=2)?"true":"false",
+                    double(sys.params.mO),double(sys.params.mH),double(sys.hydrogenMass),
+                    md.vrescale?"true":"false",md.crescale?"true":"false");
+        return 0;
     }
 
-    ensureDir(outDir);
-    if (mode == "g1-npt" || mode == "g2-npt") useNpt = true;
-
-    if (nsteps < 0)
+    require(!outDir.empty(),"empty output directory");
+    std::filesystem::create_directories(outDir);
+    checkpoint::Fd outLock(::open((outDir+"/.aa.lock").c_str(),O_CREAT|O_RDWR|O_CLOEXEC|O_NOFOLLOW,0600));
+    checkpoint::lock(outLock);
+    std::vector<float> x0Bitwise,v0Bitwise;
+    if (mode=="g0")
     {
-        if (mode == "g0")                           nsteps = 1;
-        else if (mode == "g1-nve")                  nsteps = 50000;
-        else if (mode == "g1-nvt" || mode == "g1-npt") nsteps = 260000;
-        else if (mode == "g2-nvt" || mode == "g2-npt") nsteps = 500000;
-        else                                        nsteps = 1000000;
+        aaFrameVectors(sys,x0Bitwise,v0Bitwise);
+        aaToInputOrder(sys,x0Bitwise);
+        aaToInputOrder(sys,v0Bitwise);
     }
-    if (mode == "bench")
-    {
-        // Match stock md.mdp production cadence unless overridden
-        if (nstcalcenergy == 100) nstcalcenergy = 1000;
-        if (nstenergy == 100)     nstenergy = 1000;
-    }
-    if (nstlog < 0) nstlog = nstenergy;
-
-    std::set<int64_t> spotSteps;
-    if (!spotStepsS.empty())
-    {
-        std::stringstream ss(spotStepsS);
-        std::string tok;
-        while (std::getline(ss, tok, ','))
-            if (!tok.empty()) spotSteps.insert(std::stoll(tok));
-    }
-
-    AaLoadedSystem sys = loadAaDdaoSystem(
-        inputDir + "/atomtypes.itp",
-        inputDir + "/SURF74__q0__pH4p8-AA.itp",
-        inputDir + "/" + groFile,
-        waterOnly);
-    if (!trrIn.empty())       overlayTrrFrame0(sys, trrIn);
-    if (!framePrefix.empty()) overlayFrameDump(sys, framePrefix);
-
-    // Save exact bitwise input x0, v0 BEFORE rebuildLists wraps waters into [0, L)
-    // (guarantees exact frame_x32_sha256 / frame_v32_sha256 identity in LYRA g0-engine!).
-    const int nTot = sys.nSolute + 3 * sys.nWaters;
-    std::vector<float> x0Bitwise(size_t(nTot) * 3, 0.0f), v0Bitwise(size_t(nTot) * 3, 0.0f);
-    for (int i = 0; i < sys.nSolute; ++i)
-    {
-        x0Bitwise[i*3+0]=sys.solXQ[i].x; x0Bitwise[i*3+1]=sys.solXQ[i].y; x0Bitwise[i*3+2]=sys.solXQ[i].z;
-        v0Bitwise[i*3+0]=sys.solVM[i].x; v0Bitwise[i*3+1]=sys.solVM[i].y; v0Bitwise[i*3+2]=sys.solVM[i].z;
-    }
-    for (int w = 0; w < sys.nWaters; ++w)
-    {
-        const int b = sys.nSolute + 3 * w;
-        x0Bitwise[(b+0)*3+0]=sys.wO[w].x;  x0Bitwise[(b+0)*3+1]=sys.wO[w].y;  x0Bitwise[(b+0)*3+2]=sys.wO[w].z;
-        x0Bitwise[(b+1)*3+0]=sys.wH1[w].x; x0Bitwise[(b+1)*3+1]=sys.wH1[w].y; x0Bitwise[(b+1)*3+2]=sys.wH1[w].z;
-        x0Bitwise[(b+2)*3+0]=sys.wH2[w].x; x0Bitwise[(b+2)*3+1]=sys.wH2[w].y; x0Bitwise[(b+2)*3+2]=sys.wH2[w].z;
-        v0Bitwise[(b+0)*3+0]=sys.vO[w].x;  v0Bitwise[(b+0)*3+1]=sys.vO[w].y;  v0Bitwise[(b+0)*3+2]=sys.vO[w].z;
-        v0Bitwise[(b+1)*3+0]=sys.vH1[w].x; v0Bitwise[(b+1)*3+1]=sys.vH1[w].y; v0Bitwise[(b+1)*3+2]=sys.vH1[w].z;
-        v0Bitwise[(b+2)*3+0]=sys.vH2[w].x; v0Bitwise[(b+2)*3+1]=sys.vH2[w].y; v0Bitwise[(b+2)*3+2]=sys.vH2[w].z;
-    }
-    const int ndof = (sys.nSolute > 0 ? (3 * sys.nSolute - int(sys.constraints.size())) : 0) + 6 * sys.nWaters - 3;
-
     AaForceEngineConfig fcfg = makeForceEngineConfigFromEnv(sys.params);
     if (bufOuterArg > 0.0f) { fcfg.listCfg.bufOuterOO = bufOuterArg; fcfg.listCfg.rOuterOO = sys.params.rc + 2.0f * sys.params.dOH + bufOuterArg; }
     if (bufInnerArg > 0.0f) { fcfg.listCfg.bufInnerOO = bufInnerArg; fcfg.listCfg.rInnerOO = sys.params.rc + 2.0f * sys.params.dOH + bufInnerArg; }
@@ -810,11 +698,66 @@ int main(int argc, char** argv)
     {
         usePlainStep = (std::strcmp(ps, "0") != 0);
     }
-    if (const char* pb = std::getenv("GMX5X_AA_PLAIN_BLOCK")) plainBlock = std::atoi(pb);
-    if (const char* pc = std::getenv("GMX5X_AA_PLAIN_CONC"))  plainConc  = std::atoi(pc);
+    fcfg.npme = opt.npme;
+    const int pruneStr=listCheckStride(fcfg,opt);
+    const int shdRebuildStr=fcfg.waterMode==WaterNbMode::ShdHalf ? shdCadence.rebuildStride : 0;
+    require(fcfg.listCfg.rInnerOO<=fcfg.listCfg.rOuterOO,"inner list is larger than outer list");
+    require(GMX5X_AA_HAS_SHD_HALF || fcfg.waterMode!=WaterNbMode::ShdHalf,"SHD half-list was not built");
+    require(GMX5X_AA_HAS_PME_GENERAL || fcfg.pmeMode!=PmeMode::General,"general PME was not built");
+    CUDA_CHK(cudaSetDevice(0));
+    aaResolveOneChain(fcfg,0);
+    if (opt.single || !fcfg.overlapExplicit) fcfg.overlap=false;
+    if (!fcfg.overlap || opt.npme>1) fcfg.overlapSolute=false;
     const bool plainZeroWaterNb = (plainBlock == 0) || (fcfg.waterMode != WaterNbMode::Full && fcfg.waterMode != WaterNbMode::CellSlot);
     cudaDeviceProp prop{};
     CUDA_CHK(cudaGetDeviceProperties(&prop, 0));
+    const int sm = prop.major*10+prop.minor;
+    const bool resuming = !opt.cpi.empty();
+    auto spec = aaCheckpointSpec(sys,opt,sm);
+    checkpoint::Snapshot saved;
+    checkpoint::Outputs outputs;
+    auto& paths=outputs.files;
+    if (mode!="bench" && mode!="g0")
+    {
+        paths[0].path=outDir+"/energies.csv";
+        if (trrEvery || md.nstvout || md.nstfout) paths[1].path=outDir+"/traj.trr";
+        if (sys.nSolute && solTrrEvery) paths[2].path=outDir+"/solute.trr";
+        if (opt.allXtcEvery) paths[4].path=outDir+"/traj.xtc";
+    }
+    if (sys.nSolute && solXtcEvery && mode!="g0") paths[3].path=outDir+"/solute.xtc";
+    std::unique_ptr<checkpoint::Fd> stateLock;
+    if (opt.checkpoint)
+    {
+        const auto statePath = std::filesystem::weakly_canonical(opt.cpo);
+        for (const auto& file:paths)
+            require(file.path.empty() || std::filesystem::weakly_canonical(file.path)!=statePath,
+                    "checkpoint and trajectory paths must be distinct");
+        stateLock=std::make_unique<checkpoint::Fd>(::open((opt.cpo+".lock").c_str(),O_CREAT|O_RDWR|O_CLOEXEC|O_NOFOLLOW,0600));
+        checkpoint::lock(*stateLock);
+        if (resuming)
+        {
+            saved=checkpoint::read(opt.cpi,spec);
+            outputs.verify(saved.header.outputs);
+            if (saved.header.complete && saved.header.step==nsteps)
+            {
+                std::printf("AA-V2 already complete at step %lld, checkpoint and outputs verified\n",(long long)nsteps);
+                return 0;
+            }
+            aaSetFrame(sys,saved.x,saved.v,saved.header.box,false);
+        }
+        else
+        {
+            require(!std::filesystem::exists(opt.cpo),"checkpoint exists, use --resume or --auto-resume");
+            for (const auto& file:paths)
+                require(file.path.empty() || !std::filesystem::exists(file.path),
+                        "refusing to overwrite existing output without checkpoint: "+file.path);
+        }
+    }
+    const int64_t startStep=resuming?saved.header.step:0;
+    const bool extend=resuming && saved.header.complete;
+    std::printf("AA-V2 start=%lld npme=%d dt=%g grid=%dx%dx%d HMR=%d mH=%.9g mO=%.9g graph=%d auto_one_chain=%d\n",
+                (long long)startStep,opt.npme,md.dt,grid.nx,grid.ny,grid.nz,spec.hmr,
+                double(sys.params.mH),double(sys.params.mO),int(!opt.noGraph),int(fcfg.oneChainAuto));
     std::printf("GMX5X_AA_TRACK=A | mode=%s | GPU=%s (sm_%d%d, %d SMs, L2=%.1f MB) | nSol=%d nWat=%d ndof=%d | water=%s pme=%s ewald=%s overlap=%d ovSol=%d tileK1=%d twoZone=%d coreShell=%d threeZone=%d fastK1=%d pmeFast=%d solFast=%d plain=%d pBlk=%d pConc=%d | nsteps=%lld nstlist=%d prune=%d nstcalc=%d\n",
                 mode.c_str(), prop.name, prop.major, prop.minor, prop.multiProcessorCount,
                 double(prop.l2CacheSize) / (1024.0 * 1024.0),
@@ -827,10 +770,13 @@ int main(int argc, char** argv)
 
     cudaStream_t sMain{}, sPme{};
     CUDA_CHK(cudaStreamCreateWithFlags(&sMain, cudaStreamNonBlocking));
-    CUDA_CHK(cudaStreamCreateWithFlags(&sPme, cudaStreamNonBlocking));
     cudaEvent_t evPlainFork{}, evPlainJoin{};
-    CUDA_CHK(cudaEventCreateWithFlags(&evPlainFork, cudaEventDisableTiming));
-    CUDA_CHK(cudaEventCreateWithFlags(&evPlainJoin, cudaEventDisableTiming));
+    if (fcfg.overlap)
+    {
+        CUDA_CHK(cudaStreamCreateWithFlags(&sPme, cudaStreamNonBlocking));
+        CUDA_CHK(cudaEventCreateWithFlags(&evPlainFork, cudaEventDisableTiming));
+        CUDA_CHK(cudaEventCreateWithFlags(&evPlainJoin, cudaEventDisableTiming));
+    }
     cudaStream_t plainAuxStream = (plainBlock != 0 && plainConc && fcfg.overlap) ? sPme : nullptr;
 
     // Allocate device state
@@ -881,6 +827,15 @@ int main(int argc, char** argv)
         CUDA_CHK(cudaMalloc(&excl.d_mask, sys.solExclMask.size() * sizeof(uint32_t)));
         CUDA_CHK(cudaMemcpy(excl.d_mask, sys.solExclMask.data(), sys.solExclMask.size() * sizeof(uint32_t), cudaMemcpyHostToDevice));
 
+#if GMX5X_AA_HAS_HARM_IMPROPER
+        B.nHarmImps = int(sys.harmImps.size());
+        if (B.nHarmImps)
+        {
+            const size_t bytes = sys.harmImps.size()*sizeof(AaHarmImproper);
+            CUDA_CHK(cudaMalloc(&B.d_harmImps,bytes));
+            CUDA_CHK(cudaMemcpy(B.d_harmImps,sys.harmImps.data(),bytes,cudaMemcpyHostToDevice));
+        }
+#endif
         B.nBonds = int(sys.bonds.size()); B.nAngles = int(sys.angles.size());
         B.nDihs  = int(sys.dihedrals.size()); B.nPairs14 = int(sys.pairs14.size());
         if (B.nBonds)   { CUDA_CHK(cudaMalloc(&B.d_bonds,   B.nBonds * sizeof(AaHarmBond)));   CUDA_CHK(cudaMemcpy(B.d_bonds,   sys.bonds.data(),     B.nBonds * sizeof(AaHarmBond), cudaMemcpyHostToDevice)); }
@@ -896,13 +851,13 @@ int main(int argc, char** argv)
     CUDA_CHK(cudaMemset(d_acc, 0, sizeof(AaAccumulators)));
 
     AaForceEngine forceEng{};
-    if (!forceEng.init(W.nWaters, S.nSolute, sys.params, fcfg, sMain, sPme))
+    if (!forceEng.init(W.nWaters, S.nSolute, sys.params, fcfg, sMain, sPme, 0, &sys.box))
     {
         std::fprintf(stderr, "AaForceEngine::init failed!\n");
         return 1;
     }
 
-    const bool enableAudit = (mode != "bench");
+    const bool enableAudit = (mode != "bench" && mode != "md");
     AaAuditWorkspace auditWs{};
     if (enableAudit && !allocateAuditWorkspace(auditWs, W.nWaters, S.nSolute))
     {
@@ -910,19 +865,35 @@ int main(int argc, char** argv)
         return 1;
     }
 
+    // A conditional SHD rebuild can permute water slots between scheduled
+    // rebuilds. Read the actual device-maintained list references for the
+    // displacement audit. Only auditWs owns its allocations and counters.
+    auto auditRefs=auditWs;
+#if GMX5X_AA_HAS_SHD_HALF
+    if (enableAudit && fcfg.waterMode==WaterNbMode::ShdHalf)
+    {
+        auditRefs.d_refWO_outer=forceEng.shdWs.d_refWO_outer;
+        auditRefs.d_refWO_inner=forceEng.shdWs.d_refWO_inner;
+        auditRefs.d_refSol_outer=forceEng.shdWs.d_refSol_outer;
+        require(auditRefs.d_refWO_outer && auditRefs.d_refWO_inner && (!S.nSolute || auditRefs.d_refSol_outer),
+                "missing SHD displacement audit references");
+    }
+#endif
+
     AaMdConfig mcfg{};
-    mcfg.dt       = double(sys.params.dt);
+    mcfg.dt       = md.dt;
+    mcfg.nPme     = opt.npme;
     mcfg.initStep = 0;
     mcfg.nsteps   = nsteps;
-    mcfg.vrescale = (mode != "g1-nve" && mode != "g0");
-    mcfg.refT     = 300.0;
-    mcfg.tauT     = 1.0;
+    mcfg.vrescale = md.vrescale;
+    mcfg.refT     = md.refT;
+    mcfg.tauT     = md.tauT;
     mcfg.nrdf     = double(ndof);
-    mcfg.ldSeed   = ldSeed;
-    mcfg.crescale = useNpt && (mode != "g0" && mode != "g1-nve");
-    mcfg.tauP     = 5.0;
-    mcfg.compress = 4.5e-5;
-    mcfg.refP     = 1.0;
+    mcfg.ldSeed   = md.ldSeed;
+    mcfg.crescale = md.crescale;
+    mcfg.tauP     = md.tauP;
+    mcfg.compress = md.compressibility;
+    mcfg.refP     = md.refP;
     mcfg.sched.nstlist       = nstlist;
     mcfg.sched.nstlistPrune  = pruneStr;
     mcfg.sched.nsttcouple    = nsttcouple;
@@ -933,7 +904,7 @@ int main(int argc, char** argv)
     mcfg.sched.nstlog        = nstlog;
     mcfg.sched.useTCouple    = mcfg.vrescale;
     mcfg.sched.usePCouple    = mcfg.crescale;
-    mcfg.sched.useStopCM     = true;
+    mcfg.sched.useStopCM     = md.stopCM;
     mcfg.sched.isNewSimulation = true; // matches fresh mdrun -s topol.tpr (without -cpi)
 
     const double boxInit[3] = {double(sys.box.box.x), double(sys.box.box.y), double(sys.box.box.z)};
@@ -951,9 +922,12 @@ int main(int argc, char** argv)
     integ.init(mcfg, sys.params, W, S, boxInit, 4096, sMain);
     if (S.nSolute > 0)
     {
-        integ.initSolute(sys.constraints, sys.solMass, 4, 1, 30.0f, sMain);
+        integ.initSolute(sys.constraints, sys.solMass, md.lincsOrder, md.lincsIter, float(md.lincsWarnAngle), sMain);
     }
-    integ.initialKinetic(sMain);
+    if (resuming)
+        CUDA_CHK(cudaMemcpyAsync(integ.state(),&saved.state,sizeof(saved.state),cudaMemcpyHostToDevice,sMain));
+    else
+        integ.initialKinetic(sMain);
     CUDA_CHK(cudaDeviceSynchronize());
 
     if (mode == "g0")
@@ -961,23 +935,28 @@ int main(int argc, char** argv)
         // Exact G0 + G0-L + G0-U: step 0 forces/energies/virials/lists + real GPU list audit -> update -> TRR frame 1!
         forceEng.rebuildLists(W, S, d_box, d_acc, 0);
         launchAuditSnapshotOuter(W, S, auditWs, sMain);
-        launchAuditBoundaryCheck(forceEng, W, S, d_box, auditWs, d_acc, true, sMain);
+        launchAuditBoundaryCheck(forceEng, W, S, d_box, auditRefs, d_acc, true, sMain);
         CUDA_CHK(cudaMemsetAsync(d_acc, 0, offsetof(AaAccumulators, overflowFlags), sMain));
         forceEng.computeForces(W, S, B, excl, d_box, true, d_acc, false, false);
         CUDA_CHK(cudaStreamSynchronize(sMain));
 
+        AaAccumulators initialAcc{};
+        CUDA_CHK(cudaMemcpy(&initialAcc,d_acc,sizeof(initialAcc),cudaMemcpyDeviceToHost));
+        require(!initialAcc.overflowFlags,"invalid G0 force or list overflow before host export");
         std::vector<float> f0_32;
         std::vector<double> f0_64;
         downloadCanonicalState(W, S, nullptr, nullptr, &f0_32, &f0_64);
+        aaToInputOrder(sys,f0_32);
+        aaToInputOrder(sys,f0_64);
         {
             std::ofstream ff(outDir + "/g0_forces.f64", std::ios::binary);
             if (!ff) { std::fprintf(stderr, "Cannot write %s/g0_forces.f64\n", outDir.c_str()); return 1; }
             ff.write(reinterpret_cast<const char*>(f0_64.data()), std::streamsize(f0_64.size() * sizeof(double)));
         }
-        dumpG0Lists(outDir + "/g0_list", W, S, forceEng, d_box);
+        dumpG0Lists(sys, outDir + "/g0_list", W, S, forceEng, d_box);
 
         // Step-0 update (produces x(dt), v(dt/2) after COM removal, and AaEnergyRecord for step 0)
-        integ.enqueueStep(sMain, d_box, d_acc);
+        integ.enqueueStep(sMain, d_box, d_acc, integ.pmeWeight(0));
         auto recs = integ.drainEnergy(sMain);
         if (recs.empty()) { std::fprintf(stderr, "ERROR: no step-0 energy record!\n"); return 1; }
 
@@ -988,6 +967,8 @@ int main(int argc, char** argv)
         downloadCanonicalState(W, S, &x1, &v1, nullptr, nullptr);
         const double step0Rmsd = computeSoluteConstrRmsd(sys, x1, sys.box);
 
+        aaToInputOrder(sys,x1);
+        aaToInputOrder(sys,v1);
         // Write 2-frame float32 TRR via VERA's atomic TrrWriter (frame 0: EXACT bitwise input x0/v0 + f0; frame 1: x1/v1)
         const float boxF[3] = {sys.box.box.x, sys.box.box.y, sys.box.box.z};
         {
@@ -997,125 +978,44 @@ int main(int argc, char** argv)
             tw.commit();
         }
         writeG0Json(outDir + "/g0_step0.json", sys, forceEng.cfg, recs[0], thermoParams, ndof,
-                    arep, true, step0Rmsd);
+                    arep, true, opt, step0Rmsd);
 
         const AaThermoRow d0 = aaThermoRow(recs[0], thermoParams);
         std::printf("G0 STEP0 COMPLETE: Potential=%.6f  T=%.6f K  P=%.4f bar  Density=%.4f  rmsd=%.3e  missed=%d  dup=%d  coreV=%d  cwarn=%d  ovf=%d\n",
                     d0.potential, d0.temperature, d0.pressure, d0.density, step0Rmsd,
                     arep.missedPairs, arep.dupPairs, arep.coreViolations, arep.constraintWarnings, recs[0].overflowFlags);
+        if (recs[0].overflowFlags || arep.constraintWarnings || arep.dupPairs || arep.missedPairs
+            || arep.coreViolations || !std::isfinite(d0.potential) || !std::isfinite(step0Rmsd)) return 3;
     }
     else
     {
-        // Capture M3 plain-masked epoch graphs keyed by (plainMask, calcEvStep0) BEFORE MD loop (<= 8 graphs, 0 runtime stalls!).
-        // Warmup once outside capture.
-        forceEng.rebuildLists(W, S, d_box, d_acc, 0);
-        if (enableAudit) launchAuditSnapshotOuter(W, S, auditWs, sMain);
+        // Warm the sort/scan kernels outside capture. All device storage has
+        // a stable address for the lifetime of all graph executions.
+        forceEng.rebuildLists(W,S,d_box,d_acc,startStep);
         CUDA_CHK(cudaStreamSynchronize(sMain));
 
-        auto captureEpoch = [&](uint64_t pMask, bool calcEvStep0) -> cudaGraphExec_t {
-            cudaGraph_t g{};
-            cudaGraphExec_t ge{};
-            CUDA_CHK(cudaStreamBeginCapture(sMain, cudaStreamCaptureModeThreadLocal));
-            forceEng.rebuildLists(W, S, d_box, d_acc);
-            if (enableAudit) launchAuditSnapshotOuter(W, S, auditWs, sMain);
-            for (int st = 0; st < nstlist; ++st)
-            {
-                if (st > 0 && pruneStr > 0 && (st % pruneStr) == 0)
-                {
-                    forceEng.pruneLists(W, d_box, d_acc);
-                    if (enableAudit) launchAuditSnapshotInner(W, auditWs, sMain);
-                }
-                // Audit active inner list at maximal inner-list age (step before prune) and maximal outer-list age (last step of epoch)
-                if (enableAudit)
-                {
-                    const bool isLastOfEpoch = (st == nstlist - 1);
-                    const bool isBeforePrune = (pruneStr > 0 && ((st + 1) % pruneStr) == 0 && !isLastOfEpoch);
-                    if (isLastOfEpoch || isBeforePrune)
-                    {
-                        launchAuditBoundaryCheck(forceEng, W, S, d_box, auditWs, d_acc, isLastOfEpoch, sMain);
-                    }
-                }
-                const bool cev = (calcEvStep0 && st == 0);
-                if (cev)
-                {
-                    CUDA_CHK(cudaMemsetAsync(d_acc, 0, offsetof(AaAccumulators, overflowFlags), sMain));
-                }
-                forceEng.computeForces(W, S, B, excl, d_box, cev, d_acc, false, false);
-                if (st < 64 && ((pMask >> st) & uint64_t(1)))
-                {
-                    integ.enqueueStepPlain(sMain, d_box, d_acc, plainZeroWaterNb, plainBlock, plainAuxStream, evPlainFork, evPlainJoin);
-                }
-                else
-                {
-                    integ.enqueueStep(sMain, d_box, d_acc);
-                }
-            }
-            CUDA_CHK(cudaStreamEndCapture(sMain, &g));
-#if CUDART_VERSION >= 12000
-            CUDA_CHK(cudaGraphInstantiate(&ge, g, 0));
-#else
-            CUDA_CHK(cudaGraphInstantiate(&ge, g, nullptr, nullptr, 0));
-#endif
-            CUDA_CHK(cudaGraphDestroy(g));
-            return ge;
-        };
-
-        const auto& flags = integ.flags(); // VERA alignment rule: CalcEV == flags[rel].calcVir!
-        const int64_t totalEpochs = nsteps / nstlist;
-        const bool canUsePlainMask = usePlainStep && (nstlist > 0 && nstlist <= 64);
-
-        // Pre-scan all captured epochs and pre-instantiate every distinct (plainMask, isEnerEp) graph before MD!
-        std::map<std::pair<uint64_t, bool>, cudaGraphExec_t> graphCache;
-        for (int64_t ep = 0; ep < totalEpochs; ++ep)
-        {
-            const int64_t epBase = ep * nstlist;
-            bool needUncap = false;
-            for (int st = 0; st < nstlist; ++st)
-            {
-                const int64_t s = epBase + st;
-                if (spotSteps.count(s) ||
-                    (trrEvery > 0 && (s % trrEvery) == 0) ||
-                    (solTrrEvery > 0 && S.nSolute > 0 && (s % solTrrEvery) == 0) ||
-                    (st > 0 && solXtcEvery > 0 && S.nSolute > 0 && (s % solXtcEvery) == 0) ||
-                    (st > 0 && flags[size_t(s)].calcVir))
-                {
-                    needUncap = true;
-                    break;
-                }
-            }
-            if (!needUncap)
-            {
-                const uint64_t pMask = canUsePlainMask ? integ.plainMask(epBase, nstlist) : uint64_t(0);
-                const bool isEnerEp  = (flags[size_t(epBase)].calcVir != 0);
-                const auto key       = std::make_pair(pMask, isEnerEp);
-                if (graphCache.find(key) == graphCache.end())
-                {
-                    graphCache.emplace(key, captureEpoch(pMask, isEnerEp));
-                }
-            }
-        }
-
         std::ofstream csv;
-        std::unique_ptr<TrrWriter> trrOut;
-        std::unique_ptr<TrrWriter> solTrrOut;
-        std::unique_ptr<AaXtcWriter> solXtcOut;
+        std::unique_ptr<TrrWriter> trrOut, solTrrOut;
+        std::unique_ptr<AaXtcWriter> solXtcOut, allXtcOut;
         AaXtcStager solXtcStg{};
         int64_t xtcSlotStep[2] = {-1, -1};
-        int     xtcCurSlot     = 0;
-        if (mode != "bench")
+        int xtcCurSlot = 0;
+        if (resuming) outputs.rollback(saved.header.outputs);
+        if (!paths[0].path.empty())
         {
-            csv.open(outDir + "/energies.csv");
-            csv << aaThermoCsvHeader() << "\n";
-            if (trrEvery > 0) trrOut = std::make_unique<TrrWriter>(outDir + "/traj.trr");
-            if (solTrrEvery > 0 && S.nSolute > 0) solTrrOut = std::make_unique<TrrWriter>(outDir + "/solute.trr");
+            csv.exceptions(std::ios::failbit | std::ios::badbit);
+            csv.open(paths[0].path,resuming?std::ios::app:std::ios::trunc);
+            if (!resuming) csv << aaThermoCsvHeader() << "\n";
         }
-        // K7 async solute-only XTC writer works in BOTH production G1/G2 AND paired bench modes (0 graph stalls!)
-        if (solXtcEvery > 0 && S.nSolute > 0)
+        if (!paths[1].path.empty()) trrOut=std::make_unique<TrrWriter>(paths[1].path,resuming,opt.checkpoint);
+        if (!paths[2].path.empty()) solTrrOut=std::make_unique<TrrWriter>(paths[2].path,resuming,opt.checkpoint);
+        if (!paths[3].path.empty())
         {
-            solXtcOut = std::make_unique<AaXtcWriter>(outDir + "/solute.xtc", S.nSolute, 1000.0F);
-            solXtcStg.init(S.nSolute, 2);
+            solXtcOut=std::make_unique<AaXtcWriter>(paths[3].path,S.nSolute,float(md.xtcPrecision),resuming);
+            solXtcStg.init(S.nSolute,2);
         }
-
+        if (!paths[4].path.empty())
+            allXtcOut=std::make_unique<AaXtcWriter>(paths[4].path,nTot,float(md.xtcPrecision),resuming);
         auto drainXtcSlot = [&](int slot) {
             if (!solXtcOut || xtcSlotStep[slot] < 0) return;
             solXtcStg.wait(slot);
@@ -1136,48 +1036,41 @@ int main(int argc, char** argv)
             xtcCurSlot ^= 1;
         };
 
-        auto writeCsvRecs = [&](const std::vector<AaEnergyRecord>& recs) {
-            if (!csv.is_open()) return;
-            for (const auto& r : recs)
-            {
-                csv << aaThermoCsvLine(aaThermoRow(r, thermoParams)) << "\n";
-            }
+        // A complete checkpoint already owns the endpoint frame. Repeating
+        // the kick for a longer run must not append that frame a second time.
+        auto priorFrame = [&](int64_t s) { return extend && s==startStep; };
+        auto hostOutput = [&](int64_t s) {
+            if (priorFrame(s)) return false;
+            return (trrOut && (aaDue(s,trrEvery) || aaDue(s,md.nstvout) || aaDue(s,md.nstfout))) ||
+                   (allXtcOut && aaDue(s,opt.allXtcEvery)) || (solTrrOut && aaDue(s,solTrrEvery)) ||
+                   (!spotSteps.empty() && spotSteps.count(s));
         };
-
-        if (mode == "bench" && warmupEpochs >= totalEpochs)
-            warmupEpochs = int(std::max<int64_t>(0, totalEpochs / 5));
-        int64_t timedStartStep = 0;
-        auto wallT0 = std::chrono::steady_clock::now();
-        bool timingStarted = false;
-
-        auto dumpStepOutputs = [&](int64_t s, bool isSpot, bool wantTrr, bool wantSolTrr) {
+        auto dumpStepOutputs = [&](int64_t s,bool isSpot) {
             CUDA_CHK(cudaStreamSynchronize(sMain));
             AaBoxState hBox{};
-            CUDA_CHK(cudaMemcpy(&hBox, d_box, sizeof(AaBoxState), cudaMemcpyDeviceToHost));
-            const float bF[3] = {hBox.box.x, hBox.box.y, hBox.box.z};
-            if (wantSolTrr && solTrrOut && S.nSolute > 0 && !isSpot && !wantTrr)
-            {
-                std::vector<float4> hx(S.nSolute);
-                CUDA_CHK(cudaMemcpy(hx.data(), S.xq, size_t(S.nSolute) * sizeof(float4), cudaMemcpyDeviceToHost));
-                std::vector<float> sx(size_t(S.nSolute) * 3);
-                for (int i = 0; i < S.nSolute; ++i) { sx[i*3+0]=hx[i].x; sx[i*3+1]=hx[i].y; sx[i*3+2]=hx[i].z; }
-                solTrrOut->writeFrameRect(s, double(s) * mcfg.dt, bF, S.nSolute, sx.data(), nullptr, nullptr);
-                return;
-            }
-            std::vector<float> xS, vS, fS32;
+            CUDA_CHK(cudaMemcpy(&hBox,d_box,sizeof(hBox),cudaMemcpyDeviceToHost));
+            const float bF[3]={hBox.box.x,hBox.box.y,hBox.box.z};
+            const bool tx=trrOut && aaDue(s,trrEvery), tv=trrOut && aaDue(s,md.nstvout);
+            const bool tf=trrOut && aaDue(s,md.nstfout);
+            std::vector<float> xS,vS,fS32;
             std::vector<double> fS64;
-            downloadCanonicalState(W, S, &xS, isSpot ? &vS : nullptr,
-                                   isSpot ? &fS32 : nullptr, isSpot ? &fS64 : nullptr);
-            if (wantTrr && trrOut)
-            {
-                trrOut->writeFrameRect(s, double(s) * mcfg.dt, bF, nTot, xS.data(), nullptr, nullptr);
-            }
-            if (wantSolTrr && solTrrOut && S.nSolute > 0)
-            {
-                solTrrOut->writeFrameRect(s, double(s) * mcfg.dt, bF, S.nSolute, xS.data(), nullptr, nullptr);
-            }
+            downloadCanonicalState(W,S,&xS,(isSpot || tv)?&vS:nullptr,(isSpot || tf)?&fS32:nullptr,
+                                   isSpot?&fS64:nullptr);
+            if (solTrrOut && aaDue(s,solTrrEvery))
+                solTrrOut->writeFrameRect(s,double(s)*md.dt,bF,S.nSolute,xS.data());
+            aaToInputOrder(sys,xS);
+            aaToInputOrder(sys,vS);
+            aaToInputOrder(sys,fS32);
+            aaToInputOrder(sys,fS64);
+            if (tx || tv || tf) trrOut->writeFrameRect(s,double(s)*md.dt,bF,nTot,tx?xS.data():nullptr,
+                                                       tv?vS.data():nullptr,tf?fS32.data():nullptr);
+            if (allXtcOut && aaDue(s,opt.allXtcEvery))
+                allXtcOut->writeFrame(s,aaXtcTime(0.0,s,md.dt),bF[0],bF[1],bF[2],xS.data());
             if (isSpot)
             {
+                AaAccumulators spotAcc{};
+                CUDA_CHK(cudaMemcpy(&spotAcc,d_acc,sizeof(spotAcc),cudaMemcpyDeviceToHost));
+                require(!spotAcc.overflowFlags,"invalid spot force or list overflow before host export");
                 const std::string sp = outDir + "/spot_" + std::to_string(s);
                 {
                     std::ofstream ff(sp + "_forces.f64", std::ios::binary);
@@ -1188,7 +1081,7 @@ int main(int argc, char** argv)
                     tw.writeFrameRect(s, double(s) * mcfg.dt, bF, nTot, xS.data(), vS.data(), fS32.data());
                     tw.commit();
                 }
-                dumpG0Lists(sp + "_list", W, S, forceEng, d_box, false); // L3 checks active inner (+core) list only!
+                dumpG0Lists(sys, sp + "_list", W, S, forceEng, d_box, false); // L3 checks active inner (+core) list only!
                 const AaAuditReport srep = enableAudit ? downloadAuditReport(auditWs, d_acc, sMain) : AaAuditReport{};
                 AaAccumulators hAcc{};
                 CUDA_CHK(cudaMemcpy(&hAcc, d_acc, sizeof(AaAccumulators), cudaMemcpyDeviceToHost));
@@ -1198,205 +1091,237 @@ int main(int argc, char** argv)
                 for (int c = 0; c < 6; ++c) { fakeRec.virialForce[c] = hAcc.virialForce[c]; fakeRec.virialPme[c] = hAcc.virialPme[c]; }
                 fakeRec.box[0] = hBox.box.x; fakeRec.box[1] = hBox.box.y; fakeRec.box[2] = hBox.box.z;
                 fakeRec.overflowFlags = hAcc.overflowFlags | srep.overflowFlags;
-                writeG0Json(sp + ".json", sys, forceEng.cfg, fakeRec, thermoParams, ndof, srep, false);
+                writeG0Json(sp + ".json", sys, forceEng.cfg, fakeRec, thermoParams, ndof, srep, false, opt);
             }
         };
 
-        int maxOverflow = 0;
-        for (int64_t ep = 0; ep < totalEpochs; ++ep)
+        int maxOverflow=0;
+        AaAuditReport finalRep{};
+        auto drain = [&]() {
+            for (const auto& rec:integ.drainEnergy(sMain))
+            {
+                maxOverflow|=rec.overflowFlags;
+                auto valid = [&](double x) { if (!std::isfinite(x)) maxOverflow|=kFlagNonFinite; };
+                for (int k=0;k<kEnerCount;++k) valid(rec.energy[k]);
+                for (int k=0;k<6;++k)
+                {
+                    valid(rec.ekinh[k]);valid(rec.ekinhOld[k]);valid(rec.virialForce[k]);
+                    valid(rec.virialPme[k]);valid(rec.virialConstraint[k]);
+                }
+                for (int k=0;k<3;++k) valid(rec.box[k]);
+                valid(rec.thermIntegral);valid(rec.barosIntegral);
+                if (csv.is_open() && !priorFrame(rec.step))
+                    csv << aaThermoCsvLine(aaThermoRow(rec,thermoParams)) << "\n";
+            }
+        };
+        auto verifyState = [&]() {
+            launchCheckFiniteState(W,S,d_box,d_acc,sMain);
+            CUDA_CHK(cudaStreamSynchronize(sMain));
+            if (enableAudit)
+                finalRep=downloadAuditReport(auditWs,d_acc,sMain);
+            else
+            {
+                AaAccumulators h{};
+                CUDA_CHK(cudaMemcpy(&h,d_acc,sizeof(h),cudaMemcpyDeviceToHost));
+                finalRep.overflowFlags=h.overflowFlags;
+                finalRep.constraintWarnings=h.constraintWarnings;
+            }
+            maxOverflow|=finalRep.overflowFlags;
+            return maxOverflow==0 && finalRep.constraintWarnings==0 && finalRep.missedPairs==0 &&
+                   finalRep.dupPairs==0 && finalRep.coreViolations==0;
+        };
+        auto flushOutputs = [&]() {
+            if (csv.is_open()) csv.flush();
+            if (trrOut) trrOut->flush();
+            if (solTrrOut) solTrrOut->flush();
+            if (solXtcOut)
+            {
+                drainXtcSlot(xtcCurSlot);
+                drainXtcSlot(xtcCurSlot^1);
+                solXtcOut->flush();
+            }
+            if (allXtcOut) allXtcOut->flush();
+        };
+        auto captureState = [&](int64_t s) {
+            saved.header=spec;
+            saved.header.step=s;
+            AaBoxState box{};
+            CUDA_CHK(cudaMemcpy(&box,d_box,sizeof(box),cudaMemcpyDeviceToHost));
+            saved.header.box[0]=box.box.x;
+            saved.header.box[1]=box.box.y;
+            saved.header.box[2]=box.box.z;
+            CUDA_CHK(cudaMemcpy(&saved.state,integ.state(),sizeof(saved.state),cudaMemcpyDeviceToHost));
+            downloadCanonicalState(W,S,&saved.x,&saved.v,nullptr,nullptr);
+            checkpoint::validate(saved);
+        };
+        auto publishState = [&](bool complete) {
+            if (!complete) flushOutputs();
+            saved.header.outputs=outputs.save();
+            checkpoint::syncParent(paths[0].path);
+            saved.header.complete=complete;
+            checkpoint::write(opt.cpo,saved);
+            std::fprintf(stderr,"AA-V2 checkpoint step=%lld complete=%d sm=%d signal=%d\n",
+                         (long long)saved.header.step,int(complete),sm,int(aaStop));
+        };
+
+        const auto& flags=integ.flags();
+        auto enqueueOne = [&](int64_t s,bool output) {
+            const int pos=int(s%nstlist);
+            const bool isSpot=output && spotSteps.count(s)>0;
+            if (pos==0 || s==startStep)
+            {
+                forceEng.rebuildLists(W,S,d_box,d_acc);
+                if (enableAudit && !shdRebuildStr) launchAuditSnapshotOuter(W,S,auditWs,sMain);
+            }
+#if GMX5X_AA_HAS_SHD_HALF
+            else if (fcfg.waterMode==WaterNbMode::ShdHalf)
+            {
+                // The conditional branches read the check results on-device.
+                // A full rebuild clears the prune flag before prune examines it.
+                if (shdCadence.check(pos))
+                {
+                    forceEng.checkSkin(W,S,d_box);
+                    if (shdCadence.rebuild(pos))
+                        forceEng.rebuildLists(W,S,d_box,d_acc,-1,true);
+                    forceEng.pruneLists(W,d_box,d_acc,-1,true);
+                }
+            }
+#endif
+            else if (aaDue(pos,pruneStr))
+            {
+                forceEng.pruneLists(W,d_box,d_acc);
+                if (enableAudit) launchAuditSnapshotInner(W,auditWs,sMain);
+            }
+            const bool last=pos==nstlist-1 || s==nsteps;
+            // The exhaustive reference scan is quadratic. Above 100k atoms
+            // only sample the terminal configuration in audit modes.
+            if (enableAudit && (s==nsteps || isSpot || (nTot<=100000 && (last || aaDue(pos+1,pruneStr)))))
+                launchAuditBoundaryCheck(forceEng,W,S,d_box,auditRefs,d_acc,last || aaDue(pos+1,shdRebuildStr),sMain);
+            const bool cev=flags[size_t(s)].calcVir!=0 || isSpot;
+            const bool doPme=integ.pmeNeeded(s) || isSpot || (output && aaDue(s,md.nstfout));
+            if (cev) CUDA_CHK(cudaMemsetAsync(d_acc,0,offsetof(AaAccumulators,overflowFlags),sMain));
+            forceEng.computeForces(W,S,B,excl,d_box,cev,d_acc,false,false,doPme);
+            if (output) dumpStepOutputs(s,isSpot);
+            if (usePlainStep)
+                integ.enqueueStepAuto(sMain,d_box,d_acc,s,plainZeroWaterNb,plainBlock,plainAuxStream,evPlainFork,evPlainJoin);
+            else
+                integ.enqueueStep(sMain,d_box,d_acc,integ.pmeWeight(s));
+        };
+
+        const int64_t totalEpochs=nsteps/nstlist;
+        if (mode=="bench" && warmupEpochs>=totalEpochs) warmupEpochs=int(totalEpochs/5);
+        const int64_t timedStartStep=mode=="bench"?int64_t(warmupEpochs)*nstlist:startStep;
+        const AaGraphPlan plan{startStep,nsteps,timedStartStep,opt.checkpoint?opt.checkpointEvery:0,
+                               nstlist,solXtcOut?solXtcEvery:0,usePlainStep};
+        std::map<AaGraphKey,cudaGraphExec_t> graphCache;
+        auto getGraph = [&](int64_t s,int len) {
+            const auto key=plan.key(integ,s,len);
+            auto it=graphCache.find(key);
+            if (it!=graphCache.end()) return it->second;
+            cudaGraph_t graph{};
+            cudaGraphExec_t exec{};
+            CUDA_CHK(cudaStreamBeginCapture(sMain,cudaStreamCaptureModeThreadLocal));
+            for (int i=0;i<len;++i) enqueueOne(s+i,false);
+            CUDA_CHK(cudaStreamEndCapture(sMain,&graph));
+#if CUDART_VERSION >= 12000
+            CUDA_CHK(cudaGraphInstantiate(&exec,graph,0));
+#else
+            CUDA_CHK(cudaGraphInstantiate(&exec,graph,nullptr,nullptr,0));
+#endif
+            CUDA_CHK(cudaGraphDestroy(graph));
+            graphCache.emplace(key,exec);
+            return exec;
+        };
+        // Bench arms use an explicit timing reset. Instantiate before either
+        // leg starts and charge all subsequent launches, output and syncs.
+        if (!opt.noGraph && mode=="bench")
         {
-            const int64_t epBase = ep * nstlist;
-            if (mode == "bench" && !timingStarted && ep == warmupEpochs)
+            for (int64_t s=startStep;s<nsteps;)
+            {
+                const int n=plan.length(s,hostOutput);
+                if (n>0) getGraph(s,n);
+                s+=std::max(1,n);
+            }
+        }
+        if (opt.checkpoint && !resuming)
+        {
+            require(verifyState(),"invalid state before first checkpoint");
+            captureState(0);
+            publishState(false);
+        }
+        auto wallT0=std::chrono::steady_clock::now();
+        int64_t s=startStep,lastDrain=startStep,replays=0,graphSteps=0;
+        bool runFailed=false, preempted=false;
+        while (s<nsteps)
+        {
+            if (aaStop && opt.checkpoint)
+            {
+                drain();
+                if (!verifyState()) {runFailed=true;break;}
+                if (!(extend && s==startStep)) { captureState(s);publishState(false); }
+                preempted=true;
+                break;
+            }
+            if (s==timedStartStep)
             {
                 CUDA_CHK(cudaStreamSynchronize(sMain));
-                wallT0 = std::chrono::steady_clock::now();
-                timedStartStep = epBase;
-                timingStarted = true;
+                wallT0=std::chrono::steady_clock::now();
             }
-
-            // Async K7 solute XTC capture at epoch boundary BEFORE step epBase runs (zero GPU sync / zero uncaptured!)
-            if (solXtcOut && (epBase % solXtcEvery) == 0)
+            if (solXtcOut && aaDue(s,solXtcEvery) && !priorFrame(s)) enqueueXtcAtStep(s);
+            const int len=opt.noGraph ? 0 : plan.length(s,hostOutput);
+            if (len>0)
             {
-                enqueueXtcAtStep(epBase);
-            }
-
-            // Check if this epoch has any spot-check step, TRR dump step, mid-epoch XTC step, or mid-epoch flags[s].calcVir
-            bool needUncaptured = false;
-            for (int st = 0; st < nstlist; ++st)
-            {
-                const int64_t s = epBase + st;
-                if (spotSteps.count(s)) { needUncaptured = true; break; }
-                if (trrEvery > 0 && (s % trrEvery) == 0) { needUncaptured = true; break; }
-                if (solTrrEvery > 0 && S.nSolute > 0 && (s % solTrrEvery) == 0) { needUncaptured = true; break; }
-                if (st > 0 && solXtcOut && (s % solXtcEvery) == 0) { needUncaptured = true; break; }
-                if (st > 0 && flags[size_t(s)].calcVir) { needUncaptured = true; break; }
-            }
-
-            if (!needUncaptured)
-            {
-                const uint64_t pMask = canUsePlainMask ? integ.plainMask(epBase, nstlist) : uint64_t(0);
-                const bool isEnerEp  = (flags[size_t(epBase)].calcVir != 0);
-                CUDA_CHK(cudaGraphLaunch(graphCache.at(std::make_pair(pMask, isEnerEp)), sMain));
+                CUDA_CHK(cudaGraphLaunch(getGraph(s,len),sMain));
+                graphSteps+=len;
+                ++replays;
+                s+=len;
             }
             else
             {
-                forceEng.rebuildLists(W, S, d_box, d_acc);
-                if (enableAudit) launchAuditSnapshotOuter(W, S, auditWs, sMain);
-                for (int st = 0; st < nstlist; ++st)
-                {
-                    const int64_t s = epBase + st;
-                    if (st > 0 && pruneStr > 0 && (st % pruneStr) == 0)
-                    {
-                        forceEng.pruneLists(W, d_box, d_acc);
-                        if (enableAudit) launchAuditSnapshotInner(W, auditWs, sMain);
-                    }
-                    const bool isSpot     = spotSteps.count(s) > 0;
-                    const bool wantTrr    = (trrEvery > 0 && (s % trrEvery) == 0);
-                    const bool wantSolTrr = (solTrrEvery > 0 && S.nSolute > 0 && (s % solTrrEvery) == 0);
-                    if (st > 0 && solXtcOut && (s % solXtcEvery) == 0)
-                    {
-                        enqueueXtcAtStep(s);
-                    }
-                    if (enableAudit)
-                    {
-                        const bool isLastOfEpoch = (st == nstlist - 1);
-                        const bool isBeforePrune = (pruneStr > 0 && ((st + 1) % pruneStr) == 0 && !isLastOfEpoch);
-                        if (isLastOfEpoch || isBeforePrune || isSpot)
-                        {
-                            launchAuditBoundaryCheck(forceEng, W, S, d_box, auditWs, d_acc, isLastOfEpoch, sMain);
-                        }
-                    }
-                    const bool cev     = (flags[size_t(s)].calcVir != 0) || isSpot;
-                    if (cev)
-                        CUDA_CHK(cudaMemsetAsync(d_acc, 0, offsetof(AaAccumulators, overflowFlags), sMain));
-                    forceEng.computeForces(W, S, B, excl, d_box, cev, d_acc, false, false);
-                    if (isSpot || wantTrr || wantSolTrr)
-                        dumpStepOutputs(s, isSpot, wantTrr, wantSolTrr);
-                    if (usePlainStep)
-                        integ.enqueueStepAuto(sMain, d_box, d_acc, s, plainZeroWaterNb, plainBlock, plainAuxStream, evPlainFork, evPlainJoin);
-                    else
-                        integ.enqueueStep(sMain, d_box, d_acc);
-                }
+                enqueueOne(s,hostOutput(s));
+                ++s;
             }
-
-            // Drain energy ring every 200 epochs (well below ringSize=4096) so host stays async
-            // Fail-closed (LYRA 1617 §5.6): check finite state + energy records and abort early on any flag!
-            if (mode != "bench" && ((ep + 1) % 200 == 0 || ep + 1 == totalEpochs))
+            const bool periodic=opt.checkpoint && aaDue(s,opt.checkpointEvery) && s<nsteps;
+            if (periodic || s-lastDrain>=2048)
             {
-                launchCheckFiniteState(W, S, d_box, d_acc, sMain);
-                auto recs = integ.drainEnergy(sMain);
-                for (const auto& r : recs)
-                {
-                    maxOverflow |= r.overflowFlags;
-                    for (int k = 0; k < kEnerCount; ++k)
-                        if (!std::isfinite(r.energy[k])) maxOverflow |= kFlagNonFinite;
-                    for (int c = 0; c < 6; ++c)
-                        if (!std::isfinite(r.ekinh[c]) || !std::isfinite(r.virialForce[c]) || !std::isfinite(r.virialPme[c]))
-                            maxOverflow |= kFlagNonFinite;
-                    if (!std::isfinite(r.box[0]) || !std::isfinite(r.box[1]) || !std::isfinite(r.box[2]))
-                        maxOverflow |= kFlagNonFinite;
-                }
-                AaAccumulators hChk{};
-                CUDA_CHK(cudaMemcpy(&hChk, d_acc, sizeof(AaAccumulators), cudaMemcpyDeviceToHost));
-                maxOverflow |= hChk.overflowFlags;
-                writeCsvRecs(recs);
-                if (maxOverflow != 0)
-                {
-                    std::fprintf(stderr, "ABORT (fail-closed) at epoch %lld: overflow_flags=%d\n",
-                                 (long long)(ep + 1), maxOverflow);
-                    break;
-                }
+                drain();
+                lastDrain=s;
+                if (!verifyState()) { runFailed=true;break; }
+                if (periodic) {captureState(s);publishState(false);}
             }
         }
-
-        // Tail steps totalEpochs*nstlist .. nsteps inclusive (matches mdrun -nsteps N running 0..N inclusive)
-        if (mode != "bench" && maxOverflow == 0)
+        if (!preempted)
         {
-            const int64_t tailStart = totalEpochs * nstlist;
-            forceEng.rebuildLists(W, S, d_box, d_acc);
-            if (enableAudit) launchAuditSnapshotOuter(W, S, auditWs, sMain);
-            for (int64_t s = tailStart; s <= nsteps; ++s)
+            drain();
+            if (!runFailed && mode!="bench" && verifyState())
             {
-                const int st = int(s - tailStart);
-                if (st > 0 && pruneStr > 0 && (st % pruneStr) == 0)
-                {
-                    forceEng.pruneLists(W, d_box, d_acc);
-                    if (enableAudit) launchAuditSnapshotInner(W, auditWs, sMain);
-                }
-                const bool isSpot     = spotSteps.count(s) > 0;
-                const bool wantTrr    = (trrEvery > 0 && (s % trrEvery) == 0);
-                const bool wantSolTrr = (solTrrEvery > 0 && S.nSolute > 0 && (s % solTrrEvery) == 0);
-                if (solXtcOut && (s % solXtcEvery) == 0)
-                {
-                    enqueueXtcAtStep(s);
-                }
-                if (enableAudit && (s == nsteps || isSpot || (pruneStr > 0 && ((st + 1) % pruneStr) == 0)))
-                {
-                    launchAuditBoundaryCheck(forceEng, W, S, d_box, auditWs, d_acc, (s == nsteps), sMain);
-                }
-                const bool cev     = (flags[size_t(s)].calcVir != 0) || isSpot;
-                if (cev)
-                    CUDA_CHK(cudaMemsetAsync(d_acc, 0, offsetof(AaAccumulators, overflowFlags), sMain));
-                forceEng.computeForces(W, S, B, excl, d_box, cev, d_acc, false, false);
-                if (isSpot || wantTrr || wantSolTrr)
-                    dumpStepOutputs(s, isSpot, wantTrr, wantSolTrr);
-                if (usePlainStep)
-                    integ.enqueueStepAuto(sMain, d_box, d_acc, s, plainZeroWaterNb, plainBlock, plainAuxStream, evPlainFork, evPlainJoin);
-                else
-                    integ.enqueueStep(sMain, d_box, d_acc);
+                // The endpoint energy record needs the step-N forces and the
+                // new half-step kinetic energy. Save the restart state BEFORE
+                // this look-ahead kick to resume at precisely N, never N+1.
+                if (opt.checkpoint) captureState(s);
+                if (solXtcOut && aaDue(s,solXtcEvery) && !priorFrame(s)) enqueueXtcAtStep(s);
+                enqueueOne(s,hostOutput(s));
+                drain();
             }
-            auto recs = integ.drainEnergy(sMain);
-            for (const auto& r : recs)
-            {
-                maxOverflow |= r.overflowFlags;
-                for (int k = 0; k < kEnerCount; ++k)
-                    if (!std::isfinite(r.energy[k])) maxOverflow |= kFlagNonFinite;
-                for (int c = 0; c < 6; ++c)
-                    if (!std::isfinite(r.ekinh[c]) || !std::isfinite(r.virialForce[c]) || !std::isfinite(r.virialPme[c]))
-                        maxOverflow |= kFlagNonFinite;
-                if (!std::isfinite(r.box[0]) || !std::isfinite(r.box[1]) || !std::isfinite(r.box[2]))
-                    maxOverflow |= kFlagNonFinite;
-            }
-            writeCsvRecs(recs);
+            runFailed=!verifyState() || runFailed;
         }
+        flushOutputs();
+        if (csv.is_open()) csv.close();
         if (trrOut) trrOut->commit();
         if (solTrrOut) solTrrOut->commit();
-        if (solXtcOut)
-        {
-            // Drain 2-slot ping-pong ring in strict chronological order (xtcCurSlot is oldest!)
-            drainXtcSlot(xtcCurSlot);
-            drainXtcSlot(xtcCurSlot ^ 1);
-            solXtcOut->close();
-            solXtcStg.destroy();
-        }
-
+        if (solXtcOut) {solXtcOut->close();solXtcStg.destroy();}
+        if (allXtcOut) allXtcOut->close();
         CUDA_CHK(cudaStreamSynchronize(sMain));
-        const auto wallT1 = std::chrono::steady_clock::now();
-        const double wallSec = std::chrono::duration<double>(wallT1 - wallT0).count();
-        const int64_t measSteps = (mode == "bench") ? (totalEpochs * nstlist - timedStartStep) : nsteps;
-        const double usPerStep = (wallSec * 1.0e6) / double(measSteps);
-        const double nsPerDay  = (double(measSteps) * mcfg.dt * 1.0e-3) / (wallSec / 86400.0);
-
-        // Post-timing fail-closed finite check (outside bench wall clock, zero timing overhead!)
-        launchCheckFiniteState(W, S, d_box, d_acc, sMain);
-        CUDA_CHK(cudaStreamSynchronize(sMain));
-
-        AaAuditReport finalRep{};
-        if (enableAudit)
+        const double wallSec=std::chrono::duration<double>(std::chrono::steady_clock::now()-wallT0).count();
+        const int64_t measSteps=s-timedStartStep;
+        const double usPerStep=measSteps>0?wallSec*1.e6/double(measSteps):0;
+        const double nsPerDay=wallSec>0?double(measSteps)*md.dt*86.4/wallSec:0;
+        if (preempted)
         {
-            finalRep = downloadAuditReport(auditWs, d_acc, sMain);
-            maxOverflow |= finalRep.overflowFlags;
+            std::fprintf(stderr,"AA-V2 safe boundary at %lld, exiting 99\n",(long long)s);
+            return 99;
         }
-        else
-        {
-            AaAccumulators hAccFinal{};
-            CUDA_CHK(cudaMemcpy(&hAccFinal, d_acc, sizeof(AaAccumulators), cudaMemcpyDeviceToHost));
-            maxOverflow |= hAccFinal.overflowFlags;
-            finalRep.constraintWarnings = hAccFinal.constraintWarnings;
-        }
-
-        const bool runFailed = (maxOverflow != 0) ||
-                               (enableAudit && (finalRep.missedPairs != 0 || finalRep.dupPairs != 0 || finalRep.coreViolations != 0));
+        if (!runFailed && opt.checkpoint) publishState(true);
         if (runFailed)
         {
             std::printf("RUN FAILED (%s, fail-closed VOID): wall=%.3f s | missed=%d dup=%d coreV=%d cwarn=%d ovf=%d audits=%d dMaxOut=%.4f dMaxIn=%.4f nm\n",
@@ -1415,6 +1340,7 @@ int main(int argc, char** argv)
         // Emit spec §10 / LYRA aa_dyn_score.py run-summary JSON (ALL hard conditions device-measured!)
         {
             std::ofstream sf(outDir + "/run_summary.json");
+            sf.exceptions(std::ios::failbit | std::ios::badbit);
             sf << std::setprecision(17);
             sf << "{\n"
                << "  \"GMX5X_AA_TRACK\": \"A\",\n"
@@ -1435,9 +1361,17 @@ int main(int argc, char** argv)
                << ", \"pme_fast\": " << (forceEng.cfg.useFastPme ? "true" : "false")
                << ", \"solute_fast\": " << (forceEng.cfg.useFastSolute ? "true" : "false")
                << ", \"graph_variants\": " << graphCache.size() << ",\n"
+               << "  \"lincs_order\": " << md.lincsOrder << ", \"lincs_iter\": " << md.lincsIter << ",\n"
+               << "  \"grid\": [" << grid.nx << "," << grid.ny << "," << grid.nz << "],\n"
+               << "  \"npme\": " << opt.npme << ", \"hmr\": " << (spec.hmr?"true":"false")
+               << ", \"mO\": " << sys.params.mO << ", \"mH\": " << sys.params.mH << ", \"sm\": " << sm << ",\n"
+               << "  \"resume_step\": " << startStep << ", \"checkpoint\": " << (opt.checkpoint?"true":"false")
+               << ", \"graph_steps\": " << graphSteps << ", \"graph_replays\": " << replays << ",\n"
+               << "  \"auto_one_chain\": " << (fcfg.oneChainAuto?"true":"false") << ",\n"
                << "  \"ndof\": " << ndof << ", \"natoms\": " << nTot << ", \"dt\": " << mcfg.dt << ",\n"
                << "  \"nsteps\": " << nsteps << ", \"meas_steps\": " << measSteps << ",\n"
                << "  \"nstlist\": " << nstlist << ", \"prune_stride\": " << pruneStr << ",\n"
+               << "  \"shd_conditional_rebuild_stride\": " << shdRebuildStr << ",\n"
                << "  \"rlist_outer\": " << double(sys.params.rc + forceEng.cfg.listCfg.bufOuterOO)
                << ", \"rlist_inner\": " << double(sys.params.rc + forceEng.cfg.listCfg.bufInnerOO)
                << ", \"rlist_outer_sw\": " << double(sys.params.rc + forceEng.cfg.listCfg.bufOuterSW) << ",\n";
@@ -1487,6 +1421,9 @@ int main(int argc, char** argv)
         cudaFree(S.xq); cudaFree(S.vm); cudaFree(S.fNb); cudaFree(S.fPme);
         cudaFree(S.atomType); cudaFree(S.c6Table); cudaFree(S.c12Table);
         cudaFree(excl.d_mask);
+#if GMX5X_AA_HAS_HARM_IMPROPER
+        if (B.d_harmImps) cudaFree(B.d_harmImps);
+#endif
         if (B.d_bonds) cudaFree(B.d_bonds);
         if (B.d_angles) cudaFree(B.d_angles);
         if (B.d_dihs) cudaFree(B.d_dihs);
@@ -1498,7 +1435,14 @@ int main(int argc, char** argv)
     cudaFree(W.fNbO); cudaFree(W.fNbH1); cudaFree(W.fNbH2);
     cudaFree(W.fPmeO); cudaFree(W.fPmeH1); cudaFree(W.fPmeH2);
     cudaFree(W.origIdx);
-    cudaEventDestroy(evPlainFork); cudaEventDestroy(evPlainJoin);
-    cudaStreamDestroy(sMain); cudaStreamDestroy(sPme);
+    if (evPlainFork) cudaEventDestroy(evPlainFork);
+    if (evPlainJoin) cudaEventDestroy(evPlainJoin);
+    cudaStreamDestroy(sMain);
+    if (sPme) cudaStreamDestroy(sPme);
     return 0;
+}
+catch (const std::exception& e)
+{
+    std::fprintf(stderr,"AA-V2 refused: %s\n",e.what());
+    return 2;
 }

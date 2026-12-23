@@ -186,7 +186,7 @@ __global__ void aaAuditWaterListCompletenessKernel(
     int                            nWaters,
     const float4* __restrict__     wO,
     const AaBoxState* __restrict__ d_box,
-    const uint16_t* __restrict__   d_innerWW,
+    const uint32_t* __restrict__   d_innerWW,
     const int* __restrict__        d_innerCountWW,
     int                            maxInnerWW,
     float                          rCheck2,
@@ -199,7 +199,7 @@ __global__ void aaAuditWaterListCompletenessKernel(
     const float4 oi    = wO[i];
     const float3 pi    = make_float3(oi.x, oi.y, oi.z);
     const int cnt      = d_innerCountWW[i];
-    const int base     = i * maxInnerWW;
+    const uint32_t* const nbrRow = d_innerWW + size_t(i) * size_t(maxInnerWW);
 
     for (int j = 0; j < nWaters; ++j)
     {
@@ -213,7 +213,7 @@ __global__ void aaAuditWaterListCompletenessKernel(
             bool found = false;
             for (int k = 0; k < cnt; ++k)
             {
-                if (int(d_innerWW[base + k]) == j) { found = true; break; }
+                if (int(nbrRow[k]) == j) { found = true; break; }
             }
             if (!found) atomicAdd(d_missedCount, 1);
         }
@@ -739,9 +739,9 @@ int main(int argc, char** argv)
             if (S.nSolute > 0)
             {
                 std::vector<int> hCntSW(S.nSolute);
-                std::vector<uint16_t> hNbrSW(size_t(S.nSolute) * lcfg.maxSolWater);
+                std::vector<uint32_t> hNbrSW(size_t(S.nSolute) * lcfg.maxSolWater);
                 CUDA_CHECK(cudaMemcpy(hCntSW.data(), ws.d_countSW, size_t(S.nSolute) * sizeof(int), cudaMemcpyDeviceToHost));
-                CUDA_CHECK(cudaMemcpy(hNbrSW.data(), ws.d_nbrSW, hNbrSW.size() * sizeof(uint16_t), cudaMemcpyDeviceToHost));
+                CUDA_CHECK(cudaMemcpy(hNbrSW.data(), ws.d_nbrSW, hNbrSW.size() * sizeof(hNbrSW[0]), cudaMemcpyDeviceToHost));
                 for (int s = 0; s < S.nSolute; ++s)
                 {
                     for (int k = 0; k < hCntSW[s]; ++k)
@@ -755,12 +755,12 @@ int main(int argc, char** argv)
             if (!cluster4x8)
             {
                 std::vector<int> hInC(W.nWaters), hOutC(W.nWaters);
-                std::vector<uint16_t> hIn(size_t(W.nWaters) * lcfg.maxInnerWW);
-                std::vector<uint16_t> hOut(size_t(W.nWaters) * lcfg.maxOuterWW);
+                std::vector<uint32_t> hIn(size_t(W.nWaters) * lcfg.maxInnerWW);
+                std::vector<uint32_t> hOut(size_t(W.nWaters) * lcfg.maxOuterWW);
                 CUDA_CHECK(cudaMemcpy(hInC.data(), ws.d_innerCountWW, size_t(W.nWaters) * sizeof(int), cudaMemcpyDeviceToHost));
                 CUDA_CHECK(cudaMemcpy(hOutC.data(), ws.d_outerCountWW, size_t(W.nWaters) * sizeof(int), cudaMemcpyDeviceToHost));
-                CUDA_CHECK(cudaMemcpy(hIn.data(), ws.d_innerWW, hIn.size() * sizeof(uint16_t), cudaMemcpyDeviceToHost));
-                CUDA_CHECK(cudaMemcpy(hOut.data(), ws.d_outerWW, hOut.size() * sizeof(uint16_t), cudaMemcpyDeviceToHost));
+                CUDA_CHECK(cudaMemcpy(hIn.data(), ws.d_innerWW, hIn.size() * sizeof(hIn[0]), cudaMemcpyDeviceToHost));
+                CUDA_CHECK(cudaMemcpy(hOut.data(), ws.d_outerWW, hOut.size() * sizeof(hOut[0]), cudaMemcpyDeviceToHost));
                 for (int wi = 0; wi < W.nWaters; ++wi)
                 {
                     const int ei = S.nSolute + hOrig[wi];

@@ -19,7 +19,8 @@ namespace gmx5x
 namespace aa
 {
 
-constexpr int kMaxGridCells      = 4096;
+constexpr int kListCellCapMin    = 4096;    // Smallest cell table (the fixed size up to M5: same memory & launch grid)
+constexpr int kListCellCapMax    = 1 << 22; // Largest cell table (4,194,304 cells, 50 MB)
 constexpr int kDefaultMaxOuterWW = 1280; // Full list per water (safe up to rOuterOO=1.75 nm at nstlist=50!)
 constexpr int kDefaultMaxInnerWW = 640;  // Full list per water (~412 at rInnerOO=1.446 nm, rho=33.4/nm^3)
 constexpr int kDefaultMaxHalfOut = 640;  // Parity-balanced half list per water (safe up to nstlist=50!)
@@ -70,6 +71,19 @@ inline AaListConfig makeDefaultListConfig(float rc = 1.20f, float dOH = 0.09572f
     return cfg;
 }
 
+// Size of the cell table: four times the cells of pure water (33.4 molecules/nm^3), so up to 3/4 of the box may be
+// solute, lipids or vacuum before aaListInitGridKernel has to widen the cells (lists stay exact, the scan gets slower).
+// 7,018 waters -> 4,096 | 166,667 waters (500k atoms) -> 65,536 | 333,333 waters (1M atoms) -> 131,072.
+inline int aaListCellCap(int nWaters, const AaListConfig& cfg)
+{
+    const int64_t minDim = 2 * int64_t(cfg.cellsPerRlist) + 1; // smallest grid of aaListInitGridKernel always fits
+    const double  width  = double(cfg.rOuterOO) / double(cfg.cellsPerRlist);
+    const double  cells  = 4.0 * double(nWaters) / (33.4 * width * width * width);
+    int cap = kListCellCapMin;
+    while ((double(cap) < cells || int64_t(cap) < minDim * minDim * minDim) && cap < kListCellCapMax) cap *= 2;
+    return cap;
+}
+
 // Device-resident mutable cell grid dimensions (computed on GPU from live AaBoxState)
 struct AaCellGrid
 {
@@ -82,9 +96,10 @@ struct AaCellGrid
 struct AaListWorkspace
 {
     AaCellGrid* d_grid;          // [1] live cell dims
-    int*        d_cellCount;     // [kMaxGridCells]
-    int*        d_cellStart;     // [kMaxGridCells]
-    int*        d_cellEnd;       // [kMaxGridCells]
+    int         cellCap;         // Entries of the three cell arrays (fixed at allocation -> fixed launch grid)
+    int*        d_cellCount;     // [cellCap]
+    int*        d_cellStart;     // [cellCap]
+    int*        d_cellEnd;       // [cellCap]
     int*        d_waterCell;     // [nWaters]
     int*        d_waterSlot;     // [nWaters]
     // Ping-pong staging buffers for in-place GPU water spatial sort
@@ -95,16 +110,15 @@ struct AaListWorkspace
     float4*     d_tmpVH1;
     float4*     d_tmpVH2;
     int*        d_tmpOrigIdx;
-    // Water-Water dual list (uint16_t supports up to 65,535 water molecules = 196,605 water atoms)
-    uint16_t*   d_outerWW;       // [nWaters * maxOuterWW]
+    // Water-Water dual list: 32-bit water ids, row i starts at element size_t(i) * maxOuterWW (or maxInnerWW)
+    uint32_t*   d_outerWW;       // [nWaters * maxOuterWW]
     int*        d_outerCountWW;  // [nWaters]
-    uint16_t*   d_innerWW;       // [nWaters * maxInnerWW] (Two-Zone: contiguous [core..., shell...])
-    uint16_t*   d_tmpShellWW;    // [nWaters * maxInnerWW] (unused legacy staging slot)
+    uint32_t*   d_innerWW;       // [nWaters * maxInnerWW] (Two-Zone: contiguous [core..., shell...])
     int*        d_innerCountWW;  // [nWaters] total inner count (nCore + nMid + nFar)
     int*        d_coreCountWW;   // [nWaters] Core prefix count (rOO < rCorePrune)
     int*        d_midCountWW;    // [nWaters] Core+Mid prefix count (rOO < rMidPrune) for M5v 3-Zone!
     // Solute-Water list
-    uint16_t*   d_nbrSW;         // [nSolute * maxSolWater]
+    uint32_t*   d_nbrSW;         // [nSolute * maxSolWater] 32-bit water ids
     int*        d_countSW;       // [nSolute]
     // Device-side staleness-audit step stamps (optional; non-null -> updated inside graph by K1)
     int64_t*    d_lastBuildStep; // [1] step index of last outer rebuild
@@ -120,6 +134,7 @@ __global__ void aaListInitGridKernel(
     int* __restrict__              d_cellCount,
     float                          rOuterOO,
     int                            cellsPerRlist,
+    int                            cellCap,
     AaAccumulators* __restrict__   d_acc)
 {
     if (blockIdx.x == 0 && threadIdx.x == 0)
@@ -137,8 +152,8 @@ __global__ void aaListInitGridKernel(
         if (nx < minDim) nx = minDim;
         if (ny < minDim) ny = minDim;
         if (nz < minDim) nz = minDim;
-        // Guard total cells <= kMaxGridCells
-        while (nx * ny * nz > kMaxGridCells && (nx > minDim || ny > minDim || nz > minDim))
+        // Guard total cells <= cellCap (aaListCellCap() >= minDim^3, so the loop always gets there)
+        while (int64_t(nx) * ny * nz > cellCap && (nx > minDim || ny > minDim || nz > minDim))
         {
             if (nx >= ny && nx >= nz && nx > minDim) --nx;
             else if (ny >= nz && ny > minDim) --ny;
@@ -157,7 +172,7 @@ __global__ void aaListInitGridKernel(
         *d_grid    = g;
     }
     const int tid = blockIdx.x * blockDim.x + threadIdx.x;
-    if (tid < kMaxGridCells)
+    if (tid < cellCap)
     {
         d_cellCount[tid] = 0;
     }
@@ -210,7 +225,7 @@ __global__ void aaListCountWatersKernel(
     d_waterSlot[w]     = atomicAdd(&d_cellCount[c], 1);
 }
 
-// Step 3: Single-block exclusive prefix sum over d_cellCount[0..nCells-1] (nCells <= 4096).
+// Step 3: Single-block exclusive prefix sum over d_cellCount[0..nCells-1] (any nCells: each of 256 threads sums nCells/256 cells).
 __global__ void aaListPrefixSumCellsKernel(
     const AaCellGrid* __restrict__ d_grid,
     const int* __restrict__        d_cellCount,
@@ -310,9 +325,9 @@ __global__ void aaListBuildWaterPairsKernel(
     const AaCellGrid* __restrict__ d_grid,
     const int* __restrict__        d_cellStart,
     const int* __restrict__        d_cellEnd,
-    uint16_t* __restrict__         d_outerWW,
+    uint32_t* __restrict__         d_outerWW,
     int* __restrict__              d_outerCountWW,
-    uint16_t* __restrict__         d_innerWW,
+    uint32_t* __restrict__         d_innerWW,
     int* __restrict__              d_innerCountWW,
     int* __restrict__              d_coreCountWW,
     AaListConfig                   cfg,
@@ -332,7 +347,8 @@ __global__ void aaListBuildWaterPairsKernel(
 
     float3 pi = make_float3(0.0f, 0.0f, 0.0f);
     int cx0 = 0, cy0 = 0, cz0 = 0;
-    int outBase = 0, inBase = 0;
+    uint32_t* rowOut = d_outerWW;
+    uint32_t* rowIn  = d_innerWW;
     if (valid)
     {
         const float4 oi = __ldg(&wO[i]);
@@ -341,8 +357,8 @@ __global__ void aaListBuildWaterPairsKernel(
         cx0 = myCell % g.nx;
         cy0 = (myCell / g.nx) % g.ny;
         cz0 = myCell / (g.nx * g.ny);
-        outBase = i * cfg.maxOuterWW;
-        inBase  = i * cfg.maxInnerWW;
+        rowOut += size_t(i) * size_t(cfg.maxOuterWW);
+        rowIn  += size_t(i) * size_t(cfg.maxInnerWW);
     }
 
     const float cellWx = b.box.x / float(g.nx);
@@ -405,7 +421,7 @@ __global__ void aaListBuildWaterPairsKernel(
                     if (inOut)
                     {
                         const int pos = nOut + __popc(outSub & ((1U << lane8) - 1U));
-                        if (pos < cfg.maxOuterWW) d_outerWW[outBase + pos] = uint16_t(j);
+                        if (pos < cfg.maxOuterWW) rowOut[pos] = uint32_t(j);
                         else overflow = 1;
                     }
                     nOut += __popc(outSub);
@@ -415,7 +431,7 @@ __global__ void aaListBuildWaterPairsKernel(
                     if (inIn)
                     {
                         const int pos = nIn + __popc(inSub & ((1U << lane8) - 1U));
-                        if (pos < cfg.maxInnerWW) d_innerWW[inBase + pos] = uint16_t(j);
+                        if (pos < cfg.maxInnerWW) rowIn[pos] = uint32_t(j);
                         else overflow = 1;
                     }
                     nIn += __popc(inSub);
@@ -448,6 +464,9 @@ constexpr int kPruneMaxShellSmem = 320; // Sized on real DDAO & W7018 frames (ma
 //   - Worst frame/cadence (pre_em.gro @ B35): Mid max 87 (z = 15.7 sigma @ 160), Far max 152 (z = 13.5 sigma @ 224).
 //   - Z2 - bufInnerOO >= rc holds at BOTH B25 (1.255 >= 1.20) AND B35 (1.232 >= 1.20), AND Far fallback restores all 9 pairs!
 //   - Any hypothetical excess spills fail-safely to Core (CoreGuaranteed=false -> exact 9-pair evaluation!).
+// The shell/mid/far buffers of the prune kernels hold positions k in the outer row, not water ids: 16 bits, same smem.
+constexpr int   kMaxRowPosition  = 65535;
+static_assert(kDefaultMaxOuterWW <= kMaxRowPosition, "outer row position must fit 16 bits");
 constexpr float kThreeZoneZ1     = 1.21644f;
 constexpr float kThreeZoneZ2     = 1.31000f;
 constexpr int   kPruneMaxMidSmem = 160;
@@ -457,16 +476,15 @@ __global__ void aaListPruneWaterInnerKernel(
     int                            nWaters,
     const float4* __restrict__     wO,
     const AaBoxState* __restrict__ d_box,
-    const uint16_t* __restrict__   d_outerWW,
+    const uint32_t* __restrict__   d_outerWW,
     const int* __restrict__        d_outerCountWW,
-    uint16_t* __restrict__         d_innerWW,
-    uint16_t* __restrict__         /*unused_tmpShellWW*/,
+    uint32_t* __restrict__         d_innerWW,
     int* __restrict__              d_innerCountWW,
     int* __restrict__              d_coreCountWW,
     AaListConfig                   cfg,
     AaAccumulators* __restrict__   d_acc)
 {
-    __shared__ uint16_t s_shell[8][kPruneMaxShellSmem]; // 8 waters/block * 256 * 2 B = 4 KB smem!
+    __shared__ uint16_t s_shell[8][kPruneMaxShellSmem]; // outer-row positions: 8 waters/block * 320 * 2 B = 5 KB smem
     const int tid    = blockIdx.x * blockDim.x + threadIdx.x;
     const int i      = tid >> 4;                  // 2 waters per warp, 16 lanes per water
     const int lane16 = tid & 15;                  // 0..15 within water i
@@ -477,15 +495,15 @@ __global__ void aaListPruneWaterInnerKernel(
     const AaBoxState b = *d_box;
     float3 pi          = make_float3(0.0f, 0.0f, 0.0f);
     int nOut           = 0;
-    int outBase        = 0;
-    int inBase         = 0;
+    const uint32_t* rowOut = d_outerWW;
+    uint32_t*       rowIn  = d_innerWW;
     if (valid)
     {
         const float4 oi = __ldg(&wO[i]);
         pi      = make_float3(oi.x, oi.y, oi.z);
         nOut    = d_outerCountWW[i];
-        outBase = i * cfg.maxOuterWW;
-        inBase  = i * cfg.maxInnerWW;
+        rowOut += size_t(i) * size_t(cfg.maxOuterWW);
+        rowIn  += size_t(i) * size_t(cfg.maxInnerWW);
     }
 
     int maxOut = nOut;
@@ -506,7 +524,7 @@ __global__ void aaListPruneWaterInnerKernel(
         bool isShell = false;
         if (k < nOut)
         {
-            j = int(__ldg(&d_outerWW[outBase + k]));
+            j = int(__ldg(&rowOut[k]));
             const float4 oj = __ldg(&wO[j]);
             const float3 dr = aaMinImage(pi, make_float3(oj.x, oj.y, oj.z), b.box, b.invBox);
             const float r2  = dr.x * dr.x + dr.y * dr.y + dr.z * dr.z;
@@ -521,7 +539,7 @@ __global__ void aaListPruneWaterInnerKernel(
         if (isCore)
         {
             const int pos = nCore + __popc(coreSub & ((1U << lane16) - 1U));
-            if (pos < cfg.maxInnerWW) d_innerWW[inBase + pos] = uint16_t(j);
+            if (pos < cfg.maxInnerWW) rowIn[pos] = uint32_t(j);
             else overflow = 1;
         }
         nCore += __popc(coreSub);
@@ -531,18 +549,20 @@ __global__ void aaListPruneWaterInnerKernel(
         if (isShell)
         {
             const int pos = nShell + __popc(shSub & ((1U << lane16) - 1U));
-            s_shell[wLoc][pos] = uint16_t(j);
+            s_shell[wLoc][pos] = uint16_t(k);
         }
         nShell += __popc(shSub);
     }
 
-    // Append buffered Shell pairs immediately after Core in d_innerWW[inBase + nCore ..]
+    // The lanes below read what other lanes of the warp wrote in the last pass (aaListPruneWaterInner32Kernel does the same)
+    __syncwarp(0xffffffffU);
+    // Append buffered Shell pairs immediately after Core in rowIn[nCore ..] (ids looked up in the outer row)
     if (valid)
     {
         for (int s = lane16; s < nShell; s += 16)
         {
             const int pos = nCore + s;
-            if (pos < cfg.maxInnerWW) d_innerWW[inBase + pos] = s_shell[wLoc][s];
+            if (pos < cfg.maxInnerWW) rowIn[pos] = __ldg(&rowOut[s_shell[wLoc][s]]);
             else overflow = 1;
         }
         if (lane16 == 0)
@@ -568,7 +588,7 @@ __global__ void aaListBuildSoluteWaterKernel(
     const float4* __restrict__     xSol,
     const float4* __restrict__     wO,
     const AaBoxState* __restrict__ d_box,
-    uint16_t* __restrict__         d_nbrSW,
+    uint32_t* __restrict__         d_nbrSW,
     int* __restrict__              d_countSW,
     AaListConfig                   cfg,
     AaAccumulators* __restrict__   d_acc)
@@ -584,7 +604,7 @@ __global__ void aaListBuildSoluteWaterKernel(
     const float4 xs    = xSol[s];
     const float3 ps    = make_float3(xs.x, xs.y, xs.z);
     const float rOut2  = cfg.rOuterSW * cfg.rOuterSW;
-    const int base     = s * cfg.maxSolWater;
+    uint32_t* const nbrRow = d_nbrSW + size_t(s) * size_t(cfg.maxSolWater);
     const int lane     = threadIdx.x & 31;
     int overflow       = 0;
 
@@ -609,7 +629,7 @@ __global__ void aaListBuildSoluteWaterKernel(
             if (hit)
             {
                 const int pos = warpBase + __popc(mask & ((1U << lane) - 1U));
-                if (pos < cfg.maxSolWater) d_nbrSW[base + pos] = uint16_t(w);
+                if (pos < cfg.maxSolWater) nbrRow[pos] = uint32_t(w);
                 else overflow = 1;
             }
         }
@@ -643,9 +663,9 @@ inline void launchListSortWaters(
     AaAccumulators*   d_acc,
     cudaStream_t      stream)
 {
-    const int gridBlocks = (kMaxGridCells + 255) / 256;
+    const int gridBlocks = (ws.cellCap + 255) / 256;
     aaListInitGridKernel<<<gridBlocks, 256, 0, stream>>>(
-        d_box, ws.d_grid, ws.d_cellCount, cfg.rOuterOO, cfg.cellsPerRlist, d_acc);
+        d_box, ws.d_grid, ws.d_cellCount, cfg.rOuterOO, cfg.cellsPerRlist, ws.cellCap, d_acc);
 
     if (W.nWaters > 0)
     {
@@ -728,9 +748,9 @@ __global__ void aaListPruneWaterInner32Kernel(
     int                            nWaters,
     const float4* __restrict__     wO,
     const AaBoxState* __restrict__ d_box,
-    const uint16_t* __restrict__   d_outerWW,
+    const uint32_t* __restrict__   d_outerWW,
     const int* __restrict__        d_outerCountWW,
-    uint16_t* __restrict__         d_innerWW,
+    uint32_t* __restrict__         d_innerWW,
     int* __restrict__              d_innerCountWW,
     int* __restrict__              d_coreCountWW,
     int* __restrict__              d_midCountWW,
@@ -749,8 +769,8 @@ __global__ void aaListPruneWaterInner32Kernel(
     const float4 oi    = __ldg(&wO[i]);
     const float3 pi    = make_float3(oi.x, oi.y, oi.z);
     const int nOut     = d_outerCountWW[i];
-    const int outBase  = i * cfg.maxOuterWW;
-    const int inBase   = i * cfg.maxInnerWW;
+    const uint32_t* const rowOut = d_outerWW + size_t(i) * size_t(cfg.maxOuterWW);
+    uint32_t* const       rowIn  = d_innerWW + size_t(i) * size_t(cfg.maxInnerWW);
 
     const float rIn2       = cfg.rInnerOO * cfg.rInnerOO;
     [[maybe_unused]] const float rCorePrune = (ZoneMode == 2) ? kThreeZoneZ1 : fmaxf(0.5f, cfg.rInnerOO - 0.230f);
@@ -773,7 +793,7 @@ __global__ void aaListPruneWaterInner32Kernel(
         [[maybe_unused]] bool isFar   = false;
         if (k < nOut)
         {
-            j = int(__ldg(&d_outerWW[outBase + k]));
+            j = int(__ldg(&rowOut[k]));
             const float4 oj = __ldg(&wO[j]);
             const float3 dr = aaMinImage(pi, make_float3(oj.x, oj.y, oj.z), b.box, b.invBox);
             const float r2  = dr.x * dr.x + dr.y * dr.y + dr.z * dr.z;
@@ -810,7 +830,7 @@ __global__ void aaListPruneWaterInner32Kernel(
             if (isCore)
             {
                 const int pos = nCore + __popc(cMask & ((1U << lane) - 1U));
-                if (pos < cfg.maxInnerWW) d_innerWW[inBase + pos] = uint16_t(j);
+                if (pos < cfg.maxInnerWW) rowIn[pos] = uint32_t(j);
                 else overflow = 1;
             }
             nCore += __popc(cMask);
@@ -823,7 +843,7 @@ __global__ void aaListPruneWaterInner32Kernel(
                 if (isShell)
                 {
                     const int pos = nShell + __popc(sMask & ((1U << lane) - 1U));
-                    s_shell[warp][pos] = uint16_t(j);
+                    s_shell[warp][pos] = uint16_t(k);
                 }
                 nShell += __popc(sMask);
             }
@@ -836,7 +856,7 @@ __global__ void aaListPruneWaterInner32Kernel(
                 if (isMid)
                 {
                     const int pos = nMid + __popc(mMask & ((1U << lane) - 1U));
-                    s_mid[warp][pos] = uint16_t(j);
+                    s_mid[warp][pos] = uint16_t(k);
                 }
                 nMid += __popc(mMask);
             }
@@ -846,7 +866,7 @@ __global__ void aaListPruneWaterInner32Kernel(
                 if (isFar)
                 {
                     const int pos = nFar + __popc(fMask & ((1U << lane) - 1U));
-                    s_far[warp][pos] = uint16_t(j);
+                    s_far[warp][pos] = uint16_t(k);
                 }
                 nFar += __popc(fMask);
             }
@@ -869,7 +889,7 @@ __global__ void aaListPruneWaterInner32Kernel(
         for (int s = lane; s < nShell; s += 32)
         {
             const int pos = nCore + s;
-            if (pos < cfg.maxInnerWW) d_innerWW[inBase + pos] = s_shell[warp][s];
+            if (pos < cfg.maxInnerWW) rowIn[pos] = __ldg(&rowOut[s_shell[warp][s]]);
             else overflow = 1;
         }
         if (lane == 0)
@@ -887,14 +907,14 @@ __global__ void aaListPruneWaterInner32Kernel(
         for (int m = lane; m < nMid; m += 32)
         {
             const int pos = nCore + m;
-            if (pos < cfg.maxInnerWW) d_innerWW[inBase + pos] = s_mid[warp][m];
+            if (pos < cfg.maxInnerWW) rowIn[pos] = __ldg(&rowOut[s_mid[warp][m]]);
             else overflow = 1;
         }
         const int nMidEnd = nCore + nMid;
         for (int f = lane; f < nFar; f += 32)
         {
             const int pos = nMidEnd + f;
-            if (pos < cfg.maxInnerWW) d_innerWW[inBase + pos] = s_far[warp][f];
+            if (pos < cfg.maxInnerWW) rowIn[pos] = __ldg(&rowOut[s_far[warp][f]]);
             else overflow = 1;
         }
         if (lane == 0)
@@ -957,7 +977,7 @@ inline void launchListPrune(
     const int wBlocks = (W.nWaters * 16 + 127) / 128;
     aaListPruneWaterInnerKernel<<<wBlocks, 128, 0, stream>>>(
         W.nWaters, W.wO, d_box, ws.d_outerWW, ws.d_outerCountWW,
-        ws.d_innerWW, ws.d_tmpShellWW, ws.d_innerCountWW, ws.d_coreCountWW, cfg, d_acc);
+        ws.d_innerWW, ws.d_innerCountWW, ws.d_coreCountWW, cfg, d_acc);
     if (step >= 0 && ws.d_lastPruneStep != nullptr)
     {
         aaListStampStepKernel<<<1, 1, 0, stream>>>(ws.d_lastPruneStep, step);
@@ -968,12 +988,15 @@ inline void launchListPrune(
 inline bool allocateListWorkspace(AaListWorkspace& ws, int nWaters, int nSolute, const AaListConfig& cfg, bool allocPerWaterLists = true)
 {
     ws = AaListWorkspace{};
+    if (cfg.maxOuterWW > kMaxRowPosition) return false; // prune kernels keep 16-bit row positions in smem
+    ws.cellCap       = aaListCellCap(nWaters, cfg);
+    const size_t nc  = size_t(ws.cellCap);
     const size_t nw  = size_t(nWaters > 0 ? nWaters : 1);
     const size_t ns  = size_t(nSolute > 0 ? nSolute : 1);
     if (cudaMalloc(&ws.d_grid,          sizeof(AaCellGrid)) != cudaSuccess) return false;
-    if (cudaMalloc(&ws.d_cellCount,     kMaxGridCells * sizeof(int)) != cudaSuccess) return false;
-    if (cudaMalloc(&ws.d_cellStart,     kMaxGridCells * sizeof(int)) != cudaSuccess) return false;
-    if (cudaMalloc(&ws.d_cellEnd,       kMaxGridCells * sizeof(int)) != cudaSuccess) return false;
+    if (cudaMalloc(&ws.d_cellCount,     nc * sizeof(int)) != cudaSuccess) return false;
+    if (cudaMalloc(&ws.d_cellStart,     nc * sizeof(int)) != cudaSuccess) return false;
+    if (cudaMalloc(&ws.d_cellEnd,       nc * sizeof(int)) != cudaSuccess) return false;
     if (cudaMalloc(&ws.d_waterCell,     nw * sizeof(int)) != cudaSuccess) return false;
     if (cudaMalloc(&ws.d_waterSlot,     nw * sizeof(int)) != cudaSuccess) return false;
     if (cudaMalloc(&ws.d_tmpWO,         nw * sizeof(float4)) != cudaSuccess) return false;
@@ -985,15 +1008,14 @@ inline bool allocateListWorkspace(AaListWorkspace& ws, int nWaters, int nSolute,
     if (cudaMalloc(&ws.d_tmpOrigIdx,    nw * sizeof(int)) != cudaSuccess) return false;
     if (allocPerWaterLists)
     {
-        if (cudaMalloc(&ws.d_outerWW,      nw * size_t(cfg.maxOuterWW) * sizeof(uint16_t)) != cudaSuccess) return false;
+        if (cudaMalloc(&ws.d_outerWW,      nw * size_t(cfg.maxOuterWW) * sizeof(uint32_t)) != cudaSuccess) return false;
         if (cudaMalloc(&ws.d_outerCountWW, nw * sizeof(int)) != cudaSuccess) return false;
-        if (cudaMalloc(&ws.d_innerWW,      nw * size_t(cfg.maxInnerWW) * sizeof(uint16_t)) != cudaSuccess) return false;
-        if (cudaMalloc(&ws.d_tmpShellWW,   nw * size_t(cfg.maxInnerWW) * sizeof(uint16_t)) != cudaSuccess) return false;
+        if (cudaMalloc(&ws.d_innerWW,      nw * size_t(cfg.maxInnerWW) * sizeof(uint32_t)) != cudaSuccess) return false;
         if (cudaMalloc(&ws.d_innerCountWW, nw * sizeof(int)) != cudaSuccess) return false;
         if (cudaMalloc(&ws.d_coreCountWW,  nw * sizeof(int)) != cudaSuccess) return false;
         if (cudaMalloc(&ws.d_midCountWW,   nw * sizeof(int)) != cudaSuccess) return false;
     }
-    if (cudaMalloc(&ws.d_nbrSW,         ns * size_t(cfg.maxSolWater) * sizeof(uint16_t)) != cudaSuccess) return false;
+    if (cudaMalloc(&ws.d_nbrSW,         ns * size_t(cfg.maxSolWater) * sizeof(uint32_t)) != cudaSuccess) return false;
     if (cudaMalloc(&ws.d_countSW,       ns * sizeof(int)) != cudaSuccess) return false;
     if (cudaMalloc(&ws.d_lastBuildStep, sizeof(int64_t)) != cudaSuccess) return false;
     if (cudaMalloc(&ws.d_lastPruneStep, sizeof(int64_t)) != cudaSuccess) return false;
@@ -1018,7 +1040,6 @@ inline void freeListWorkspace(AaListWorkspace& ws)
     cudaFree(ws.d_outerWW);
     cudaFree(ws.d_outerCountWW);
     cudaFree(ws.d_innerWW);
-    cudaFree(ws.d_tmpShellWW);
     cudaFree(ws.d_innerCountWW);
     cudaFree(ws.d_coreCountWW);
     cudaFree(ws.d_midCountWW);

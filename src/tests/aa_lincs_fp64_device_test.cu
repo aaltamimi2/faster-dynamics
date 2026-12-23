@@ -433,7 +433,9 @@ StepOut deviceStep(const Mol& M, const AaLincsTopology& topo, const std::vector<
     fl.stopCM           = 0;
     fl.calcVir          = 1;
     fl.doEne            = 1;
-    AaStepFlags* dfl    = dcopy(std::vector<AaStepFlags>{ fl });
+    AaFlagsTable flagsTable;  // every slot = fl
+    flagsTable.slots = { fl, fl, fl, fl };
+    AaStepFlags* dfl    = dcopy(flagsTable.deviceImage());
     gmx5x::CouplingState hcs;
     std::memset(&hcs, 0, sizeof(hcs));
     hcs.lambda[0]       = lambda;

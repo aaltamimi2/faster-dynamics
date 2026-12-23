@@ -1730,6 +1730,7 @@ inline void launchPmeStep(
 
     cufftExecC2R(plan.planC2R, plan.d_cplxGrid, plan.d_realGrid);
 
+#ifdef GMX5X_AA_LEGACY_M5_MODES
     if (useFastSpread)
     {
         const int wBlocks = (W.nWaters + 63) / 64;
@@ -1741,6 +1742,7 @@ inline void launchPmeStep(
         }
     }
     else
+#endif
     {
         const int totAtoms = W.nWaters * 3 + S.nSolute;
         if (totAtoms > 0)

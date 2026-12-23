@@ -557,6 +557,7 @@ inline void launchWaterQuad4x8HalfNb(
     const float2*        d_ewaldG2 = nullptr,
     const float4*        d_ewaldC64 = nullptr)
 {
+#ifdef GMX5X_AA_LEGACY_M5_MODES
     if (W.nWaters <= 0) return;
     if (zeroForceBuffers)
     {
@@ -591,6 +592,10 @@ inline void launchWaterQuad4x8HalfNb(
         if (calcEV) aaWaterQuad4x8HalfKernel<true,  0><<<blocks128, 128, 0, stream>>>(W, d_box, qws, p, d_acc, nullptr, AaEwaldPoly13{}, nullptr, nullptr);
         else        aaWaterQuad4x8HalfKernel<false, 0><<<blocks128, 128, 0, stream>>>(W, d_box, qws, p, d_acc, nullptr, AaEwaldPoly13{}, nullptr, nullptr);
     }
+#else
+    (void)W; (void)d_box; (void)qws; (void)calcEV; (void)p; (void)d_acc; (void)stream;
+    (void)zeroForceBuffers; (void)d_ewaldG; (void)poly13; (void)d_ewaldG2; (void)d_ewaldC64;
+#endif
 }
 
 #endif // __CUDACC__

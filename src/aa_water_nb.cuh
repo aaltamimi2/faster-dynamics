@@ -325,7 +325,7 @@ template<bool CalcEV, int EwaldMode = 0, int BlockSize = (!CalcEV && EwaldMode =
 __global__ void __launch_bounds__(BlockSize, MinBlocks) aaWaterWaterNbFullKernel(
     AaWaterArrays                  W,
     const AaBoxState* __restrict__ d_box,
-    const uint16_t* __restrict__   d_innerWW,
+    const uint32_t* __restrict__   d_innerWW,
     const int* __restrict__        d_innerCountWW,
     int                            maxInnerWW,
     AaPhysicsParams                p,
@@ -382,11 +382,11 @@ __global__ void __launch_bounds__(BlockSize, MinBlocks) aaWaterWaterNbFullKernel
 
         const int cnt   = d_innerCountWW[i];
         const int nCore = (d_coreCountWW != nullptr) ? d_coreCountWW[i] : cnt;
-        const int base  = i * maxInnerWW;
+        const uint32_t* const nbrRow = d_innerWW + size_t(i) * size_t(maxInnerWW);
         // Zone A (Core, [0..nCore)): 100% branchless FSEL 9-pair evaluator!
         for (int k = lane8; k < nCore; k += 8)
         {
-            const int j = int(__ldg(&d_innerWW[base + k]));
+            const int j = int(__ldg(&nbrRow[k]));
             const float4 jo4 = __ldg(&W.wO[j]);
             const float sx   = rintf((oi.x - jo4.x) * b.invBox.x) * b.box.x;
             const float sy   = rintf((oi.y - jo4.y) * b.invBox.y) * b.box.y;
@@ -469,7 +469,7 @@ __global__ void __launch_bounds__(BlockSize, MinBlocks) aaWaterWaterNbFullKernel
 
         for (int k = nCore + lane8; k < cnt; k += 8)
         {
-            const int j = int(__ldg(&d_innerWW[base + k]));
+            const int j = int(__ldg(&nbrRow[k]));
             const float4 jo4 = __ldg(&W.wO[j]);
             const float sx   = rintf((oi.x - jo4.x) * b.invBox.x) * b.box.x;
             const float sy   = rintf((oi.y - jo4.y) * b.invBox.y) * b.box.y;
@@ -636,7 +636,7 @@ template<bool CalcEV, int EwaldMode = 0, int MinBlocks = CalcEV ? 2 : 8>
 __global__ void __launch_bounds__(128, MinBlocks) aaWaterWaterNbHalfKernel(
     AaWaterArrays                  W,
     const AaBoxState* __restrict__ d_box,
-    const uint16_t* __restrict__   d_innerWW,
+    const uint32_t* __restrict__   d_innerWW,
     const int* __restrict__        d_innerCountWW,
     int                            maxInnerWW,
     AaPhysicsParams                p,
@@ -677,10 +677,10 @@ __global__ void __launch_bounds__(128, MinBlocks) aaWaterWaterNbHalfKernel(
         const float3 h2i = make_float3(h24.x, h24.y, h24.z);
 
         const int cnt  = d_innerCountWW[i];
-        const int base = i * maxInnerWW;
+        const uint32_t* const nbrRow = d_innerWW + size_t(i) * size_t(maxInnerWW);
         for (int k = lane8; k < cnt; k += 8)
         {
-            const int j = int(d_innerWW[base + k]);
+            const int j = int(nbrRow[k]);
             const float4 jo4 = __ldg(&W.wO[j]);
             const float sx   = rintf((oi.x - jo4.x) * b.invBox.x) * b.box.x;
             const float sy   = rintf((oi.y - jo4.y) * b.invBox.y) * b.box.y;
@@ -795,7 +795,7 @@ template<bool CalcEV, int EwaldMode = 1>
 __global__ void __launch_bounds__(128, CalcEV ? 2 : 8) aaWaterWaterCoreFullNbKernel(
     AaWaterArrays                  W,
     const AaBoxState* __restrict__ d_box,
-    const uint16_t* __restrict__   d_innerWW,
+    const uint32_t* __restrict__   d_innerWW,
     const int* __restrict__        d_coreCountWW,
     int                            maxInnerWW,
     AaPhysicsParams                p,
@@ -846,10 +846,10 @@ __global__ void __launch_bounds__(128, CalcEV ? 2 : 8) aaWaterWaterCoreFullNbKer
         float3 dummy = make_float3(0.0f, 0.0f, 0.0f);
 
         const int nCore = d_coreCountWW[i];
-        const int base  = i * maxInnerWW;
+        const uint32_t* const nbrRow = d_innerWW + size_t(i) * size_t(maxInnerWW);
         for (int k = lane8; k < nCore; k += 8)
         {
-            const int j      = int(__ldg(&d_innerWW[base + k]));
+            const int j      = int(__ldg(&nbrRow[k]));
             const float4 jo4 = __ldg(&W.wO[j]);
             const float sx   = rintf((oi.x - jo4.x) * b.invBox.x) * b.box.x;
             const float sy   = rintf((oi.y - jo4.y) * b.invBox.y) * b.box.y;
@@ -940,7 +940,7 @@ template<bool CalcEV, int EwaldMode = 1, bool SkipTailFlush = false, bool CountH
 __global__ void __launch_bounds__(128, CalcEV ? 2 : 6) aaWaterWaterShellCompactedNbKernel(
     AaWaterArrays                  W,
     const AaBoxState* __restrict__ d_box,
-    const uint16_t* __restrict__   d_innerWW,
+    const uint32_t* __restrict__   d_innerWW,
     const int* __restrict__        d_coreCountWW,
     const int* __restrict__        d_innerCountWW,
     int                            maxInnerWW,
@@ -1095,7 +1095,7 @@ __global__ void __launch_bounds__(128, CalcEV ? 2 : 6) aaWaterWaterShellCompacte
     // NEON 1210 / LYRA 1209 exact safe O-H threshold: 1.310 nm
     const float rOH_max  = p.rc + fmaxf(p.dOH, 0.105f) + 0.005f;
     const float rOH_max2 = rOH_max * rOH_max;
-    const int base       = i * maxInnerWW;
+    const uint32_t* const nbrRow = d_innerWW + size_t(i) * size_t(maxInnerWW);
 
     for (int kBase = nCore; kBase < nTot; kBase += 32)
     {
@@ -1112,7 +1112,7 @@ __global__ void __launch_bounds__(128, CalcEV ? 2 : 6) aaWaterWaterShellCompacte
 
         if (valid)
         {
-            const int j      = int(__ldg(&d_innerWW[base + k]));
+            const int j      = int(__ldg(&nbrRow[k]));
             const float4 jo4 = __ldg(&W.wO[j]);
             const float sx   = rintf((oi.x - jo4.x) * b.invBox.x) * b.box.x;
             const float sy   = rintf((oi.y - jo4.y) * b.invBox.y) * b.box.y;
@@ -1296,7 +1296,7 @@ template<bool CalcEV, int EwaldMode = 1, bool SkipTailFlush = false, bool CountH
 inline void launchWaterWaterShellOnlyTest(
     AaWaterArrays        W,
     const AaBoxState*    d_box,
-    const uint16_t*      d_innerWW,
+    const uint32_t*      d_innerWW,
     const int*           d_coreCountWW,
     const int*           d_innerCountWW,
     int                  maxInnerWW,
@@ -1317,7 +1317,7 @@ inline void launchWaterWaterShellOnlyTest(
 inline void launchWaterWaterCoreShellFullNb(
     AaWaterArrays        W,
     const AaBoxState*    d_box,
-    const uint16_t*      d_innerWW,
+    const uint32_t*      d_innerWW,
     const int*           d_coreCountWW,
     const int*           d_innerCountWW,
     int                  maxInnerWW,
@@ -1329,6 +1329,7 @@ inline void launchWaterWaterCoreShellFullNb(
     const AaEwaldPoly13* poly13 = nullptr,
     const float4*        d_ewaldC64 = nullptr)
 {
+#ifdef GMX5X_AA_LEGACY_M5_MODES
     if (W.nWaters <= 0) return;
     const int coreBlocks  = (W.nWaters * 8 + 127) / 128; // 16 waters/block
     const int shellBlocks = (W.nWaters + 3) / 4;         //  4 waters/block (1 warp/water!)
@@ -1384,6 +1385,10 @@ inline void launchWaterWaterCoreShellFullNb(
             aaWaterWaterShellCompactedNbKernel<false, 0><<<shellBlocks, 128, 0, stream>>>(W, d_box, d_innerWW, d_coreCountWW, d_innerCountWW, maxInnerWW, p, d_acc, nullptr, AaEwaldPoly13{}, nullptr);
         }
     }
+#else
+    (void)W; (void)d_box; (void)d_innerWW; (void)d_coreCountWW; (void)d_innerCountWW; (void)maxInnerWW;
+    (void)calcEV; (void)p; (void)d_acc; (void)stream; (void)d_ewaldG; (void)poly13; (void)d_ewaldC64;
+#endif
 }
 
 // -----------------------------------------------------------------------------
@@ -1401,7 +1406,7 @@ template<bool CalcEV, int EwaldMode = 1, bool DisableMidFb = false, bool Disable
 __global__ void __launch_bounds__(128, CalcEV ? 2 : 8) aaWaterWater3ZoneFullNbKernel(
     AaWaterArrays                  W,
     const AaBoxState* __restrict__ d_box,
-    const uint16_t* __restrict__   d_innerWW,
+    const uint32_t* __restrict__   d_innerWW,
     const int* __restrict__        d_coreCountWW,
     const int* __restrict__        d_midCountWW,
     const int* __restrict__        d_innerCountWW,
@@ -1455,7 +1460,7 @@ __global__ void __launch_bounds__(128, CalcEV ? 2 : 8) aaWaterWater3ZoneFullNbKe
         [[maybe_unused]] const int cnt   = d_innerCountWW[i];
         [[maybe_unused]] const int nCore = (d_coreCountWW != nullptr) ? d_coreCountWW[i] : cnt;
         [[maybe_unused]] const int nMid  = (d_midCountWW  != nullptr) ? d_midCountWW[i]  : cnt;
-        const int base  = i * maxInnerWW;
+        const uint32_t* const nbrRow = d_innerWW + size_t(i) * size_t(maxInnerWW);
 
         // NEON 1210 / LYRA 1209 literal rOH_max = 1.310 nm (>= 5 pm margin over max stretched O-H!)
         [[maybe_unused]] const float rOH_max  = p.rc + fmaxf(p.dOH, 0.105f) + 0.005f;
@@ -1553,7 +1558,7 @@ __global__ void __launch_bounds__(128, CalcEV ? 2 : 8) aaWaterWater3ZoneFullNbKe
         {
             for (int k = lane8; k < nCore; k += 8)
             {
-                const int j = int(__ldg(&d_innerWW[base + k]));
+                const int j = int(__ldg(&nbrRow[k]));
                 const float4 jo4 = __ldg(&W.wO[j]);
                 const float sx   = rintf((oi.x - jo4.x) * b.invBox.x) * b.box.x;
                 const float sy   = rintf((oi.y - jo4.y) * b.invBox.y) * b.box.y;
@@ -1584,7 +1589,7 @@ __global__ void __launch_bounds__(128, CalcEV ? 2 : 8) aaWaterWater3ZoneFullNbKe
         {
             for (int k = nCore + lane8; k < nMid; k += 8)
             {
-                const int j = int(__ldg(&d_innerWW[base + k]));
+                const int j = int(__ldg(&nbrRow[k]));
                 const float4 jo4 = __ldg(&W.wO[j]);
                 const float sx   = rintf((oi.x - jo4.x) * b.invBox.x) * b.box.x;
                 const float sy   = rintf((oi.y - jo4.y) * b.invBox.y) * b.box.y;
@@ -1635,7 +1640,7 @@ __global__ void __launch_bounds__(128, CalcEV ? 2 : 8) aaWaterWater3ZoneFullNbKe
         {
             for (int k = nMid + lane8; k < cnt; k += 8)
             {
-                const int j = int(__ldg(&d_innerWW[base + k]));
+                const int j = int(__ldg(&nbrRow[k]));
                 const float4 jo4 = __ldg(&W.wO[j]);
                 const float sx   = rintf((oi.x - jo4.x) * b.invBox.x) * b.box.x;
                 const float sy   = rintf((oi.y - jo4.y) * b.invBox.y) * b.box.y;
@@ -1765,7 +1770,7 @@ template<bool CalcEV, int EwaldMode = 1, bool DisableMidFb = false, bool Disable
 inline void launchWaterWater3ZoneTest(
     AaWaterArrays        W,
     const AaBoxState*    d_box,
-    const uint16_t*      d_innerWW,
+    const uint32_t*      d_innerWW,
     const int*           d_coreCountWW,
     const int*           d_midCountWW,
     const int*           d_innerCountWW,
@@ -1787,7 +1792,7 @@ inline void launchWaterWater3ZoneTest(
 inline void launchWaterWater3ZoneFullNb(
     AaWaterArrays        W,
     const AaBoxState*    d_box,
-    const uint16_t*      d_innerWW,
+    const uint32_t*      d_innerWW,
     const int*           d_coreCountWW,
     const int*           d_midCountWW,
     const int*           d_innerCountWW,
@@ -1800,6 +1805,7 @@ inline void launchWaterWater3ZoneFullNb(
     const AaEwaldPoly13* poly13 = nullptr,
     const float4*        d_ewaldC64 = nullptr)
 {
+#ifdef GMX5X_AA_LEGACY_M5_MODES
     if (W.nWaters <= 0) return;
     const int blocks = (W.nWaters * 8 + 127) / 128;
     if (d_ewaldC64 != nullptr)
@@ -1822,12 +1828,16 @@ inline void launchWaterWater3ZoneFullNb(
         if (calcEV) aaWaterWater3ZoneFullNbKernel<true,  0><<<blocks, 128, 0, stream>>>(W, d_box, d_innerWW, d_coreCountWW, d_midCountWW, d_innerCountWW, maxInnerWW, p, d_acc, nullptr, AaEwaldPoly13{}, nullptr);
         else        aaWaterWater3ZoneFullNbKernel<false, 0><<<blocks, 128, 0, stream>>>(W, d_box, d_innerWW, d_coreCountWW, d_midCountWW, d_innerCountWW, maxInnerWW, p, d_acc, nullptr, AaEwaldPoly13{}, nullptr);
     }
+#else
+    (void)W; (void)d_box; (void)d_innerWW; (void)d_coreCountWW; (void)d_midCountWW; (void)d_innerCountWW;
+    (void)maxInnerWW; (void)calcEV; (void)p; (void)d_acc; (void)stream; (void)d_ewaldG; (void)poly13; (void)d_ewaldC64;
+#endif
 }
 
 inline void launchWaterWaterNb(
     AaWaterArrays        W,
     const AaBoxState*    d_box,
-    const uint16_t*      d_innerWW,
+    const uint32_t*      d_innerWW,
     const int*           d_innerCountWW,
     int                  maxInnerWW,
     bool                 useHalfList,
@@ -1842,6 +1852,7 @@ inline void launchWaterWaterNb(
     const int*           d_coreCountWW = nullptr)
 {
     if (W.nWaters <= 0) return;
+#ifdef GMX5X_AA_LEGACY_M5_MODES
     if (useHalfList)
     {
         const int blocks = (W.nWaters * 8 + 127) / 128;
@@ -1862,6 +1873,9 @@ inline void launchWaterWaterNb(
         }
     }
     else
+#else
+    (void)useHalfList;
+#endif
     {
         const int blocks128 = (W.nWaters * 8 + 127) / 128;
         const int blocks64  = (W.nWaters * 8 + 63) / 64;

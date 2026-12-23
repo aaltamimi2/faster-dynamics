@@ -26,6 +26,10 @@ namespace aa
 constexpr int kClusterNxyDefault = 12;   // 12x12 = 144 XY columns (0.50 nm wide on 6 nm box)
 constexpr int kMaxClusterCols    = 256;  // Up to 16x16 columns supported
 constexpr int kMaxWatersPerCol   = 256;  // Shared-memory bitonic sort capacity per column (~49 avg, 68 max)
+// More waters than all columns can hold always overflow, so the workspaces of the column-sorted modes (Cluster4x8,
+// Quad4x8, Tile16, FastK1) refuse them up front. This is also what keeps their 16-bit cluster and water ids valid.
+static_assert(kMaxWatersPerCol * kMaxClusterCols <= 65536, "16-bit cluster/quad list ids need <= 65,536 waters");
+inline bool aaColumnsCanHold(int nWaters, int nCols) { return nWaters <= kMaxWatersPerCol * nCols; }
 constexpr int kMaxClusterOuter   = 384;  // Parity half-list outer capacity (rOuter=1.36 nm, safe even on compressed boxes)
 constexpr int kMaxClusterInner   = 304;  // Parity half-list inner capacity (rInner=1.28 nm, safe even on compressed boxes)
 
@@ -60,6 +64,7 @@ inline bool allocateClusterListWorkspace(AaClusterListWorkspace& cws, int nWater
     cws.nWaters     = nWaters;
     cws.nxy         = nxy;
     cws.nCols       = nxy * nxy;
+    if (!aaColumnsCanHold(nWaters, cws.nCols)) return false;
     cws.maxClusters = (nWaters + 3) / 4 + cws.nCols + 4;
 
     if (cudaMalloc(&cws.d_nClusters, sizeof(int)) != cudaSuccess) return false;
@@ -663,7 +668,7 @@ __global__ void aaClusterBuildSoluteWaterKernel(
     AaWaterArrays                  W,
     AaClusterListWorkspace         cws,
     const AaBoxState* __restrict__ d_box,
-    uint16_t* __restrict__         d_nbrSW,
+    uint32_t* __restrict__         d_nbrSW,
     int* __restrict__              d_countSW,
     AaListConfig                   cfg,
     AaAccumulators* __restrict__   d_acc)
@@ -675,7 +680,7 @@ __global__ void aaClusterBuildSoluteWaterKernel(
     const float4 xq    = S.xq[s];
     const float3 xs    = make_float3(xq.x, xq.y, xq.z);
     const float rOut2  = cfg.rOuterSW * cfg.rOuterSW;
-    const int base     = s * cfg.maxSolWater;
+    uint32_t* const nbrRow = d_nbrSW + size_t(s) * size_t(cfg.maxSolWater);
     int cnt = 0, ovf = 0;
 
     // Determine XY column reach (exact periodic 2D columns!)
@@ -710,7 +715,7 @@ __global__ void aaClusterBuildSoluteWaterKernel(
                 const float3 dr = aaMinImage(xs, make_float3(o.x, o.y, o.z), b.box, b.invBox);
                 if (dr.x * dr.x + dr.y * dr.y + dr.z * dr.z <= rOut2)
                 {
-                    if (cnt < cfg.maxSolWater) d_nbrSW[base + cnt++] = uint16_t(w);
+                    if (cnt < cfg.maxSolWater) nbrRow[cnt++] = uint32_t(w);
                     else ovf = 1;
                 }
             }
@@ -778,6 +783,7 @@ inline void launchWaterCluster4x8HalfNb(
     bool                    zeroForceBuffers = true,
     const float*            d_ewaldG = nullptr)
 {
+#ifdef GMX5X_AA_LEGACY_M5_MODES
     if (W.nWaters <= 0) return;
     if (zeroForceBuffers)
     {
@@ -802,6 +808,10 @@ inline void launchWaterCluster4x8HalfNb(
         else
             aaWaterCluster4x8HalfKernel<false, false><<<blocks, 128, 0, stream>>>(W, d_box, cws, p, d_acc, nullptr);
     }
+#else
+    (void)W; (void)d_box; (void)cws; (void)calcEV; (void)p; (void)d_acc; (void)stream;
+    (void)zeroForceBuffers; (void)d_ewaldG;
+#endif
 }
 
 #endif // __CUDACC__

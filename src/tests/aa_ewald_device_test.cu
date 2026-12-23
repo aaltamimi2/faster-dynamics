@@ -880,9 +880,9 @@ int main()
         // Find a close (< rc) neighbor w of solute 0 in d_nbrSW[0]
         int hCnt0 = 0;
         CHK(cudaMemcpy(&hCnt0, lws.d_countSW, sizeof(int), cudaMemcpyDeviceToHost));
-        std::vector<uint16_t> hNbr0(static_cast<size_t>(hCnt0));
+        std::vector<uint32_t> hNbr0(static_cast<size_t>(hCnt0));
         std::vector<float4> hSortedWO(nW);
-        CHK(cudaMemcpy(hNbr0.data(), lws.d_nbrSW, size_t(hCnt0) * sizeof(uint16_t), cudaMemcpyDeviceToHost));
+        CHK(cudaMemcpy(hNbr0.data(), lws.d_nbrSW, size_t(hCnt0) * sizeof(uint32_t), cudaMemcpyDeviceToHost));
         CHK(cudaMemcpy(hSortedWO.data(), W.wO, wb, cudaMemcpyDeviceToHost));
         int closeIdx = -1;
         for (int k = 0; k < hCnt0; ++k)
@@ -895,10 +895,10 @@ int main()
         if (closeIdx >= 0 && hCnt0 > 1 && hCnt0 < lcfg.maxSolWater)
         {
             // N1_sw: drop closeIdx from live d_nbrSW[0]
-            std::vector<uint16_t> hDrop = hNbr0;
+            std::vector<uint32_t> hDrop = hNbr0;
             hDrop[closeIdx] = hDrop[hCnt0 - 1];
             const int newCntDrop = hCnt0 - 1;
-            CHK(cudaMemcpy(lws.d_nbrSW, hDrop.data(), size_t(newCntDrop) * sizeof(uint16_t), cudaMemcpyHostToDevice));
+            CHK(cudaMemcpy(lws.d_nbrSW, hDrop.data(), size_t(newCntDrop) * sizeof(uint32_t), cudaMemcpyHostToDevice));
             CHK(cudaMemcpy(lws.d_countSW, &newCntDrop, sizeof(int), cudaMemcpyHostToDevice));
             CHK(cudaMemset(dAcc, 0, sizeof(AaAccumulators)));
             aaAuditSoluteWaterMissedBlockKernel<<<nS, 256>>>(
@@ -910,10 +910,10 @@ int main()
             swN1De     = std::fabs(evalSwEnergy() - eSwClean);
 
             // N2_sw: duplicate closeIdx in live d_nbrSW[0]
-            std::vector<uint16_t> hDup = hNbr0;
+            std::vector<uint32_t> hDup = hNbr0;
             hDup.push_back(hNbr0[closeIdx]);
             const int newCntDup = hCnt0 + 1;
-            CHK(cudaMemcpy(lws.d_nbrSW, hDup.data(), size_t(newCntDup) * sizeof(uint16_t), cudaMemcpyHostToDevice));
+            CHK(cudaMemcpy(lws.d_nbrSW, hDup.data(), size_t(newCntDup) * sizeof(uint32_t), cudaMemcpyHostToDevice));
             CHK(cudaMemcpy(lws.d_countSW, &newCntDup, sizeof(int), cudaMemcpyHostToDevice));
             CHK(cudaMemset(dAcc, 0, sizeof(AaAccumulators)));
             aaAuditSoluteWaterMissedBlockKernel<<<nS, 256>>>(
@@ -1189,8 +1189,8 @@ int main()
         CHK(cudaMemcpy(hFWO.data(), W.wO, wb, cudaMemcpyDeviceToHost));
         CHK(cudaMemcpy(hFWH1.data(), W.wH1, wb, cudaMemcpyDeviceToHost));
         CHK(cudaMemcpy(&hFCnt0, lws.d_innerCountWW, sizeof(int), cudaMemcpyDeviceToHost));
-        std::vector<uint16_t> hFRow0(static_cast<size_t>(hFCnt0));
-        CHK(cudaMemcpy(hFRow0.data(), lws.d_innerWW, size_t(hFCnt0) * sizeof(uint16_t), cudaMemcpyDeviceToHost));
+        std::vector<uint32_t> hFRow0(static_cast<size_t>(hFCnt0));
+        CHK(cudaMemcpy(hFRow0.data(), lws.d_innerWW, size_t(hFCnt0) * sizeof(uint32_t), cudaMemcpyDeviceToHost));
 
         int kCore = -1, kShell = -1;
         for (int k = 0; k < hFCnt0; ++k)
@@ -1213,10 +1213,10 @@ int main()
         // N1_full_core: drop core pair from live d_innerWW[0]
         if (kCore >= 0 && hFCnt0 > 1)
         {
-            std::vector<uint16_t> row = hFRow0;
+            std::vector<uint32_t> row = hFRow0;
             row[kCore] = row[hFCnt0 - 1];
             const int nc = hFCnt0 - 1;
-            CHK(cudaMemcpy(lws.d_innerWW, row.data(), size_t(nc) * sizeof(uint16_t), cudaMemcpyHostToDevice));
+            CHK(cudaMemcpy(lws.d_innerWW, row.data(), size_t(nc) * sizeof(uint32_t), cudaMemcpyHostToDevice));
             CHK(cudaMemcpy(lws.d_innerCountWW, &nc, sizeof(int), cudaMemcpyHostToDevice));
             CHK(cudaMemset(dAcc, 0, sizeof(AaAccumulators)));
             aaAuditPerWaterMissedWarpKernel<<<(nW + 3) / 4, 128>>>(
@@ -1231,10 +1231,10 @@ int main()
         // N1_full_shell: drop shell pair from live d_innerWW[0]
         if (kShell >= 0 && hFCnt0 > 1)
         {
-            std::vector<uint16_t> row = hFRow0;
+            std::vector<uint32_t> row = hFRow0;
             row[kShell] = row[hFCnt0 - 1];
             const int nc = hFCnt0 - 1;
-            CHK(cudaMemcpy(lws.d_innerWW, row.data(), size_t(nc) * sizeof(uint16_t), cudaMemcpyHostToDevice));
+            CHK(cudaMemcpy(lws.d_innerWW, row.data(), size_t(nc) * sizeof(uint32_t), cudaMemcpyHostToDevice));
             CHK(cudaMemcpy(lws.d_innerCountWW, &nc, sizeof(int), cudaMemcpyHostToDevice));
             CHK(cudaMemset(dAcc, 0, sizeof(AaAccumulators)));
             aaAuditPerWaterMissedWarpKernel<<<(nW + 3) / 4, 128>>>(
@@ -1249,10 +1249,10 @@ int main()
         // N2_full: duplicate core pair in live d_innerWW[0]
         if (kCore >= 0 && hFCnt0 < lcfgF.maxInnerWW)
         {
-            std::vector<uint16_t> row = hFRow0;
+            std::vector<uint32_t> row = hFRow0;
             row.push_back(hFRow0[kCore]);
             const int nc = hFCnt0 + 1;
-            CHK(cudaMemcpy(lws.d_innerWW, row.data(), size_t(nc) * sizeof(uint16_t), cudaMemcpyHostToDevice));
+            CHK(cudaMemcpy(lws.d_innerWW, row.data(), size_t(nc) * sizeof(uint32_t), cudaMemcpyHostToDevice));
             CHK(cudaMemcpy(lws.d_innerCountWW, &nc, sizeof(int), cudaMemcpyHostToDevice));
             CHK(cudaMemset(dAcc, 0, sizeof(AaAccumulators)));
             aaAuditPerWaterMissedWarpKernel<<<(nW + 3) / 4, 128>>>(
@@ -1265,7 +1265,7 @@ int main()
             fullN2De    = std::fabs(evalFullEnergy(lcfgF.maxInnerWW) - eRefFull);
         }
         // Restore intact d_innerWW[0]
-        CHK(cudaMemcpy(lws.d_innerWW, hFRow0.data(), size_t(hFCnt0) * sizeof(uint16_t), cudaMemcpyHostToDevice));
+        CHK(cudaMemcpy(lws.d_innerWW, hFRow0.data(), size_t(hFCnt0) * sizeof(uint32_t), cudaMemcpyHostToDevice));
         CHK(cudaMemcpy(lws.d_innerCountWW, &hFCnt0, sizeof(int), cudaMemcpyHostToDevice));
 
         // N3_full_thresh: inflate core threshold to 1.10 nm on intact live d_innerWW -> MUST catch coreViolations > 0!
@@ -1554,8 +1554,8 @@ int main()
             const int cnt = hTCnt[ti];
             if (cnt <= 1 || cnt >= kMaxTile16Inner) continue;
             const int iSt = int(hTRng[ti] >> 5), iLn = int(hTRng[ti] & 31U);
-            std::vector<uint16_t> hRow(cnt);
-            CHK(cudaMemcpy(hRow.data(), tws.d_tInner + size_t(ti) * kMaxTile16Inner, size_t(cnt) * sizeof(uint16_t), cudaMemcpyDeviceToHost));
+            std::vector<uint32_t> hRow(cnt);
+            CHK(cudaMemcpy(hRow.data(), tws.d_tInner + size_t(ti) * kMaxTile16Inner, size_t(cnt) * sizeof(uint32_t), cudaMemcpyDeviceToHost));
             auto tilesClose = [&](int tj) -> bool {
                 const int jSt = int(hTRng[tj] >> 5), jLn = int(hTRng[tj] & 31U);
                 for (int a = 0; a < iLn; ++a)
@@ -1578,10 +1578,10 @@ int main()
             if (closeK >= 0 && badOwnerTj >= 0)
             {
                 // N1_t16: drop closeK
-                std::vector<uint16_t> rDrop = hRow;
+                std::vector<uint32_t> rDrop = hRow;
                 rDrop[closeK] = rDrop[cnt - 1];
                 const int ncDrop = cnt - 1;
-                CHK(cudaMemcpy(tws.d_tInner + size_t(ti) * kMaxTile16Inner, rDrop.data(), size_t(ncDrop) * sizeof(uint16_t), cudaMemcpyHostToDevice));
+                CHK(cudaMemcpy(tws.d_tInner + size_t(ti) * kMaxTile16Inner, rDrop.data(), size_t(ncDrop) * sizeof(uint32_t), cudaMemcpyHostToDevice));
                 CHK(cudaMemcpy(tws.d_tInnerN + ti, &ncDrop, sizeof(int), cudaMemcpyHostToDevice));
                 CHK(cudaMemset(dAcc, 0, sizeof(AaAccumulators)));
                 aaAuditTile16WaterMissedWarpKernel<<<tGrd, 128>>>(W, dBox, tws, p.rc2, rCheck * rCheck, dAcc, dPasses);
@@ -1592,10 +1592,10 @@ int main()
                 t16N1De     = std::fabs(evalT16Energy() - eRefT16);
 
                 // N2_t16_dup: duplicate closeK
-                std::vector<uint16_t> rDup = hRow;
+                std::vector<uint32_t> rDup = hRow;
                 rDup.push_back(hRow[closeK]);
                 const int ncDup = cnt + 1;
-                CHK(cudaMemcpy(tws.d_tInner + size_t(ti) * kMaxTile16Inner, rDup.data(), size_t(ncDup) * sizeof(uint16_t), cudaMemcpyHostToDevice));
+                CHK(cudaMemcpy(tws.d_tInner + size_t(ti) * kMaxTile16Inner, rDup.data(), size_t(ncDup) * sizeof(uint32_t), cudaMemcpyHostToDevice));
                 CHK(cudaMemcpy(tws.d_tInnerN + ti, &ncDup, sizeof(int), cudaMemcpyHostToDevice));
                 CHK(cudaMemset(dAcc, 0, sizeof(AaAccumulators)));
                 aaAuditTile16WaterMissedWarpKernel<<<tGrd, 128>>>(W, dBox, tws, p.rc2, rCheck * rCheck, dAcc, dPasses);
@@ -1605,9 +1605,9 @@ int main()
                 t16N2De    = std::fabs(evalT16Energy() - eRefT16);
 
                 // N2_t16_owner: insert non-owned close tj
-                std::vector<uint16_t> rOwn = hRow;
-                rOwn.push_back(uint16_t(badOwnerTj));
-                CHK(cudaMemcpy(tws.d_tInner + size_t(ti) * kMaxTile16Inner, rOwn.data(), size_t(ncDup) * sizeof(uint16_t), cudaMemcpyHostToDevice));
+                std::vector<uint32_t> rOwn = hRow;
+                rOwn.push_back(uint32_t(badOwnerTj));
+                CHK(cudaMemcpy(tws.d_tInner + size_t(ti) * kMaxTile16Inner, rOwn.data(), size_t(ncDup) * sizeof(uint32_t), cudaMemcpyHostToDevice));
                 CHK(cudaMemcpy(tws.d_tInnerN + ti, &ncDup, sizeof(int), cudaMemcpyHostToDevice));
                 CHK(cudaMemset(dAcc, 0, sizeof(AaAccumulators)));
                 aaAuditTile16WaterMissedWarpKernel<<<tGrd, 128>>>(W, dBox, tws, p.rc2, rCheck * rCheck, dAcc, dPasses);
@@ -1617,7 +1617,7 @@ int main()
                 t16N2OwnDe    = std::fabs(evalT16Energy() - eRefT16);
 
                 // Restore intact row
-                CHK(cudaMemcpy(tws.d_tInner + size_t(ti) * kMaxTile16Inner, hRow.data(), size_t(cnt) * sizeof(uint16_t), cudaMemcpyHostToDevice));
+                CHK(cudaMemcpy(tws.d_tInner + size_t(ti) * kMaxTile16Inner, hRow.data(), size_t(cnt) * sizeof(uint32_t), cudaMemcpyHostToDevice));
                 CHK(cudaMemcpy(tws.d_tInnerN + ti, &cnt, sizeof(int), cudaMemcpyHostToDevice));
             }
         }
@@ -2200,8 +2200,8 @@ int main()
                     eSolRef += eB + eA + eDp + eDi + eL14 + eC14;
                 }
 
-                uint16_t* dNbrSW = nullptr; int* dCntSW = nullptr;
-                CHK(cudaMalloc(&dNbrSW, size_t(nSol) * lcfgF.maxSolWater * sizeof(uint16_t)));
+                uint32_t* dNbrSW = nullptr; int* dCntSW = nullptr;
+                CHK(cudaMalloc(&dNbrSW, size_t(nSol) * lcfgF.maxSolWater * sizeof(uint32_t)));
                 CHK(cudaMalloc(&dCntSW, size_t(nSol) * sizeof(int)));
                 aaListBuildSoluteWaterKernel<<<nSol, 128>>>(nSol, nWSolKept, ST.xq, WSol.wO, dBox, dNbrSW, dCntSW, lcfgF, dAcc);
 
@@ -2420,13 +2420,13 @@ int main()
                 };
 
                 int wTest = -1, kCoreIdx = -1, kShellIdx = -1;
-                std::vector<uint16_t> hRowOrig;
+                std::vector<uint32_t> hRowOrig;
                 for (int w = 0; w < nW && wTest < 0; ++w)
                 {
                     const int cCore = hCoreCnt[w], cTot = hTotCnt[w];
                     if (cCore < 2 || cTot <= cCore || cTot + 1 >= lcfgF.maxInnerWW) continue;
-                    std::vector<uint16_t> row(cTot);
-                    CHK(cudaMemcpy(row.data(), lws.d_innerWW + size_t(w) * lcfgF.maxInnerWW, size_t(cTot) * sizeof(uint16_t), cudaMemcpyDeviceToHost));
+                    std::vector<uint32_t> row(cTot);
+                    CHK(cudaMemcpy(row.data(), lws.d_innerWW + size_t(w) * lcfgF.maxInnerWW, size_t(cTot) * sizeof(uint32_t), cudaMemcpyDeviceToHost));
                     int kc = -1, ks = -1;
                     for (int k = 0; k < cCore && kc < 0; ++k)
                         if (countPairHitsHost(w, int(row[k])) >= 4) kc = k;
@@ -2441,9 +2441,9 @@ int main()
                 {
                     const int cCore = hCoreCnt[wTest], cTot = hTotCnt[wTest];
                     const size_t rowOff = size_t(wTest) * lcfgF.maxInnerWW;
-                    auto applyRowAndAudit = [&](const std::vector<uint16_t>& rNew, int newCore, int newTot,
+                    auto applyRowAndAudit = [&](const std::vector<uint32_t>& rNew, int newCore, int newTot,
                                                 int& outMissed, int& outDup, int& outFlags, double& outDe) {
-                        CHK(cudaMemcpy(lws.d_innerWW + rowOff, rNew.data(), size_t(newTot) * sizeof(uint16_t), cudaMemcpyHostToDevice));
+                        CHK(cudaMemcpy(lws.d_innerWW + rowOff, rNew.data(), size_t(newTot) * sizeof(uint32_t), cudaMemcpyHostToDevice));
                         CHK(cudaMemcpy(lws.d_coreCountWW  + wTest, &newCore, sizeof(int), cudaMemcpyHostToDevice));
                         CHK(cudaMemcpy(lws.d_innerCountWW + wTest, &newTot,  sizeof(int), cudaMemcpyHostToDevice));
                         CHK(cudaMemset(dAcc, 0, sizeof(AaAccumulators)));
@@ -2461,30 +2461,30 @@ int main()
                     int dummyInt = 0;
                     // N1_core: drop kCoreIdx from [0..cCore-1], compacting [cCore..cTot-1] down by 1
                     {
-                        std::vector<uint16_t> r = hRowOrig;
+                        std::vector<uint32_t> r = hRowOrig;
                         r.erase(r.begin() + kCoreIdx);
                         applyRowAndAudit(r, cCore - 1, cTot - 1, m5uN1CoreMissed, dummyInt, m5uN1CoreFlags, m5uN1CoreDe);
                     }
                     // N1_shell: drop kShellIdx from [cCore..cTot-1]
                     {
-                        std::vector<uint16_t> r = hRowOrig;
+                        std::vector<uint32_t> r = hRowOrig;
                         r.erase(r.begin() + kShellIdx);
                         applyRowAndAudit(r, cCore, cTot - 1, m5uN1ShellMissed, dummyInt, m5uN1ShellFlags, m5uN1ShellDe);
                     }
                     // N2_core: duplicate kCoreIdx inside [0..cCore] (shifting [cCore..cTot-1] up by 1)
                     {
-                        std::vector<uint16_t> r = hRowOrig;
+                        std::vector<uint32_t> r = hRowOrig;
                         r.insert(r.begin() + kCoreIdx, hRowOrig[kCoreIdx]);
                         applyRowAndAudit(r, cCore + 1, cTot + 1, dummyInt, m5uN2CoreDup, m5uN2CoreFlags, m5uN2CoreDe);
                     }
                     // N2_shell: duplicate kShellIdx inside [cCore..cTot]
                     {
-                        std::vector<uint16_t> r = hRowOrig;
+                        std::vector<uint32_t> r = hRowOrig;
                         r.push_back(hRowOrig[kShellIdx]);
                         applyRowAndAudit(r, cCore, cTot + 1, dummyInt, m5uN2ShellDup, m5uN2ShellFlags, m5uN2ShellDe);
                     }
                     // Restore intact row
-                    CHK(cudaMemcpy(lws.d_innerWW + rowOff, hRowOrig.data(), size_t(cTot) * sizeof(uint16_t), cudaMemcpyHostToDevice));
+                    CHK(cudaMemcpy(lws.d_innerWW + rowOff, hRowOrig.data(), size_t(cTot) * sizeof(uint32_t), cudaMemcpyHostToDevice));
                     CHK(cudaMemcpy(lws.d_coreCountWW  + wTest, &cCore, sizeof(int), cudaMemcpyHostToDevice));
                     CHK(cudaMemcpy(lws.d_innerCountWW + wTest, &cTot,  sizeof(int), cudaMemcpyHostToDevice));
                 }
@@ -2534,12 +2534,12 @@ int main()
                     launchHybridFullPrune(W, lws, dBox, lcfgF, dAcc, 0);
 
                     std::vector<int> hCC(nW), hTC(nW), hOrg(nW);
-                    std::vector<uint16_t> hAllIn(size_t(nW) * lcfgF.maxInnerWW);
+                    std::vector<uint32_t> hAllIn(size_t(nW) * lcfgF.maxInnerWW);
                     std::vector<float4> hSO(nW), hSH1(nW), hSH2(nW);
                     CHK(cudaMemcpy(hCC.data(), lws.d_coreCountWW, size_t(nW) * sizeof(int), cudaMemcpyDeviceToHost));
                     CHK(cudaMemcpy(hTC.data(), lws.d_innerCountWW, size_t(nW) * sizeof(int), cudaMemcpyDeviceToHost));
                     CHK(cudaMemcpy(hOrg.data(), W.origIdx, size_t(nW) * sizeof(int), cudaMemcpyDeviceToHost));
-                    CHK(cudaMemcpy(hAllIn.data(), lws.d_innerWW, hAllIn.size() * sizeof(uint16_t), cudaMemcpyDeviceToHost));
+                    CHK(cudaMemcpy(hAllIn.data(), lws.d_innerWW, hAllIn.size() * sizeof(uint32_t), cudaMemcpyDeviceToHost));
                     CHK(cudaMemcpy(hSO.data(), W.wO, wb, cudaMemcpyDeviceToHost));
                     CHK(cudaMemcpy(hSH1.data(), W.wH1, wb, cudaMemcpyDeviceToHost));
                     CHK(cudaMemcpy(hSH2.data(), W.wH2, wb, cudaMemcpyDeviceToHost));
@@ -2681,10 +2681,10 @@ int main()
                                                          make_float3(hSO[wj].x, hSO[wj].y, hSO[wj].z), hBox.box, hBox.invBox);
                             if (dr.x*dr.x + dr.y*dr.y + dr.z*dr.z < p.rc2) { closeCoreK = k; break; }
                         }
-                        std::vector<uint16_t> rCross(hAllIn.begin() + rOff, hAllIn.begin() + rOff + cT0);
+                        std::vector<uint32_t> rCross(hAllIn.begin() + rOff, hAllIn.begin() + rOff + cT0);
                         rCross.push_back(rCross[closeCoreK]);
                         const int cTDup = cT0 + 1;
-                        CHK(cudaMemcpy(lws.d_innerWW + rOff, rCross.data(), size_t(cTDup) * sizeof(uint16_t), cudaMemcpyHostToDevice));
+                        CHK(cudaMemcpy(lws.d_innerWW + rOff, rCross.data(), size_t(cTDup) * sizeof(uint32_t), cudaMemcpyHostToDevice));
                         CHK(cudaMemcpy(lws.d_innerCountWW + wP, &cTDup, sizeof(int), cudaMemcpyHostToDevice));
                         CHK(cudaMemset(dAcc, 0, sizeof(AaAccumulators)));
                         aaAuditPerWaterMissedWarpKernel<<<(nW + 3) / 4, 128>>>(
@@ -2694,7 +2694,7 @@ int main()
                         CHK(cudaMemcpy(&aPC, dAcc, sizeof(AaAccumulators), cudaMemcpyDeviceToHost));
                         m5uPartCrossDup = aPC.dupPairs; m5uPartCrossFlags = aPC.overflowFlags;
                         m5uPartCrossDe  = std::fabs(evalM5uEnergy(lcfgF.maxInnerWW) - eRefM5u);
-                        CHK(cudaMemcpy(lws.d_innerWW + rOff, hAllIn.data() + rOff, size_t(cT0) * sizeof(uint16_t), cudaMemcpyHostToDevice));
+                        CHK(cudaMemcpy(lws.d_innerWW + rOff, hAllIn.data() + rOff, size_t(cT0) * sizeof(uint32_t), cudaMemcpyHostToDevice));
                         CHK(cudaMemcpy(lws.d_innerCountWW + wP, &cT0, sizeof(int), cudaMemcpyHostToDevice));
 
                         // (c) Corrupt count identity (cCore = cTot + 1 -> core + shell != inner!) -> audit catches kFlagListStale | kFlagListDup!
@@ -2886,12 +2886,12 @@ int main()
                         return h;
                     };
                     int wT3 = -1, kMid = -1, kFar = -1;
-                    std::vector<uint16_t> rowOrig3;
+                    std::vector<uint32_t> rowOrig3;
                     for (int w = 0; w < nW && wT3 < 0; ++w)
                     {
                         if (hC3[w] < 2 || hM3[w] <= hC3[w] || hT3[w] <= hM3[w] || hT3[w] + 1 >= lcfgF.maxInnerWW) continue;
-                        std::vector<uint16_t> r(hT3[w]);
-                        CHK(cudaMemcpy(r.data(), lws.d_innerWW + size_t(w) * lcfgF.maxInnerWW, size_t(hT3[w]) * sizeof(uint16_t), cudaMemcpyDeviceToHost));
+                        std::vector<uint32_t> r(hT3[w]);
+                        CHK(cudaMemcpy(r.data(), lws.d_innerWW + size_t(w) * lcfgF.maxInnerWW, size_t(hT3[w]) * sizeof(uint32_t), cudaMemcpyDeviceToHost));
                         int km = -1, kf = -1;
                         for (int k = hC3[w]; k < hM3[w] && km < 0; ++k) if (countHits3(w, int(r[k])) >= 1) km = k;
                         for (int k = hM3[w]; k < hT3[w] && kf < 0; ++k) if (countHits3(w, int(r[k])) >= 1) kf = k;
@@ -2915,8 +2915,8 @@ int main()
                         m5vPartMidHiFlags = aV.overflowFlags;
                         CHK(cudaMemcpy(lws.d_midCountWW + wT3, &cM, sizeof(int), cudaMemcpyHostToDevice));
 
-                        auto apply3 = [&](const std::vector<uint16_t>& rNew, int nC, int nM, int nT, int& oMiss, int& oDup, int& oFlg, double& oDe) {
-                            CHK(cudaMemcpy(lws.d_innerWW + rOff, rNew.data(), size_t(nT) * sizeof(uint16_t), cudaMemcpyHostToDevice));
+                        auto apply3 = [&](const std::vector<uint32_t>& rNew, int nC, int nM, int nT, int& oMiss, int& oDup, int& oFlg, double& oDe) {
+                            CHK(cudaMemcpy(lws.d_innerWW + rOff, rNew.data(), size_t(nT) * sizeof(uint32_t), cudaMemcpyHostToDevice));
                             CHK(cudaMemcpy(lws.d_coreCountWW  + wT3, &nC, sizeof(int), cudaMemcpyHostToDevice));
                             CHK(cudaMemcpy(lws.d_midCountWW   + wT3, &nM, sizeof(int), cudaMemcpyHostToDevice));
                             CHK(cudaMemcpy(lws.d_innerCountWW + wT3, &nT, sizeof(int), cudaMemcpyHostToDevice));
@@ -2934,7 +2934,7 @@ int main()
                         { auto r = rowOrig3; r.erase(r.begin() + kFar); apply3(r, cC, cM,     cT - 1, m5vN1FarMissed, dm, m5vN1FarFlags, m5vN1FarDe); }
                         { auto r = rowOrig3; r.insert(r.begin() + kMid, rowOrig3[kMid]); apply3(r, cC, cM + 1, cT + 1, dm, m5vN2MidDup, m5vN2MidFlags, m5vN2MidDe); }
                         { auto r = rowOrig3; r.push_back(rowOrig3[kFar]);                apply3(r, cC, cM,     cT + 1, dm, m5vN2FarDup, m5vN2FarFlags, m5vN2FarDe); }
-                        CHK(cudaMemcpy(lws.d_innerWW + rOff, rowOrig3.data(), size_t(cT) * sizeof(uint16_t), cudaMemcpyHostToDevice));
+                        CHK(cudaMemcpy(lws.d_innerWW + rOff, rowOrig3.data(), size_t(cT) * sizeof(uint32_t), cudaMemcpyHostToDevice));
                         CHK(cudaMemcpy(lws.d_coreCountWW  + wT3, &cC, sizeof(int), cudaMemcpyHostToDevice));
                         CHK(cudaMemcpy(lws.d_midCountWW   + wT3, &cM, sizeof(int), cudaMemcpyHostToDevice));
                         CHK(cudaMemcpy(lws.d_innerCountWW + wT3, &cT, sizeof(int), cudaMemcpyHostToDevice));
@@ -2989,13 +2989,13 @@ int main()
                     launchHybridFullPrune(W, lws, dBox, lcfgD, dAcc, 0, /*zoneMode=*/2);
 
                     std::vector<int> hCC(nW), hMC(nW), hTC(nW), hOrg(nW);
-                    std::vector<uint16_t> hAllIn(size_t(nW) * lcfgD.maxInnerWW);
+                    std::vector<uint32_t> hAllIn(size_t(nW) * lcfgD.maxInnerWW);
                     std::vector<float4> hDO(nW), hDH1(nW), hDH2(nW);
                     CHK(cudaMemcpy(hCC.data(), lws.d_coreCountWW,  size_t(nW) * sizeof(int), cudaMemcpyDeviceToHost));
                     CHK(cudaMemcpy(hMC.data(), lws.d_midCountWW,   size_t(nW) * sizeof(int), cudaMemcpyDeviceToHost));
                     CHK(cudaMemcpy(hTC.data(), lws.d_innerCountWW, size_t(nW) * sizeof(int), cudaMemcpyDeviceToHost));
                     CHK(cudaMemcpy(hOrg.data(), W.origIdx,         size_t(nW) * sizeof(int), cudaMemcpyDeviceToHost));
-                    CHK(cudaMemcpy(hAllIn.data(), lws.d_innerWW,   hAllIn.size() * sizeof(uint16_t), cudaMemcpyDeviceToHost));
+                    CHK(cudaMemcpy(hAllIn.data(), lws.d_innerWW,   hAllIn.size() * sizeof(uint32_t), cudaMemcpyDeviceToHost));
                     CHK(cudaMemcpy(hDO.data(),  W.wO,  wb, cudaMemcpyDeviceToHost));
                     CHK(cudaMemcpy(hDH1.data(), W.wH1, wb, cudaMemcpyDeviceToHost));
                     CHK(cudaMemcpy(hDH2.data(), W.wH2, wb, cudaMemcpyDeviceToHost));

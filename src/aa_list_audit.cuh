@@ -16,6 +16,7 @@
 #include "aa_force_engine.cuh"
 
 #include <cstdint>
+#include <stdexcept>
 
 namespace gmx5x
 {
@@ -254,12 +255,14 @@ AA_D int aaCountWaterWaterCoreViolations(
 
 // Fast warp-bitset exact O(N^2) audit of per-water inner list (1 warp/water, O(1) smem bitset lookup!).
 // Single launch checks ALL L5-2 (missed_pairs), L5-3 (dup_pairs), and L5-4 (core_violations) -> exact H6x audit_passes!
-constexpr int kAuditBitWords = 512; // 512 * 32 = 16,384 waters; 4 warps/block -> 8,192 B smem
+// The bitset covers a window of 16,384 waters; larger systems take several windows per row (same checks, no size limit).
+constexpr int kAuditBitWords   = 512; // 512 * 32 = 16,384 waters; 4 warps/block -> 8,192 B smem
+constexpr int kAuditWindow     = kAuditBitWords * 32;
 
 __global__ void aaAuditPerWaterMissedWarpKernel(
     AaWaterArrays                  W,
     const AaBoxState* __restrict__ d_box,
-    const uint16_t* __restrict__   d_innerWW,
+    const uint32_t* __restrict__   d_innerWW,
     const int* __restrict__        d_innerCountWW,
     int                            maxInnerWW,
     int                            useHalfList,
@@ -278,18 +281,15 @@ __global__ void aaAuditPerWaterMissedWarpKernel(
     if (wi == 0 && lane == 0) atomicAdd(d_auditPasses, 1);
     if (wi >= W.nWaters) return; // whole-warp exit (100% warp-uniform!)
 
-    const int nWords = (W.nWaters + 31) >> 5;
     uint32_t* myBits = s_bits[warpLoc];
-    for (int w = lane; w < nWords; w += 32) myBits[w] = 0U;
-    __syncwarp(0xffffffffU);
-
     const AaBoxState b = *d_box;
     const float4 oi  = __ldg(&W.wO[wi]);
     const float4 h1i = __ldg(&W.wH1[wi]);
     const float4 h2i = __ldg(&W.wH2[wi]);
 
     const int cnt  = d_innerCountWW[wi];
-    const int base = wi * maxInnerWW;
+    const uint32_t* const nbrRow = d_innerWW + size_t(wi) * size_t(maxInnerWW);
+    int missed = 0;
     int dup = 0;
     int coreViol = 0;
     int partViol = 0;
@@ -304,55 +304,65 @@ __global__ void aaAuditPerWaterMissedWarpKernel(
             partViol = 1;
         }
     }
-    for (int k = lane; k < cnt; k += 32)
+    for (int wBeg = 0; wBeg < W.nWaters; wBeg += kAuditWindow) // one pass up to 16,384 waters
     {
-        const int j = int(d_innerWW[base + k]);
-        if (j >= 0 && j < W.nWaters)
+        const bool first = (wBeg == 0);
+        const int  wEnd  = (W.nWaters - wBeg < kAuditWindow) ? W.nWaters : wBeg + kAuditWindow;
+        const int nWords = (wEnd - wBeg + 31) >> 5;
+        for (int w = lane; w < nWords; w += 32) myBits[w] = 0U;
+        __syncwarp(0xffffffffU);
+
+        for (int k = lane; k < cnt; k += 32)
         {
-            const uint32_t bit  = 1U << (j & 31);
-            const uint32_t prev = atomicOr(&myBits[j >> 5], bit);
-            const bool isDup = ((prev & bit) != 0U) || (j == wi) || (useHalfList && !aaHalfOwnsWaterPair(wi, j));
-            if (isDup)
+            const int j = int(nbrRow[k]);
+            if (first && (j < 0 || j >= W.nWaters)) dup += 1; // not a water: corrupt entry
+            if (j >= wBeg && j < wEnd)
             {
-                if (j == wi)
+                const uint32_t bit  = 1U << (j & 31);
+                const uint32_t prev = atomicOr(&myBits[(j - wBeg) >> 5], bit);
+                const bool isDup = ((prev & bit) != 0U) || (j == wi) || (useHalfList && !aaHalfOwnsWaterPair(wi, j));
+                if (isDup)
                 {
-                    dup += 9;
+                    if (j == wi)
+                    {
+                        dup += 9;
+                    }
+                    else
+                    {
+                        dup += aaCountWaterWaterAtomHits(
+                            oi, h1i, h2i, __ldg(&W.wO[j]), __ldg(&W.wH1[j]), __ldg(&W.wH2[j]), b, rc2, rOO_check2);
+                    }
                 }
-                else
+                if (rCoreCheck2 > 0.0f && j != wi)
                 {
-                    dup += aaCountWaterWaterAtomHits(
-                        oi, h1i, h2i, __ldg(&W.wO[j]), __ldg(&W.wH1[j]), __ldg(&W.wH2[j]), b, rc2, rOO_check2);
-                }
-            }
-            if (rCoreCheck2 > 0.0f && j != wi)
-            {
-                const float4 oj = __ldg(&W.wO[j]);
-                const float sx  = rintf((oi.x - oj.x) * b.invBox.x) * b.box.x;
-                const float sy  = rintf((oi.y - oj.y) * b.invBox.y) * b.box.y;
-                const float sz  = rintf((oi.z - oj.z) * b.invBox.z) * b.box.z;
-                const float dx  = (oi.x - sx) - oj.x, dy = (oi.y - sy) - oj.y, dz = (oi.z - sz) - oj.z;
-                if (dx * dx + dy * dy + dz * dz < rCoreCheck2)
-                {
-                    coreViol += aaCountWaterWaterCoreViolations(
-                        oi, h1i, h2i, oj, __ldg(&W.wH1[j]), __ldg(&W.wH2[j]), b, rc2, rCoreCheck2);
+                    const float4 oj = __ldg(&W.wO[j]);
+                    const float sx  = rintf((oi.x - oj.x) * b.invBox.x) * b.box.x;
+                    const float sy  = rintf((oi.y - oj.y) * b.invBox.y) * b.box.y;
+                    const float sz  = rintf((oi.z - oj.z) * b.invBox.z) * b.box.z;
+                    const float dx  = (oi.x - sx) - oj.x, dy = (oi.y - sy) - oj.y, dz = (oi.z - sz) - oj.z;
+                    if (dx * dx + dy * dy + dz * dz < rCoreCheck2)
+                    {
+                        coreViol += aaCountWaterWaterCoreViolations(
+                            oi, h1i, h2i, oj, __ldg(&W.wH1[j]), __ldg(&W.wH2[j]), b, rc2, rCoreCheck2);
+                    }
                 }
             }
         }
-    }
-    __syncwarp(0xffffffffU);
+        __syncwarp(0xffffffffU);
 
-    int missed = 0;
-    for (int wj = lane; wj < W.nWaters; wj += 32)
-    {
-        if (wj == wi) continue;
-        if (useHalfList && !aaHalfOwnsWaterPair(wi, wj)) continue;
-        if ((myBits[wj >> 5] & (1U << (wj & 31))) != 0U) continue;
-        const float4 oj = __ldg(&W.wO[wj]);
-        const float3 drOO = aaMinImage(make_float3(oi.x, oi.y, oi.z),
-                                       make_float3(oj.x, oj.y, oj.z), b.box, b.invBox);
-        if (drOO.x * drOO.x + drOO.y * drOO.y + drOO.z * drOO.z >= rOO_check2) continue;
-        missed += aaCountWaterWaterAtomHits(
-            oi, h1i, h2i, oj, __ldg(&W.wH1[wj]), __ldg(&W.wH2[wj]), b, rc2, rOO_check2);
+        for (int wj = wBeg + lane; wj < wEnd; wj += 32)
+        {
+            if (wj == wi) continue;
+            if (useHalfList && !aaHalfOwnsWaterPair(wi, wj)) continue;
+            if ((myBits[(wj - wBeg) >> 5] & (1U << (wj & 31))) != 0U) continue;
+            const float4 oj = __ldg(&W.wO[wj]);
+            const float3 drOO = aaMinImage(make_float3(oi.x, oi.y, oi.z),
+                                           make_float3(oj.x, oj.y, oj.z), b.box, b.invBox);
+            if (drOO.x * drOO.x + drOO.y * drOO.y + drOO.z * drOO.z >= rOO_check2) continue;
+            missed += aaCountWaterWaterAtomHits(
+                oi, h1i, h2i, oj, __ldg(&W.wH1[wj]), __ldg(&W.wH2[wj]), b, rc2, rOO_check2);
+        }
+        __syncwarp(0xffffffffU);
     }
     for (int off = 16; off > 0; off >>= 1)
     {
@@ -434,62 +444,6 @@ inline void launchCheckFiniteState(
     aaCheckFiniteStateKernel<<<(nMax + 255) / 256, 256, 0, stream>>>(W, S, d_box, d_acc);
 }
 
-// Exact O(N^2) audit of per-water inner list (fallback when nWaters > 16,384).
-__global__ void aaAuditPerWaterMissedKernel(
-    AaWaterArrays                  W,
-    const AaBoxState* __restrict__ d_box,
-    const uint16_t* __restrict__   d_innerWW,
-    const int* __restrict__        d_innerCountWW,
-    int                            maxInnerWW,
-    int                            useHalfList,
-    float                          rc2,
-    float                          rOO_check2,
-    AaAccumulators* __restrict__   d_acc,
-    int* __restrict__              d_auditPasses)
-{
-    const int wi = blockIdx.x * blockDim.x + threadIdx.x;
-    if (wi == 0) atomicAdd(d_auditPasses, 1);
-    if (wi >= W.nWaters) return;
-
-    const AaBoxState b = *d_box;
-    const float4 oi  = __ldg(&W.wO[wi]);
-    const float4 h1i = __ldg(&W.wH1[wi]);
-    const float4 h2i = __ldg(&W.wH2[wi]);
-    const int cnt    = d_innerCountWW[wi];
-    const int base   = wi * maxInnerWW;
-    int missed = 0;
-    for (int wj = 0; wj < W.nWaters; ++wj)
-    {
-        if (wj == wi) continue;
-        if (useHalfList && !aaHalfOwnsWaterPair(wi, wj)) continue;
-        const float4 oj = __ldg(&W.wO[wj]);
-        const float3 drOO = aaMinImage(make_float3(oi.x, oi.y, oi.z),
-                                       make_float3(oj.x, oj.y, oj.z), b.box, b.invBox);
-        if (drOO.x * drOO.x + drOO.y * drOO.y + drOO.z * drOO.z >= rOO_check2) continue;
-
-        const int hits = aaCountWaterWaterAtomHits(
-            oi, h1i, h2i, oj, __ldg(&W.wH1[wj]), __ldg(&W.wH2[wj]), b, rc2, rOO_check2);
-        if (hits > 0)
-        {
-            bool found = false;
-            for (int k = 0; k < cnt; ++k)
-            {
-                if (int(d_innerWW[base + k]) == wj) { found = true; break; }
-            }
-            if (!found)
-            {
-                // Count every ordered miss (catches one-sided full-list misses too!)
-                missed += hits;
-            }
-        }
-    }
-    if (missed > 0)
-    {
-        atomicAdd(&d_acc->missedPairs, missed);
-        atomicOr(&d_acc->overflowFlags, kFlagListStale);
-    }
-}
-
 // Exact O(N_C^2) audit of Cluster4x8 parity half-list (checks every atom-atom pair < rc).
 __global__ void aaAuditClusterMissedKernel(
     AaWaterArrays                  W,
@@ -566,7 +520,7 @@ __global__ void aaAuditSoluteWaterMissedBlockKernel(
     AaSoluteArrays                 S,
     AaWaterArrays                  W,
     const AaBoxState* __restrict__ d_box,
-    const uint16_t* __restrict__   d_nbrSW,
+    const uint32_t* __restrict__   d_nbrSW,
     const int* __restrict__        d_countSW,
     int                            maxSolWater,
     float                          rc2,
@@ -576,59 +530,66 @@ __global__ void aaAuditSoluteWaterMissedBlockKernel(
     const int s = blockIdx.x;
     if (s >= S.nSolute) return;
 
-    __shared__ uint32_t s_bits[kAuditBitWords]; // 2,048 B -> supports up to 16,384 waters
-    const int nWords = (W.nWaters + 31) >> 5;
-    for (int idx = threadIdx.x; idx < nWords; idx += blockDim.x) s_bits[idx] = 0U;
-    __syncthreads();
-
+    __shared__ uint32_t s_bits[kAuditBitWords]; // 2,048 B -> one window of 16,384 waters
     const AaBoxState b = *d_box;
     const float4 sxq   = S.xq[s];
     const int cnt  = d_countSW[s];
-    const int base = s * maxSolWater;
+    const uint32_t* const nbrRow = d_nbrSW + size_t(s) * size_t(maxSolWater);
+    int missed = 0;
     int dup = 0;
-    for (int k = threadIdx.x; k < cnt; k += blockDim.x)
+    for (int wBeg = 0; wBeg < W.nWaters; wBeg += kAuditWindow) // one pass up to 16,384 waters
     {
-        const int w = int(d_nbrSW[base + k]);
-        if (w >= 0 && w < W.nWaters)
+        const bool first = (wBeg == 0);
+        const int  wEnd  = (W.nWaters - wBeg < kAuditWindow) ? W.nWaters : wBeg + kAuditWindow;
+        const int nWords = (wEnd - wBeg + 31) >> 5;
+        for (int idx = threadIdx.x; idx < nWords; idx += blockDim.x) s_bits[idx] = 0U;
+        __syncthreads();
+
+        for (int k = threadIdx.x; k < cnt; k += blockDim.x)
         {
-            const uint32_t bit  = 1U << (w & 31);
-            const uint32_t prev = atomicOr(&s_bits[w >> 5], bit);
-            if ((prev & bit) != 0U)
+            const int w = int(nbrRow[k]);
+            if (first && (w < 0 || w >= W.nWaters)) dup += 1; // not a water: corrupt entry
+            if (w >= wBeg && w < wEnd)
             {
-                const float4 oj = __ldg(&W.wO[w]);
-                const float sx  = rintf((sxq.x - oj.x) * b.invBox.x) * b.box.x;
-                const float sy  = rintf((sxq.y - oj.y) * b.invBox.y) * b.box.y;
-                const float sz  = rintf((sxq.z - oj.z) * b.invBox.z) * b.box.z;
-                const float px  = sxq.x - sx, py = sxq.y - sy, pz = sxq.z - sz;
-                const float dO2 = (px - oj.x)*(px - oj.x) + (py - oj.y)*(py - oj.y) + (pz - oj.z)*(pz - oj.z);
-                if (dO2 < rSW_check2)
+                const uint32_t bit  = 1U << (w & 31);
+                const uint32_t prev = atomicOr(&s_bits[(w - wBeg) >> 5], bit);
+                if ((prev & bit) != 0U)
                 {
-                    const float4 h1 = __ldg(&W.wH1[w]), h2 = __ldg(&W.wH2[w]);
-                    const float d12 = (px - h1.x)*(px - h1.x) + (py - h1.y)*(py - h1.y) + (pz - h1.z)*(pz - h1.z);
-                    const float d22 = (px - h2.x)*(px - h2.x) + (py - h2.y)*(py - h2.y) + (pz - h2.z)*(pz - h2.z);
-                    dup += int(dO2 < rc2) + int(d12 < rc2) + int(d22 < rc2);
+                    const float4 oj = __ldg(&W.wO[w]);
+                    const float sx  = rintf((sxq.x - oj.x) * b.invBox.x) * b.box.x;
+                    const float sy  = rintf((sxq.y - oj.y) * b.invBox.y) * b.box.y;
+                    const float sz  = rintf((sxq.z - oj.z) * b.invBox.z) * b.box.z;
+                    const float px  = sxq.x - sx, py = sxq.y - sy, pz = sxq.z - sz;
+                    const float dO2 = (px - oj.x)*(px - oj.x) + (py - oj.y)*(py - oj.y) + (pz - oj.z)*(pz - oj.z);
+                    if (dO2 < rSW_check2)
+                    {
+                        const float4 h1 = __ldg(&W.wH1[w]), h2 = __ldg(&W.wH2[w]);
+                        const float d12 = (px - h1.x)*(px - h1.x) + (py - h1.y)*(py - h1.y) + (pz - h1.z)*(pz - h1.z);
+                        const float d22 = (px - h2.x)*(px - h2.x) + (py - h2.y)*(py - h2.y) + (pz - h2.z)*(pz - h2.z);
+                        dup += int(dO2 < rc2) + int(d12 < rc2) + int(d22 < rc2);
+                    }
                 }
             }
         }
-    }
-    __syncthreads();
+        __syncthreads();
 
-    int missed = 0;
-    for (int w = threadIdx.x; w < W.nWaters; w += blockDim.x)
-    {
-        if ((s_bits[w >> 5] & (1U << (w & 31))) != 0U) continue;
-        const float4 oj = __ldg(&W.wO[w]);
-        const float sx  = rintf((sxq.x - oj.x) * b.invBox.x) * b.box.x;
-        const float sy  = rintf((sxq.y - oj.y) * b.invBox.y) * b.box.y;
-        const float sz  = rintf((sxq.z - oj.z) * b.invBox.z) * b.box.z;
-        const float px  = sxq.x - sx, py = sxq.y - sy, pz = sxq.z - sz;
-        const float dO2 = (px - oj.x)*(px - oj.x) + (py - oj.y)*(py - oj.y) + (pz - oj.z)*(pz - oj.z);
-        if (dO2 >= rSW_check2) continue;
-        const float4 h1 = __ldg(&W.wH1[w]);
-        const float4 h2 = __ldg(&W.wH2[w]);
-        const float d12 = (px - h1.x)*(px - h1.x) + (py - h1.y)*(py - h1.y) + (pz - h1.z)*(pz - h1.z);
-        const float d22 = (px - h2.x)*(px - h2.x) + (py - h2.y)*(py - h2.y) + (pz - h2.z)*(pz - h2.z);
-        missed += int(dO2 < rc2) + int(d12 < rc2) + int(d22 < rc2);
+        for (int w = wBeg + int(threadIdx.x); w < wEnd; w += blockDim.x)
+        {
+            if ((s_bits[(w - wBeg) >> 5] & (1U << (w & 31))) != 0U) continue;
+            const float4 oj = __ldg(&W.wO[w]);
+            const float sx  = rintf((sxq.x - oj.x) * b.invBox.x) * b.box.x;
+            const float sy  = rintf((sxq.y - oj.y) * b.invBox.y) * b.box.y;
+            const float sz  = rintf((sxq.z - oj.z) * b.invBox.z) * b.box.z;
+            const float px  = sxq.x - sx, py = sxq.y - sy, pz = sxq.z - sz;
+            const float dO2 = (px - oj.x)*(px - oj.x) + (py - oj.y)*(py - oj.y) + (pz - oj.z)*(pz - oj.z);
+            if (dO2 >= rSW_check2) continue;
+            const float4 h1 = __ldg(&W.wH1[w]);
+            const float4 h2 = __ldg(&W.wH2[w]);
+            const float d12 = (px - h1.x)*(px - h1.x) + (py - h1.y)*(py - h1.y) + (pz - h1.z)*(pz - h1.z);
+            const float d22 = (px - h2.x)*(px - h2.x) + (py - h2.y)*(py - h2.y) + (pz - h2.z)*(pz - h2.z);
+            missed += int(dO2 < rc2) + int(d12 < rc2) + int(d22 < rc2);
+        }
+        __syncthreads();
     }
     for (int off = 16; off > 0; off >>= 1)
     {
@@ -647,54 +608,6 @@ __global__ void aaAuditSoluteWaterMissedBlockKernel(
             atomicAdd(&d_acc->dupPairs, dup);
             atomicOr(&d_acc->overflowFlags, kFlagListDup);
         }
-    }
-}
-
-// Fallback audit of Solute-Water list d_nbrSW (when nWaters > 16,384).
-__global__ void aaAuditSoluteWaterMissedKernel(
-    AaSoluteArrays                 S,
-    AaWaterArrays                  W,
-    const AaBoxState* __restrict__ d_box,
-    const uint16_t* __restrict__   d_nbrSW,
-    const int* __restrict__        d_countSW,
-    int                            maxSolWater,
-    float                          rc2,
-    float                          rSW_check2,
-    AaAccumulators* __restrict__   d_acc)
-{
-    const int s = blockIdx.x * blockDim.x + threadIdx.x;
-    if (s >= S.nSolute) return;
-    const AaBoxState b = *d_box;
-    const float4 sxq = S.xq[s];
-    const int cnt = d_countSW[s];
-    const int base = s * maxSolWater;
-    int missed = 0;
-    for (int w = 0; w < W.nWaters; ++w)
-    {
-        const float4 oj = __ldg(&W.wO[w]);
-        const float sx = rintf((sxq.x - oj.x) * b.invBox.x) * b.box.x;
-        const float sy = rintf((sxq.y - oj.y) * b.invBox.y) * b.box.y;
-        const float sz = rintf((sxq.z - oj.z) * b.invBox.z) * b.box.z;
-        const float px = sxq.x - sx, py = sxq.y - sy, pz = sxq.z - sz;
-        const float dO2 = (px - oj.x)*(px - oj.x) + (py - oj.y)*(py - oj.y) + (pz - oj.z)*(pz - oj.z);
-        if (dO2 >= rSW_check2) continue;
-        const float4 h1 = __ldg(&W.wH1[w]);
-        const float4 h2 = __ldg(&W.wH2[w]);
-        const float d12 = (px - h1.x)*(px - h1.x) + (py - h1.y)*(py - h1.y) + (pz - h1.z)*(pz - h1.z);
-        const float d22 = (px - h2.x)*(px - h2.x) + (py - h2.y)*(py - h2.y) + (pz - h2.z)*(pz - h2.z);
-        const int hits = int(dO2 < rc2) + int(d12 < rc2) + int(d22 < rc2);
-        if (hits > 0)
-        {
-            bool found = false;
-            for (int k = 0; k < cnt; ++k)
-                if (int(d_nbrSW[base + k]) == w) { found = true; break; }
-            if (!found) missed += hits;
-        }
-    }
-    if (missed > 0)
-    {
-        atomicAdd(&d_acc->missedPairs, missed);
-        atomicOr(&d_acc->overflowFlags, kFlagListStale);
     }
 }
 
@@ -836,6 +749,9 @@ __global__ void aaAuditQuadWaterMissedWarpKernel(
 // independent of d_tOuter and AABBs! Also verifies d_waterTile[iStart + m] == ti (LYRA 1043 guard) and catches
 // duplicate/invalid/reverse-owned tj entries in d_tInner[ti] via dup_pairs + kFlagListDup!
 constexpr int kAuditTileWords = 64; // 64 * 32 = 2,048 tiles (>= 32,768 waters)
+static_assert((kMaxWatersPerCol * kTile16Nxy * kTile16Nxy + kTile16Size - 1) / kTile16Size + kTile16Nxy * kTile16Nxy + 4
+                  <= kAuditTileWords * 32,
+              "every Tile16 workspace that allocateTile16ListWorkspace accepts must fit the audit bitset");
 
 __global__ void aaAuditTile16WaterMissedWarpKernel(
     AaWaterArrays                  W,
@@ -1121,8 +1037,18 @@ inline void launchAuditBoundaryCheck(
             aaAuditClusterMissedKernel<<<grd, blk, 0, stream>>>(
                 W, d_box, eng.clusterWs, rc2, rOO_check2, d_acc, aws.d_auditPasses);
         }
+        else if (eng.cfg.waterMode == WaterNbMode::ShdHalf)
+        {
+            // No per-water list exists in this mode (listWs.d_innerWW == nullptr): the SHD list brings its own audit.
+#if GMX5X_AA_HAS_SHD_HALF
+            launchShdAuditBoundary(W, d_box, eng.shdWs, rc2, rOO_check2, d_acc, aws.d_auditPasses, stream);
+#else
+            throw std::runtime_error("list audit: this build has no SHD half list");
+#endif
+        }
         else if (eng.cfg.waterMode == WaterNbMode::Quad4x8)
         {
+            if (W.nWaters > kAuditWindow) throw std::runtime_error("list audit: Quad4x8 holds 16,384 waters");
             const int grd = (eng.quadWs.cws.maxClusters + 3) / 4; // 4 warps = 128 threads/block
             aaAuditQuadWaterMissedWarpKernel<<<grd, 128, 0, stream>>>(
                 W, d_box, eng.quadWs, rc2, rOO_check2, d_acc, aws.d_auditPasses);
@@ -1138,8 +1064,9 @@ inline void launchAuditBoundaryCheck(
             aaAuditCellSlotMissedBlockKernel<<<kCsCellPairs, 128, 0, stream>>>(
                 W, d_box, eng.cellSlotWs, rc2, rOO_check2, d_acc, aws.d_auditPasses);
         }
-        else if (W.nWaters <= kAuditBitWords * 32)
+        else
         {
+            if (eng.listWs.d_innerWW == nullptr) throw std::runtime_error("list audit: this water mode has no per-water list");
             const int grd = (W.nWaters + 3) / 4; // 4 warps = 128 threads/block
             // M5u/M5v Full mode checks every atom pair branchlessly (rCore2 = 0.0f) + exact partition count identity!
             aaAuditPerWaterMissedWarpKernel<<<grd, 128, 0, stream>>>(
@@ -1149,32 +1076,14 @@ inline void launchAuditBoundaryCheck(
                 (eng.cfg.use3Zone || eng.cfg.useCoreShell || eng.cfg.useTwoZone) ? eng.listWs.d_coreCountWW : nullptr,
                 eng.cfg.use3Zone ? eng.listWs.d_midCountWW : nullptr);
         }
-        else
-        {
-            const int blk = 128;
-            const int grd = (W.nWaters + blk - 1) / blk;
-            aaAuditPerWaterMissedKernel<<<grd, blk, 0, stream>>>(
-                W, d_box, eng.listWs.d_innerWW, eng.listWs.d_innerCountWW,
-                eng.cfg.listCfg.maxInnerWW, eng.cfg.listCfg.useHalfList,
-                rc2, rOO_check2, d_acc, aws.d_auditPasses);
-        }
     }
     if (S.nSolute > 0)
     {
         const float rSW_check  = eng.params.rc + fmaxf(eng.params.dOH, 0.105f) + 0.02f;
         const float rSW_check2 = rSW_check * rSW_check;
-        if (W.nWaters <= kAuditBitWords * 32)
-        {
-            aaAuditSoluteWaterMissedBlockKernel<<<S.nSolute, 256, 0, stream>>>(
-                S, W, d_box, eng.listWs.d_nbrSW, eng.listWs.d_countSW,
-                eng.cfg.listCfg.maxSolWater, rc2, rSW_check2, d_acc);
-        }
-        else
-        {
-            aaAuditSoluteWaterMissedKernel<<<(S.nSolute + 63) / 64, 64, 0, stream>>>(
-                S, W, d_box, eng.listWs.d_nbrSW, eng.listWs.d_countSW,
-                eng.cfg.listCfg.maxSolWater, rc2, rSW_check2, d_acc);
-        }
+        aaAuditSoluteWaterMissedBlockKernel<<<S.nSolute, 256, 0, stream>>>(
+            S, W, d_box, eng.listWs.d_nbrSW, eng.listWs.d_countSW,
+            eng.cfg.listCfg.maxSolWater, rc2, rSW_check2, d_acc);
     }
 }
 

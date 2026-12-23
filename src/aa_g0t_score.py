@@ -42,7 +42,7 @@ from pathlib import Path
 import numpy as np
 
 _HERE = Path(__file__).resolve().parent
-GATE_SCORE_SHA256 = "ab0942d1bf450ab304aae0f81a3826b2e69a9d9894df682b68633e34bf084319"
+GATE_SCORE_SHA256 = "98ff20a80fee9791dee6eadb33a9c638cd9b4cb1843624bac8395de9962759cc"
 
 
 def _sha256_file(p):
@@ -61,8 +61,8 @@ G = importlib.util.module_from_spec(_gspec)
 _gspec.loader.exec_module(G)
 O = G.O
 
-SCORER_VERSION = "aa_g0t_score/1.2"
-EXIT ={"PASS": 0, "BLOCKED": 3, "FAIL": 4, "INCOMPLETE": 5}
+SCORER_VERSION = "aa_g0t_score/2.0"
+EXIT = {"PASS": 0, "BLOCKED": 3, "FAIL": 4, "INCOMPLETE": 5}
 RANK = {"PASS": 0, "INCOMPLETE": 1, "FAIL": 2, "BLOCKED": 3}
 
 
@@ -101,9 +101,9 @@ def g0t_metrics(counts):
     return [m for m in G.applicable_metrics(counts) if m.startswith(("F1_", "E:")) or m in ("F2", "V1")]
 
 
-def score_spot(cal, S, tpr_sha, P, grid, x32, H32, step, ej, Fe, f_trr, l3):
+def score_spot(cal, S, tpr_sha, P, grid, x32, H32, step, ej, Fe, f_trr, l3, refused=()):
     """Section 5.6 rows of one spot frame. Pure: all inputs are in memory (the oracle result is cached by G)."""
-    blocked, checks, desc = [], {}, {}
+    blocked, checks, desc = list(refused), {}, {}
     counts = G.system_counts(S)
     if not cal.get("calibration_valid"):
         blocked.append("G0-CAL invalid: " + "; ".join(cal.get("blocked_reasons", [])))
@@ -227,11 +227,16 @@ def cmd_spot(a):
     frs = G.read_trr_any(a.trr)
     fr = frs[a.frame]
     x32, H32 = fr["x"].astype(np.float32), fr["box"].astype(np.float32)
+    refused = []
+    if getattr(a, "grid", None):  # AA-V2: another mesh than the .tpr's (rule R4 of aa_gate_score)
+        refused, grid = G.mesh_rule(a.grid, grid, H32), [int(g) for g in a.grid]
+        P["grid"] = grid
     raw = np.fromfile(a.forces, dtype="<f8")
     Fe = raw.reshape(-1, 3) if raw.size % 3 == 0 else raw.reshape(-1, 1)
     ej = G._load_json_lenient(a.json)
     l3 = json.loads(Path(a.l3).read_text()) if a.l3 else None
-    res = score_spot(cal, S, G.sha256_file(a.tpr_dump), P, grid, x32, H32, int(fr["step"]), ej, Fe, fr.get("f"), l3)
+    res = score_spot(cal, S, G.sha256_file(a.tpr_dump), P, grid, x32, H32, int(fr["step"]), ej, Fe, fr.get("f"), l3,
+                     refused)
     rec = dict(_meta=meta(a.argv), gate="G0-T", system=cal["system"], track="A", cal_sha256=G.sha256_file(a.cal),
                trr=str(a.trr), trr_sha256=G.sha256_file(a.trr), trr_frame=a.frame,
                engine_json_sha256=G.sha256_file(a.json), engine_forces_sha256=G.sha256_file(a.forces),
@@ -290,7 +295,8 @@ def cmd_selftest(a):
         e = dict(GMX5X_AA_TRACK="A", beta=float(np.float32(P["beta"])), grid=[int(g) for g in grid],
                  box=[float(H32[k, k]) for k in range(3)], n_solute=n_sol, n_waters=(S["natoms"] - n_sol) // 3,
                  ndof=O.ndof(S), missed_pairs=0, overflow_flags=0,
-                 energy={inv[s]: float(R["E"][s]) for s in O.NOVA_SLOTS},
+                 energy={inv[s]: 0.0 if s == "Coul_Bg" and abs(float(np.sum(S["q"]))) <= G.UNCHARGED_Q
+                         else float(R["E"][s]) for s in O.NOVA_SLOTS},
                  virial_force=list(v6), virial_pme=[0.0] * 6)
         e.update(kw)
         return e
@@ -411,6 +417,7 @@ def main(argv=None):
     s.add_argument("--json", required=True, help="engine spot JSON (12 slots, virials)")
     s.add_argument("--forces", required=True, help="<f8 (N,3) engine forces in canonical atom order")
     s.add_argument("--l3", help="g0-list --kind L3 receipt of this frame")
+    s.add_argument("--grid", type=int, nargs=3, default=None, help="PME mesh of the engine if it differs from the .tpr")
     s.add_argument("--out", required=True)
     s = sp.add_parser("aggregate")
     s.add_argument("--spot", action="append", required=True)

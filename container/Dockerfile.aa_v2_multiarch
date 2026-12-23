@@ -1,0 +1,95 @@
+# Multi-stage thin portable container for gmx5x AA-V2 standalone CUDA MD engine (owned by NOVA 0.5).
+#
+# Design invariants:
+#   - Standalone CUDA C++17 + libcufft (ZERO upstream GROMACS source dependency -> ~1-2 min build, ~240 MB .sif)
+#   - CUDA 12.2.2 toolchain (compatible with host driver >= 535.104.05, Ubuntu 22.04 glibc 2.35)
+#   - Multi-arch fatbin: sm_70, sm_75, sm_80, sm_86, sm_89, sm_90 + compute_90 PTX JIT
+#   - Strict IEEE FP32 physics: fast-math strictly forbidden, -Xcompiler=-Wall,-Wextra, -Werror all-warnings
+#   - Fail-closed build-time check: 0 compiler warnings & 0 register spills across ALL 6 arches when STRICT_ZERO_SPILLS=1
+
+FROM nvidia/cuda:12.2.2-devel-ubuntu22.04 AS builder
+SHELL ["/bin/bash", "-euo", "pipefail", "-c"]
+
+ENV DEBIAN_FRONTEND=noninteractive
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        python3 ca-certificates zstd \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /build
+COPY src/ /build/src/
+
+ARG BUILD_BENCH=1
+ARG NVCC_THREADS=2
+ARG STRICT_WERROR=1
+ARG STRICT_ZERO_SPILLS=1
+ARG CUDA_GENCODES="-gencode=arch=compute_70,code=sm_70 -gencode=arch=compute_75,code=sm_75 -gencode=arch=compute_80,code=sm_80 -gencode=arch=compute_86,code=sm_86 -gencode=arch=compute_89,code=sm_89 -gencode=arch=compute_90,code=sm_90 -gencode=arch=compute_90,code=compute_90"
+
+RUN set -euo pipefail \
+    && mkdir -p /opt/gmx5x_aa/bin /opt/gmx5x_aa/cuda_libs /opt/gmx5x_aa/logs \
+    && WERR="" \
+    && if [ "${STRICT_WERROR}" = "1" ]; then WERR="-Werror all-warnings"; fi \
+    && NVCC_COMMON="-std=c++17 -O3 -lineinfo --cudart shared -t ${NVCC_THREADS} -Xcompiler=-Wall,-Wextra -Xptxas -v ${WERR} -I/build/src ${CUDA_GENCODES}" \
+    && echo "NVCC_COMMON=${NVCC_COMMON}" > /opt/gmx5x_aa/build_flags.txt \
+    && nvcc ${NVCC_COMMON} -Xlinker '-rpath,$ORIGIN/../cuda_libs' /build/src/aa_md_cli.cu -o /opt/gmx5x_aa/bin/gmx5x_aa_v2 -lcufft 2> /opt/gmx5x_aa/logs/ptxas_gmx5x_aa_v2.log \
+    && if [ "${BUILD_BENCH}" = "1" ] && [ -f /build/src/aa_standalone_bench.cu ]; then \
+         nvcc ${NVCC_COMMON} -Xlinker '-rpath,$ORIGIN/../cuda_libs' /build/src/aa_standalone_bench.cu -o /opt/gmx5x_aa/bin/aa_standalone_bench -lcufft 2> /opt/gmx5x_aa/logs/ptxas_aa_standalone_bench.log; \
+       fi \
+    && python3 -c 'import re, sys; txt = open("/opt/gmx5x_aa/logs/ptxas_gmx5x_aa_v2.log").read(); sp = [(m.group(1), m.group(2)) for m in re.finditer(r"(\d+) bytes spill stores, (\d+) bytes spill loads", txt) if int(m.group(1)) or int(m.group(2))]; print("BUILD_SPILLS=", len(sp)); sys.exit(1 if ("'"${STRICT_ZERO_SPILLS}"'" == "1" and sp) else 0)' \
+    && if [ -f /build/src/aa_hmr_top.py ]; then \
+         cp /build/src/aa_hmr_top.py /opt/gmx5x_aa/bin/aa_hmr_top.py && chmod +x /opt/gmx5x_aa/bin/aa_hmr_top.py; \
+       fi \
+    && cp -a /usr/local/cuda/lib64/libcudart.so* /opt/gmx5x_aa/cuda_libs/ \
+    && cp -a /usr/local/cuda/lib64/libcufft.so* /opt/gmx5x_aa/cuda_libs/ \
+    && cuobjdump --list-elf /opt/gmx5x_aa/bin/gmx5x_aa_v2 | grep -oE "sm_[0-9]+" | sort | uniq -c > /opt/gmx5x_aa/compiled_sms.txt \
+    && cuobjdump --list-ptx /opt/gmx5x_aa/bin/gmx5x_aa_v2 | grep -oE "(sm|compute)_[0-9]+" | sort | uniq -c > /opt/gmx5x_aa/compiled_ptx.txt \
+    && for sm in sm_70 sm_75 sm_80 sm_86 sm_89 sm_90; do \
+         grep -q "${sm}" /opt/gmx5x_aa/compiled_sms.txt || { echo "MISSING ${sm} cubin in gmx5x_aa_v2!" >&2; exit 1; }; \
+       done
+
+# -----------------------------------------------------------------------------
+# Stage 2: Minimal Thin Runtime Base (CUDA 12.2.2 base + libcufft + Python 3)
+# -----------------------------------------------------------------------------
+FROM nvidia/cuda:12.2.2-base-ubuntu22.04 AS runtime
+SHELL ["/bin/bash", "-euo", "pipefail", "-c"]
+
+ENV DEBIAN_FRONTEND=noninteractive
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        libgomp1 libstdc++6 ca-certificates zstd procps python3 \
+    && rm -rf /var/lib/apt/lists/*
+
+ARG BUILD_TAG="aa_v2_dev"
+ARG GIT_SHA="unknown"
+ARG SRC_TREE_SHA256="unknown"
+
+COPY --from=builder /opt/gmx5x_aa /opt/gmx5x_aa
+COPY container/gmx5x_aa_hpc_run.sh /opt/gmx5x_aa/bin/gmx5x_aa_hpc_run.sh
+RUN chmod +x /opt/gmx5x_aa/bin/gmx5x_aa_hpc_run.sh /opt/gmx5x_aa/bin/gmx5x_aa_v2
+
+ENV GMX5X_AA_ROOT=/opt/gmx5x_aa \
+    GMX5X_AA_BIN=/opt/gmx5x_aa/bin/gmx5x_aa_v2 \
+    LD_LIBRARY_PATH=/opt/gmx5x_aa/cuda_libs \
+    PATH=/opt/gmx5x_aa/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+
+RUN set -euo pipefail \
+    && ldd /opt/gmx5x_aa/bin/gmx5x_aa_v2 | tee /opt/gmx5x_aa/ldd_gmx5x_aa_v2.txt \
+    && ! grep -q "not found" /opt/gmx5x_aa/ldd_gmx5x_aa_v2.txt \
+    && grep -q "/opt/gmx5x_aa/cuda_libs/libcufft.so" /opt/gmx5x_aa/ldd_gmx5x_aa_v2.txt \
+    && grep -q "/opt/gmx5x_aa/cuda_libs/libcudart.so" /opt/gmx5x_aa/ldd_gmx5x_aa_v2.txt \
+    && { \
+         echo "AA_V2_CONTAINER=gmx5x_${BUILD_TAG}_multiarch"; \
+         echo "BUILD_TAG=${BUILD_TAG}"; \
+         echo "GIT_SHA=${GIT_SHA}"; \
+         echo "SRC_TREE_SHA256=${SRC_TREE_SHA256}"; \
+         echo "GMX5X_AA_V2_SHA256=$(sha256sum /opt/gmx5x_aa/bin/gmx5x_aa_v2 | awk '{print $1}')"; \
+         echo "HPC_RUN_SHA256=$(sha256sum /opt/gmx5x_aa/bin/gmx5x_aa_hpc_run.sh | awk '{print $1}')"; \
+         echo "CUDA_TOOLKIT=12.2.2"; \
+         echo "MIN_HOST_DRIVER=535.104.05"; \
+         echo "CUDA_ARCHES=sm_70,sm_75,sm_80,sm_86,sm_89,sm_90,compute_90"; \
+         echo "FAST_MATH=OFF"; \
+       } > /opt/gmx5x_aa/BUILD_MANIFEST.txt \
+    && cat /opt/gmx5x_aa/BUILD_MANIFEST.txt
+
+ENTRYPOINT ["/opt/gmx5x_aa/bin/gmx5x_aa_hpc_run.sh"]
+CMD ["help"]

@@ -21,6 +21,10 @@ Track A Hamiltonian (stock GROMACS, Verlet scheme, PME + force-switch LJ; parame
 Virial (GROMACS): Xi = -1/2 sum_pairs r_ij (x) F_ij = +1/2 dE/d(strain); P = 2/V (Ekin - Xi) * PRESFAC.
 Units: nm, ps, amu, e, kJ/mol, kJ/mol/nm, K, bar.
 
+Version 2.0 (AA-V2) changes no formula of 1.0. New: hydrogen mass repartitioning by stock's rule, and tests on the
+meshes 48, 52, 54, 60, 64 and a mixed one (T15) and on the repartitioned masses (T16). The PME sum was always general in
+the mesh and the order. The split PME kick (n_pme = 2) and runs of many steps are in aa_fp64_md.py.
+
 Subcommands: selftest | eval | make-ref | compare | step0 | check-list   (see --help of each).
 """
 from __future__ import annotations
@@ -41,7 +45,7 @@ import numpy as np
 from scipy.special import erf, erfc
 from scipy.spatial import cKDTree
 
-ORACLE_VERSION = "aa_fp64_oracle/1.0"
+ORACLE_VERSION = "aa_fp64_oracle/2.0"
 
 # ---------------------------------------------------------------------------------------------------------------
 # Physical constants: GROMACS units.h definitions (CODATA 2018 values).
@@ -369,6 +373,34 @@ def subset_system(S, keep) -> dict:
     O["excl_keys"] = np.unique(O["excl"][:, 0] * O["natoms"] + O["excl"][:, 1])
     O["blocks"] = None
     return O
+
+
+def repartition_masses(S, factor) -> dict:
+    """Stock's mass-repartition-factor (grompp massrepartitioning.cpp): every atom lighter than m_min = factor x (lightest
+    mass of the system) gets m_min, and its bond partner loses the difference. Water counts: its hydrogens hang on O.
+    A light atom needs exactly one bond partner, and the partner must stay at or above m_min. Nothing else changes."""
+    if factor < 1:
+        raise TopologyError("mass-repartition-factor must be >= 1")
+    m0 = S["mass"]
+    if factor == 1:
+        return S
+    if m0.min() <= 0:
+        raise TopologyError("massless particles are not supported")
+    mmin = factor * float(m0.min())
+    light = m0 < mmin * (1 - 1e-7)
+    o = S["settles"][:, 0] if len(S["settles"]) else np.zeros(0, np.int64)
+    b = np.concatenate([S["bonds"], S["cons"], np.stack([o, o + 1], 1), np.stack([o, o + 2], 1)]).astype(np.int64)
+    n_partner = np.bincount(b.ravel(), minlength=S["natoms"])
+    if (n_partner[light] != 1).any():
+        raise TopologyError("a light atom does not have exactly one bond partner")
+    m = m0.copy()
+    for h, a in ((b[:, 0], b[:, 1]), (b[:, 1], b[:, 0])):
+        k = light[h]
+        np.subtract.at(m, a[k], mmin - m0[h[k]])
+        m[h[k]] = mmin
+    if (m < mmin * (1 - 1e-7)).any():
+        raise TopologyError("a bond partner is too light for this factor")
+    return dict(S, mass=m)
 
 
 def ndof(S, comm_removal=True) -> int:
@@ -1557,6 +1589,36 @@ def selftest(inputs_dir, outdir, opus_path=None, full_exact=True):
             total_force_rel_l2_52=mtot["rel_l2"], total_force_rel_l2_50=mtot50["rel_l2"],
             dVir52_max=dV52, dVir50_max=dV50, vir_exact_diag=[float(Ve[i, i]) for i in range(3)],
             seconds=round(time.time() - t, 1))
+        # T15 the meshes AA-V2 may use: the error against the exact sum falls with the spacing; mixed sizes work
+        t = time.time()
+        table = {}
+        for K in ([48] * 3, [54] * 3, [60] * 3, [64] * 3, [54, 60, 64], [64, 48, 60]):
+            Eg, Fg, Vg = spme(xp_, S["q"], H, K, 4, P["beta"], P["fel"])
+            table["x".join(map(str, K))] = dict(force=force_metrics(Fg, Fe)["rel_l2"], dE=float(Eg - Ee),
+                                                dVir=float(np.abs(Vg - Ve).max()))
+        fr = {k: v["force"] for k, v in table.items()}
+        e48, e52, e54, e60, e64 = (fr["48x48x48"], mf["rel_l2"], fr["54x54x54"], fr["60x60x60"], fr["64x64x64"])
+        slope = math.log(e48 / e64) / math.log(64 / 48)
+        rec("T15_general_meshes", e48 > e52 > e54 > e60 > e64 and 2.5 < slope < 5.5
+            and e64 < fr["54x60x64"] < e54 and e64 < fr["64x48x60"] < e48, force_error_falls_as_h_to=round(slope, 2),
+            table=table, force_52=mf["rel_l2"], seconds=round(time.time() - t, 1))
+    # T16 repartitioned masses against the masses stock's grompp wrote into its .tpr (factor 3, 2026-12-23)
+    Sh = repartition_masses(S, 3)
+    got = {}
+    for k in np.concatenate([np.arange(35), S["settles"][0, 0] + np.arange(3)]):
+        got[round(float(Sh["mass"][k]), 4)] = got.get(round(float(Sh["mass"][k]), 4), 0) + 1
+    want = {3.024: 24, 7.978: 9, 5.962: 1, 12.01: 1, 13.984: 1, 16.0: 1, 11.968: 1}
+    same = all(np.array_equal(S[k], Sh[k]) for k in ("q", "tidx", "bonds", "bond_par", "cons", "cons_par", "settles",
+                                                     "settle_par", "angles", "dihs", "pairs", "excl"))
+    mol = np.bincount(S["molid"], weights=Sh["mass"] - S["mass"])
+    refused = 0
+    for bad in (0.5, 6.0):  # below 1; so large that a CH3 carbon would become too light
+        try:
+            repartition_masses(S, bad)
+        except TopologyError:
+            refused += 1
+    rec("T16_mass_repartition", got == want and same and np.abs(mol).max() < 1e-12 and ndof(Sh) == ndof(S)
+        and refused == 2, masses=got, molecule_mass_change=float(np.abs(mol).max()), refused=refused)
     res["_meta"] = dict(version=ORACLE_VERSION, seconds=round(time.time() - t0, 1),
                         n_pass=sum(1 for k, v in res.items() if not k.startswith("_") and v["ok"]),
                         n_fail=sum(1 for k, v in res.items() if not k.startswith("_") and not v["ok"]))
@@ -1770,7 +1832,7 @@ def main(argv=None):
     s = sp.add_parser("selftest")
     s.add_argument("--inputs", required=True, help="directory with SURF74 top/itp files and pre_em.gro")
     s.add_argument("--out", required=True)
-    s.add_argument("--opus", default="/home/aaltamimi2/gmx5x-lab/src/opus_ewald_ref.py")
+    s.add_argument("--opus", default=str(Path(__file__).resolve().parent / "opus_ewald_ref.py"))
     s.add_argument("--no-full-exact", action="store_true")
     s.set_defaults(fn=cmd_selftest)
     s = sp.add_parser("make-ref")

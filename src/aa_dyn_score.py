@@ -106,7 +106,7 @@ import numpy as np
 
 _HERE = Path(__file__).resolve().parent
 _ROOT = _HERE.parent
-GATE_SCORE_SHA256 = "ab0942d1bf450ab304aae0f81a3826b2e69a9d9894df682b68633e34bf084319"
+GATE_SCORE_SHA256 = "98ff20a80fee9791dee6eadb33a9c638cd9b4cb1843624bac8395de9962759cc"
 
 
 def _sha256_file(p):
@@ -125,7 +125,7 @@ G = importlib.util.module_from_spec(_gspec)
 _gspec.loader.exec_module(G)
 O = G.O
 
-SCORER_VERSION = "aa_dyn_score/1.4"
+SCORER_VERSION = "aa_dyn_score/2.0"
 TMP_DIR = G.TMP_DIR
 AMU_KG = 1.66053906660e-27
 KB_J = 1.380649e-23
@@ -341,24 +341,66 @@ CHANGED_TXT = "PP/PME load balancing changed the cut-off"
 CMDLINE_RE = re.compile(r"Command line:\s*\n([^\n]*)")
 
 
-def leg_qualification(log_path, grid=52, rc=1.2):
+def mesh3(g):
+    """A mesh given as one number (cubic) or as three."""
+    v = [int(k) for k in (g if isinstance(g, (list, tuple)) else str(g).replace("x", ",").split(","))]
+    if len(v) not in (1, 3):
+        raise argparse.ArgumentTypeError(f"mesh {g!r}: give N or NX,NY,NZ")
+    return tuple(v * 3 if len(v) == 1 else v)
+
+
+def stock_mode(txt):
+    """dt, PME factor and mass factor of a stock run, from the parameter block of its md.log (None: not printed)."""
+    def val(key):
+        m = re.search(rf"^\s+{key}\s*=\s*(\S+)", txt, re.M)
+        return m.group(1) if m else None
+
+    dt, mts, f, mass = val("dt"), val("mts"), val("mts-level2-factor"), val("mass-repartition-factor")
+    return dict(dt=None if dt is None else float(dt),
+                npme=None if mts is None else (int(f or 0) if mts == "true" else 1),
+                hmr_factor=None if mass is None else float(mass),
+                lincs=None if val("lincs-order") is None else [int(val("lincs-order")), int(val("lincs-iter") or 0)])
+
+
+def mode_mismatch(got, dt, npme, lincs=False):
+    """AA-V2 R7: a stock leg may serve as reference only at the engine's own dt, PME interval and kind of masses.
+    A value the log does not print counts as wrong, except in Mode 1 (logs older than these options)."""
+    plain = npme == 1 and abs(dt - 0.002) < 1e-12
+    want_heavy = dt > 0.003
+    bad = []
+    if got["dt"] is None and not plain or got["dt"] is not None and abs(got["dt"] - dt) > 1e-9:
+        bad.append(f"dt {got['dt']} != {dt}")
+    if got["npme"] is None and not plain or got["npme"] is not None and got["npme"] != npme:
+        bad.append(f"PME every {got['npme']} steps, engine every {npme}")
+    if got["hmr_factor"] is None and want_heavy or got["hmr_factor"] is not None and (got["hmr_factor"] > 1) != want_heavy:
+        bad.append(f"mass factor {got['hmr_factor']}")
+    if lincs and dt > 0.003 and (got["lincs"] is None or any(g < w for g, w in zip(got["lincs"], G.LINCS_4FS))):
+        bad.append(f"LINCS {got['lincs']}, 4 fs needs at least {list(G.LINCS_4FS)}")
+    return bad
+
+
+def leg_qualification(log_path, grid=52, rc=1.2, dt=0.002, npme=1, lincs=False):
+    grid = mesh3(grid)
     txt = G._open_bytes(log_path).decode("latin-1")
     m = CMDLINE_RE.search(txt)
     notune = bool(m and "-notunepme" in m.group(1).split())
     setups = [(k, int(a), int(b), int(c), r) for k, a, b, c, r in PG_RE.findall(txt)]
-    off = [s for s in setups if (s[1], s[2], s[3]) != (grid, grid, grid) or s[4] != f"{rc:.3f}"]
+    off = [s for s in setups if (s[1], s[2], s[3]) != grid or s[4] != f"{rc:.3f}"]
     changed = CHANGED_TXT in txt
+    got = stock_mode(txt)
+    other = mode_mismatch(got, dt, npme, lincs)
     return dict(log=str(log_path), log_sha256=_sha256_file(log_path), notunepme=notune, n_pme_setup_lines=len(setups),
                 off_tpr_setups=[list(s) for s in off[:20]], n_off_tpr=len(off), changed_block=changed,
                 lincs_warnings=len(re.findall(r"LINCS WARNING", txt)),
                 settle_warnings=len(re.findall(r"can ?not be settled", txt, re.I)),
-                qualifies=bool(not off and not changed), tpr_grid=grid, tpr_rc=rc)
+                qualifies=bool(not off and not changed and not other), mode=got, mode_mismatch=other,
+                tpr_grid=list(grid) if len(set(grid)) > 1 else grid[0], tpr_rc=rc)
 
 
 LEG_IDX_RE = re.compile(r"^(\d{3})_")
 
 
-def parse_legs(specs, grid, rc):
+def parse_legs(specs, grid, rc, dt=0.002, npme=1, lincs=False):
     """'EDR,LOG' items -> leg records sorted by execution order (the 3-digit id prefix of the leg directory when
     present, otherwise the order given)."""
     legs = []
@@ -368,7 +410,7 @@ def parse_legs(specs, grid, rc):
             raise SystemExit(f"--stock-leg wants EDR,LOG: {s}")
         edr, log = parts
         m = LEG_IDX_RE.match(Path(edr).parent.name)
-        q = leg_qualification(log, grid, rc)
+        q = leg_qualification(log, grid, rc, dt, npme, lincs)
         legs.append(dict(edr=edr, edr_sha256=_sha256_file(edr), log=log, leg_id=Path(edr).parent.name,
                          exec_idx=int(m.group(1)) if m else None, given_order=k, qualification=q))
     if legs and all(l["exec_idx"] is not None for l in legs):
@@ -415,14 +457,14 @@ def hard_conditions(summary, cols, system):
     return rows
 
 
-def step_span(cols):
-    """D16 step span n: the Step column, else Time / float32(0.002)."""
+def step_span(cols, dt=0.002):
+    """D16 step span n: the Step column, else Time / float32(dt)."""
     _, st = scol(cols, "Step")
     if st is not None and len(st) >= 2:
         return int(round(float(st[-1] - st[0])))
     _, t = scol(cols, "Time")
     if t is not None and len(t) >= 2:
-        return int(round(float(t[-1] - t[0]) / float(np.float32(0.002))))
+        return int(round(float(t[-1] - t[0]) / float(np.float32(dt))))
     return None
 
 
@@ -556,28 +598,39 @@ def series_window(cols, t_from):
     return t >= t[0] + t_from - 1e-9
 
 
-G1_NVE_STEPS = 50000        # 6.2: 100 ps at dt 0.002
-G1_NVT_MIN_STEPS = 260000   # 6.3/6.4: 20 ps discard + 500 ps
+G1_NVE_STEPS = 50000        # 6.2: 100 ps at dt 0.002; AA-V2: 25,000 at 0.004
+G1_NVT_MIN_STEPS = 260000   # 6.3/6.4: 20 ps discard + 500 ps; AA-V2: 130,000 at 0.004
 
 
-def g1_protocol(cols, ens, summary):
+def g1_protocol(cols, ens, summary, dt=0.002, npme=1):
+    """Run length, cadence and identity. AA-V2 (R6): the same physical times at dt 0.004, energies every 0.2 or 0.4 ps
+    there; the run summary must name the PME interval (npme > 1) and the repartitioned masses (dt 0.004)."""
     blocked = []
+    if npme not in (1, 2) or not any(abs(dt - d) < 1e-12 for d in (0.002, 0.004)):
+        return [f"dt {dt} with npme {npme} is no AA-V2 mode"]
+    n_nve, n_nvt = int(round(G1_NVE_STEPS * 0.002 / dt)), int(round(G1_NVT_MIN_STEPS * 0.002 / dt))
+    if (npme > 1 or (summary or {}).get("npme") is not None) and (not _is_int((summary or {}).get("npme"))
+                                                                  or int(summary["npme"]) != npme):
+        blocked.append(f"run summary npme {(summary or {}).get('npme')} is not {npme}")
+    hmr = (summary or {}).get("hmr")
+    if dt > 0.003 and not (hmr is True or isinstance(hmr, (int, float)) and hmr > 1):
+        blocked.append(f"run summary hmr {hmr!r}: dt 0.004 needs repartitioned masses")
     _, t = scol(cols, "Time")
     _, st = scol(cols, "Step")
     if t is None or len(t) < 3:
         return ["engine series lacks a Time column with >= 3 frames"]
     if st is not None:
         ds = np.diff(st)
-        if np.any(ds != 100):
+        if not (np.all(ds == 100) or dt > 0.003 and np.all(ds == 50)):
             blocked.append(f"energy series cadence is not 100 steps (6.1): {sorted(set(ds.tolist()))[:5]}")
     elif np.any(np.abs(np.diff(t) - 0.2) > 1e-6):
         blocked.append("energy series cadence is not 0.2 ps = 100 steps (6.1)")
     # D16: spans are counted in steps (the Step column); Time is the fallback, to 1e-6 relative
     if st is not None:
         nst = int(round(float(st[-1] - st[0])))
-        if ens == "nve" and nst != G1_NVE_STEPS:
-            blocked.append(f"G1-NVE must span 50,000 steps = 100 ps (6.2): {nst} steps")
-        if ens in ("nvt", "npt") and nst < G1_NVT_MIN_STEPS:
+        if ens == "nve" and nst != n_nve:
+            blocked.append(f"G1-NVE must span {n_nve:,} steps = 100 ps (6.2): {nst} steps")
+        if ens in ("nvt", "npt") and nst < n_nvt:
             blocked.append(f"G1-{ens.upper()} must run >= 500 ps after a 20 ps discard (6.3/6.4): {nst} steps")
     else:
         span = float(t[-1] - t[0])
@@ -586,8 +639,10 @@ def g1_protocol(cols, ens, summary):
         if ens in ("nvt", "npt") and span < 520.0 * (1.0 - 1e-6):
             blocked.append(f"G1-{ens.upper()} must run >= 500 ps after a 20 ps discard (6.3/6.4): {span:.3f} ps")
     # D16: dt identity at float32, the precision in which the engine and stock's update paths integrate
-    if summary and summary.get("dt") is not None and np.float32(float(summary["dt"])) != np.float32(0.002):
-        blocked.append(f"dt {summary['dt']} is not 0.002 at float32 (D16)")
+    if summary and summary.get("dt") is not None and np.float32(float(summary["dt"])) != np.float32(dt):
+        blocked.append(f"dt {summary['dt']} is not {dt} at float32 (D16)")
+    if dt > 0.003 and (not summary or summary.get("dt") is None):
+        blocked.append("run summary has no dt")
     return blocked
 
 
@@ -623,6 +678,7 @@ def lincs_dev(S, x, H):
 # ---------------------------------------------------------------------------------------------------------------
 def cmd_g1(a):
     ens, system = a.ensemble, a.system
+    dt, npme = float(getattr(a, "dt", None) or 0.002), int(getattr(a, "npme", None) or 1)
     S = G.load_system(a.top, a.water_only)
     blocked = []
     if S["natoms"] != EXPECTED[system]["natoms"]:
@@ -635,14 +691,14 @@ def cmd_g1(a):
     summary = json.loads(Path(a.engine_summary).read_text()) if a.engine_summary else {}
     if summary.get("natoms") is not None and int(summary["natoms"]) != natoms:
         blocked.append(f"engine natoms {summary['natoms']} != {natoms}")
-    blocked += g1_protocol(cols, ens, summary)
+    blocked += g1_protocol(cols, ens, summary, dt, npme)
     rows = hard_conditions(summary, cols, system)
-    a2 = audit_evidence(summary, ens, step_span(cols), getattr(a, "engine_log", None),
+    a2 = audit_evidence(summary, ens, step_span(cols, dt), getattr(a, "engine_log", None),
                         getattr(a, "engine_bin", None))
     blocked += a2["blocked"]
     rows.update(a2["rows"])
     apply_a2(rows, a2)
-    legs = parse_legs(a.stock_leg, a.grid, a.rc)
+    legs = parse_legs(a.stock_leg, a.grid, a.rc, dt, npme, n_lincs > 0)
     obs = "Total Energy" if ens == "nve" else "Conserved En."
     used, stock_info = [], []
     for leg in legs:
@@ -658,7 +714,8 @@ def cmd_g1(a):
             info.update(slope=b, D=b / natoms, resid_rms=rr)
             used.append((leg, s))
         else:
-            info["skipped"] = "not at the TPR rc/grid (9.2, D3)"
+            info["skipped"] = "not at the TPR rc/grid (9.2, D3)" if not leg["qualification"]["mode_mismatch"] else \
+                "another mode: " + "; ".join(leg["qualification"]["mode_mismatch"])
         stock_info.append(info)
     _, t = scol(cols, "Time")
     _, ys = scol(cols, obs)
@@ -808,6 +865,7 @@ def cmd_g1(a):
         desc["stock_per_leg_D"] = [i.get("D") for i in stock_info if "D" in i]
     v = verdict(rows, blocked)
     rec = dict(_meta=meta(a.argv), gate=f"G1-{ens.upper()}", system=system, observable=obs, natoms=natoms,
+               mode=dict(dt=dt, npme=npme),
                engine_series=dict(path=str(a.engine_series), sha256=_sha256_file(a.engine_series), n=len(t),
                                   t0=float(t[0]), t1=float(t[-1])),
                engine_summary=dict(path=a.engine_summary, sha256=_sha256_file(a.engine_summary)
@@ -1290,7 +1348,7 @@ def cmd_g2_rdf(a):
 
 
 def cmd_leg_check(a):
-    q = leg_qualification(a.log, a.grid, a.rc)
+    q = leg_qualification(a.log, a.grid, a.rc, getattr(a, "dt", None) or 0.002, getattr(a, "npme", None) or 1)
     s, e = edr_series(a.edr, ["Total Energy", "Conserved En.", "Temperature", "Pressure", "Volume", "Constr. rmsd"])
     out = dict(qualification=q, edr_sha256=_sha256_file(a.edr), n_frames=len(s["Time"]),
                t=[float(s["Time"][0]), float(s["Time"][-1])] if len(s["Time"]) else None,
@@ -1474,11 +1532,11 @@ def cmd_selftest(a):
         len(t_nve))})
 
     def run_g1(tag, ens, ser, sm, legs=(), trr=None, s1=(), system="ddao", water=False, bin_=str(bin_clean),
-               log_=None):
+               log_=None, **mode):
         ns = argparse.Namespace(ensemble=ens, system=system, top=top, water_only=water, engine_series=ser,
                                 engine_summary=sm, engine_trr=trr, stock_leg=list(legs), stock_step1=list(s1),
                                 grid=52, rc=1.2, compressibility=4.5e-5, out=str(out_dir / f"g1_{tag}.json"), argv=[],
-                                engine_log=log_, engine_bin=bin_)
+                                engine_log=log_, engine_bin=bin_, **mode)
         rc_ = cmd_g1(ns)
         return rc_, json.loads((out_dir / f"g1_{tag}.json").read_text())
 
@@ -1492,6 +1550,51 @@ def cmd_selftest(a):
     _, r = run_g1("nve_fallback", "nve", *nve_engine("e_nve_fb", 3e-5))
     rec("S3c_g1_nve_fallback_INCOMPLETE", r["rows"]["N1_drift"]["label"] == "fallback"
         and r["rows"]["N1_drift"]["status"] == "PASS" and r["verdict"] == "INCOMPLETE")
+    # S12: AA-V2 modes (R6, R7): 4 fs with repartitioned masses, PME every second step
+    def par(dt, mts, fac, li):
+        return [f"   {k:<30s} = {v}" for k, v in (("dt", dt), ("mts", "true" if mts else "false"),
+                                                  ("mts-level2-factor", 2), ("mass-repartition-factor", fac),
+                                                  ("lincs-order", li[0]), ("lincs-iter", li[1]))]
+
+    def leg4(tag, dt, mts, fac, li=(6, 2)):
+        n = int(round(100.0 / dt))
+        t = np.round(np.arange(0, n + 1, 50) * dt, 6)
+        d = out_dir / tag
+        d.mkdir()
+        rows_ = [(50 * k, float(q), [-226000.0 + 2e-5 * natoms * q + rng.standard_normal(),
+                                     300 + 2 * rng.standard_normal()]) for k, q in enumerate(t)]
+        G._write_edr_test(d / "leg.edr", ["Total Energy", "Temperature"], rows_)
+        _log(d / "leg.log", "-notunepme", par(dt, mts, fac, li))
+        return f"{d / 'leg.edr'},{d / 'leg.log'}"
+
+    def eng4(tag, n=25000, dt=0.004, drift=3e-5, drop=(), **kw):
+        st = np.arange(0, n + 1, 50)
+        t = np.round(st * dt, 6)
+        _csv(out_dir / f"{tag}.csv", {"Step": st, "Time": t, "Temperature": 300 + 2 * rng.standard_normal(len(t)),
+                                      "Total Energy": -226000.0 + drift * natoms * t + rng.standard_normal(len(t))})
+        summ(out_dir / f"{tag}.json", _n=n, **dict(dict(dt=float(np.float32(dt)), npme=2, hmr=True), **kw))
+        if drop:
+            js = json.loads((out_dir / f"{tag}.json").read_text())
+            (out_dir / f"{tag}.json").write_text(json.dumps({k: v for k, v in js.items() if k not in drop}))
+        return str(out_dir / f"{tag}.csv"), str(out_dir / f"{tag}.json")
+
+    m4, same, two = dict(dt=0.004, npme=2), leg4("001_s4m", 0.004, True, 3), leg4("002_s2p", 0.002, False, 1)
+    cases = {
+        "right": (eng4("v2_ok"), [same], m4, "PASS"),
+        "drift": (eng4("v2_drift", drift=3e-4), [same], m4, "FAIL"),
+        "stock_of_another_mode": (eng4("v2_leg"), [two, leg_nve, leg4("003_s4", 0.004, False, 3)], m4, "INCOMPLETE"),
+        "stock_with_light_hydrogens": (eng4("v2_leg2"), [leg4("004_s4l", 0.004, True, 1)], m4, "INCOMPLETE"),
+        "stock_with_one_lincs_iteration": (eng4("v2_leg3"), [leg4("005_s4x", 0.004, True, 3, (4, 1))], m4,
+                                           "INCOMPLETE"),
+        "no_npme_in_summary": (eng4("v2_a", drop=("npme",)), [same], m4, "BLOCKED"),
+        "npme_1_in_summary": (eng4("v2_b", npme=1), [same], m4, "BLOCKED"),
+        "no_dt_in_summary": (eng4("v2_c", drop=("dt",)), [same], m4, "BLOCKED"),
+        "masses_not_repartitioned": (eng4("v2_d", hmr=False), [same], m4, "BLOCKED"),
+        "wrong_length": (eng4("v2_e", n=50000), [same], m4, "BLOCKED"),
+        "scored_as_mode_1": (eng4("v2_f"), [same], {}, "BLOCKED"),
+        "two_fs_run_scored_at_4": (nve_engine("v2_g", 3e-5, npme=2, hmr=True), [same], m4, "BLOCKED")}
+    got = {k: run_g1(f"v2_{k}", "nve", *ej_, legs=lg, **md)[1]["verdict"] for k, (ej_, lg, md, _) in cases.items()}
+    rec("S12_aa_v2_modes", all(got[k] == c[3] for k, c in cases.items()), got=got)
     ser, sm = nve_engine("e_nve_nan", 3e-5)
     txt = Path(ser).read_text().splitlines()
     txt[100] = ",".join(txt[100].split(",")[:2] + ["nan"] + txt[100].split(",")[3:])
@@ -1962,8 +2065,10 @@ def main(argv=None):
     s = sp.add_parser("leg-check")
     s.add_argument("--edr", required=True)
     s.add_argument("--log", required=True)
-    s.add_argument("--grid", type=int, default=52)
+    s.add_argument("--grid", type=mesh3, default=52, help="PME mesh of the stock legs: N or NX,NY,NZ")
     s.add_argument("--rc", type=float, default=1.2)
+    s.add_argument("--dt", type=float, default=0.002)
+    s.add_argument("--npme", type=int, default=1)
     s.set_defaults(fn=cmd_leg_check)
     s = sp.add_parser("g1")
     s.add_argument("--ensemble", choices=["nve", "nvt", "npt"], required=True)
@@ -1977,8 +2082,10 @@ def main(argv=None):
     s.add_argument("--engine-bin", help="engine binary that produced the run, raw or .gz (D18 literal scan)")
     s.add_argument("--stock-leg", action="append", help="EDR,LOG of an AA-M0 stock leg (repeat)")
     s.add_argument("--stock-step1", action="append", help="AA-M0 step-0 run trr[.gz]; frame 1 is used (T5)")
-    s.add_argument("--grid", type=int, default=52)
+    s.add_argument("--grid", type=mesh3, default=52, help="PME mesh of the stock legs: N or NX,NY,NZ")
     s.add_argument("--rc", type=float, default=1.2)
+    s.add_argument("--dt", type=float, default=0.002, help="0.004 for AA-V2 Mode 3 (repartitioned masses)")
+    s.add_argument("--npme", type=int, default=1, help="2 for AA-V2 Mode 2 (PME every second step)")
     s.add_argument("--compressibility", type=float, default=4.5e-5, help="bar^-1 (descriptive volume fluctuations)")
     s.add_argument("--out", required=True)
     s.set_defaults(fn=cmd_g1)
@@ -2002,7 +2109,7 @@ def main(argv=None):
     s.add_argument("--engine-series", required=True)
     s.add_argument("--engine-summary", required=True)
     s.add_argument("--stock-leg", action="append", help="EDR,LOG of an AA-M0 DDAO NPT leg (repeat)")
-    s.add_argument("--grid", type=int, default=52)
+    s.add_argument("--grid", type=mesh3, default=52, help="PME mesh of the stock legs: N or NX,NY,NZ")
     s.add_argument("--rc", type=float, default=1.2)
     s.add_argument("--prior-receipt")
     s.add_argument("--out", required=True)

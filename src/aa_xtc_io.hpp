@@ -496,14 +496,14 @@ inline float aaXtcTime(double tinit, int64_t step, double dt)
 class AaXtcWriter
 {
 public:
-    AaXtcWriter(const std::string& path, int natoms, float precision = 1000.0F) :
+    AaXtcWriter(const std::string& path, int natoms, float precision = 1000.0F, bool append = false) :
         natoms_(natoms), precision_(precision)
     {
         if (natoms <= 0)
         {
             throw std::runtime_error("xtc: no atoms to write");
         }
-        f_ = std::fopen(path.c_str(), "wb");
+        f_ = std::fopen(path.c_str(), append ? "ab" : "wb");
         if (!f_)
         {
             throw std::runtime_error("xtc: cannot open " + path);

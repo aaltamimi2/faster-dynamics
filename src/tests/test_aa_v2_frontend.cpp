@@ -1,0 +1,522 @@
+// CPU-only. g++ -std=c++17 -O2 -Wall -Wextra -Werror -Isrc src/tests/test_aa_v2_frontend.cpp -o /tmp/aa-front
+#include "aa_v2_cli.hpp"
+#include "aa_v2_graph_plan.hpp"
+#include "aa_v2_pme_general.cuh"
+#include "aa_xtc_io.hpp"
+#include "aa_integrator.cuh"
+#include "aa_solute_nb.cuh"
+#include <iostream>
+#include <map>
+#include <vector>
+
+using namespace gmx5x::aa;
+namespace fs=std::filesystem;
+namespace cp=gmx5x::aa::checkpoint;
+static int tested=0;
+static void check(bool ok,const std::string& msg)
+{
+    ++tested;
+    if (!ok) throw std::runtime_error(msg);
+}
+template<class F> static void rejects(F f,const std::string& reason)
+{
+    try { f(); }
+    catch (const std::runtime_error& e)
+    {
+        check(std::string(e.what()).find(reason)!=std::string::npos,
+              "expected rejection containing "+reason+", got "+e.what());
+        return;
+    }
+    throw std::runtime_error("accepted invalid case "+reason);
+}
+static void put(const fs::path& path,const std::string& data,bool append=false)
+{
+    std::ofstream f(path,std::ios::binary|(append?std::ios::app:std::ios::trunc));
+    f.exceptions(std::ios::failbit | std::ios::badbit);
+    f << data;
+}
+static std::string get(const fs::path& path)
+{
+    std::ifstream f(path,std::ios::binary);
+    if (!f) throw std::runtime_error("missing file "+path.string());
+    return std::string(std::istreambuf_iterator<char>(f),{});
+}
+static AaOptions options(std::vector<std::string> args)
+{
+    std::vector<char*> v;
+    for (auto& a:args) v.push_back(a.data());
+    return parseAaOptions(int(v.size()),v.data());
+}
+
+static void inputCases(const fs::path& dir)
+{
+    fs::create_directories(dir/"inc");
+    put(dir/"inc/atoms.itp",R"ITP(
+[ atomtypes ]
+CT  CT 6  12.011 0    A 0.336 0.40
+HC  1      1.008 0    A 0.100 0.03
+OW  8    15.9994 0    A 0.315 0.63
+HW  1      1.008 0    A 0.0   0.0
+NA 11     22.989 1    A 0.240 0.10
+CL 17     35.450 -1   A 0.400 0.20
+[ nonbond_params ]
+NA CL 1 0.3 0.5
+[ bondtypes ]
+CT HC 1 0.108 200000
+CT CT 1 0.151 210000
+[ angletypes ]
+HC CT CT 5 111.0 240 0.25 1200
+[ dihedraltypes ]
+X CT CT X 9   0 1.0 1
+X CT CT X 9 180 2.0 2
+HC CT CT HC 2 0 80
+)ITP");
+    put(dir/"inc/ff.itp",R"ITP(
+#ifndef FF_LOADED
+#define FF_LOADED
+[ defaults ]
+1 2 yes 1 1
+#include "atoms.itp"
+#ifdef BAD
+#include "does_not_exist"
+#endif
+#endif
+)ITP");
+    put(dir/"main.top",R"ITP(
+#include <ff.itp>
+#include <ff.itp>
+[ moleculetype ]
+A 3
+[ atoms ]
+1 HC 1 A 1H 1 +0.1
+2 CT 1 A CA 2 -0.1
+3 CT 1 A CB 3 -0.1
+4 HC 1 A H2 4 +0.1
+[ bonds ]
+1 2 1
+2 3 1
+3 4 1
+[ angles ]
+1 2 3 5
+[ dihedrals ]
+1 2 3 4 9
+1 2 3 4 2
+[ pairs ]
+1 4 1
+[ moleculetype ]
+B 1
+[ atoms ]
+1 CT 1 B Z1 1 0.1
+2 HC 1 B Z2 1 -0.1
+[ bonds ]
+1 2 1
+[ moleculetype ]
+SOL 2
+[ atoms ]
+1 OW 1 SOL O 1 -0.834
+2 HW 1 SOL H1 2 0.417
+3 HW 1 SOL H2 3 0.417
+[ settles ]
+1 1 0.09572 0.15139
+[ exclusions ]
+1 2 3
+2 3
+[ moleculetype ]
+NA 1
+[ atoms ]
+1 NA 1 NA NA 1
+[ moleculetype ]
+CL 1
+[ atoms ]
+1 CL 1 CL CL 1
+[ system ]
+host test
+[ molecules ]
+A 2
+SOL 1
+B 1
+#ifdef WITH_SALT
+NA COUNT
+CL COUNT
+#else
+#error expected salt
+#endif
+)ITP");
+    const std::string mdp=R"MDP(
+define = -DWITH_SALT -DCOUNT=1
+include = -Iinc
+integrator = md
+dt = .002
+nsteps = 1357
+coulombtype = PME
+VDW_modifier = Force-Switch
+rvdw = 1.19
+rcoulomb = 1.19
+rvdw_switch = 1.01
+fourierspacing = .12
+tcoupl = V-rescale
+tc-grps = SYSTEM
+tau-t = 1.5
+ref_t = 290
+pcoupl = C-rescale
+ref-p = 1.2
+tau-p = 5
+compressibility = 4.5e-5
+constraints = h-bonds
+nstlist = 25
+nstenergy = 17
+nstcomm = 7
+continuation = yes
+)MDP";
+    put(dir/"a.mdp",mdp);
+    auto mkGro=[] {
+        std::string gro="synthetic 2 solute types, 2 ions and one water\n15\n";
+        int i=0;
+        for (const char* a:{"1H","CA","CB","H2","1H","CA","CB","H2","O","H1","H2","Z1","Z2","NA","CL"})
+        {
+            char line[140];
+            ++i;
+            std::snprintf(line,sizeof(line),"%5d%-5s%5s%5d%8.3f%8.3f%8.3f%8.4f%8.4f%8.4f\n",
+                          1,"Test",a,i,i*.2,1.+i*.01,2.,.001*i,0.,-.001*i);
+            gro+=line;
+        }
+        return gro+"   6.00000   6.10000   6.20000\n";
+    };
+    put(dir/"a.gro",mkGro());
+    AaOptions o=options({"aa","mdrun","--dir",dir.string(),"--gro","a.gro","--top","main.top","--mdp","a.mdp",
+                         "--npme","2","--single-stream","--same-sm","--check-inputs"});
+    auto a=aaReadInputs(o);
+    check(a.nSolute==12 && a.nWaters==1 && a.hasVelocities,"mixture atom counts");
+    check(a.soluteMoleculeStarts==std::vector<int32_t>({0,4,8,10,11,12}),"solute boundaries");
+    check(a.constraints.size()==5 && a.constraints[4].j==9,"H identity from Z, multiple copies");
+    check(a.bonds.size()==4 && a.angles.size()==2,"Urey-Bradley harmonic conversion");
+    check(a.harmImps.size()==2 && a.dihedrals.size()==4 && a.pairs14.size()==2,"proper and improper functions");
+    check(a.solExclMask[0]&(1U<<3),"local nrexcl");
+    check(!(a.solExclMask[0]&(1U<<4)),"repeated copies may not share exclusions");
+    check(a.totalCharge==0 && a.solXQ[10].w==1 && a.solXQ[11].w==-1,"ions");
+    check(o.md.vrescale && o.md.crescale && o.md.tauT==1.5 && o.md.refT==290 && o.md.refP==1.2 &&
+          o.npme==2 && o.md.nstlist==25 && o.md.nsteps==1357 && o.md.nstcomm==7 && o.mode=="md","mdp");
+    check(a.params.rc==1.19f && a.params.rvdwSwitch==1.01f,"nonbonded parameters");
+    check(!a.inputOrdered && a.inputAtom[10]==13 && a.inputAtom[12]==8,"solvent permutation");
+    std::vector<float> x,v;
+    aaFrameVectors(a,x,v);
+    aaToInputOrder(a,x);aaToInputOrder(a,v);
+    check(x[8*3]==1.8f && v[11*3]==.012f && x[14*3]==3.f,"GRO order");
+    auto b=a;
+    const float box[3]={6.,6.1f,6.2f};
+    x[14*3]=4.25f;
+    aaSetFrame(b,x,v,box,true);
+    check(b.solXQ.back().x==4.25f && b.solXQ.back().w==-1 && b.solVM.back().w==a.solVM.back().w,
+          "frame overlay preserves charge and inverse mass");
+    o.md.requestHmr=true;o.md.dt=.004;
+    rejects([&] { aaReadInputs(o); },"lincs-order");
+    o.md.lincsOrder=6;
+    rejects([&] { aaReadInputs(o); },"lincs-iter");
+    o.md.lincsIter=2;
+    auto heavy=aaReadInputs(o);
+    const auto implicit=options({"aa","--dt","4","--hmr"});
+    check(implicit.md.lincsOrder==6 && implicit.md.lincsIter==2,"4fs safe defaults");
+    check(heavy.constraints.size()==5 && heavy.solMass[9]==float(1.008f*3.f) && heavy.params.mH==heavy.solMass[9],
+          "HMR all H sites including SETTLE");
+    check(std::abs(heavy.params.mO-11.9674f)<3.e-6 && std::abs(heavy.solMass[8]-9.995f)<3.e-6,"HMR conserves masses");
+    auto changed=o;
+    changed.md.requestHmr=false;
+    rejects([&] { aaReadInputs(changed); },"4 fs");
+    changed=o; changed.md.constraints="none";
+    rejects([&] { aaReadInputs(changed); },"one constraint");
+    auto bad=[&](const std::string& x,const std::string& why) {
+        put(dir/"bad.mdp",mdp+x);
+        rejects([&] {readAaMdp((dir/"bad.mdp").string());},why);
+    };
+    put(dir/"mts.mdp",mdp+"mts=yes\nmts-levels=2\nmts-level2-forces=longrange-nonbonded\nmts-level2-factor=2\n");
+    check(options({"aa","--mdp",(dir/"mts.mdp").string()}).npme==2,"MTS reciprocal stride");
+    check(options({"aa","--mdp",(dir/"mts.mdp").string(),"--npme","1"}).npme==1,"explicit MTS override");
+    bad("mts=yes\nmts-level2-forces=bond\n","unsupported");
+    bad("mts=yes\nmts-level2-factor=4\n","unsupported");
+    bad("mts=yes\n","mts=yes requires");
+    bad("mts-levels=2\n","require mts=yes");
+    bad("pull=yes\n","unsupported");bad("DT=.001\n","duplicate");bad("nstlog=22oops\n","integer");
+    bad("fourier-nx=32\n","specify");bad("pme-order=6\n","unsupported");bad("refcoord-scaling=all\n","unsupported");
+    bad("lincs-warnangle=NaN\n","number");bad("nstcalcenergy=-1\n","negative");
+    rejects([] {options({"aa","--npme","3"});},"--npme");rejects([] {options({"aa","--xyz"});},"unknown");
+    rejects([] {options({"aa","--npme","1","--npme","2"});},"duplicate");
+    rejects([] {options({"aa","--nsteps","-3"});},"step count");
+    rejects([] {options({"aa","--dt","0.003"});},"--dt");
+    rejects([] {options({"aa","--pme-grid","8,9"});},"expected");
+    rejects([] {options({"aa","--mode","bench","--auto-resume"});},"benchmark");
+    put(dir/"bad.top","#include \"bad.top\"\n");
+    rejects([&] { loadAaSystem((dir/"bad.top").string(),o.gro,o.md); },"cyclic");
+    put(dir/"bad.top",get(dir/"main.top")+"\n[ cmap ]\n1 2 3 4 5 1\n");
+    rejects([&] { loadAaSystem((dir/"bad.top").string(),o.gro,o.md); },"unsupported topology section");
+    auto ff=get(dir/"inc/atoms.itp");
+    const auto pos=ff.find("0.0   0.0");
+    check(pos!=std::string::npos,"locate H LJ values");
+    ff.replace(pos,9,"0.1   0.1");
+    put(dir/"inc/atoms.itp",ff);
+    rejects([&] { aaReadInputs(o); },"zero H-site LJ");
+    put(dir/"bad.gro",mkGro().substr(0,86));
+    rejects([&] { loadAaSystem(o.top,(dir/"bad.gro").string(),o.md); },"GRO");
+}
+
+// Static host data structure checks only. No large coordinates or MD run.
+static void sparseCases()
+{
+    aa_input::Topology top;
+    aa_input::Molecule m;
+    m.depth=1;
+    m.atoms.resize(4);
+    m.terms={{"bonds","bond",{"1","2","1","0.1","2"}},
+             {"bonds","bond",{"2","3","1","0.1","2"}},
+             {"exclusions","excl",{"1","4","2","4"}}};
+    AaLoadedSystem a;
+    a.nSolute=8192;
+    aa_input::initExclusions(a);
+    check(a.exclWordsPerRow==256 && a.solExclMask.size()==size_t(8192)*256,"dense threshold");
+    aa_input::addMoleculeTerms(a,top,m,0,AaMdp{});
+    AaLoadedSystem b;
+    b.nSolute=8193;
+    aa_input::initExclusions(b);
+    check(!b.exclWordsPerRow && b.solExclMask.size()==8194 && b.solExclMask[0]==8194,"CSR threshold");
+    aa_input::addMoleculeTerms(b,top,m,0,AaMdp{});
+    aa_input::addMoleculeTerms(b,top,m,4,AaMdp{});
+    check(b.solExclMask[4]==8204 && b.solExclMask[8]==8214,"unique sparse entries");
+    AaSoluteExclTable dense{a.nSolute,a.exclWordsPerRow,a.solExclMask.data()};
+    AaSoluteExclTable sparse{b.nSolute,b.exclWordsPerRow,b.solExclMask.data()};
+    for (int i=0;i<4;++i) for (int j=0;j<4;++j)
+    {
+        check(a.excludes(i,j)==b.excludes(i,j) && b.excludes(i,j)==b.excludes(i+4,j+4),"dense/CSR parity");
+        check(aaSoluteExcluded(dense,i,j)==aaSoluteExcluded(sparse,i,j) &&
+              aaSoluteExcluded(sparse,i+4,j+4)==b.excludes(i,j),"actual shared lookup parity");
+        check(!b.excludes(i,j+4) && !b.excludes(j+4,i),"no intermolecular exclusions");
+    }
+    // A high global id verifies the layout across the 16-bit boundary
+    // using an otherwise empty offset array, without building a large system.
+    b.nSolute=65541;
+    aa_input::initExclusions(b);
+    b.solExclMask[65536]=uint32_t(b.solExclMask.size());
+    aa_input::addMoleculeTerms(b,top,m,65536,AaMdp{});
+    AaSoluteExclTable high{b.nSolute,b.exclWordsPerRow,b.solExclMask.data()};
+    check(aaSoluteExcluded(high,65536,65539) && !aaSoluteExcluded(high,65536,3),"device ABI above 65535");
+    check(b.excludes(65536,65539) && !b.excludes(65536,3),"32-bit CSR indices");
+    rejects([&] {aa_input::product(SIZE_MAX,2);},"overflow");
+    check(aa_input::product(size_t(1000000),8192)==8192000000ULL,"64-bit byte offsets");
+}
+static void checkpointCases(const fs::path& d)
+{
+    cp::Sha256 hash;
+    hash.update("abc",3);
+    check(cp::hex(hash.digest())=="ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad","SHA-256 abc");
+    const std::string thousand(1000,'a');
+    cp::Sha256 million;
+    for (int i=0;i<1000;++i) million.update(thousand.data(),thousand.size());
+    check(cp::hex(million.digest())=="cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0","SHA-256 streaming");
+    cp::Snapshot saved;
+    auto& h=saved.header;
+    h.sm=89;h.nWaters=1;h.nSolute=1;h.dt=.004;h.hmr=1;h.npme=2;
+    h.step=25;h.target=1024;h.ldSeed=3996085;h.signature=hash.digest();
+    h.grid[0]=52;h.grid[1]=56;h.grid[2]=60;
+    h.box[0]=6.;h.box[1]=6.25;h.box[2]=7.;
+    gmx5x::initCouplingState(saved.state,h.box[0],h.box[1],h.box[2],1);
+    saved.state.currentStep=h.step;
+    saved.state.thermIntegral[0]=9.375;
+    saved.state.barosIntegral=-.0078125;
+    saved.state.ekinh[0][5]=512.25;
+    saved.x.resize(12);saved.v.resize(12);
+    for (size_t i=0;i<12;++i) {saved.x[i]=float(i)*.475f;saved.v[i]=-float(i*3);}
+    const std::string state=(d/"state.cpt").string();
+    cp::write(state,saved);
+    auto next=cp::read(state,h);
+    check(next.x==saved.x && next.v==saved.v && next.header.step==25 && next.header.ldSeed==h.ldSeed &&
+          std::memcmp(&next.state,&saved.state,sizeof(saved.state))==0,"restart state preservation");
+    auto wrong=h;
+    wrong.sm=86;
+    rejects([&]{cp::read(state,wrong);},"SM mismatch");
+    wrong=h;wrong.npme=1;rejects([&]{cp::read(state,wrong);},"physics");
+    wrong=h;wrong.hmr=0;rejects([&]{cp::read(state,wrong);},"physics");
+    wrong=h;wrong.grid[1]=52;rejects([&]{cp::read(state,wrong);},"physics");
+    wrong=h;wrong.signature[31]^=1;rejects([&]{cp::read(state,wrong);},"physics");
+    wrong=h;wrong.target=24;rejects([&]{cp::read(state,wrong);},"precedes");
+    wrong=h;wrong.target=2056;check(cp::read(state,wrong).header.step==25,"extension");
+    auto bytes=get(state);
+    for (size_t i:{size_t(0),sizeof(cp::Header),bytes.size()/2,bytes.size()-1})
+    {
+        auto bad=bytes;bad[i]^=1;
+        put(d/"bad.cpt",bad);
+        rejects([&]{cp::read((d/"bad.cpt").string(),h);},"checksum");
+    }
+    put(d/"bad.cpt",bytes.substr(1));
+    rejects([&]{cp::read((d/"bad.cpt").string(),h);},"length");
+    auto invalid=saved;
+    invalid.x.back()=NAN;
+    rejects([&]{cp::write(state,invalid);},"nonfinite");
+    check(get(state)==bytes,"failed write retained previous checkpoint");
+    invalid=saved;invalid.state.currentStep++;
+    rejects([&]{cp::write(state,invalid);},"step");
+    invalid=saved;invalid.state.ekinhOld[0][5]=INFINITY;
+    rejects([&]{cp::write(state,invalid);},"nonfinite");
+    cp::Fd fd(::open((d/"state.lock").c_str(),O_CREAT|O_RDWR|O_CLOEXEC,0600));
+    cp::Fd again(::open((d/"state.lock").c_str(),O_RDWR|O_CLOEXEC));
+    cp::lock(fd);
+    rejects([&]{cp::lock(again);},"already in use");
+    cp::Outputs out;
+    out.files[0].path=(d/"energies.csv").string();
+    out.files[1].path=(d/"x.trr").string();
+    out.files[3].path=(d/"s.xtc").string();
+    const auto csv=out.files[0].path;
+    const auto trr=out.files[1].path;
+    const auto xtc=out.files[3].path;
+    put(csv,"step,t\n0,0\n");
+    {
+        TrrWriter a(trr,false,true);
+        a.writeFrameRect(0,0,h.box,4,saved.x.data(),saved.v.data());
+        a.flush();a.commit();
+        AaXtcWriter b(xtc,4);
+        b.writeFrame(0,0,6.,6.25,7.,saved.x.data());b.close();
+    }
+    const auto initial=out.save();
+    put(csv,"25,.1\n",true);
+    {
+        TrrWriter a(trr,true,true);
+        a.writeFrameRect(25,.1,h.box,4,saved.x.data(),saved.v.data());
+        a.commit();
+        AaXtcWriter b(xtc,4,1000,true);
+        b.writeFrame(25,.1,6.,6.25,7.,saved.x.data());b.close();
+    }
+    const auto bound=out.save();
+    check(bound[1].size==2*initial[1].size && bound[3].size==2*initial[3].size,"trajectory append");
+    const auto original=get(xtc);
+    put(trr,"uncommitted",true);put(csv,"uncommitted",true);
+    auto corrupt=original;corrupt.front()^=1;put(xtc,corrupt);
+    auto recovery=out;
+    for (auto& f:recovery.files) f.sha=cp::Sha256{};
+    rejects([&]{recovery.verify(bound);},"output prefix mismatch");
+    check(fs::file_size(trr)==bound[1].size+11 && fs::file_size(csv)==bound[0].size+11,
+          "no truncation when another output failed verification");
+    put(xtc,original);
+    for (auto& f:recovery.files) f.sha=cp::Sha256{};
+    recovery.verify(bound);
+    recovery.rollback(bound);
+    check(fs::file_size(trr)==bound[1].size && get(csv)=="step,t\n0,0\n25,.1\n","verified prefix rollback");
+    put(trr,"new");
+    for (auto& f:recovery.files) f.sha=cp::Sha256{};
+    rejects([&]{recovery.verify(bound);},"truncated");
+}
+
+static void shdCadenceCases()
+{
+    constexpr auto guarded=AaShdCadence::select(true);
+    constexpr auto legacy=AaShdCadence::select(false);
+    static_assert(!guarded.check(0) && !guarded.rebuild(0),"list boundary must rebuild unconditionally");
+    static_assert(guarded.check(5) && !guarded.rebuild(5) && guarded.check(10) && guarded.rebuild(10),
+                  "check and prune at 5, also rebuild at 10");
+    static_assert(legacy.check(1) && legacy.rebuild(1),"no coarsening without the margins");
+    for (const int epoch:{1,2,4,5,6,7,9,10,11,19,20,21,25,61,64,65,100,257})
+        for (const auto cadence:{legacy,guarded})
+            for (int restart=0;restart<epoch;++restart)
+            {
+                int lastCheck=restart,lastRebuild=restart;
+                int checked=0,rebuilt=0;
+                for (int s=restart;s<epoch*3;++s)
+                {
+                    const int pos=s%epoch;
+                    const bool full=s==restart || !pos;
+                    if (s-lastCheck>cadence.checkStride || s-lastRebuild>cadence.rebuildStride)
+                        throw std::runtime_error("SHD probe gap exceeds the guaranteed look-ahead");
+                    if (full) {lastRebuild=lastCheck=s;continue;}
+                    if (cadence.check(pos)) {lastCheck=s;++checked;}
+                    if (cadence.rebuild(pos))
+                    {
+                        if (lastCheck!=s) throw std::runtime_error("rebuild must follow a current check");
+                        lastRebuild=s;++rebuilt;
+                    }
+                }
+                check(checked==3*((epoch-1)/cadence.checkStride)-restart/cadence.checkStride,"skin count");
+                check(rebuilt==3*((epoch-1)/cadence.rebuildStride)-restart/cadence.rebuildStride,"rebuild count");
+            }
+}
+
+static void graphCases()
+{
+    struct HostIntegrator
+    {
+        std::vector<AaStepFlags> steps;
+        const auto& flags() const {return steps;}
+        uint64_t pmeMask(int64_t s,int n) const
+        {
+            uint64_t result=0;
+            for (int i=0;i<n;++i) if (steps[s+i].wPme) result|=uint64_t(1)<<i;
+            return result;
+        }
+        uint64_t plainMask(int64_t s,int n) const
+        {
+            uint64_t result=0;
+            for (int i=0;i<n;++i) if (!steps[s+i].calcVir && !steps[s+i].needKE) result|=uint64_t(1)<<i;
+            return result;
+        }
+    };
+    gmx5x::ScheduleConfig sched{};
+    sched.nsteps=20003;
+    sched.nstlist=25;sched.nstlistPrune=7;sched.nsttcouple=40;sched.nstpcouple=50;
+    sched.nstcomm=37;sched.nstenergy=91;sched.nstcalcenergy=13;sched.nstlog=117;
+    sched.usePCouple=true;sched.useTCouple=true;sched.useStopCM=true;
+    const HostIntegrator integ{aaBuildFlagsTable(sched,2)};
+    const auto host=[](int64_t s){return aaDue(s,197)||aaDue(s,1127)||s==6325;};
+    for (int epoch:{1,7,25,64,100,257})
+    {
+        for (int64_t resume:{0,1,7,25,99,321})
+        {
+            AaGraphPlan plan{resume,sched.nsteps,351,1009,epoch,137,true};
+            int64_t s=resume;
+            while (s<sched.nsteps)
+            {
+                const int len=plan.length(s,host);
+                if (!len) {check(host(s),"one-shot dispatch"); ++s;continue;}
+                check(len<=64 && len<=epoch-s%epoch && s+len<=sched.nsteps,"graph boundaries");
+                const auto key=plan.key(integ,s,len);
+                check(std::get<2>(key)==(s==resume && s%epoch!=0),"partial first epoch");
+                for (int i=0;i<len;++i)
+                {
+                    const auto u=s+i;
+                    // A cached graph must carry exactly the same SHD actions as
+                    // a direct host step, even for odd list and checkpoint periods.
+                    const int pos=std::get<0>(key)+i;
+                    const bool full=!pos || (!i && std::get<2>(key));
+                    const bool expectFull=u==resume || u%epoch==0;
+                    constexpr auto cadence=AaShdCadence::select(true);
+                    if (full!=expectFull ||
+                        (!full && (cadence.check(pos)!=(u%epoch%5==0) ||
+                                   cadence.rebuild(pos)!=(u%epoch%10==0))))
+                        throw std::runtime_error("graph aliases an SHD probe or forced rebuild");
+                    const bool calcVir=integ.flags()[size_t(u)].calcVir!=0;
+                    if (((std::get<4>(key)>>i)&1)!=uint64_t(u%2==0) ||
+                        ((std::get<5>(key)>>i)&1)!=uint64_t(calcVir) ||
+                        host(u) || (i && (u==351 || aaDue(u,137) || aaDue(u,1009))))
+                        throw std::runtime_error("phase alias or crossed output boundary");
+                }
+                s+=len;
+            }
+            check(s==sched.nsteps,"no lost tail");
+        }
+    }
+    AaGraphPlan odd{0,100,0,0,25,0,false};
+    check(std::get<4>(odd.key(integ,0,25))!=std::get<4>(odd.key(integ,25,25)),"odd epoch PME phase alternates");
+    check(std::get<4>(odd.key(integ,0,25))==std::get<4>(odd.key(integ,50,25)),"two epoch repeat");
+}
+int main() try
+{
+    std::string tmp=(fs::temp_directory_path()/"aa-frontend-XXXXXX").string();
+    if (!::mkdtemp(tmp.data())) throw std::runtime_error("mkdtemp failed");
+    struct Cleanup {fs::path path; ~Cleanup(){std::error_code ec;fs::remove_all(path,ec);}} cleanup{tmp};
+    inputCases(tmp);
+    sparseCases();
+    checkpointCases(tmp);
+    shdCadenceCases();
+    graphCases();
+    std::cout<<"AA-V2 host frontend PASS ("<<tested<<" assertions, 36 graph walks)\n";
+    return 0;
+}
+catch(const std::exception& e)
+{
+    std::cerr<<"AA-V2 host frontend FAIL at assertion "<<tested<<": "<<e.what()<<"\n";
+    return 1;
+}

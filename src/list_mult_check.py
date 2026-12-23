@@ -1,5 +1,11 @@
 #!/usr/bin/env python3
-"""list_mult_check/3 (LYRA): orientation- and multiplicity-aware re-check of engine spec-5.5 list dumps.
+"""list_mult_check/4 (LYRA): orientation- and multiplicity-aware re-check of engine spec-5.5 list dumps.
+
+v4 (AA-V2): lists and entity maps are read as strict little-endian uint32. A file that is no whole number of words, has
+an even number of words, holds fewer pairs than its count, or names an entity outside the map is an error (v3 read
+int32 and cut a short file silently). New water_mode shd_half (SHD brick half list): like cellslot, EVERY listed
+water pair, in or out of range, must occur exactly once, because a pair listed twice beyond the cut-off is computed
+twice as soon as it moves inside during the life of the list. File names .u32 are accepted next to .i32.
 
 v3 (m5t, additive): water_mode cellslot (m5t CellSlot-PairHalf, one entry per unordered water pair, oriented by
 cell-pair order) maps to mode "cellslot": the half check plus a strict check that EVERY listed WW entry, in or out
@@ -25,7 +31,7 @@ atom pair at r < rc (aa_fp64_oracle.find_pairs, FP64 on the dump's float32 x, th
 Out-of-range duplicate entries are reported as structural counts (no physics effect: masked by r < rc).
 
 Usage (worktree root):
-  python3 -B src/list_mult_check.py one --trr F [--frame K] --entity E --list L --mode full|half|cellslot --rc 1.2 --out J
+  python3 -B src/list_mult_check.py one --trr F [--frame K] --entity E --list L --mode full|half|cellslot|shd_half --rc 1.2 --out J
   python3 -B src/list_mult_check.py dirs <out_dir> <run_dir> [<run_dir> ...]
   python3 -B src/list_mult_check.py selftest <out_json>
   python3 -B .work/lyra/list_mult_check.py batch <archive_root> <out_dir> [--tags m5w m5d g2e]
@@ -42,6 +48,9 @@ import numpy as np
 
 RC = 1.2
 TIE = 1e-6
+TOOL = "list_mult_check/4"
+MODES = ("full", "half", "cellslot", "shd_half")
+STRICT = ("cellslot", "shd_half")  # every listed WW pair exactly once, at any distance
 
 
 def _load(name):
@@ -59,9 +68,11 @@ def _sha(p):
     return hashlib.sha256(Path(p).read_bytes()).hexdigest()
 
 
-def _i32(p):
+def _u32(p):
     b = gzip.open(p, "rb").read() if str(p).endswith(".gz") else Path(p).read_bytes()
-    return np.frombuffer(b, dtype="<i4").astype(np.int64)
+    if len(b) % 4 or not b:
+        raise SystemExit(f"{Path(p).name}: {len(b)} bytes is no whole, non-empty uint32 file")
+    return np.frombuffer(b, dtype="<u4").astype(np.int64)
 
 
 def check(trr, frame, entity, lst, mode, rc=RC):
@@ -69,11 +80,11 @@ def check(trr, frame, entity, lst, mode, rc=RC):
     fr = frs[frame]
     x = np.asarray(fr["x"], dtype=np.float64)
     H = np.asarray(fr["box"], dtype=np.float64)
-    return check_arrays(x, H, _i32(entity), _i32(lst), mode, rc, int(fr.get("step", -1)))
+    return check_arrays(x, H, _u32(entity), _u32(lst), mode, rc, int(fr.get("step", -1)))
 
 
 def check_arrays(x, H, ent, L, mode, rc=RC, step=-1):
-    if mode not in ("full", "half", "cellslot"):
+    if mode not in MODES:
         raise SystemExit(f"unknown mode {mode!r}")
     if len(ent) != len(x):
         raise SystemExit(f"entity map has {len(ent)} atoms, frame has {len(x)}")
@@ -82,10 +93,14 @@ def check_arrays(x, H, ent, L, mode, rc=RC, step=-1):
     if not np.all(sizes[:nS] == 1) or not np.all(sizes[nS:] == 3):
         raise SystemExit("entity map is not [solute atoms 1:1][waters 3:1]")
     M = int(ent.max()) + 1
+    if len(L) % 2 != 1:
+        raise SystemExit(f"list has {len(L)} words: not [count][pairs]")
     count = int(L[0])
+    if count < 1 or 1 + 2 * count > len(L):
+        raise SystemExit(f"list count {count} does not fit a file with {(len(L) - 1) // 2} pairs")
     pairs = L[1:1 + 2 * count].reshape(-1, 2)
     a, b = pairs[:, 0], pairs[:, 1]
-    if a.min() < 0 or b.max() >= M:
+    if pairs.min() < 0 or pairs.max() >= M:
         raise SystemExit("list entry outside the entity range")
     keys, cnts = np.unique(a * M + b, return_counts=True)
 
@@ -108,7 +123,7 @@ def check_arrays(x, H, ent, L, mode, rc=RC, step=-1):
     n_hi = len(need_pairs(rc + TIE)[0])
     f, r = n_of(lo, hi), n_of(hi, lo)
     ww, sw, ss = lo >= nS, (lo < nS) & (hi >= nS), hi < nS
-    out = dict(tool="list_mult_check/3", mode=mode, rc=rc, frame_step=int(step), natoms=int(len(x)),
+    out = dict(tool=TOOL, mode=mode, rc=rc, frame_step=int(step), natoms=int(len(x)),
                n_solute=nS, n_entities=M, entries=count, required_entity_pairs=int(len(lo)),
                tie_band_pairs=int(n_hi - n_lo), self_entries=int((a == b).sum()))
     if mode == "full":
@@ -148,11 +163,11 @@ def check_arrays(x, H, ent, L, mode, rc=RC, step=-1):
     out["WW_all_entries"] = dict(listed=int(wwm.sum()), unordered_pairs=int(len(uk)), multi_listed_pairs=int(multi.sum()),
                                  max_multiplicity=int(uc.max()) if len(uc) else 0,
                                  first=[[int(k // M), int(k % M), int(c)] for k, c in zip(uk[multi][:10], uc[multi][:10])],
-                                 in_verdict=(mode == "cellslot"))
+                                 in_verdict=(mode in STRICT))
     ok = (not bad_ww.any()) and (not bad_sw.any()) and out["SS"]["duplicated"] == 0 and out["SS"]["reversed"] == 0 \
         and out["SS"]["in_range_missing"] == 0 and out["self_entries"] == 0 \
         and (nS == 0 or out["SS"]["listed_unique"] == exp_ss)
-    if mode == "cellslot":
+    if mode in STRICT:
         ok = ok and out["WW_all_entries"]["multi_listed_pairs"] == 0
     out["verdict"] = "PASS" if ok else "FAIL"
     return out
@@ -166,7 +181,7 @@ def cmd_one(a):
     return 0 if res["verdict"] == "PASS" else 2
 
 
-_MODE_MAP = {"full": "full", "half": "half", "quad4x8": "half", "cellslot": "cellslot"}  # aa_md_cli waterModeName; cluster4x8 -> unknown
+_MODE_MAP = {"full": "full", "half": "half", "quad4x8": "half", "cellslot": "cellslot", "shd_half": "shd_half"}  # aa_md_cli waterModeName; cluster4x8 -> unknown
 
 
 def _mode_of(d):
@@ -218,7 +233,7 @@ def cmd_batch(root, out_dir, tags=None):
                          SW=res.get("SW"), SS_dup=res.get("SS", {}).get("duplicated"),
                          structural_dup=res.get("structural_dup_entries_out_of_range"), tie_band=res.get("tie_band_pairs")))
         print(json.dumps(rows[-1]), flush=True)
-    summ = dict(tool="list_mult_check/3", n=len(rows), all_pass=bool(allok and rows), rows=rows)
+    summ = dict(tool=TOOL, n=len(rows), all_pass=bool(allok and rows), rows=rows)
     (out_dir / "summary.json").write_text(json.dumps(summ, indent=1) + "\n")
     print("ALL_PASS" if summ["all_pass"] else "NOT_ALL_PASS")
     return 0 if summ["all_pass"] else 2
@@ -240,14 +255,15 @@ def cmd_dirs(out_dir, run_dirs):
         if not d.is_dir():
             raise SystemExit(f"not a directory: {d}")
         mode = _mode_of(d)
-        trr, ent = _first(d, "g0_step01.trr", "g0_step01.trr.gz"), d / "g0_list_entity.i32"
+        trr, ent = _first(d, "g0_step01.trr", "g0_step01.trr.gz"), _first(d, "g0_list_entity.i32", "g0_list_entity.u32")
         for kind in ("inner", "outer"):
-            lst = _first(d, f"g0_list_{kind}.i32", f"g0_list_{kind}.i32.gz")
+            lst = _first(d, *(f"g0_list_{kind}.{e}" for e in ("i32", "i32.gz", "u32", "u32.gz")))
             if lst is not None:
                 jobs.append((d, trr, ent, lst, mode, f"g0_{kind}"))
-        for sj in sorted(list(d.glob("spot_*_list_inner.i32")) + list(d.glob("spot_*_list_inner.i32.gz"))):
+        for sj in sorted(q for e in ("i32", "i32.gz", "u32", "u32.gz") for q in d.glob(f"spot_*_list_inner.{e}")):
             n = sj.name.split("_")[1]
-            jobs.append((d, d / f"spot_{n}.trr", d / f"spot_{n}_list_entity.i32", sj, mode, f"spot_{n}"))
+            ent_n = _first(d, f"spot_{n}_list_entity.i32", f"spot_{n}_list_entity.u32")
+            jobs.append((d, d / f"spot_{n}.trr", ent_n, sj, mode, f"spot_{n}"))
     if not jobs:
         raise SystemExit("no list dumps found in the given directories")
     out_dir.mkdir(parents=True)
@@ -259,8 +275,8 @@ def cmd_dirs(out_dir, run_dirs):
             allok = False
             continue
         try:
-            if trr is None:
-                raise SystemExit("no G0 trr in the directory")
+            if trr is None or ent is None:
+                raise SystemExit("no frame or no entity map for this list")
             res = check(trr, 0, ent, lst, mode)
         except SystemExit as e:
             res = dict(verdict="ERROR", why=str(e))
@@ -275,7 +291,7 @@ def cmd_dirs(out_dir, run_dirs):
                          SW=res.get("SW"), SS_dup=res.get("SS", {}).get("duplicated"), self_entries=res.get("self_entries"),
                          structural_dup=res.get("structural_dup_entries_out_of_range"), tie_band=res.get("tie_band_pairs")))
         print(json.dumps(rows[-1]), flush=True)
-    summ = dict(tool="list_mult_check/3", n=len(rows), all_pass=bool(allok and rows), rows=rows)
+    summ = dict(tool=TOOL, n=len(rows), all_pass=bool(allok and rows), rows=rows)
     (out_dir / "summary.json").write_text(json.dumps(summ, indent=1) + "\n")
     print("ALL_PASS" if summ["all_pass"] else "NOT_ALL_PASS")
     return 0 if summ["all_pass"] else 2
@@ -308,6 +324,51 @@ def _pack(entries):
     return np.concatenate([[len(entries)], arr]).astype(np.int64)
 
 
+def _file_cases(out, x, H, ent, L, rc):
+    """The uint32 file reader: a good file passes, every damaged one is an error."""
+    good, n = L.astype("<u4"), int(L[0])
+    bad_id, short, long_ = good.copy(), good[:-2], np.concatenate([good, np.zeros(2, "<u4")])
+    bad_id[1] = 0xFFFFFFFF
+    more = good.copy()
+    more[0] = n + 1
+    cases = {"F1_good_file": (good.tobytes(), "PASS"), "F2_spare_capacity": (long_.tobytes(), "PASS"),
+             "F3_file_shorter_than_count": (short.tobytes(), "ERROR"), "F4_count_too_large": (more.tobytes(), "ERROR"),
+             "F5_id_minus_one": (bad_id.tobytes(), "ERROR"), "F6_even_word_count": (good[:-1].tobytes(), "ERROR"),
+             "F7_broken_word": (good.tobytes()[:-1], "ERROR"), "F8_empty_file": (b"", "ERROR")}
+    rows, tmp = {}, Path(str(out) + ".tmp.u32")
+    try:
+        for name, (data, want) in cases.items():
+            tmp.write_bytes(data)
+            try:
+                got = check_arrays(x, H, ent, _u32(tmp), "shd_half", rc, 0)["verdict"]
+            except SystemExit:
+                got = "ERROR"
+            rows[name] = dict(want=want, got=got, ok=got == want)
+    finally:
+        tmp.unlink(missing_ok=True)
+    return rows
+
+
+def _wide_case(n_w=70000, box=60.0, rc=1.2):
+    """More than 65,536 molecules: the right list passes, the same list with 16-bit ids does not."""
+    rng = np.random.default_rng(4)
+    o = rng.uniform(0, box, size=(n_w, 3))
+    x = np.repeat(o, 3, axis=0) + np.tile([[0, 0, 0], [0.09572, 0, 0], [0, 0.09572, 0]], (n_w, 1))
+    H, ent = np.diag([box] * 3), np.repeat(np.arange(n_w), 3)
+    i, j, _, _ = O.find_pairs(x, H, rc)
+    a, b = ent[i], ent[j]
+    k = np.unique(np.minimum(a, b)[a != b] * n_w + np.maximum(a, b)[a != b])
+    p = np.stack([k // n_w, k % n_w], 1)
+    rows = {}
+    for name, q, want in (("W1_ids_above_65535", p, "PASS"), ("W2_same_ids_cut_to_16_bits", p % 65536, "FAIL")):
+        try:
+            got = check_arrays(x, H, ent, _pack(q), "shd_half", rc, 0)["verdict"]
+        except SystemExit:
+            got = "ERROR"
+        rows[name] = dict(want=want, got=got, ok=got == want, water_pairs=len(p), highest_id=int(q.max()))
+    return rows
+
+
 def cmd_selftest(out):
     out = Path(out)
     if out.exists():
@@ -335,6 +396,11 @@ def cmd_selftest(out):
         "C7f_full_list_as_full": (ss + sw + ww_far + [p[::-1] for p in ww_far], "full", "PASS"),
         "C8_out_of_range_same_orientation_dup_as_half": (base + [orient[[i for i, p in enumerate(ww_far) if p in out_of_range][0]]], "half", "PASS"),
         "C8c_same_as_cellslot": (base + [orient[[i for i, p in enumerate(ww_far) if p in out_of_range][0]]], "cellslot", "FAIL"),
+        "C9_shd_exact_once": (base, "shd_half", "PASS"),
+        "C9d_shd_out_of_range_reverse_dup": (base + [out_of_range[0][::-1]], "shd_half", "FAIL"),
+        "C9m_shd_drop_in_range": ([p for p in base if p not in (near0, near0[::-1])], "shd_half", "FAIL"),
+        "C9r_shd_reverse_dup_in_range": (base + [near0[::-1] if near0 in orient else near0], "shd_half", "FAIL"),
+        "C9s_shd_drop_solute_water": ([p for p in base if p != sw[0]], "shd_half", "FAIL"),
     }
     rows, ok = {}, True
     for name, (entries, mode, want) in cases.items():
@@ -343,20 +409,26 @@ def cmd_selftest(out):
         ok &= good
         rows[name] = dict(mode=mode, want=want, got=r["verdict"], ok=good, WW=r["WW"].get("required"),
                           WW_all_entries={k: v for k, v in r["WW_all_entries"].items() if k != "first"})
-    maps = {"cellslot": _MODE_MAP.get("cellslot"), "quad4x8": _MODE_MAP.get("quad4x8"), "cluster4x8": _MODE_MAP.get("cluster4x8")}
-    map_ok = maps == {"cellslot": "cellslot", "quad4x8": "half", "cluster4x8": None}
+    maps = {k: _MODE_MAP.get(k) for k in ("cellslot", "quad4x8", "cluster4x8", "shd_half")}
+    map_ok = maps == {"cellslot": "cellslot", "quad4x8": "half", "cluster4x8": None, "shd_half": "shd_half"}
+    files = _file_cases(out, x, H, ent, _pack(base), rc)
+    wide = _wide_case()
     try:
         check_arrays(x, H, ent, _pack(base), "quad4x8", rc, 0)
         unknown_refused = False
     except SystemExit:
         unknown_refused = True
-    res = dict(tool="list_mult_check/3 selftest", synthetic=dict(n_solute=nS, n_waters=M - nS, rc=rc, ww_required=len(ww_near),
+    res = dict(tool=TOOL + " selftest", synthetic=dict(n_solute=nS, n_waters=M - nS, rc=rc, ww_required=len(ww_near),
                                                                ww_listed=len(ww_far), sw=len(sw), ss=len(ss)),
                cases=rows, mode_map=maps, mode_map_ok=map_ok, raw_mode_string_refused=unknown_refused,
-               all_ok=bool(ok and map_ok and unknown_refused and len(ww_near) > 10 and len(out_of_range) > 10))
+               file_cases=files, more_than_65536_molecules=wide,
+               all_ok=bool(ok and map_ok and unknown_refused and len(ww_near) > 10 and len(out_of_range) > 10
+                           and all(f["ok"] for f in files.values()) and all(w["ok"] for w in wide.values())))
     out.write_text(json.dumps(res, indent=1) + "\n")
     for k, v in rows.items():
         print(k, v["mode"], v["want"], v["got"], "ok" if v["ok"] else "MISMATCH")
+    for k, v in {**files, **wide}.items():
+        print(k, v["want"], v["got"], "ok" if v["ok"] else "MISMATCH")
     print("mode_map_ok", map_ok, "raw_mode_string_refused", unknown_refused)
     print("SELFTEST_PASS" if res["all_ok"] else "SELFTEST_FAIL")
     return 0 if res["all_ok"] else 2
@@ -384,7 +456,7 @@ def main():
     s.add_argument("--frame", type=int, default=0)
     s.add_argument("--entity", required=True)
     s.add_argument("--list", required=True)
-    s.add_argument("--mode", choices=("full", "half", "cellslot"), required=True)
+    s.add_argument("--mode", choices=MODES, required=True)
     s.add_argument("--rc", type=float, default=RC)
     s.add_argument("--out", required=True)
     a = ap.parse_args()

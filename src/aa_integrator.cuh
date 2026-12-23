@@ -5,7 +5,9 @@
 #ifndef GMX5X_AA_INTEGRATOR_CUH
 #define GMX5X_AA_INTEGRATOR_CUH
 
+#include <algorithm>
 #include <cstdint>
+#include <cstring>
 #include <vector>
 
 #include "aa_types.cuh"
@@ -243,6 +245,26 @@ AA_HD void aaLeapFrogAtom(float3& x, float3& v, float3 f, float im, float dt, fl
     x.z = fmaf(v.z, dt, x.z);
 }
 
+// ------------------------------------------------------------------------------------------------ split time step
+// AA-V2 Mode 2 (SOLIS): impulse r-RESPA with the PME mesh force as the slow part, as stock's mts = yes with
+// mts-level2-forces = longrange-nonbonded and mts-level2-factor = n. The kick of absolute step s uses
+// f = fNb + w * fPme with w = n where s % n == 0 and w = 0 between. In leap-frog form this is the symmetric product
+// kick_slow(n dt / 2) [kick_fast(dt / 2) drift(dt) kick_fast(dt / 2)]^n kick_slow(n dt / 2): symplectic and
+// time-reversible. fPme always holds the plain mesh force, so fNb + fPme is the physical force wherever PME ran.
+constexpr int kFlagPmePhase = 1 << 10;  // overflowFlags: the weight a graph was captured with is not this step's
+
+AA_HD bool aaPmeStep(int64_t step, int nPme) { return nPme <= 1 || step % nPme == 0; }
+AA_HD float aaPmeWeight(int64_t step, int nPme)
+{
+    return nPme <= 1 ? 1.0f : (step % nPme == 0 ? float(nPme) : 0.0f);
+}
+
+// fma(1, a, b) rounds once, exactly as a + b does: with w = 1 this is bit for bit the unsplit force.
+AA_HD float3 aaKickForce(float4 fNb, float4 fPme, float wPme)
+{
+    return make_float3(fmaf(wPme, fPme.x, fNb.x), fmaf(wPme, fPme.y, fNb.y), fmaf(wPme, fPme.z, fNb.z));
+}
+
 // One complete water step on the host/device: update the three atoms, SETTLE, correct v (stock: v = dx*invdt + v).
 // Stock removes COM motion after compute_globals, never inside the update (see aaStopCmKernel).
 // Returns the SETTLE warning (aaSettleWater) or a non-finite corrected velocity.
@@ -282,23 +304,89 @@ struct AaStepFlags
     int8_t calcVir;  // bCalcVir: constraint virial
     int8_t doEne;    // energy record after this step (doPerStep(s, nstenergy) || last step), md.cpp:1060
     int8_t doPC;     // C-rescale after compute_globals (doPerStep(s, nstpcouple)), md.cpp update_pcouple_after_coordinates
-    int8_t pad[2];
+    int8_t wPme;     // weight of the PME force in this step's kick (aaPmeWeight): 1, or n and 0 with a split time step
+    int8_t pad;
 };
 
-inline AaStepFlags aaStepFlagsFrom(const gmx5x::StepFlags& f)
+inline AaStepFlags aaStepFlagsFrom(const gmx5x::StepFlags& f, float wPme = 1.0f)
 {
     return { int8_t(f.doTC ? 1 : 0), int8_t(f.needKE ? 1 : 0), int8_t(f.bStopCM ? 1 : 0), int8_t(f.bCalcVir ? 1 : 0),
-             int8_t(f.doEne ? 1 : 0), int8_t(f.doPC ? 1 : 0), { 0, 0 } };
+             int8_t(f.doEne ? 1 : 0), int8_t(f.doPC ? 1 : 0), int8_t(wPme), 0 };
 }
 
 // Flags for step_rel = 0..cfg.nsteps inclusive (mdrun -nsteps N runs N + 1 iterations).
-inline std::vector<AaStepFlags> aaBuildFlagsTable(const gmx5x::ScheduleConfig& cfg)
+inline std::vector<AaStepFlags> aaBuildFlagsTable(const gmx5x::ScheduleConfig& cfg, int nPme = 1)
 {
     std::vector<AaStepFlags> t;
     t.reserve(size_t(cfg.nsteps + 1));
     for (int64_t rel = 0; rel <= cfg.nsteps; ++rel)
     {
-        t.push_back(aaStepFlagsFrom(gmx5x::computeStepFlags(cfg, cfg.initStep + rel, rel)));
+        t.push_back(aaStepFlagsFrom(gmx5x::computeStepFlags(cfg, cfg.initStep + rel, rel),
+                                    aaPmeWeight(cfg.initStep + rel, nPme)));
+    }
+    return t;
+}
+
+// The same flags for a run of any length in little memory (ORION's 32-bit audit: the full table takes 8 bytes per step,
+// 400 MB for 100 ns). Every period of the schedule divides `period`; only step 0 and the last two steps differ from the
+// repeating pattern. Slots: step 0, step nsteps - 1, step nsteps, then one period.
+AA_HD int64_t aaFlagsSlot(int64_t rel, int64_t period, int64_t nsteps)
+{
+    return rel <= 0 ? 0 : (rel >= nsteps ? 2 : (rel == nsteps - 1 ? 1 : 3 + rel % period));
+}
+
+struct AaFlagsTable
+{
+    int64_t                  period = 1, nsteps = 0;
+    std::vector<AaStepFlags> slots;
+
+    const AaStepFlags& operator[](size_t rel) const { return slots[size_t(aaFlagsSlot(int64_t(rel), period, nsteps))]; }
+    size_t             size() const { return size_t(nsteps + 1); }
+    // what aaFlagsNow reads on the device: period and nsteps in front of the slots
+    std::vector<AaStepFlags> deviceImage() const
+    {
+        const int64_t head[2] = { period, nsteps };
+        static_assert(sizeof(AaStepFlags) == sizeof(int64_t), "the two header words take the place of two entries");
+        std::vector<AaStepFlags> t(2 + slots.size());
+        std::memcpy(static_cast<void*>(t.data()), head, sizeof(head));
+        std::copy(slots.begin(), slots.end(), t.begin() + 2);
+        return t;
+    }
+};
+
+inline AaFlagsTable aaBuildFlags(const gmx5x::ScheduleConfig& cfg, int nPme = 1)
+{
+    AaFlagsTable t;
+    t.nsteps            = cfg.nsteps;
+    const int periods[] = { cfg.nsttcouple,    cfg.nstpcouple, cfg.nstcomm, cfg.nstcalcenergy, cfg.nstenergy, cfg.nstlog,
+                            gmx5x::computeNstGlobalComm(cfg), nPme };
+    for (const int n : periods)
+    {
+        if (n > 0 && t.period <= cfg.nsteps)
+        {
+            int64_t a = t.period, b = n;
+            while (b != 0)
+            {
+                const int64_t r = a % b;
+                a               = b;
+                b               = r;
+            }
+            t.period *= n / a;
+        }
+    }
+    t.period = std::min(t.period, cfg.nsteps + 1);  // periods without a short common multiple: one slot per step
+    for (const int64_t rel : { int64_t(0), std::max(cfg.nsteps - 1, int64_t(0)), cfg.nsteps })
+    {
+        t.slots.push_back(aaStepFlagsFrom(gmx5x::computeStepFlags(cfg, cfg.initStep + rel, rel),
+                                          aaPmeWeight(cfg.initStep + rel, nPme)));
+    }
+    gmx5x::ScheduleConfig endless = cfg;
+    endless.nsteps                = -1;
+    for (int64_t k = 0; k < t.period; ++k)
+    {
+        const int64_t rel = k == 0 ? t.period : k;  // never step 0
+        t.slots.push_back(aaStepFlagsFrom(gmx5x::computeStepFlags(endless, cfg.initStep + rel, rel),
+                                          aaPmeWeight(cfg.initStep + rel, nPme)));
     }
     return t;
 }
@@ -405,7 +493,8 @@ AA_D void aaBlockReduce(double (&val)[N], Put put)
 AA_D AaStepFlags aaFlagsNow(const AaStepFlags* __restrict__ table, const gmx5x::CouplingState* __restrict__ cs,
                             int64_t initStep)
 {
-    return table[cs->currentStep - initStep];
+    const int64_t* head = reinterpret_cast<const int64_t*>(table);  // AaFlagsTable::deviceImage
+    return table[2 + aaFlagsSlot(cs->currentStep - initStep, head[0], head[1])];
 }
 
 // Half-step KE tensor (xx, yy, zz, xy, xz, yz) and momentum + mass of one atom, accumulated in double.
@@ -441,6 +530,33 @@ AA_D void aaRaiseNonFinite(AaAccumulators* __restrict__ acc)
     }
 }
 
+// Force of atom i for one kick. With weight 0 (between two PME steps) fPme is not read: it holds an older step's force.
+AA_D float3 aaLoadKick(const float4* fNb, const float4* fPme, int i, float wPme)
+{
+    return wPme != 0.0f ? aaKickForce(fNb[i], fPme[i], wPme) : aaXyz(fNb[i]);
+}
+
+// Fail closed when a captured graph is replayed in the wrong phase of the split time step: full steps compare the
+// captured weight with the step table, plain steps with the step counter (they do not read the table).
+AA_D void aaCheckPmePhase(const AaStepFlags& fl, float wPme, AaAccumulators* __restrict__ acc)
+{
+    if (blockIdx.x == 0 && threadIdx.x == 0 && float(fl.wPme) != wPme)
+    {
+        atomicOr(&acc->overflowFlags, kFlagPmePhase);
+    }
+}
+
+// End of a plain step, called by one thread of its last kernel: phase check (n = 1 or 2), then the step counter.
+AA_D void aaAdvancePlainStep(gmx5x::CouplingState* __restrict__ cs, float wPme, AaAccumulators* __restrict__ acc)
+{
+    const int64_t s = cs->currentStep;
+    if (wPme != 1.0f && wPme != ((s & 1) ? 0.0f : 2.0f))
+    {
+        atomicOr(&acc->overflowFlags, kFlagPmePhase);
+    }
+    cs->currentStep = s + 1;
+}
+
 AA_D bool aaWaterFinite(const float3 (&x)[3], const float3 (&v)[3])
 {
     return aaFinite3(x[0]) && aaFinite3(x[1]) && aaFinite3(x[2]) && aaFinite3(v[0]) && aaFinite3(v[1]) && aaFinite3(v[2]);
@@ -451,6 +567,9 @@ AA_D bool aaWaterFinite(const float3 (&x)[3], const float3 (&v)[3])
 // SETTLE and the stock velocity correction; x and v written once. On flagged steps: half-step KE + momentum into
 // CouplingState::ekinAccum/vcmAccum (committed by aaCommitKineticKernel), constraint virial (scaled 0.5/dt^2, ABI
 // order) into AaAccumulators::virialConstraint (zeroed by the caller with the force accumulators).
+// wPme: weight of fPme in the kick. For any weight but 1 the constraint virial comes from a second update of a copy
+// with the plain force fNb + fPme (stock md.cpp, separateVirialConstraining): the constraint force of the weighted kick
+// would count the mesh part n times and shift the pressure. PME must have run on every calcVir step.
 template<int BlockSize>
 __global__ void __launch_bounds__(BlockSize)
         aaWaterUpdateSettleKernel(AaWaterArrays W,
@@ -464,10 +583,12 @@ __global__ void __launch_bounds__(BlockSize)
                                   const int64_t initStep,
                                   gmx5x::CouplingState* __restrict__ cs,
                                   AaAccumulators* __restrict__ acc,
-                                  const int zeroNb)
+                                  const int zeroNb,
+                                  const float wPme = 1.0f)
 {
     const AaStepFlags fl     = aaFlagsNow(d_flags, cs, initStep);
     const float       lambda = fl.doTC ? cs->lambda[0] : 1.0f;
+    aaCheckPmePhase(fl, wPme, acc);
     const int         w      = blockIdx.x * BlockSize + threadIdx.x;
     double            red[16];
 #pragma unroll
@@ -482,9 +603,16 @@ __global__ void __launch_bounds__(BlockSize)
         const float4 xO = W.wO[w], xH1 = W.wH1[w], xH2 = W.wH2[w];
         float3       x[3] = { aaXyz(xO), aaXyz(xH1), aaXyz(xH2) };
         float3       v[3] = { aaXyz(W.vO[w]), aaXyz(W.vH1[w]), aaXyz(W.vH2[w]) };
-        const float3 f[3] = { aaAdd(aaXyz(W.fNbO[w]), aaXyz(W.fPmeO[w])),
-                              aaAdd(aaXyz(W.fNbH1[w]), aaXyz(W.fPmeH1[w])),
-                              aaAdd(aaXyz(W.fNbH2[w]), aaXyz(W.fPmeH2[w])) };
+        const bool   ownVirPass = fl.calcVir && wPme != 1.0f;
+        const float3 f[3] = { aaLoadKick(W.fNbO, W.fPmeO, w, wPme), aaLoadKick(W.fNbH1, W.fPmeH1, w, wPme),
+                              aaLoadKick(W.fNbH2, W.fPmeH2, w, wPme) };
+        float3 fv[3] = { f[0], f[1], f[2] };
+        if (ownVirPass)
+        {
+            fv[0] = aaKickForce(W.fNbO[w], W.fPmeO[w], 1.0f);
+            fv[1] = aaKickForce(W.fNbH1[w], W.fPmeH1[w], 1.0f);
+            fv[2] = aaKickForce(W.fNbH2[w], W.fPmeH2[w], 1.0f);
+        }
         if (zeroNb)
         {
             const float4 z = make_float4(0.f, 0.f, 0.f, 0.f);
@@ -493,10 +621,13 @@ __global__ void __launch_bounds__(BlockSize)
             W.fNbH2[w]     = z;
         }
         float vir[6];
-        bool  warn;
+        bool  warn = false;
         if (fl.calcVir)
         {
-            warn = aaWaterStep<true>(sp, dt, invdt, invMO, invMH, lambda, fl.doTC != 0, box, invBox, x, v, f, vir);
+            float3     xv[3]   = { x[0], x[1], x[2] };
+            float3     vv[3]   = { v[0], v[1], v[2] };
+            const bool virWarn = aaWaterStep<true>(sp, dt, invdt, invMO, invMH, lambda, fl.doTC != 0, box, invBox, xv, vv,
+                                                   fv, vir);
             double abi[6];
             aaSettleVirToAbi(vir, double(0.5F / (dt * dt)), abi);  // stock's float scaleFactor (LYRA 0151 A7)
 #pragma unroll
@@ -504,8 +635,18 @@ __global__ void __launch_bounds__(BlockSize)
             {
                 red[10 + k] = abi[k];
             }
+            if (!ownVirPass)
+            {
+                warn = virWarn;
+#pragma unroll
+                for (int a = 0; a < 3; ++a)
+                {
+                    x[a] = xv[a];
+                    v[a] = vv[a];
+                }
+            }
         }
-        else
+        if (!fl.calcVir || ownVirPass)
         {
             warn = aaWaterStep<false>(sp, dt, invdt, invMO, invMH, lambda, fl.doTC != 0, box, invBox, x, v, f, vir);
         }
@@ -566,11 +707,12 @@ __global__ void __launch_bounds__(BlockSize)
                                        const float invMH,
                                        const AaBoxState* __restrict__ d_box,
                                        gmx5x::CouplingState* __restrict__ cs,
-                                       AaAccumulators* __restrict__ acc)
+                                       AaAccumulators* __restrict__ acc,
+                                       const float wPme = 1.0f)
 {
     if (IncStep && blockIdx.x == 0 && threadIdx.x == 0)
     {
-        cs->currentStep += 1;
+        aaAdvancePlainStep(cs, wPme, acc);
     }
     const int w = blockIdx.x * BlockSize + threadIdx.x;
     if (w >= W.nWaters)
@@ -582,9 +724,8 @@ __global__ void __launch_bounds__(BlockSize)
     const float4 xO = W.wO[w], xH1 = W.wH1[w], xH2 = W.wH2[w];
     float3       x[3] = { aaXyz(xO), aaXyz(xH1), aaXyz(xH2) };
     float3       v[3] = { aaXyz(W.vO[w]), aaXyz(W.vH1[w]), aaXyz(W.vH2[w]) };
-    const float3 f[3] = { aaAdd(aaXyz(W.fNbO[w]), aaXyz(W.fPmeO[w])),
-                          aaAdd(aaXyz(W.fNbH1[w]), aaXyz(W.fPmeH1[w])),
-                          aaAdd(aaXyz(W.fNbH2[w]), aaXyz(W.fPmeH2[w])) };
+    const float3 f[3] = { aaLoadKick(W.fNbO, W.fPmeO, w, wPme), aaLoadKick(W.fNbH1, W.fPmeH1, w, wPme),
+                          aaLoadKick(W.fNbH2, W.fPmeH2, w, wPme) };
     if (ZeroNb)
     {
         const float4 z = make_float4(0.f, 0.f, 0.f, 0.f);

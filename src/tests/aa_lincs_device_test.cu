@@ -194,7 +194,9 @@ bool runCase(uint64_t seed, float lambda, int doTC, float kick = 0.0F)
     fl.stopCM  = 0;
     fl.calcVir = 1;
     fl.doEne   = 1;
-    AaStepFlags* dfl = dcopy(std::vector<AaStepFlags>{ fl });
+    AaFlagsTable flagsTable;  // every slot = fl
+    flagsTable.slots = { fl, fl, fl, fl };
+    AaStepFlags* dfl = dcopy(flagsTable.deviceImage());
     gmx5x::CouplingState hcs;
     std::memset(&hcs, 0, sizeof(hcs));
     hcs.lambda[0]   = lambda;
