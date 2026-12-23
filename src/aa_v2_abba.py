@@ -46,7 +46,7 @@ ROOT = HERE.parent
 WORK = ROOT / ".work" / "vera" / "aa_v2"
 LOCK = Path("/tmp/gmx5x_local_rtx4080.lock")
 STOCK_IMAGE = "python:3.11-slim"  # Debian 13: the pinned stock build needs glibc 2.38 and libstdc++ 6.0.32
-ENGINE_BIN_IMAGE = "nvidia/cuda:12.2.2-base-ubuntu22.04"
+ENGINE_BIN_IMAGE = "nvidia/cuda:12.2.2-devel-ubuntu22.04"
 ENGINE_IN_IMAGE = "/opt/gmx5x_aa/bin/gmx5x_aa_v2"
 NS_DAY_TOL = 0.005
 SYSTEMS = {
@@ -158,7 +158,8 @@ def engine_cmd(eng, sysk, out, indir, args, env, name, start=None):
     start = start or WORK / "ref_m0" / sysk
     kind, path = eng["kind"], eng["path"]
     if kind == "sif":
-        a = ["apptainer", "exec", "--nv", "--cleanenv", "--no-home", "--pwd", "/w", "--bind",
+        wsl = ["--bind", "/usr/lib/wsl:/usr/lib/wsl:ro"] if Path("/dev/dxg").exists() else []  # WSL2: --nv alone does not reach the card
+        a = ["apptainer", "exec", "--nv", *wsl, "--cleanenv", "--no-home", "--pwd", "/w", "--bind",
              f"{indir}:/in:ro,{start}:/start:ro,{out}:/w"]
         for k, v in env.items():
             a += ["--env", f"{k}={v}"]

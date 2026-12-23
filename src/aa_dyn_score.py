@@ -106,7 +106,7 @@ import numpy as np
 
 _HERE = Path(__file__).resolve().parent
 _ROOT = _HERE.parent
-GATE_SCORE_SHA256 = "98ff20a80fee9791dee6eadb33a9c638cd9b4cb1843624bac8395de9962759cc"
+GATE_SCORE_SHA256 = "ea7d058273f78b67fe8cb917a026a6c9d517ae249a952ab46d0dd5bcd04e8fc3"
 
 
 def _sha256_file(p):

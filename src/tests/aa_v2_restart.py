@@ -154,6 +154,9 @@ def arc(a, fixture, args, out, tag):
         cmd = [tool, "exec", *(["--nv"] if a.live else []), "--cleanenv", "--contain", "--no-home",
                "--bind", f"{fixture[0]}:/in:ro", "--bind", f"{fixture[1]}:/start:ro",
                "--bind", f"{out}:/w", "--pwd", "/w"]
+        if a.live and Path("/dev/dxg").exists():
+            # A contained WSL2 launch needs both the device and its driver libraries.
+            cmd += ["--bind", "/dev/dxg", "--bind", "/usr/lib/wsl:/usr/lib/wsl:ro"]
         for k, v in settings.items():
             cmd.extend(["--env", f"{k}={v}"])
         paths = {str(fixture[0]): "/in", str(fixture[1] / "start.trr"): "/start/start.trr", str(out): "/w"}

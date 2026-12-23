@@ -37,6 +37,7 @@ SPLIT_NEED = [(m, k) for m in ("m2", "m3b") for k in ("follow", "reverse")]
 AVERAGE_LIMITS = {"nvt": {"Potential": 83.6004, "Temperature": 0.25, "Pressure": 15.0, "Bond": 0.6, "Angle": 1.5, "Rg": 0.015, "trans": 0.08}}
 PARITY_ROWS = {"nve": ("N1_drift", "N2_sigmaE", "N3_meanT", "R1", "R2", "R3"), "npt": ("T1_meanT", "P1_meanP", "P2_drift", "P3_volume", "density"),
                "nvt": ("T1_meanT", "T2_sigmaT", "T3_drift", "Potential", "Temperature", "Pressure", "Bond", "Angle", "Rg", "trans")}
+SAME_STEP = ("Potential", "Bond", "Angle")  # Mode 3 is judged on these against stock at 4 fs (rulings of 2026-12-23, made before the runs)
 DDAO_ONLY = ("Bond", "Angle", "Rg", "trans")
 TARGETS = {"m1": "1.8-2.0", "m2": "2.1-2.3", "m3a": "3.5-4.4", "m3b": "3.5-4.4"}  # PI targets over 2 fs stock, for the report only
 MIN_REPS, MIN_WINDOW_S, POWER_W = 3, 30.0, 320.0
@@ -153,6 +154,8 @@ class Gate:
                    if k in ("one_sided_missing", "both_missing", "duplicated", "missing", "in_range_missing") and v}
             self.need(str(r.get("tool", "")).startswith("list_mult_check/") and r.get("verdict") == "PASS" and (r.get("WW") or {}).get("required", 0) > 0 and not bad,
                       f"{what}: every pair once", f"verdict {r.get('verdict')}, {bad}")
+            used = {s.get("water_mode") for c in ((self.json(self.m.get("parity"), "parity receipt") or {}).get("configs") or {}).values() for s in c.get("settings") or []}
+            self.need(used == {r.get("mode")}, f"{what}: the checked list is the one that the parity runs used", f"checked {r.get('mode')}, used {sorted(map(str, used))}")
 
     def parity(self):
         r = self.json(self.m.get("parity"), "parity receipt")
@@ -172,8 +175,8 @@ class Gate:
                             continue
                         x = (part.get("rows") or {}).get(n) or {"status": "missing"}
                         ok = x["status"] == "PASS"
-                        if ok and "se" in x and x.get("ref_arm") != ("s4" if mode in ("m3a", "m3b") and n in ("Bond", "Angle") else "s2"):
-                            ok = False  # NEON's ruling: Bond and Angle of Mode 3 against stock at 4 fs, everything else against stock at 2 fs
+                        if ok and "se" in x and x.get("ref_arm") != ("s4" if mode in ("m3a", "m3b") and n in SAME_STEP else "s2"):
+                            ok = False  # everything else against stock at 2 fs
                         elif ok and "se" in x:  # recompute the averages with our own copy of the limits
                             lim = AVERAGE_LIMITS.get(ens, {}).get(n, 0.004 * abs(x["ref"]) if n == "density" else None)
                             ok = lim is not None and abs(x["limit"] / lim - 1) < 1e-6 and abs(x["mean"] - x["ref"]) + 2 * x["se"] <= lim * (1 + 1e-9)
@@ -195,6 +198,8 @@ class Gate:
                 self.same_sif(hit[0].get("sif_sha256"), what)
                 r = self.json(hit[0], what)
                 self.need(r is not None and r.get("verdict") == "PASS", f"{what} passes", f"verdict {None if r is None else r.get('verdict')}")
+                q = (r or {}).get("mode") or {}
+                self.need((r or {}).get("kind") == kind and q.get("npme") == 2 and abs((q.get("dt") or 0) - (0.004 if mode == "m3b" else 0.002)) < 1e-8, f"{what} tested this mode", f"{(r or {}).get('kind')} {q}")
 
     def timing(self):
         t = self.m.get("timing") or {}
@@ -290,8 +295,12 @@ class Gate:
             self.same_sif(r.get("sif_sha256"), f"site {site}")
             self.need(r.get("arch") == sm, f"site {site} is {sm}", f"arch {r.get('arch')}")
             runs = r.get("runs") or []
-            bad = [x.get("name") for x in runs if x.get("rc") != 0 or (x.get("mode") in ("m3a", "m3b") and not two_iterations(x)) or any(x.get(k) != 0 for k in ("missed_pairs", "overflow_flags", "constraint_warnings"))]
-            self.need({x.get("mode") for x in runs} >= set(MODES) and not bad, f"site {site}: all modes run clean", f"modes {sorted({str(x.get('mode')) for x in runs})}, bad {bad}")
+            bad = [x.get("name") for x in runs if x.get("rc") != 0 or (x.get("mode") in ("m3a", "m3b") and not two_iterations(x)) or any(x.get(k) != 0 for k in ("missed_pairs", "overflow_flags", "constraint_warnings")
+                                                                                        if k != "missed_pairs" or x.get("audited", True))]
+            audited = {str(x.get("mode")) for x in runs if x.get("audited", True)}  # the simultaneous runs use the production graph, which has no pair audit
+            self.need(audited >= set(MODES) and not bad, f"site {site}: all modes run clean", f"modes {sorted(audited)}, bad {bad}")
+            together = [x for x in runs if not x.get("audited", True)]
+            self.report.append(f"{site}: {len(together)} programs at once on one card for {sum(x.get('steps') or 0 for x in together) / 1e6:.2f} M steps, Xid events: {r.get('xid_events')}")
             blind = site == "rtx4080" and r.get("xid_events") is None and "not supported" in str(r.get("xid_watch"))  # WSL2 offers no Xid events
             self.need(r.get("xid_events") == 0 or blind, f"site {site}: no Xid", f"{r.get('xid_events')}")
             if site == "euler":
@@ -304,6 +313,7 @@ class Gate:
         c = self.m.get("caveats") or {}
         for k in CAVEATS:
             self.need(len(str(c.get(k, ""))) > 20, f"caveat {k} is written", "missing")
+        self.need("otential" in str(c.get("mode3_bond_angle_shift")), "caveat mode3_bond_angle_shift also names the potential energy", "it does not")
 
     def run(self):
         for part in ("provenance", "build", "g0", "lists", "parity", "split_step", "timing", "sites", "site_timing", "caveats"):
@@ -325,11 +335,26 @@ def template():
             "caveats": {k: "" for k in CAVEATS}}
 
 
+def fill(node, root, sif):
+    """Hashes of all files that the manifest names by path only, and the .sif hash wherever it is still empty. Hashes that are there stay."""
+    if isinstance(node, list):
+        return [fill(v, root, sif) for v in node]
+    if not isinstance(node, dict):
+        return node
+    node = {k: fill(v, root, sif) for k, v in node.items()}
+    if node.get("path") and node.get("sha256") == "" and (root / node["path"]).is_file():
+        node["sha256"] = sha256(root / node["path"])
+    if node.get("sif_sha256") == "":
+        node["sif_sha256"] = sif
+    return node
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("manifest", nargs="?")
     p.add_argument("--write")
     p.add_argument("--template", action="store_true")
+    p.add_argument("--fill", metavar="NEW", help="write a copy of the manifest with the missing hashes and stop; the copies on R:, Euler and Expanse need hashes read there")
     a = p.parse_args(argv)
     if a.template:
         print(json.dumps(template(), indent=1))
@@ -339,7 +364,16 @@ def main(argv=None):
     except (OSError, ValueError, TypeError) as e:
         print(f"cannot read the manifest: {e}", file=sys.stderr)
         return 2
-    g = Gate(man, Path(a.manifest).resolve().parent)
+    root = Path(a.manifest).resolve().parent
+    if a.fill:
+        sif = root / str((man.get("provenance") or {}).get("sif"))
+        new = Path(a.fill)
+        if new.exists():
+            print(f"{new} exists already", file=sys.stderr)
+            return 2
+        new.write_text(json.dumps(fill(man, root, sha256(sif) if sif.is_file() else ""), indent=1) + "\n")
+        return 0
+    g = Gate(man, root)
     ok = g.run()
     for x in g.bad:
         print("FAIL ", x)

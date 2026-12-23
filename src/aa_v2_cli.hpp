@@ -118,10 +118,18 @@ inline AaOptions parseAaOptions(int argc,char** argv)
     require(o.warmup>=0 && (o.plainConc==0 || o.plainConc==1) && o.overlapSolute>=-1 && o.overlapSolute<=1 &&
             (o.plainBlock==0 || o.plainBlock==32 || o.plainBlock==64 || o.plainBlock==128),"invalid launch option");
     auto& m=o.md;
-    if (!o.mdp.empty()) m=readAaMdp(o.mdp);
+    double overrideDt=0;
+    if (args.count("--dt"))
+    {
+        overrideDt=real(get("--dt"),"--dt");
+        if (overrideDt==2 || overrideDt==4) overrideDt/=1000;
+        require(overrideDt==.002 || overrideDt==.004,"supported --dt values are 0.002 and 0.004 ps");
+    }
+    if (!o.mdp.empty()) m=readAaMdp(o.mdp,overrideDt);
     else
     {
         m.vrescale=true;
+        if (overrideDt!=0) m.dt=overrideDt;
         m.nstlist=100;
         m.nstenergy=m.nstcalcenergy=o.mode=="bench"?1000:100;
         m.nsteps=(o.mode=="g1-nve" ? 50000 : o.mode.rfind("g1-",0)==0 ? 260000 : o.mode.rfind("g2-",0)==0 ? 500000 : 1000000);
@@ -135,12 +143,6 @@ inline AaOptions parseAaOptions(int argc,char** argv)
     }
     if (o.mode=="g1-nvt" || o.mode=="g2-nvt") {m.vrescale=true;m.crescale=false;}
     m.nsteps=count("--nsteps",o.mode=="g0"?1:m.nsteps);
-    if (args.count("--dt"))
-    {
-        m.dt=real(get("--dt"),"--dt");
-        if (m.dt==2 || m.dt==4) m.dt/=1000;
-    }
-    require(m.dt==.002 || m.dt==.004,"supported --dt values are 0.002 and 0.004 ps");
     // An explicit MDP is authoritative. Only the no-MDP compatibility
     // preset selects stronger LINCS automatically at 4 fs.
     m.lincsOrder=num("--lincs-order",o.mdp.empty() && m.dt>.003 ? 6 : m.lincsOrder);
@@ -199,6 +201,25 @@ inline AaOptions parseAaOptions(int argc,char** argv)
     o.checkpoint=!o.cpo.empty() || !o.cpi.empty() || o.autoResume || args.count("--checkpoint-every") || o.mode=="md";
     require(!o.checkpoint || (o.mode!="g0" && o.mode!="bench"),"G0 and benchmark do not accept checkpoint options");
     if (o.checkpoint && o.cpo.empty()) o.cpo=o.cpi.empty()?o.out+"/state.cpt":o.cpi;
+    if (o.checkpoint)
+    {
+        const auto path=fs::weakly_canonical(fs::absolute(o.cpo));
+        const auto root=fs::weakly_canonical(fs::absolute(o.out));
+        if (path.parent_path()==root)
+        {
+            const auto name=path.filename().string();
+            const std::set<std::string> managed={".aa.lock","run_summary.json","energies.csv",
+                    "traj.trr","solute.trr","traj.xtc","solute.xtc"};
+            require(!managed.count(name),"checkpoint conflicts with engine output: "+name);
+            if (name.rfind("spot_",0)==0)
+                for (auto s:o.spots)
+                {
+                    const auto prefix="spot_"+std::to_string(s);
+                    for (const auto suffix:{".json",".trr",".trr.part","_forces.f64","_list_inner.i32","_list_core.i32"})
+                        require(name!=prefix+suffix,"checkpoint conflicts with spot output: "+name);
+                }
+        }
+    }
     if (o.autoResume && o.cpi.empty() && fs::exists(o.cpo)) o.cpi=o.cpo;
     return o;
 }
@@ -212,6 +233,15 @@ inline void aaValidateMasses(const AaLoadedSystem& s,const AaOptions& opt)
     if (opt.md.dt>.003 && !s.constraints.empty())
         require(opt.md.lincsOrder>=6 && opt.md.lincsIter>=2,
                 "4 fs constrained solutes require lincs-order >= 6 and lincs-iter >= 2");
+    // As grompp (check_bonds_timestep): fewer than 5 steps per vibration of a flexible bond is an error.
+    for (const auto& b:s.bonds)
+    {
+        const double m1=s.solMass[b.i],m2=s.solMass[b.j];
+        if (!(b.kb>0 && m1>0 && m2>0)) continue;
+        const double fs=2000*M_PI*std::sqrt(m1*m2/((m1+m2)*b.kb));
+        require(fs>=5000*opt.md.dt,"solute bond "+std::to_string(b.i+1)+"-"+std::to_string(b.j+1)+" vibrates in "+
+                std::to_string(fs)+" fs, fewer than 5 time steps. Use a smaller --dt or constrain it");
+    }
     std::vector<unsigned> bonds(s.solMass.size());
     for (const auto& c:s.constraints) {++bonds[c.i];++bonds[c.j];}
     for (size_t i=0;i<s.solHydrogen.size();++i)

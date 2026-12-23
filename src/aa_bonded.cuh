@@ -250,76 +250,101 @@ AA_HD void aaEvalPair14(
     }
 }
 
+// The terms of all kinds in one row, bonds first; every kind starts with a new warp, so no warp mixes two kinds.
+struct AaBondedRows
+{
+    int angles, dihs, harmImps, pairs14, total;
+};
+
+AA_HD AaBondedRows aaBondedRows(const AaBondedLists& B)
+{
+    AaBondedRows r{};
+    r.angles   = (B.nBonds + 31) & ~31;
+    r.dihs     = r.angles + ((B.nAngles + 31) & ~31);
+    r.harmImps = r.dihs + ((B.nDihs + 31) & ~31);
+    r.pairs14  = r.harmImps + ((B.nHarmImps + 31) & ~31);
+    r.total    = r.pairs14 + B.nPairs14;
+    return r;
+}
+
 #ifdef __CUDACC__
 
-// All bonded terms and 1-4 pairs, spread over as many blocks as the longest list needs.
+// All bonded terms and 1-4 pairs, one thread per term. Block `block` of `blocks`, 128 threads each; all sums are atomic,
+// so such blocks can run beside other solute blocks (aa_v2_colaunch.cuh).
 template<bool CalcEV>
-__global__ void aaBondedAllKernel(
+AA_D void aaBondedBlock(
+    const int                      block,
+    const int                      blocks,
     AaSoluteArrays                 S,
     AaBondedLists                  B,
     const AaBoxState* __restrict__ d_box,
     AaAccumulators* __restrict__   d_acc)
 {
     const AaBoxState boxState = *d_box;
-    const int tid    = blockIdx.x * blockDim.x + threadIdx.x;
-    const int stride = gridDim.x * blockDim.x;
+    const AaBondedRows rows = aaBondedRows(B);
 
     double eBond = 0.0, eAngle = 0.0, eProp = 0.0, eImp = 0.0, eLj14 = 0.0, eCoul14 = 0.0;
     double vir[6] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
 
-    auto addF = [&](int idx, float3 f) {
-        atomicAdd(&S.fNb[idx].x, f.x);
-        atomicAdd(&S.fNb[idx].y, f.y);
-        atomicAdd(&S.fNb[idx].z, f.z);
-    };
-
-    for (int idx = tid; idx < B.nBonds; idx += stride)
+    // every kind starts with a new warp, so all lanes of a warp take the same branch; lanes behind the last term idle
+    const float3 zero = make_float3(0.0f, 0.0f, 0.0f);
+    const auto   at   = [&](int atom) { const float4 v = S.xq[atom]; return make_float3(v.x, v.y, v.z); };
+    for (int row = block * 128 + int(threadIdx.x); (row & ~31) < rows.total; row += blocks * 128)
     {
-        const AaHarmBond b = B.d_bonds[idx];
-        const float4 xi = S.xq[b.i], xj = S.xq[b.j];
-        float3 fi, fj;
-        aaEvalHarmBond<CalcEV>(b, make_float3(xi.x, xi.y, xi.z), make_float3(xj.x, xj.y, xj.z),
-                               boxState.box, boxState.invBox, fi, fj, eBond, vir);
-        addF(b.i, fi); addF(b.j, fj);
-    }
-    for (int idx = tid; idx < B.nAngles; idx += stride)
-    {
-        const AaHarmAngle a = B.d_angles[idx];
-        const float4 xi = S.xq[a.i], xj = S.xq[a.j], xk = S.xq[a.k];
-        float3 fi, fj, fk;
-        aaEvalHarmAngle<CalcEV>(a, make_float3(xi.x, xi.y, xi.z), make_float3(xj.x, xj.y, xj.z),
-                                make_float3(xk.x, xk.y, xk.z), boxState.box, boxState.invBox,
-                                fi, fj, fk, eAngle, vir);
-        addF(a.i, fi); addF(a.j, fj); addF(a.k, fk);
-    }
-    for (int idx = tid; idx < B.nDihs; idx += stride)
-    {
-        const AaPeriodicDih d = B.d_dihs[idx];
-        const float4 xi = S.xq[d.i], xj = S.xq[d.j], xk = S.xq[d.k], xl = S.xq[d.l];
-        float3 fi, fj, fk, fl;
-        aaEvalPeriodicDih<CalcEV>(d, make_float3(xi.x, xi.y, xi.z), make_float3(xj.x, xj.y, xj.z),
-                                  make_float3(xk.x, xk.y, xk.z), make_float3(xl.x, xl.y, xl.z),
-                                  boxState.box, boxState.invBox, fi, fj, fk, fl, eProp, eImp, vir);
-        addF(d.i, fi); addF(d.j, fj); addF(d.k, fk); addF(d.l, fl);
-    }
-    for (int idx = tid; idx < B.nHarmImps; idx += stride)
-    {
-        const AaHarmImproper d = B.d_harmImps[idx];
-        const float4 xi = S.xq[d.i], xj = S.xq[d.j], xk = S.xq[d.k], xl = S.xq[d.l];
-        float3 fi, fj, fk, fl;
-        aaEvalHarmImproper<CalcEV>(d, make_float3(xi.x, xi.y, xi.z), make_float3(xj.x, xj.y, xj.z),
-                                   make_float3(xk.x, xk.y, xk.z), make_float3(xl.x, xl.y, xl.z),
-                                   boxState.box, boxState.invBox, fi, fj, fk, fl, eImp, vir);
-        addF(d.i, fi); addF(d.j, fj); addF(d.k, fk); addF(d.l, fl);
-    }
-    for (int idx = tid; idx < B.nPairs14; idx += stride)
-    {
-        const AaPair14 pr = B.d_pairs14[idx];
-        const float4 xi = S.xq[pr.i], xj = S.xq[pr.j];
-        float3 fi, fj;
-        aaEvalPair14<CalcEV>(pr, make_float3(xi.x, xi.y, xi.z), make_float3(xj.x, xj.y, xj.z),
-                             boxState.box, boxState.invBox, fi, fj, eLj14, eCoul14, vir);
-        addF(pr.i, fi); addF(pr.j, fj);
+        float3 fi = zero, fj = zero, fk = zero, fl = zero;
+        if ((row & ~31) < rows.angles)
+        {
+            const bool       used = row < B.nBonds;
+            const AaHarmBond b    = B.d_bonds[used ? row : 0];
+            const float3     xi = at(b.i), xj = at(b.j);
+            if (used) aaEvalHarmBond<CalcEV>(b, xi, xj, boxState.box, boxState.invBox, fi, fj, eBond, vir);
+            aaWarpAdd3(S.fNb, used ? b.i : -1, fi);
+            aaWarpAdd3(S.fNb, used ? b.j : -1, fj);
+        }
+        else if ((row & ~31) < rows.dihs)
+        {
+            const int         idx  = row - rows.angles;
+            const bool        used = idx < B.nAngles;
+            const AaHarmAngle a    = B.d_angles[used ? idx : 0];
+            const float3      xi = at(a.i), xj = at(a.j), xk = at(a.k);
+            if (used) aaEvalHarmAngle<CalcEV>(a, xi, xj, xk, boxState.box, boxState.invBox, fi, fj, fk, eAngle, vir);
+            aaWarpAdd3(S.fNb, used ? a.i : -1, fi);
+            aaWarpAdd3(S.fNb, used ? a.j : -1, fj);
+            aaWarpAdd3(S.fNb, used ? a.k : -1, fk);
+        }
+        else if ((row & ~31) < rows.pairs14)
+        {
+            const bool harm = (row & ~31) >= rows.harmImps;
+            const int  idx  = row - (harm ? rows.harmImps : rows.dihs);
+            const bool used = idx < (harm ? B.nHarmImps : B.nDihs);
+            int        i, j, k, l;
+            if (harm)
+            {
+                const AaHarmImproper d = B.d_harmImps[used ? idx : 0];
+                i = d.i; j = d.j; k = d.k; l = d.l;
+                if (used) aaEvalHarmImproper<CalcEV>(d, at(i), at(j), at(k), at(l), boxState.box, boxState.invBox, fi, fj, fk, fl, eImp, vir);
+            }
+            else
+            {
+                const AaPeriodicDih d = B.d_dihs[used ? idx : 0];
+                i = d.i; j = d.j; k = d.k; l = d.l;
+                if (used) aaEvalPeriodicDih<CalcEV>(d, at(i), at(j), at(k), at(l), boxState.box, boxState.invBox, fi, fj, fk, fl, eProp, eImp, vir);
+            }
+            aaWarpAdd3(S.fNb, used ? i : -1, fi);
+            aaWarpAdd3(S.fNb, used ? j : -1, fj);
+            aaWarpAdd3(S.fNb, used ? k : -1, fk);
+            aaWarpAdd3(S.fNb, used ? l : -1, fl);
+        }
+        else
+        {
+            const int      idx  = row - rows.pairs14;
+            const bool     used = idx < B.nPairs14;
+            const AaPair14 pr   = B.d_pairs14[used ? idx : 0];
+            const float3   xi = at(pr.i), xj = at(pr.j);
+            if (used) aaEvalPair14<CalcEV>(pr, xi, xj, boxState.box, boxState.invBox, fi, fj, eLj14, eCoul14, vir);
+            aaWarpAdd3(S.fNb, used ? pr.i : -1, fi);
+            aaWarpAdd3(S.fNb, used ? pr.j : -1, fj);
+        }
     }
 
     if (CalcEV)
@@ -347,6 +372,18 @@ __global__ void aaBondedAllKernel(
     }
 }
 
+template<bool CalcEV>
+__global__ void aaBondedAllKernel(
+    AaSoluteArrays                 S,
+    AaBondedLists                  B,
+    const AaBoxState* __restrict__ d_box,
+    AaAccumulators* __restrict__   d_acc)
+{
+    aaBondedBlock<CalcEV>(int(blockIdx.x), int(gridDim.x), S, B, d_box, d_acc);
+}
+
+inline int aaBondedBlocks(const AaBondedLists& B) { return (aaBondedRows(B).total + 127) / 128; } // 128 threads each
+
 inline void launchBonded(
     AaSoluteArrays    S,
     AaBondedLists     B,
@@ -355,12 +392,8 @@ inline void launchBonded(
     AaAccumulators*   d_acc,
     cudaStream_t      stream)
 {
-    const int maxN = (B.nBonds > B.nAngles ? B.nBonds : B.nAngles);
-    const int maxM = (B.nDihs  > B.nPairs14 ? B.nDihs : B.nPairs14);
-    const int maxP = (maxN > maxM ? maxN : maxM);
-    const int top  = (maxP > B.nHarmImps ? maxP : B.nHarmImps);
-    if (top <= 0) return;
-    const int blocks = (top + 127) / 128;
+    const int blocks = aaBondedBlocks(B);
+    if (blocks == 0) return;
     if (calcEV)
         aaBondedAllKernel<true><<<blocks, 128, 0, stream>>>(S, B, d_box, d_acc);
     else

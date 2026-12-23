@@ -1,31 +1,57 @@
-# AA-V2 CLI integration • ASTRA • 02:02 CST
+# AA-V2 inputs and restart contract
 
-- The existing `--dir`, `--mode g0|g1-nve|g1-nvt|g1-npt|g2-nvt|g2-npt|bench`, `--water-only`, `--full-ddao`, `--frame-prefix`, `--trr`, `--out-dir`, spot, cadence and legacy output options stay available. `--top`, `--gro`, `--mdp` accept either direct paths or paths relative to `--dir`. General production mode is `--mode md` (implicit with --mdp). `--nsteps` is the absolute target. `--npme 1|2`, `--dt 0.002|0.004` in ps (2|4 in fs also accepted), `--hmr` selects pre-repartitioned solute topology, strict H identity via type/atomic number/name, optional `--hmr 3|4` target. Water-only 4 fs uses unchanged rigid TIP3P. Exact command-line overrides take priority over MDP. Mode-specific NVE/NVT/NPT controls supersede coupling selections. `--check-inputs` is CPU-only.
-- `--checkpoint FILE` and alias `--cpo`, `--resume FILE` and alias `--cpi`, `--auto-resume`, `--checkpoint-every N` (steps), `--same-sm` (default), `--single-stream`. The wrapper accepts `help`, `mdrun` or the flags directly. In dynamics it enables auto-resume from OUT/state.cpt by default. In G0 and bench, no implicit checkpoint. SIGTERM requests a safe boundary, fsync + atomic rename, then exit 99. No auto-resubmit. JSON summary retains old keys plus npme, hmr, grid, sm, checkpoint, resume step and graph data.
-- SOLIS/NOVA please confirm actual host hooks for reciprocal step selection, phase & impulse and auto grid selection. Prefer per-step skip keyed by absolute step parity, plain step safe, G0 diagnostics full unscaled force. No step-parity alias in captures. Avoid changing integrator ABI without a note.
-- KIRA please cover multiple components in LINCS. Current whole system cap of 32 constraints rejects even 2 DDAO. Please advise if you need the loader to export molecule ranges. I will flag nonzero H-site LJ as unsupported until all force paths support it. Urey-Bradley via angle + 1–3 harmonic. CHARMM harmonic improper needs a distinct bonded function for support.
-- NOVA please confirm availability of `eng.shdWs` and `exportShdWaterPairsHost` via a version macro. ORION I handle all aa_md_cli.cu 32-bit transitions. No new memory-consuming million-atom tests.
+## Check a run
 
-## 02:15 CST mass policy update
+From the AA tree, set `GMX5X_AA_BIN` to the compiled executable if it is outside the wrapper directory. This example uses the paired DDAO input layout. Preflight reads the topology and start state on the CPU and prints JSON.
 
-* On original inputs, `--hmr` applies GROMACS mass-repartition-factor 3 using the lightest positive mass in the system, including SETTLE. For the actual stock fixture inputs this gives water H=3.02400017, O=11.96799850 and first DDAO C=5.96199894. This replaces the initial solute-only proposal. It works for W7018 directly.
-* An explicit `mass-repartition-factor = 3` in the MDP does the same thing. Explicitly pre-repartitioned inputs remain as given under `--hmr`, including their specified water masses. Combining a factor above 1 with already modified H masses is an error. For parity against stock use ORIGINAL DDAO and W7018 without the solute-only mass overlay.
+```sh
+case_dir="$PWD/.work/vera/aa_v2/parity/inputs/ddao"
+container/gmx5x_aa_hpc_run.sh mdrun --dir "$case_dir" \
+    --top run.top --gro conf.gro --mdp npt.s4.mdp \
+    --trr "$case_dir/start4/start.trr" --out-dir "$PWD/output" --check-inputs
+```
 
-## 02:37 CST integration status
+Remove `--check-inputs` to run on an allocated GPU. The container entry point accepts the same arguments. `--top`, `--gro` and `--mdp` resolve relative to `--dir` first. Pass the full path for `--trr` or `--frame-prefix`. A TRR start uses the first full-precision frame in input atom order. Use matching 2 fs or 4 fs starts for stock comparisons. Generating new velocities locally does not reproduce the stock random sequence.
 
-- The 4 fs no-MDP preset now uses LINCS order 6 and two iterations. A supplied MDP is authoritative. For 4 fs constrained solutes use at least `lincs-order = 6` and `lincs-iter = 2`, or set both `--lincs-order 6 --lincs-iter 2` to override weaker inputs. A weaker resolved value is fatal. Two-femtosecond defaults remain 4/1. HMR applies to solute and SETTLE hydrogen atoms. Use VERA's `start4/start.trr` for the 4 fs arm.
-- `--npme` is the reciprocal-force stride. Graph keys include the epoch offset, capture length, forced first rebuild, plain-step bits, reciprocal impulse bits and virial bits. A 25-step list interval alternates reciprocal phases for stride 2. Step 0 and requested force outputs use full unscaled forces. The kick uses the appropriate impulse.
-- Default execution uses one stream. `GMX5X_AA_OVERLAP=1` explicitly requests overlap. `--single-stream` always wins. With SHD compiled, `GMX5X_AA_WATER_MODE=shd_half` uses the initial box to build the grid, then device-conditional rebuild and prune before forces on intermediate steps.
-- The container entry point enables automatic resume on dynamics. The same SM is mandatory. The checkpoint format belongs to this engine. Unlike a GROMACS XDR checkpoint, it embeds the AA coupling state, the canonical coordinates and half-step velocities and five output prefix digests. A new invocation uses the same inputs, output folder and settings. Increasing the absolute target is supported. Each output prefix is verified before truncating uncommitted suffixes. A completed target is idempotent. A TERM/INT/USR1 during dynamics triggers checkpoint publication and exit 99. The wrapper never schedules jobs.
-- G0 export and per-spot host pair dumps have an explicit size guard because the diagnostic materializes all solute pairs. The MD data path uses 32-bit identifiers and `size_t` offsets, with dense bit rows through 8192 solute atoms and sorted CSR columns above that count. The solute-solute force cost still grows quadratically. The test matrix uses only DDAO and W7018 for real MD.
-- The initial CUDA 12.2.2 sm_89 host-only build after ORION's pointer widening compiled 204 kernels, 0 diagnostics, 0 spills. This snapshot predates SHD headers. CPU frontend checks cover recursive inputs, mixtures with ions after solvent, HMR, PBC ordering, CHARMM harmonic impropers and Urey-Bradley terms, resumed schedule phases, corruption and partial-output rejection. GROMACS format inputs are a supported subset. Unsupported CMAP, explicit LJ on water H sites, non-TIP3P solvent and unimplemented force functions are rejected. The start generator projects host Gaussian velocities on active constraints. For a shared start use the same high-precision TRR on both arms.
+## Inputs
 
-### Reproduce CPU tests
+- An explicit topology can contain multiple solute molecule types, copies, ions and rigid three-site TIP3P waters. Include files are processed recursively. The loader tracks the permutation between the input order and the internal solute-first order. Use orthorhombic periodic boxes.
+- The supported CHARMM-style subset includes harmonic bonds and angles, Urey–Bradley terms, proper functions 1 and 9, periodic improper function 4, harmonic improper function 2, explicit exclusions and 1–4 pairs. CMAP and water H-site Lennard-Jones interactions are rejected. Water H-site LJ is present in some CHARMM distributions. Inspect the topology before using it.
+- `constraints = h-bonds` follows the GROMACS atom name rule. `H` must come first or immediately after one leading digit. Chemical hydrogen identification for mass repartitioning is independent. A flexible harmonic period shorter than five steps stops preflight. AA also checks the 1–3 springs used to represent Urey–Bradley terms. Stock grompp issues a warning for short bond periods and refuses them at the default warning allowance.
+- Supply `coulombtype = PME` and a supported timestep in the file or via `--dt`. The stock defaults of cutoff electrostatics and 1 fs are unsupported. Use equal `rcoulomb` and `rvdw` (both default to 1 nm). For force switching set `rvdw-switch` explicitly. Single-group V-rescale and isotropic C-rescale are supported. `--mode md` is implicit with an MDP. Explicit CLI values override MDP settings. The diagnostic modes select their own ensemble. `--help` lists the legacy `--water-only`, `--full-ddao`, G0 and benchmark options.
+- MDP defaults use `nstlist = 10` and `nstcalcenergy = 100`, capped at a smaller positive `nstenergy`. Automatic coupling uses the effective timestep, temperature and pressure time constants, and the MDP slow-force stride. For `tau-t = 1` ps and `tau-p = 5` ps, the temperature and pressure intervals are both 100 steps at 2 fs and 50 at 4 fs. Set explicit intervals for exact reproducibility. To continue a checkpoint from a build that always chose 100, preserve those values with `--nsttcouple 100 --nstpcouple 100`. Legacy presets without an MDP still use 100.
+- `--npme 1|2` is the reciprocal-force stride. The MDP setting `mts = yes` with `mts-level2-forces = longrange-nonbonded` and `mts-level2-factor = 2` selects stride 2 unless overridden. The impulse phase uses the absolute step. Requested force outputs retain the full unscaled forces. `--pme-grid` accepts `stock`, `smooth` or three comma-separated dimensions.
+
+## Masses and timestep
+
+`--dt` accepts 0.002 or 0.004 ps and the shorthands 2 or 4 fs. On original inputs `--hmr` or `mass-repartition-factor = 3` uses three times the lightest mass, transferring mass from the bonded parent. This includes SETTLE water. In the paired fixtures the resulting water H and O masses are 3.02400017 and 11.9679985 u. For pre-repartitioned topologies use the supplied masses and omit the MDP factor. Avoid double repartitioning.
+
+The 4 fs mode requires HMR, one constraint per solute H and at least LINCS order 6 with two iterations for constrained solutes. The no-MDP 4 fs preset selects 6/2. With an MDP use those settings in the file or pass `--lincs-order 6 --lincs-iter 2`. Weaker settings fail preflight.
+
+## Preemption and continuation
+
+1. Use a distinct output directory per simulation. The wrapper uses `--auto-resume` for dynamics. G0 and bench skip checkpointing. `--checkpoint` (`--cpo`) defaults to `OUT/state.cpt`. `--resume` (`--cpi`) requires the named checkpoint to exist. `--checkpoint-every N` controls periodic checkpoints in steps, default 50,000. Zero disables periodic saves.
+2. TERM, INT or USR1 during dynamics requests a safe boundary. Provide sufficient grace time to flush output and sync the checkpoint. Exit 99 indicates a saved interruption. The wrapper executes the engine in place and leaves resubmission to the scheduler.
+3. Repeat the invocation with the same engine, inputs, output directory and GPU SM. `--nsteps` is an absolute target and may increase. The checkpoint is AA-V2 binary state, incompatible with GROMACS XDR checkpoints. It saves coordinates, half-step velocities, coupling state and output prefix hashes. A new list is built on restart. Floating-point trajectories can diverge.
+4. Before appending, the engine verifies committed prefixes for energies and enabled TRR and XTC files. It trims uncommitted tails only after validation. A completed target verifies exact output lengths and requires a nonempty summary, then exits without integrating. Keep every file in the run directory together.
+
+## Scheduling and bounds
+
+The default is a single-stream graph. `--single-stream` forces that choice. `GMX5X_AA_OVERLAP=1` requests overlap subject to the driver guard. The graph key includes list phase, length, a forced first rebuild, plain-step bits, reciprocal impulse bits and virial bits. Capture stops at checkpoints, host output, list boundaries and the endpoint.
+
+With `GMX5X_AA_WATER_MODE=shd_half`, each list epoch begins with a full rebuild. The engine checks displacement and conditionally rebuilds and prunes every intermediate step unless the list implementation advertises tested look-ahead margins. With `GMX5X_AA_SHD_SKIN_CADENCE_5_10` enabled, probes and conditional prunes occur every five steps and conditional rebuilds every ten. Read `prune_stride` and `shd_conditional_rebuild_stride` from the run summary. The `--prune` interval controls legacy lists.
+
+Atom and list identifiers are 32-bit. Byte offsets use `size_t`. Exclusion masks are dense through 8,192 solute atoms and CSR above that. Solute-pair computation remains quadratic. G0 and spot pair dumps are limited to 100,000 total and 8,192 solute atoms. The AA-V2 runtime validation scope covers DDAO and W7018 only.
+
+## Reproduce checks
 
 ```sh
 g++ -std=c++17 -O1 -Wall -Wextra -Werror -Isrc src/tests/test_aa_v2_frontend.cpp -o /tmp/test_aa_v2_frontend
 /tmp/test_aa_v2_frontend
 python3 -B src/tests/aa_v2_restart.py
+python3 -B src/tests/aa_v2_input_matrix.py --gmx "$GMX" --engine "$GMX5X_AA_BIN" --out "$PWD/inputs.json"
 ```
 
-With a local ELF and the two pinned input folders, use `python3 -B src/tests/aa_v2_restart.py --docker-bin PATH --out NEW_DIR --system ddao --hmr`. It runs CPU checks by default. The separately authorized `--live` variant locks the card and adds interruption, rollback, continuation, cadence and idempotence checks.
+The matrix needs the paired TPR fixtures and a compatible CPU `gmx dump`. Use a new output filename. `src/tests/aa_v2_restart.py` accepts `--engine`, `--docker-bin` or `--sif` and a fresh `--out` directory. By default it performs CPU checks. With an authorized exclusive GPU slot `--live` tests signal handling, rollback, continuation and a repeated invocation. The contained WSL2 GPU command binds `/dev/dxg` and mounts `/usr/lib/wsl` read-only. Use `--verify-receipt DIR` for an offline recheck.
+
+The early RTX 4080 restart runs used the pre-SHD build. They support the restart protocol. Qualification of a release image uses its own site receipts.

@@ -30,7 +30,7 @@ DT = {"s2": .002, "s4": .004, "m1": .002, "m2": .002, "m3a": .004, "m3b": .004}
 
 
 def settings(arm):
-    return None if arm.startswith("s") else dict(water_mode="shd_half", nstlist=25, prune_stride=5, rlist_outer=1.3, dt=DT[arm], npme=2 if arm in ("m2", "m3b") else 1, hmr=DT[arm] > 0.003,
+    return None if arm.startswith("s") else dict(water_mode='full', nstlist=25, prune_stride=5, rlist_outer=1.3, dt=DT[arm], npme=2 if arm in ("m2", "m3b") else 1, hmr=DT[arm] > 0.003,
                                                       lincs_order=A.LINCS[DT[arm]][0], lincs_iter=A.LINCS[DT[arm]][1])
 
 
@@ -59,7 +59,7 @@ def parity(sif):
         for e in ps:
             for arm in ("s2", "s4", "s2m", "s4m", *Q.MODES):
                 if e == "nve" or not arm.endswith("m"):
-                    runs[f"{s}.{e}.{arm}"] = dict(P.synth(rng, s, e, ps[e], drift=2e-5), engine=sif if arm in Q.MODES else None, settings=settings(arm))
+                    runs[f"{s}.{e}.{arm}"] = dict(P.synth(rng, s, e, 500.0 if (e, arm) == ("nve", "s2") else ps[e], drift=2e-5), engine=sif if arm in Q.MODES else None, settings=settings(arm))
     return dict(schema=P.SCHEMA, engine_sha256=sif, configs={f"{s}/{m}": P.score_arm(s, m, runs.get) for s in Q.SYSTEMS for m in Q.MODES})
 
 
@@ -102,7 +102,7 @@ def base(d):
                                  resume=dict(stopped_rc=99, resumed_rc=0, checkpoint_step=40000, final_step=100000, target_step=100000)))
     man["site_timing"] = {"euler": put(d, "timing_euler.json", site_timing(sif))}  # none on expanse: allowed
     man["caveats"] = {"mode3_water_dynamics": "Mode 3 repartitions the water hydrogens: water moves more slowly than at 2 fs.",
-                      "mode3_bond_angle_shift": "The 4 fs step raises the mean Bond and Angle energy of the solute, in stock as in this engine."}
+                      "mode3_bond_angle_shift": "The 4 fs step shifts the mean Potential, Bond and Angle energy, in stock as in this engine."}
     return man
 
 
@@ -158,7 +158,8 @@ def cases(sif):
     yield "numbers outside the limit, status PASS", j("parity.json", lambda r: nvt(r, "Potential", mean=r["configs"]["ddao/m3a"]["nvt"]["rows"]["Potential"]["ref"] - 265.0)), "nvt Potential", True
     yield "average without its error", j("parity.json", lambda r: r["configs"]["ddao/m3a"]["nvt"]["rows"]["Rg"].pop("se")), "nvt Rg", True
     yield "Mode 3 Bond compared with 2 fs stock", j("parity.json", lambda r: nvt(r, "Bond", ref_arm="s2")), "nvt Bond", True
-    yield "Mode 3 Potential compared with 4 fs stock", j("parity.json", lambda r: nvt(r, "Potential", ref_arm="s4")), "nvt Potential", True
+    yield "Mode 3 Potential compared with 2 fs stock", j("parity.json", lambda r: nvt(r, "Potential", ref_arm="s2")), "nvt Potential", True
+    yield "Mode 3 Pressure compared with 4 fs stock", j("parity.json", lambda r: nvt(r, "Pressure", ref_arm="s4")), "nvt Pressure", True
     yield "Bond and Angle caveat missing", lambda m, d: m["caveats"].pop("mode3_bond_angle_shift"), "caveat mode3_bond_angle_shift", True
     yield "parity row missing", j("parity.json", lambda r: r["configs"]["w7018/m3b"]["npt"]["rows"].pop("density")), "npt density missing", True
     yield "parity run blocked", j("parity.json", lambda r: r["configs"]["ddao/m1"]["nve"].update(blocked=["chunk 0: missed_pairs = 1"])), "nve blocked", True
@@ -170,6 +171,7 @@ def cases(sif):
     yield "timed with a thinner list than tested", t(leg=lambda g: [x["summary"].update(rlist_outer=1.25) for x in g if x["arm"] == "m1"]), "ddao m1 used the settings", True
     yield "a disturbed timing run that was repeated", t(leg=lambda g: g.insert(20, dict(g[20], ok=False, external=True, why="power state P5"))), None, True
     yield "a disturbed timing run without a repeat", t(leg=lambda g: g[20].update(ok=False, external=True, why="power state P5")), "is complete and reproduces", True
+    yield "list check of another list", j("list.json", lambda r: r.update(mode="shd_half")), "the checked list is the one that the parity runs used", True
     yield "no timing on any cluster", lambda m, d: m.pop("site_timing"), None, True
     yield "cluster timing against another stock", j("timing_euler.json", lambda r: r.update(stock_sif_sha256="f" * 64)), "stock is the released V76.1b container", True
     yield "cluster timing with a void run", j("timing_euler.json", lambda r: r["legs"][9].update(ok=False, why="exit code 1")), "timing on euler: no void run", True
@@ -187,6 +189,9 @@ def cases(sif):
     yield "Xid on Euler", j("site_euler.json", lambda r: r.update(xid_events=1)), "site euler: no Xid", True
     yield "Xid not watched on Euler", j("site_euler.json", lambda r: r.update(xid_events=None, xid_watch="not supported here")), "site euler: no Xid", True
     yield "Xid not watched on the WSL2 host", j("site_rtx4080.json", lambda r: r.update(xid_events=None, xid_watch="not supported here")), None, True
+    yield "a mode that ran without its audit", j("site_euler.json", lambda r: r["runs"][1].update(audited=False)), "site euler: all modes", True
+    yield "a crash among simultaneous runs", j("site_euler.json", lambda r: r["runs"].append(dict(r["runs"][0], name="lane0", audited=False, rc=134))), "site euler: all modes", True
+    yield "simultaneous runs without an audit", j("site_euler.json", lambda r: r["runs"].append({k: v for k, v in dict(r["runs"][0], name="lane0", audited=False).items() if k != "missed_pairs"})), None, True
     yield "two lanes on Euler", j("site_euler.json", lambda r: r.update(parallel_lanes=2)), "three lanes", True
     yield "Expanse ran on another architecture", j("site_expanse.json", lambda r: r.update(arch="sm_80")), "site expanse is sm_70", True
     yield "missed pair on the V100", j("site_expanse.json", lambda r: r["runs"][2].update(missed_pairs=2)), "site expanse: all modes", True
@@ -221,13 +226,21 @@ def main():
         # command line: exit codes, and the empty template must not pass
         (top / "base/m.json").write_text(json.dumps(man))
         (top / "base/t.json").write_text(json.dumps(Q.template()))
+        bare = json.loads(json.dumps(man))  # as somebody would type it: paths only
+        for r in refs(bare):
+            r["sha256"] = ""
+        bare["provenance"]["sif_sha256"] = ""
+        for r in [*bare["g0"], *bare["lists"], *bare["split_step"]]:
+            r["sif_sha256"] = ""
+        (top / "base/bare.json").write_text(json.dumps(bare))
         out, sys.stdout = sys.stdout, open("/dev/null", "w")
         try:
             rcs = [Q.main([str(top / "base/m.json"), "--write", str(top / "r.json")]), Q.main([str(top / "base/t.json")]), Q.main([str(top / "none.json")])]
+            rcs += [Q.main([str(top / "base/bare.json")]), Q.main([str(top / "base/bare.json"), "--fill", str(top / "base/full.json")]), Q.main([str(top / "base/full.json")])]
         finally:
             sys.stdout = out
         n += 1
-        if rcs != [0, 1, 2] or json.loads((top / "r.json").read_text())["verdict"] != "PASS":
+        if rcs != [0, 1, 2, 1, 0, 0] or json.loads((top / "r.json").read_text())["verdict"] != "PASS":
             wrong += 1
             print("WRONG exit codes", rcs)
     finally:

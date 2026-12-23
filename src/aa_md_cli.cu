@@ -667,9 +667,11 @@ int main(int argc, char** argv) try
         std::printf("{\"status\":\"OK\",\"mode\":\"%s\",\"natoms\":%d,\"n_solute\":%d,\"n_waters\":%d,"
                     "\"ndof\":%d,\"constraints\":%zu,\"nsteps\":%lld,\"dt\":%.9g,\"npme\":%d,"
                     "\"lincs_order\":%d,\"lincs_iter\":%d,\"rcoulomb\":%.9g,\"rvdw\":%.9g,\"nstlist\":%d,\"grid\":[%d,%d,%d],"
+                    "\"nsttcouple\":%d,\"nstpcouple\":%d,\"nstenergy\":%d,\"nstcalcenergy\":%d,\"nstlog\":%d,\"nstcomm\":%d,"
                     "\"hmr\":%s,\"mO\":%.9g,\"mH\":%.9g,\"mH_solute\":%.9g,\"vrescale\":%s,\"crescale\":%s}\n",
                     mode.c_str(),nTot,sys.nSolute,sys.nWaters,ndof,sys.constraints.size(),(long long)nsteps,
                     md.dt,opt.npme,md.lincsOrder,md.lincsIter,md.rcoulomb,md.rvdw,nstlist,grid.nx,grid.ny,grid.nz,
+                    nsttcouple,nstpcouple,nstenergy,nstcalcenergy,nstlog,nstcomm,
                     (sys.params.mH>=2 || sys.hydrogenMass>=2)?"true":"false",
                     double(sys.params.mO),double(sys.params.mH),double(sys.hydrogenMass),
                     md.vrescale?"true":"false",md.crescale?"true":"false");
@@ -737,9 +739,13 @@ int main(int argc, char** argv) try
         if (resuming)
         {
             saved=checkpoint::read(opt.cpi,spec);
-            outputs.verify(saved.header.outputs);
-            if (saved.header.complete && saved.header.step==nsteps)
+            const bool alreadyDone=saved.header.complete && saved.header.step==nsteps;
+            outputs.verify(saved.header.outputs,alreadyDone);
+            if (alreadyDone)
             {
+                require(std::filesystem::is_regular_file(outDir+"/run_summary.json") &&
+                        std::filesystem::file_size(outDir+"/run_summary.json")>0,
+                        "complete checkpoint has no run summary");
                 std::printf("AA-V2 already complete at step %lld, checkpoint and outputs verified\n",(long long)nsteps);
                 return 0;
             }
@@ -1321,7 +1327,6 @@ int main(int argc, char** argv) try
             std::fprintf(stderr,"AA-V2 safe boundary at %lld, exiting 99\n",(long long)s);
             return 99;
         }
-        if (!runFailed && opt.checkpoint) publishState(true);
         if (runFailed)
         {
             std::printf("RUN FAILED (%s, fail-closed VOID): wall=%.3f s | missed=%d dup=%d coreV=%d cwarn=%d ovf=%d audits=%d dMaxOut=%.4f dMaxIn=%.4f nm\n",
@@ -1339,7 +1344,7 @@ int main(int argc, char** argv) try
 
         // Emit spec §10 / LYRA aa_dyn_score.py run-summary JSON (ALL hard conditions device-measured!)
         {
-            std::ofstream sf(outDir + "/run_summary.json");
+            std::ostringstream sf;
             sf.exceptions(std::ios::failbit | std::ios::badbit);
             sf << std::setprecision(17);
             sf << "{\n"
@@ -1398,7 +1403,12 @@ int main(int argc, char** argv) try
             sf << "  \"overflow_flags\": " << maxOverflow << ", \"constraint_warnings\": " << finalRep.constraintWarnings << ",\n"
                << "  \"box\": [" << boxInit[0] << "," << boxInit[1] << "," << boxInit[2] << "]\n"
                << "}\n";
+            const auto summary=sf.str();
+            checkpoint::atomicReplace(outDir+"/run_summary.json",[&](auto put) {
+                put(summary.data(),summary.size());
+            });
         }
+        if (!runFailed && opt.checkpoint) publishState(true);
 
         for (auto& kv : graphCache)
         {

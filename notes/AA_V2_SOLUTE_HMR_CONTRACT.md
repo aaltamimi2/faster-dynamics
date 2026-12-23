@@ -16,7 +16,7 @@
 - No limit on atoms, constraints or molecules any more. **No molecule offsets needed**: the groups come from the constraint list.
 - `initSolute(...)` and `aaBuildLincsTopology(...)` keep their arguments.
 - Accepted: one atom with 1 to 4 constrained partners, which is everything `constraints = h-bonds` can produce. Anything else (`all-bonds`, triangles) throws `std::runtime_error` at setup.
-- **Which bonds to constrain:** use stock's rule, the atom *name* (`H...` or digit + `H...`, `pdbio.cpp: is_hydrogen`). The present test `mass < 2.0` finds no hydrogen in an HMR topology, and all 22 constraints silently become harmonic bonds.
+- **Which bonds to constrain:** use stock's rule, the atom *name* (`H...`, or exactly one digit and then `H...`, case-sensitive: `1H` yes, `12H` and `h2` no; `pdbio.cpp: is_hydrogen`; `aa_hmr_top.py` uses the same rule). The present test `mass < 2.0` finds no hydrogen in an HMR topology, and all 22 constraints silently become harmonic bonds.
 - Pass `lincs-order`, `lincs-iter` and `lincs-warnangle` through from the .mdp. **At 4 fs use `lincs-order = 6`, `lincs-iter = 2`; with `lincs-iter = 1` (stock's default) the solute heats up.** Heat produced by one DDAO molecule in vacuum at 300 K, with the engine's own update on the CPU:
 
   | time step, H mass | order / iter | kJ/mol per ns |
@@ -32,6 +32,8 @@
   | 4 fs, 4.0 | 8 / 2 | 9 +- 13 |
 
   Please refuse or raise `lincs-iter = 1` for time steps above 3 fs.
+
+- **Fast flexible bonds:** as stock's `grompp` (`check_bonds_timestep`), the engine refuses a flexible bond that vibrates in fewer than 5 time steps (in `aaValidateMasses`, landed by ASTRA, `aa_v2_cli.hpp` 72f30349). DDAO's fastest bond (C=O) has 5.85 steps at 4 fs.
 
 ## 3. ASTRA: bonded terms
 

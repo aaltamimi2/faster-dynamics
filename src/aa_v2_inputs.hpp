@@ -109,7 +109,24 @@ struct AaMdp
     std::vector<std::string> includeDirs;
 };
 
-inline AaMdp readAaMdp(const std::string& path)
+// GROMACS inputrec.cpp, ir_optimal_nst{t,p}couple for one V-rescale
+// group and isotropic C-rescale. Only pressure is aligned to the MTS stride.
+inline int aaAutoCoupling(double tau, double dt, bool pressure, bool mts)
+{
+    constexpr int target=100;
+    const int resolution=pressure ? 25 : 5;
+    const int stride=(pressure && mts) ? 2 : 1;
+    const float tauReal=float(tau);
+    if (target*dt<=tauReal/resolution) return target;
+    // Validate before integer conversion, including on inactive groups.
+    if (!(tauReal>0)) return target;
+    int n=std::max(stride,int(tauReal/(dt*resolution)+.001));
+    if (stride==2) return n-n%2;
+    while (target%n!=0) --n;
+    return n;
+}
+
+inline AaMdp readAaMdp(const std::string& path, double overrideDt=0)
 {
     using namespace aa_input;
     std::ifstream f(path);
@@ -117,6 +134,13 @@ inline AaMdp readAaMdp(const std::string& path)
     AaMdp m;
     // The supplied md.mdp and npt.mdp spell out force-switch. Plain GROMACS
     // Cut-off defaults to potential-shift when vdw-modifier is absent.
+    // Legacy no-MDP presets are separate. For file inputs do not infer
+    // the benchmark's timestep, cutoff, switch distance or list cadence.
+    m.dt=.001;
+    m.rcoulomb=m.rvdw=1.;
+    m.rvdwSwitch=0;
+    m.nstlist=10;
+    m.nstpcouple=m.nsttcouple=-1;
     m.forceSwitch = false;
     m.continuation = false;
     m.constraints = "none";
@@ -201,15 +225,19 @@ inline AaMdp readAaMdp(const std::string& path)
     else
         require(!opts.count("mts-level2-forces") && !opts.count("mts-level2-factor") && !opts.count("mts-levels"),
                 "MTS levels require mts=yes");
+    require(opts.count("coulombtype"),path+": explicit coulombtype = PME required (Cut-off default unsupported)");
+    if (overrideDt!=0) m.dt=overrideDt;
     if (!m.forceSwitch) m.rvdwSwitch = 0;
+    if (m.nstcalcenergy==-1) m.nstcalcenergy=100;
+    if (m.nstenergy>0) m.nstcalcenergy=std::min(m.nstcalcenergy,m.nstenergy);
     require(m.massRepartitionFactor>=1 && m.massRepartitionFactor<=4,"invalid mass-repartition-factor");
     require(m.dt == .002 || m.dt == .004, "AA-V2 supports only 0.002 or 0.004 ps");
     require(m.nsteps >= 0 && m.nstlist > 0 && m.nstenergy >= 0 && m.nstlog >= 0 && m.nstcalcenergy >= 0 &&
             m.nstcomm >= 0 && m.nstxout >= 0 && m.nstvout >= 0 && m.nstfout >= 0 && m.nstxoutCompressed >= 0,
             "negative cadence or invalid nsteps/nstlist");
     if (!m.stopCM || m.nstcomm == 0) {m.nstcomm = 0; m.stopCM = false;}
-    if (m.nsttcouple == -1) m.nsttcouple = 100;
-    if (m.nstpcouple == -1) m.nstpcouple = 100;
+    if (m.nsttcouple == -1) m.nsttcouple=aaAutoCoupling(m.tauT,m.dt,false,m.mts);
+    if (m.nstpcouple == -1) m.nstpcouple=aaAutoCoupling(m.tauP,m.dt,true,m.mts);
     require(!m.vrescale || (m.tauT > 0 && m.refT > 0 && m.nsttcouple > 0), "invalid V-rescale options");
     require(!m.crescale || (m.vrescale && m.tauP > 0 && m.compressibility > 0 && m.nstpcouple > 0),
             "C-rescale requires V-rescale and positive tau-p, compressibility and nstpcouple");

@@ -111,6 +111,16 @@ def test_unclear_topologies_are_refused(tmp_path, old, new, why):
     assert not out.exists() or not any(out.iterdir()), why
 
 
+@pytest.mark.parametrize("name, code", [("H2", 0), ("1H", 0), ("9HB", 0), ("Z2", 2), ("h2", 2), ("12H", 2), ("1h", 2)])
+def test_hydrogen_names_follow_the_stock_rule(tmp_path, name, code):
+    """pdbio.cpp is_hydrogen: H first, or exactly one digit and then H; the case counts. Light atoms with other names are refused."""
+    old = "2 H 1 MOL H1 2 0.1 1.008"
+    text = TOP.replace("@EXTRA@", "")
+    assert text.count(old) == 1
+    p, _ = run(tmp_path, text.replace(old, old.replace("H1", name)))
+    assert p.returncode == code, p.stderr
+
+
 def test_an_existing_folder_is_never_overwritten(tmp_path):
     p, out = run(tmp_path, TOP.replace("@EXTRA@", ""))
     assert p.returncode == 0

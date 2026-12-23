@@ -43,14 +43,18 @@ STOCK = {"s2": (0.002, 1), "s2m": (0.002, 2), "s4": (0.004, 1), "s4m": (0.004, 2
 PARTNER = {"m1": "s2", "m2": "s2m", "m3a": "s4", "m3b": "s4m"}
 SAME_DT = {"m1": "s2", "m2": "s2", "m3a": "s4", "m3b": "s4", "s4": "s4"}
 # NEON's ruling of 2026-12-23, made before any run: the 4 fs step alone raises the mean Bond and Angle energy of DDAO in every exact engine
-# (OPUS, corrected at 03:03: +1.06 and +1.24 kJ/mol), so Mode 3 is judged on these two against stock at 4 fs. All other averages: stock at 2 fs.
-# Limits unchanged. The certificate quotes the shift that stock itself shows (shift_4fs_minus_2fs), not a prediction.
-SAME_STEP_ROWS = {"m3a": ("Bond", "Angle"), "m3b": ("Bond", "Angle")}
+# (OPUS, corrected at 03:03: +1.06 and +1.24 kJ/mol), so Mode 3 is judged on these two against stock at 4 fs. The same
+# for the potential energy (ruling of 03:22, before any stock run at constant temperature: OPUS expects about -51 kJ/mol from the water).
+# All other averages: stock at 2 fs. Limits unchanged. The certificate quotes the shift that stock itself shows (shift_4fs_minus_2fs).
+SAME_STEP_ROWS = {"m3a": ("Potential", "Bond", "Angle"), "m3b": ("Potential", "Bond", "Angle")}
 NS = {("ddao", "nve"): 0.1, ("ddao", "nvt"): 10.2, ("ddao", "npt"): 5.2, ("w7018", "nve"): 0.1, ("w7018", "nvt"): 3.2, ("w7018", "npt"): 3.2}
 # Stock runs that serve as reference are longer (s4 for Bond and Angle of the 4 fs modes, OPUS 2026-12-23). With the errors of last week's 10 ns run
 # (Angle 0.36 kJ/mol) a perfect engine passes all averages of one mode in 81 % of cases with 10 ns and in 97 % with 20 ns: an INCONCLUSIVE run is
 # extended with --ns 20.2, a FAIL is not. At constant pressure 5 ns are plenty: they give the density to 0.02 %, the limit is 0.4 %.
-NS_REF = {("ddao", "nvt", "s2"): 20.2, ("ddao", "nvt", "s4"): 20.2}
+# W7018: the energy row needs 6 ns of stock (OPUS: a correct engine passes 91 % with 3 ns of its own, 99 % after --ns 6.2).
+# Constant energy, s2: the water structure rows compare every mode with this run. With 90 frames a correct engine misses the limit in 2 to 4 % of the
+# comparisons, with 490 in 0.1 to 0.4 % (OPUS). Drift, noise and temperature still use the first part of the run, as long as the engine's.
+NS_REF = {("ddao", "nvt", "s2"): 20.2, ("ddao", "nvt", "s4"): 20.2, ("w7018", "nvt", "s2"): 6.2, ("w7018", "nvt", "s4"): 6.2, ("ddao", "nve", "s2"): 0.5, ("w7018", "nve", "s2"): 0.5}
 NS_NVE_4FS = 0.5  # DDAO at 4 fs: a solute that heats up blew up only after 245 to 385 ps in KIRA's runs
 FOUR_FS = ("s4", "s4m", "m3a", "m3b")
 DISCARD_PS = 200.0
@@ -183,16 +187,25 @@ def cmd_inputs(a):
 
 
 # ------------------------------------------------------------------------------------------------- runs
-def engine_run_args(sysk, ens, arm, a, ps=None):
+def next_chunk(chunks, seconds):
+    """Steps for the next chunk, from the speed of the last one. Multiples of 5,000 fit all list, coupling and output intervals."""
+    last = next((c for c in reversed(chunks) if c.get("summary")), None)
+    if last is None:
+        return 25000
+    s = last["summary"]
+    return max(1, int(0.85 * (seconds - (last["elapsed_s"] - s["wall_s"])) * 1e6 / s["us_per_step"] / 5000)) * 5000
+
+
+def engine_run_args(sysk, ens, arm, a, to_step):
     dt, npme, hmr = A.ENGINE_ARMS[arm]
     e = str(steps(0.2, dt))
     x = ["--mode", {"nve": "g1-nve", "nvt": "g2-nvt", "npt": "g2-npt"}[ens], *A.SYSTEMS[sysk]["engine"], "--dir", "/in", "--gro",
-         A.SYSTEMS[sysk]["gro"], "--trr", "/start/start.trr", "--nsteps", str(steps(ps or run_ps(sysk, ens, arm), dt)), "--dt", f"{dt:g}",
+         A.SYSTEMS[sysk]["gro"], "--trr", "/start/start.trr", "--nsteps", str(to_step), "--dt", f"{dt:g}",
          "--npme", str(npme), "--out-dir", "/w", "--nstcalcenergy", e, "--nstenergy", e, "--nstcomm", e, "--nstlog", str(steps(100, dt))]
     x += (["--hmr"] if hmr else []) + A.lincs_args(dt)
     x += ["--nsttcouple", e] if ens != "nve" else []
     x += ["--nstpcouple", e] if ens == "npt" else []
-    x += ["--trr-every", str(steps(1.0, dt))] if ens == "nve" else ["--checkpoint", "/w/state.cpt", "--auto-resume"]
+    x += ["--checkpoint", "/w/state.cpt", "--auto-resume"] + (["--trr-every", str(steps(1.0, dt))] if ens == "nve" else [])
     if sysk == "ddao" and ens != "nve":
         x += ["--solute-xtc-every", str(steps(2.0, dt))]
     return x + A.list_args(a, dt) + a.engine_args.split() + a.mode_args.get(arm, "").split()
@@ -213,6 +226,8 @@ def one_run(name, a, eng, layout):
         if arm not in A.ENGINE_ARMS:
             raise SystemExit(f"{name}: the length of a stock run is fixed in its run input")
         state.update(target_ps=1000 * a.ns, done=False)
+    if arm in STOCK and state["done"] and planned < run_ps(sysk, ens, arm):  # the plan got longer: go on from the last checkpoint with the longer run input
+        state.update(target_ps=run_ps(sysk, ens, arm), done=False)
     if state["done"]:
         return state
     if arm in A.ENGINE_ARMS and state["engine"]["sha256"] != eng["sha256"]:
@@ -256,15 +271,20 @@ def one_run(name, a, eng, layout):
             ok = rec.get("rc") == 0
             state["done"] = ok and "Run time exceeded" not in txt
         else:
-            start = inp / ("start2" if A.ENGINE_ARMS[arm][0] == 0.002 else "start4")
-            cmd = A.engine_cmd(eng, sysk, out, ROOT / ".work/aa_inputs" / sysk, engine_run_args(sysk, ens, arm, a, state["target_ps"]), a.engine_env, rec["name"], start)
+            # The engine writes its summary, and with it the result of the list audit, only when it reaches its target; stopped by a signal it leaves
+            # none. So every chunk gets a target that it reaches in time, and the signal is only a safety net.
+            dt = A.ENGINE_ARMS[arm][0]
+            goal, last = steps(state["target_ps"], dt), state["chunks"][-1] if k else dict(rc=0, to_step=0)
+            rec["to_step"] = last["to_step"] if last["rc"] == 99 else min(goal, last["to_step"] + next_chunk(state["chunks"], a.chunk))
+            start = inp / ("start2" if dt == 0.002 else "start4")
+            cmd = A.engine_cmd(eng, sysk, out, ROOT / ".work/aa_inputs" / sysk, engine_run_args(sysk, ens, arm, a, rec["to_step"]), a.engine_env, rec["name"], start)
             rec["argv"] = [x for x in cmd if "seed" not in x]
             if not on_card(rec, cmd, soft=a.chunk, log_name=f"console.{k}.txt"):
                 continue
             ok = rec.get("rc") in (0, 99)
-            state["done"] = rec.get("rc") == 0
+            state["done"] = rec.get("rc") == 0 and rec["to_step"] == goal
             js = out / "run_summary.json"
-            if js.exists():
+            if js.exists() and json.loads(js.read_text()).get("nsteps") == rec["to_step"]:  # not the one of an earlier chunk
                 rec["summary"] = json.loads(js.read_text())
         state["chunks"].append(rec)
         st.write_text(json.dumps(state, indent=1) + "\n")
@@ -318,8 +338,8 @@ def system(sysk):
     return _SYS[sysk]
 
 
-def water_diffusion(path, oxygens, t_lo=10.0, t_hi=100.0):
-    """Self-diffusion coefficient of water in 1e-5 cm2/s with its error, from the frames of the RDF. Reported for the certificate, without a limit.
+def water_diffusion(path, oxygens, t_lo=10.0, t_hi=math.inf):
+    """Self-diffusion coefficient of water in 1e-5 cm2/s with its error, from all frames after 10 ps. Reported for the certificate, without a limit.
     Mean squared displacement over 5 to 20 ps; error from ten groups of molecules."""
     xt = D.read_xtc(path, keep=oxygens)
     t = xt["t"] - xt["t"][0]
@@ -358,6 +378,12 @@ def load_run(top, name):
         c = {n: D.scol(raw, n)[1] for n in ["Step", "Time", *TERMS]}
         for k, ch in enumerate(st["chunks"]):
             s = ch.get("summary") or {}
+            if not s:
+                bad.append(f"chunk {k} left no summary")
+                continue
+            need = D.boundary_count(s["meas_steps"], s["nstlist"], s["prune_stride"])
+            if s.get("audit_enabled") is not True or not s.get("audit_passes", 0) >= need:  # LYRA's H6: without the audit, "0 missed pairs" says nothing
+                bad.append(f"chunk {k}: {s.get('audit_passes')} list audits, {need} needed")
             for key in ("missed_pairs", "overflow_flags", "constraint_warnings"):
                 if s.get(key) != 0:
                     bad.append(f"chunk {k}: {key} = {s.get(key)}")
@@ -386,10 +412,11 @@ def load_run(top, name):
             r.update(Rg=ob["rg"], trans=ob["trans_frame"], per_dihedral=ob["trans_per_dihedral"], solute_ps=float(np.ptp(xt["t"][i])))
     if ens == "nve" and (traj.exists() or traj.with_suffix(".rdf.json").exists()):
         cache = traj.with_suffix(".rdf.json")  # keep the trajectories all the same: OPUS scores them independently
-        if not cache.exists():
+        key = [st["chunks"][-1]["n"], target]  # an extended run is evaluated again
+        if not cache.exists() or json.loads(cache.read_text()).get("key") != key:
             oxy = np.asarray(system(sysk)["settles"])[:, 0]
-            g = D.rdf_from_xtc(traj, oxy)
-            cache.write_text(json.dumps(dict(g=list(map(float, g["g"])), n335=g["n335"], frames=g["frames"], null=g["r1_null_half_split"], water_D=water_diffusion(traj, oxy))))
+            g = D.rdf_from_xtc(traj, oxy, t_hi=target if (sysk, ens, arm) in NS_REF else 100.0)
+            cache.write_text(json.dumps(dict(key=key, g=list(map(float, g["g"])), n335=g["n335"], frames=g["frames"], null=g["r1_null_half_split"], water_D=water_diffusion(traj, oxy))))
         r["rdf"] = json.loads(cache.read_text())
     return r
 
@@ -419,9 +446,11 @@ def slope(r, q, natoms):
 
 
 def rows_nve(e, p, natoms):
-    """N1-N3 against stock at the same time step, masses and PME interval"""
+    """N1-N3 against stock at the same time step, masses and PME interval, both over the length of the engine run"""
     if p is None:
         return {"N1_drift": missing("of the partner")}
+    keep = p["Time"] - p["Time"][0] <= e["Time"][-1] - e["Time"][0] + 1e-6
+    p = {k: p[k][keep] for k in ("Time", "Total Energy", "Temperature")}
     (de, se), (dp, sp) = (slope(x, "Total Energy", natoms) for x in (e, p))
     lim = min(max(2 * abs(dp), 5e-5), 5e-4)
     te, tp = float(e["Temperature"].mean()), float(p["Temperature"].mean())
@@ -431,9 +460,9 @@ def rows_nve(e, p, natoms):
 
 def rows_rdf(e, s2):
     if s2 is None or "rdf" not in s2 or "rdf" not in e:
-        return {"R1": missing("with 90 frames")}
-    if e["rdf"]["frames"] != 90 or s2["rdf"]["frames"] != 90:
-        return {"R1": dict(status="NOT-RUN", why=f"frames {e['rdf']['frames']} and {s2['rdf']['frames']}, 90 needed")}
+        return {"R1": missing("with its frames")}
+    if e["rdf"]["frames"] != 90 or s2["rdf"]["frames"] != 490:
+        return {"R1": dict(status="NOT-RUN", why=f"frames {e['rdf']['frames']} and {s2['rdf']['frames']}, 90 and 490 needed")}
     c = 0.5 * (D.RDF_EDGES[1:] + D.RDF_EDGES[:-1])
     w = (c >= 0.24 - 1e-9) & (c <= 1.0 + 1e-9)
     ge, gs = np.array(e["rdf"]["g"]), np.array(s2["rdf"]["g"])
@@ -525,17 +554,41 @@ def score_arm(sysk, arm, get):
             settings.append(e["settings"])
         res[ens] = dict(verdict=D.verdict(rows, e["bad"]), blocked=e["bad"], rows=rows)
         if ens == "nve":  # for the certificate: water in 1e-5 cm2/s, [value, error]
-            res[ens]["water_D"] = {who: (r or {}).get("rdf", {}).get("water_D") for who, r in (("engine", e), ("stock_same_settings", same), ("stock_2fs", s2))}
+            three = (("engine", e), ("stock_same_settings", same), ("stock_2fs", s2))
+            res[ens]["water_D"] = {who: (r or {}).get("rdf", {}).get("water_D") for who, r in three}
+            res[ens]["mean_T"] = {who: float(r["Temperature"].mean()) for who, r in three if r}
         if ens == "nvt" and same is not None and same is not s2:  # reported only: engine against stock at the same time step
-            if s2 is not None and sysk == "ddao":  # for the certificate: what the 4 fs step does to stock and to the engine, both against stock at 2 fs
+            if s2 is not None:  # for the certificate: what the 4 fs step does to stock and to the engine, both against stock at 2 fs
                 res[ens]["shift_4fs_minus_2fs"] = {k: {who: {q: r.get(q) for q in ("delta", "se")} for who, r in (("stock", mean_row(window(same, k), window(s2, k), v["delta"])), ("engine", mean_row(window(e, k), window(s2, k), v["delta"])))}
-                                                   for k, v in D.G2_LOG_ROWS.items() if k in ("Bond", "Angle")}
+                                                   for k, v in D.G2_LOG_ROWS.items() if k == "Potential" or sysk == "ddao" and k in ("Bond", "Angle")}
             res[ens]["same_time_step"] = {k: mean_row(window(e, k), window(same, k), v["delta"]) for k, v in D.G2_LOG_ROWS.items() if sysk == "ddao" or k in ("Potential", "Temperature", "Pressure")}
     v = [r["verdict"] for r in res.values()]
     if any(x != settings[0] for x in settings):  # all three ensembles must test the same list and cutoff settings
         v.append("BLOCKED")
     order = ("BLOCKED", "FAIL", "INCONCLUSIVE", "INCOMPLETE", "NOT-RUN")
     return dict(verdict=next((x for x in order if x in v), "PASS"), engines=sorted(engines), settings=settings, **res)
+
+
+def certificate_texts(res):
+    """The two statements on Mode 3 that the release gate asks for, with the numbers of these runs. None while a run is missing."""
+    try:
+        w, T = res["w7018/m3a"]["nve"]["water_D"], res["w7018/m3a"]["nve"]["mean_T"]
+        slow = {}
+        for who in ("engine", "stock_same_settings"):
+            (d, e), (d2, e2), dT = w[who], w["stock_2fs"], T["stock_2fs"] - T[who]
+            q = d / d2 * math.exp(0.021 * dT)  # constant-energy runs differ by about 1 K; diffusion of water changes by 2.1 +- 0.3 % per kelvin (16 kJ/mol)
+            slow[who] = f"{100 * (1 - q):.0f} ± {100 * q * math.hypot(e / d, e2 / d2, 0.003 * dT):.0f} %"
+        shifts = []
+        for s, name in (("ddao", "DDAO"), ("w7018", "W7018")):
+            for q, v in sorted(res[f"{s}/m3a"]["nvt"]["shift_4fs_minus_2fs"].items(), key=lambda x: x[0] != "Potential"):
+                shifts.append(f"{name} {q} " + " / ".join(f"{v[x]['delta']:+.1f} ± {v[x]['se']:.1f}" for x in ("stock", "engine")))
+    except (KeyError, TypeError, ZeroDivisionError):
+        return None
+    return {"mode3_water_dynamics": "Mode 3 moves mass from the oxygen to the hydrogens of water, like mass-repartition-factor 3 in stock GROMACS. The equilibrium averages stay within their "
+                                    f"limits, but water moves more slowly: at equal temperature, self-diffusion is {slow['engine']} lower than in stock at 2 fs (stock with the same 4 fs settings: "
+                                    f"{slow['stock_same_settings']}). Do not use Mode 3 for diffusion, viscosity or other rates.",
+            "mode3_bond_angle_shift": "With the 4 fs step some mean energies differ from those at 2 fs, in stock GROMACS as in this engine (kJ/mol, stock / engine, both against stock at 2 fs): "
+                                      f"{'; '.join(shifts)}. Compare Potential, Bond and Angle energies only between runs with the same time step."}
 
 
 def cmd_score(a):
@@ -552,6 +605,7 @@ def cmd_score(a):
     out = dict(schema=SCHEMA, kind="parity", engine_sha256=eng[0] if len(eng) == 1 else None, engines_seen=eng, configs=res, stock_4fs_against_2fs=method,
                inputs={s: json.loads(p.read_text()) for s in a.systems if (p := top / "inputs" / s / "sha256.json").exists()}, tool_sha256=A.sha256(__file__), scorer_sha256=A.sha256(D.__file__))
     out["complete"] = len(eng) == 1 and all(r["verdict"] == "PASS" for r in res.values())
+    out["certificate_texts"] = certificate_texts(res)
     (top / "parity.json").write_text(json.dumps(D.G._jsonable(out), indent=1) + "\n")
     for k, r in {**res, **method}.items():
         print(f"{k:10s} {r['verdict']}")
@@ -588,7 +642,7 @@ def synth(rng, sysk, ens, ps, shift=None, drift=0.0, e_noise=4.5, natoms=21089):
     if ens == "nve":
         c = 0.5 * (D.RDF_EDGES[1:] + D.RDF_EDGES[:-1])
         g = np.where(c < 0.25, 0, 1.0) + 1.8 * np.exp(-((c - 0.2765) / 0.012) ** 2) + 0.005 * rng.standard_normal(len(c))
-        r["rdf"] = dict(g=list(g), n335=4.6, frames=90, null=0.01)
+        r["rdf"] = dict(g=list(g), n335=4.6, frames=490 if ps == 500 else 90, null=0.01)
     for k, v in (shift or {}).items():
         r[k] = r[k] + v
     return dict(r, name="synthetic", bad=[], engine="e" * 64)
@@ -597,7 +651,7 @@ def synth(rng, sysk, ens, ps, shift=None, drift=0.0, e_noise=4.5, natoms=21089):
 def cmd_selftest(a):
     rng = np.random.default_rng(1)  # fixed, so that the result does not depend on the day
     fails, long, short = [], {"nve": 100.0, "nvt": 20200.0, "npt": 5200.0}, {"nve": 100.0, "nvt": 1200.0, "npt": 1200.0}
-    ref = {f"ddao.{e}.{s}": synth(rng, "ddao", e, long[e], drift=2e-5) for e in long for s in ("s2", "s4", "s2m", "s4m") if e == "nve" or not s.endswith("m")}
+    ref = {f"ddao.{e}.{s}": synth(rng, "ddao", e, 500.0 if (e, s) == ("nve", "s2") else long[e], drift=2e-5) for e in long for s in ("s2", "s4", "s2m", "s4m") if e == "nve" or not s.endswith("m")}
 
     def case(tag, want, ens=None, rowname=None, arm="m3a", dur=long, **kw):
         runs = dict(ref)
@@ -618,15 +672,17 @@ def cmd_selftest(a):
 
     case("same state", "PASS")
     case("energy shift of 4 fs water with normal masses (-265)", "FAIL", "nvt", "Potential", shift={"Potential": -265.0})
-    # the ruling on Bond and Angle: at 4 fs both stock and the engine move; an engine that moves alone fails, and so does one at the 2 fs values
-    four = {"Bond": 3.02, "Angle": 4.65}  # three times the real shift: planted large, so that these cases test the choice of the reference and not luck
+    # the ruling on Potential, Bond and Angle: at 4 fs both stock and the engine move; an engine that moves alone fails, and so does one at the 2 fs values
+    four = {"Bond": 3.02, "Angle": 4.65, "Potential": -150.0}  # three times the real shift: planted large, so that these cases test the choice of the reference and not luck
     old4 = ref["ddao.nvt.s4"]
     ref["ddao.nvt.s4"] = synth(rng, "ddao", "nvt", 20200.0, drift=2e-5, shift=four)
     case("4 fs engine and 4 fs stock with the same shift", "PASS", ens="nvt", shift=four)
-    case("4 fs engine without the shift of 4 fs stock", "FAIL", "nvt", "Angle", shift={"Bond": 3.02})
+    for q in four:
+        case(f"4 fs engine without the {q} shift of 4 fs stock", "FAIL", "nvt", q, shift={k: v for k, v in four.items() if k != q})
     ref["ddao.nvt.s4"] = old4
     case("4 fs engine alone has the Bond shift", "FAIL", "nvt", "Bond", shift={"Bond": 3.02})
     case("2 fs engine with the 4 fs Bond value", "FAIL", "nvt", "Bond", arm="m1", shift={"Bond": 3.02})
+    case("2 fs engine with the 4 fs Potential", "FAIL", "nvt", "Potential", arm="m1", shift={"Potential": -150.0})
     case("density off by 1 %", "FAIL", "npt", "density", shift={"Volume": -2.15})
     case("pressure off by 25 bar", "FAIL", "nvt", "Pressure", shift={"Pressure": 25.0})
     case("temperature off by 0.8 K", "FAIL", "npt", "T1_meanT", shift={"Temperature": 0.8})
@@ -649,6 +705,19 @@ def cmd_selftest(a):
     if rr["R1"]["status"] != "FAIL":
         fails.append("rdf")
     print(f"  {'ok   ' if rr['R1']['status'] == 'FAIL' else 'WRONG'} first RDF peak 4 % too high: R1 {rr['R1']['status']}")
+    x = {"stock": dict(delta=1.06, se=0.1), "engine": dict(delta=1.1, se=0.12)}
+    made = {"w7018/m3a": {"nve": {"water_D": {"engine": [5.4, 0.03], "stock_same_settings": [5.34, 0.03], "stock_2fs": [6.0, 0.03]}, "mean_T": {"engine": 300.0, "stock_same_settings": 299.0, "stock_2fs": 300.0}}, "nvt": {"shift_4fs_minus_2fs": {"Potential": x}}},
+            "ddao/m3a": {"nvt": {"shift_4fs_minus_2fs": {"Bond": x, "Potential": x}}}}
+    texts, none = certificate_texts(made), certificate_texts({k: v for k, v in made.items() if k != "ddao/m3a"})
+    hit = none is None and "10 ± 1 % lower" in texts["mode3_water_dynamics"] and "settings: 9 ± 1 %" in texts["mode3_water_dynamics"] and "DDAO Potential +1.1 ± 0.1 / +1.1 ± 0.1; DDAO Bond" in texts["mode3_bond_angle_shift"]
+    fails += [] if hit else ["texts"]
+    print(f"  {'ok   ' if hit else 'WRONG'} certificate texts carry the measured numbers" + ("" if hit else f" {texts}"))
+    # a longer reference must not widen the limits for drift and noise: from 100 ps on this one drifts and jumps
+    e, p = (synth(rng, "ddao", "nve", ps, drift=2e-5) for ps in (100.0, 500.0))
+    before = rows_nve(e, {k: p[k][:501] for k in ("Time", "Total Energy", "Temperature")}, 21089)
+    p["Total Energy"] = p["Total Energy"] + np.where(p["Time"] > 100.0, 50.0 + p["Time"], 0.0)
+    if rows_nve(e, p, 21089) != before or "limit" not in before["N1_drift"]:
+        fails.append("the later part of the reference changes the limits")
     s = score_arm("ddao", "m3a", {**ref, **{f"ddao.{e}.m3a": synth(rng, "ddao", e, short[e], drift=2e-5) for e in short}}.get)
     if s["verdict"] in ("PASS", "FAIL"):
         fails.append("short")
@@ -701,7 +770,9 @@ def cmd_selftest(a):
                 raise A.LegError("the card is busy without the lock")
             out.mkdir(parents=True, exist_ok=True)
             (out / log_name).write_text("Run time exceeded 0.013 hours, will terminate" if what == "maxh" else "")
-            rec.update(rc=1 if what == "crash" else 0, elapsed_s=0.0)
+            rec.update(rc={"crash": 1, "stop": 99}.get(what, 0), elapsed_s=0.0 if "--nsteps" not in cmd else 43.0)
+            if "--nsteps" in cmd and what == "ok":
+                (out / "run_summary.json").write_text(json.dumps(dict(nsteps=int(cmd[cmd.index("--nsteps") + 1]), us_per_step=100.0, wall_s=40.0)))
         return leg
     nap, time.sleep = time.sleep, lambda s: (naps.append(s), (Path(d) / "HOLD").unlink(missing_ok=True))
     try:
@@ -729,9 +800,15 @@ def cmd_selftest(a):
                 held = go("ddao.nve.s2", ["ok"]) == "ended" and len(calls) == 1 and naps == [5.0]  # goes on once the file is gone
                 (Path(d) / "engine").write_text("x")
                 eng = ["--engine", f"bin:{d}/engine"]
-                go("ddao.nvt.m1", ["ok"], eng)
-                longer = go("ddao.nvt.m1", ["ok"], [*eng, "--ns", "20.2"])
-                longer = longer == "ended" and len(calls) == 1 and "--nsteps 10100000 " in calls[0]
+
+                def targets():
+                    return [int(c.split("--nsteps ")[1].split()[0]) for c in calls]
+                go("ddao.nvt.m1", ["ok", "stop"] + ["ok"] * 40, eng)  # 25,000 steps to learn the speed, then 380,000 at a time; a stopped chunk keeps its target
+                chunked = targets() == [25000, 405000, 405000, *range(785000, 5100000, 380000), 5100000]
+                has = [bool(c.get("summary")) for c in json.loads((Path(d) / "runs/ddao.nvt.m1/state.json").read_text())["chunks"]]
+                chunked = chunked and has == [True, False] + [True] * (len(calls) - 2)  # the stopped one must not take over an old summary
+                longer = go("ddao.nvt.m1", ["ok"] * 40, [*eng, "--ns", "20.2"])
+                longer = chunked and longer == "ended" and targets()[0] == 5480000 and targets()[-1] == 10100000
                 go("ddao.nvt.m1", [], [*eng, "--ns", "20.2"])
                 longer = longer and not calls and "fixed in its run input" in go("ddao.nvt.s2", [], ["--ns", "40"])
             finally:
@@ -741,8 +818,8 @@ def cmd_selftest(a):
         A.run_leg, time.sleep = real, nap
     if not hit:
         fails.append("chunk loop")
-    print(f"  {'ok   ' if hit else 'WRONG'} chunk loop: waits for a busy card, resumes after -maxh, skips finished runs, pauses while HOLD exists, extends a finished engine run, reports a crash after the other runs" + ("" if hit else f" {first} {seen} {again} {n_again} {crash} {longer} {held}"))
-    print("selftest", "FAIL " + ", ".join(fails) if fails else "PASS (23 checks)")
+    print(f"  {'ok   ' if hit else 'WRONG'} chunk loop: waits for a busy card, resumes after -maxh, skips finished runs, pauses while HOLD exists, gives each engine chunk a target it reaches, extends a finished engine run, reports a crash after the other runs" + ("" if hit else f" {first} {seen} {again} {n_again} {crash} {longer} {held}"))
+    print("selftest", "FAIL " + ", ".join(fails) if fails else "PASS (28 checks)")
     return 1 if fails else 0
 
 

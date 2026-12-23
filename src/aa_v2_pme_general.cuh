@@ -208,19 +208,21 @@ AA_D int aaPmeStrided(int slot, int n)
 // of 4 to 6 cells per axis; lane k takes cell (k / count_z, k % count_z) of its y-z face and walks the x planes, so one
 // instruction covers whole z rows and the memory system gets one request per row piece instead of one per cell. The
 // 3 x count_x weights along x are spread over the lanes and read by shuffles. Blocks from nWaterBlocks on: 8 solute atoms.
-__global__ void __launch_bounds__(128) aaPmeSpreadGroupedKernel(AaWaterArrays                  W,
-                                                                AaSoluteArrays                 S,
-                                                                const int                      nWaterBlocks,
-                                                                const AaBoxState* __restrict__ d_box,
-                                                                const int nx, const int ny, const int nz,
-                                                                const float qO, const float qH,
-                                                                float* __restrict__          d_grid,
-                                                                AaAccumulators* __restrict__ d_acc)
+// `block` counts within the spread, so that other work can share the launch (aa_v2_colaunch.cuh).
+AA_D void aaPmeSpreadGroupedBlock(const int                      block,
+                                  AaWaterArrays                  W,
+                                  AaSoluteArrays                 S,
+                                  const int                      nWaterBlocks,
+                                  const AaBoxState* __restrict__ d_box,
+                                  const int nx, const int ny, const int nz,
+                                  const float qO, const float qH,
+                                  float* __restrict__          d_grid,
+                                  AaAccumulators* __restrict__ d_acc)
 {
     const AaBoxState b = *d_box;
-    if (blockIdx.x >= nWaterBlocks)
+    if (block >= nWaterBlocks)
     {
-        const int t = (blockIdx.x - nWaterBlocks) * 128 + threadIdx.x, s = t >> 4;
+        const int t = (block - nWaterBlocks) * 128 + int(threadIdx.x), s = t >> 4;
         if (s < S.nSolute)
         {
             const float4 xq = S.xq[s];
@@ -231,7 +233,7 @@ __global__ void __launch_bounds__(128) aaPmeSpreadGroupedKernel(AaWaterArrays   
         }
         return;
     }
-    const int lane = threadIdx.x & 31, slot = blockIdx.x * 4 + (threadIdx.x >> 5);
+    const int lane = threadIdx.x & 31, slot = block * 4 + int(threadIdx.x >> 5);
     if (slot >= W.nWaters)
     {
         return;
@@ -275,6 +277,18 @@ __global__ void __launch_bounds__(128) aaPmeSpreadGroupedKernel(AaWaterArrays   
             }
         }
     }
+}
+
+__global__ void __launch_bounds__(128) aaPmeSpreadGroupedKernel(AaWaterArrays                  W,
+                                                                AaSoluteArrays                 S,
+                                                                const int                      nWaterBlocks,
+                                                                const AaBoxState* __restrict__ d_box,
+                                                                const int nx, const int ny, const int nz,
+                                                                const float qO, const float qH,
+                                                                float* __restrict__          d_grid,
+                                                                AaAccumulators* __restrict__ d_acc)
+{
+    aaPmeSpreadGroupedBlock(int(blockIdx.x), W, S, nWaterBlocks, d_box, nx, ny, nz, qO, qH, d_grid, d_acc);
 }
 
 // The same mesh atom by atom (16 lanes each, 8 atoms per block): for tests and timing.
@@ -748,14 +762,19 @@ inline bool createAaPmeGeneral(AaPmeGeneral& p, int nx, int ny, int nz, cudaStre
     return true;
 }
 
-inline void launchPmeSpreadGeneral(AaPmeGeneral& p, AaWaterArrays W, AaSoluteArrays S, const AaBoxState* d_box,
-                                   const AaPhysicsParams& phys, AaAccumulators* d_acc, cudaStream_t stream)
+inline void launchPmeClearCharges(AaPmeGeneral& p, cudaStream_t stream)
 {
-    const int waterBlocks = (W.nWaters + 3) / 4, soluteBlocks = (S.nSolute + 7) / 8;
     if (p.fft != AaPmeFft::Fused52)  // that transform clears the charges itself
     {
         cudaMemsetAsync(p.d_real, 0, p.realCount * sizeof(float), stream);
     }
+}
+
+inline void launchPmeSpreadGeneral(AaPmeGeneral& p, AaWaterArrays W, AaSoluteArrays S, const AaBoxState* d_box,
+                                   const AaPhysicsParams& phys, AaAccumulators* d_acc, cudaStream_t stream)
+{
+    const int waterBlocks = (W.nWaters + 3) / 4, soluteBlocks = (S.nSolute + 7) / 8;
+    launchPmeClearCharges(p, stream);
     if (waterBlocks + soluteBlocks > 0)
     {
         aaPmeSpreadGroupedKernel<<<waterBlocks + soluteBlocks, 128, 0, stream>>>(

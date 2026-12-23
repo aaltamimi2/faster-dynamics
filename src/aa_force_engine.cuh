@@ -32,6 +32,7 @@
 #    endif
 #    if __has_include("aa_v2_pme_general.cuh")
 #        include "aa_v2_pme_general.cuh"
+#        include "aa_v2_colaunch.cuh"
 #        define GMX5X_AA_HAS_PME_GENERAL 1
 #    else
 #        define GMX5X_AA_HAS_PME_GENERAL 0
@@ -102,6 +103,7 @@ struct AaForceEngineConfig
     bool           useFastK1     = false; // M5v Pillar 3: FastK1 v2 (Hybrid Tile16->d_outerWW 256-thr rebuild + 32-lane prune!)
     bool           useFastPme    = false; // M5v Pillar 1: Lean 6-thr/water fused K3a spread (+ fast 6.3 us gather; fused2 retired)
     bool           useFastSolute = true;  // AA-V2: Multi-block L1 LUT1536 K2_SW_fast_only (7.76 us) + multi-block K2_SS/K4 (2.96 us)
+    bool           coLaunch      = true;  // AA-V2: solute forces in the launch of the charge spread (plain steps, one stream)
     AaListConfig   listCfg       = makeDefaultListConfig();
 };
 
@@ -167,6 +169,10 @@ inline AaForceEngineConfig makeForceEngineConfigFromEnv(const AaPhysicsParams& p
     if (const char* sf = std::getenv("GMX5X_AA_SOLUTE_FAST"))
     {
         cfg.useFastSolute = (std::strcmp(sf, "0") != 0);
+    }
+    if (const char* cl = std::getenv("GMX5X_AA_COLAUNCH"))
+    {
+        cfg.coLaunch = (std::strcmp(cl, "0") != 0);
     }
     if (const char* lt = std::getenv("GMX5X_AA_EWALD_LUT"))
     {
@@ -613,8 +619,17 @@ struct AaForceEngine
             cudaStreamWaitEvent(streamPme, evCoords, 0);
         }
 
+        // Solute forces in the launch of the charge spread: then all of PME follows K2_WW, which sets the water forces the
+        // solute part adds to. Not with energies, a second stream or a solute that would dominate the launch.
+        bool together = false;
+#if GMX5X_AA_HAS_PME_GENERAL
+        const AaSoluteBlocks solBlocks = aaPlanSoluteBlocks(S.nSolute, W.nWaters, B, double(cfg.listCfg.rOuterSW));
+        together = cfg.coLaunch && !calcEV && streamPme == streamMain && cfg.pmeMode == PmeMode::General
+                   && aaCoLaunchFits(solBlocks, W.nWaters, S.nSolute);
+#endif
+
         // 2. Launch Stream B: Reciprocal PME (overlaps with Stream A NB + Bonded when doOverlap!)
-        if (doPme)
+        if (doPme && !together)
         {
             if (cfg.pmeMode == PmeMode::General)
             {
@@ -724,7 +739,19 @@ struct AaForceEngine
         }
 #endif
 
-        if (S.nSolute > 0)
+#if GMX5X_AA_HAS_PME_GENERAL
+        if (together)
+        {
+            launchSoluteAndSpread(solBlocks, doPme, pmeGen, S, W, B, excl, listWs.d_nbrSW, listWs.d_countSW,
+                                  cfg.listCfg.maxSolWater, d_box, params, d_acc, streamMain);
+            if (doPme)
+            {
+                launchPmeSolveGeneral(pmeGen, d_box, false, params, d_acc, streamMain);
+                launchPmeGatherGeneral(pmeGen, W, S, d_box, params, streamMain);
+            }
+        }
+#endif
+        if (S.nSolute > 0 && !together)
         {
             cudaStream_t solStream = solOnPme ? streamPme : streamMain;
             if (cfg.useFastSolute)

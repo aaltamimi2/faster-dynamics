@@ -107,7 +107,7 @@ A 3
 B 1
 [ atoms ]
 1 CT 1 B Z1 1 0.1
-2 HC 1 B Z2 1 -0.1
+2 HC 1 B 2H 1 -0.1
 [ bonds ]
 1 2 1
 [ moleculetype ]
@@ -169,10 +169,10 @@ nstcomm = 7
 continuation = yes
 )MDP";
     put(dir/"a.mdp",mdp);
-    auto mkGro=[] {
+    auto mkGro=[](const char* hName="2H") {
         std::string gro="synthetic 2 solute types, 2 ions and one water\n15\n";
         int i=0;
-        for (const char* a:{"1H","CA","CB","H2","1H","CA","CB","H2","O","H1","H2","Z1","Z2","NA","CL"})
+        for (const char* a:{"1H","CA","CB","H2","1H","CA","CB","H2","O","H1","H2","Z1",hName,"NA","CL"})
         {
             char line[140];
             ++i;
@@ -188,7 +188,26 @@ continuation = yes
     auto a=aaReadInputs(o);
     check(a.nSolute==12 && a.nWaters==1 && a.hasVelocities,"mixture atom counts");
     check(a.soluteMoleculeStarts==std::vector<int32_t>({0,4,8,10,11,12}),"solute boundaries");
-    check(a.constraints.size()==5 && a.constraints[4].j==9,"H identity from Z, multiple copies");
+    check(a.constraints.size()==5 && a.constraints[4].j==9,"H name rule, multiple copies");
+    // grompp on the same mixed fixture gives nrdf=35 for Z2, h2 and 12H,
+    // and 34 for H2 and 1H. All five have the same hydrogen atom type.
+    for (const auto* name:{"Z2","h2","12H","H2","1H"})
+    {
+        auto top=get(dir/"main.top");
+        top.replace(top.find("B 2H 1")+2,2,name);
+        put(dir/"name.top",top);
+        put(dir/"name.gro",mkGro(name));
+        auto variant=o;
+        variant.top=(dir/"name.top").string();
+        variant.gro=(dir/"name.gro").string();
+        const auto loaded=aaReadInputs(variant);
+        const bool h=std::string(name)=="H2" || std::string(name)=="1H";
+        check(loaded.solHydrogen.at(9) && loaded.constraints.size()==(h ? 5u : 4u),
+              "h-bonds use the name independently of atomic number");
+        variant.md.requestHmr=true;variant.md.dt=.004;variant.md.lincsOrder=6;variant.md.lincsIter=2;
+        if (h) check(aaReadInputs(variant).constraints.size()==5,"HMR keeps named constraints");
+        else rejects([&]{aaReadInputs(variant);},"one constraint");
+    }
     check(a.bonds.size()==4 && a.angles.size()==2,"Urey-Bradley harmonic conversion");
     check(a.harmImps.size()==2 && a.dihedrals.size()==4 && a.pairs14.size()==2,"proper and improper functions");
     check(a.solExclMask[0]&(1U<<3),"local nrexcl");
@@ -219,11 +238,80 @@ continuation = yes
     check(heavy.constraints.size()==5 && heavy.solMass[9]==float(1.008f*3.f) && heavy.params.mH==heavy.solMass[9],
           "HMR all H sites including SETTLE");
     check(std::abs(heavy.params.mO-11.9674f)<3.e-6 && std::abs(heavy.solMass[8]-9.995f)<3.e-6,"HMR conserves masses");
+    // Threshold from T = 2*pi*sqrt(mu/k). Bracket k at five steps by one
+    // representable float on each side. The second case uses the HMR masses.
+    for (const double dt:{.002,.004})
+    {
+        auto probe=dt==.002 ? a : heavy;
+        auto flags=o;
+        flags.md.dt=dt;
+        flags.md.requestHmr=dt==.004;
+        auto& bond=probe.bonds.at(0);
+        check(bond.i==1 && bond.j==2,"period probe must use flexible CA-CB");
+        const double m1=probe.solMass.at(bond.i),m2=probe.solMass.at(bond.j);
+        const double omega=2*std::acos(-1.)/(5*dt);
+        const float k=float(omega*omega/(1/m1+1/m2));
+        bond.kb=std::nextafter(k,0.f);
+        aaValidateMasses(probe,flags);
+        bond.kb=std::nextafter(k,std::numeric_limits<float>::max());
+        rejects([&] {aaValidateMasses(probe,flags);},"fewer than 5 time steps");
+        if (dt==.004)
+        {
+            flags.md.dt=.002;
+            aaValidateMasses(probe,flags);
+        }
+        bond.kb=0;
+        aaValidateMasses(probe,flags);
+    }
+    // All-bonds removes a stiff stretch from the flexible-bond table.
+    {
+        auto topology=get(dir/"main.top");
+        topology.replace(topology.find("\n2 3 1\n")+1,5,"2 3 1 0.151 900000");
+        put(dir/"fast.top",topology);
+        auto stiff=o;
+        stiff.top=(dir/"fast.top").string();
+        rejects([&] {aaReadInputs(stiff);},"solute bond 2-3");
+        stiff.md.constraints="all-bonds";
+        check(aaReadInputs(stiff).constraints.size()==7,"stiff constrained stretch is safe");
+    }
     auto changed=o;
     changed.md.requestHmr=false;
     rejects([&] { aaReadInputs(changed); },"4 fs");
     changed=o; changed.md.constraints="none";
     rejects([&] { aaReadInputs(changed); },"one constraint");
+    // Effective values from CPU grompp for omitted, automatic and explicit
+    // MDP controls. Resolve a CLI dt override before automatic coupling.
+    {
+        const std::string path=(dir/"implicit.mdp").string();
+        const std::string base="dt=.002\ncoulombtype=PME\ntcoupl=V-rescale\ntc-grps=System\n"
+            "tau-t=1\nref-t=300\npcoupl=C-rescale\ntau-p=5\nref-p=1\ncompressibility=4.5e-5\n";
+        put(path,base+"nstcalcenergy=-1\nnstenergy=17\n");
+        const auto raw=readAaMdp(path);
+        check(raw.rcoulomb==1 && raw.rvdw==1 && raw.nstlist==10 && raw.nstcalcenergy==17 &&
+              raw.nsttcouple==100 && raw.nstpcouple==100, "automatic MDP defaults at 2 fs");
+        const auto fast=options({"aa","--mdp",path,"--dt","4"});
+        check(fast.md.nsttcouple==50 && fast.md.nstpcouple==50,"4 fs automatic T and P coupling");
+        const auto override=options({"aa","--dt","4","--mdp",path,"--nsttcouple","20","--nstpcouple","10"});
+        check(override.md.nsttcouple==20 && override.md.nstpcouple==10,"explicit coupling override");
+        put(path,base+"nsttcouple=20\nnstpcouple=25\n");
+        const auto fixed=options({"aa","--mdp",path,"--dt","4"});
+        check(fixed.md.nsttcouple==20 && fixed.md.nstpcouple==25,"MDP coupling overrides auto");
+        put(path,"dt=.004\ncoulombtype=PME\nnstenergy=0\nnsttcouple=-1\nnstpcouple=-1\n"
+            "tcoupl=V-rescale\ntc-grps=System\ntau-t=.2\nref-t=300\npcoupl=C-rescale\n"
+            "tau-p=2.33\nref-p=1\ncompressibility=4.5e-5\nmts=yes\nmts-levels=2\n"
+            "mts-level2-factor=2\nmts-level2-forces=longrange-nonbonded\n");
+        const auto mts=readAaMdp(path);
+        check(mts.nsttcouple==10 && mts.nstpcouple==22 && mts.nstcalcenergy==100,"MTS pressure alignment");
+        put(path,"coulombtype=PME\n");
+        rejects([&] { readAaMdp(path); },"0.002");
+        check(options({"aa","--mdp",path,"--dt","2"}).md.dt==.002,"explicit dt with omitted MDP dt");
+        put(path,"dt=.002\n");
+        rejects([&] { readAaMdp(path); },"Cut-off default unsupported");
+        put(path,base+"vdw-modifier=Force-switch\n");
+        rejects([&] { readAaMdp(path); },"switching");
+        check(implicit.md.nsttcouple==100 && implicit.md.nstlist==100 && implicit.md.rcoulomb==1.2,
+              "no-MDP preset independent of stock file defaults");
+    }
     auto bad=[&](const std::string& x,const std::string& why) {
         put(dir/"bad.mdp",mdp+x);
         rejects([&] {readAaMdp((dir/"bad.mdp").string());},why);
@@ -237,7 +325,7 @@ continuation = yes
     bad("mts-levels=2\n","require mts=yes");
     bad("pull=yes\n","unsupported");bad("DT=.001\n","duplicate");bad("nstlog=22oops\n","integer");
     bad("fourier-nx=32\n","specify");bad("pme-order=6\n","unsupported");bad("refcoord-scaling=all\n","unsupported");
-    bad("lincs-warnangle=NaN\n","number");bad("nstcalcenergy=-1\n","negative");
+    bad("lincs-warnangle=NaN\n","number");bad("nstcalcenergy=-2\n","negative");
     rejects([] {options({"aa","--npme","3"});},"--npme");rejects([] {options({"aa","--xyz"});},"unknown");
     rejects([] {options({"aa","--npme","1","--npme","2"});},"duplicate");
     rejects([] {options({"aa","--nsteps","-3"});},"step count");
@@ -332,6 +420,7 @@ static void checkpointCases(const fs::path& d)
     wrong.sm=86;
     rejects([&]{cp::read(state,wrong);},"SM mismatch");
     wrong=h;wrong.npme=1;rejects([&]{cp::read(state,wrong);},"physics");
+    wrong=h;++wrong.ldSeed;rejects([&]{cp::read(state,wrong);},"physics");
     wrong=h;wrong.hmr=0;rejects([&]{cp::read(state,wrong);},"physics");
     wrong=h;wrong.grid[1]=52;rejects([&]{cp::read(state,wrong);},"physics");
     wrong=h;wrong.signature[31]^=1;rejects([&]{cp::read(state,wrong);},"physics");
@@ -350,6 +439,8 @@ static void checkpointCases(const fs::path& d)
     invalid.x.back()=NAN;
     rejects([&]{cp::write(state,invalid);},"nonfinite");
     check(get(state)==bytes,"failed write retained previous checkpoint");
+    invalid=saved;invalid.header.box[2]=6.9f;
+    rejects([&]{cp::write(state,invalid);},"box and coupling");
     invalid=saved;invalid.state.currentStep++;
     rejects([&]{cp::write(state,invalid);},"step");
     invalid=saved;invalid.state.ekinhOld[0][5]=INFINITY;
@@ -358,6 +449,24 @@ static void checkpointCases(const fs::path& d)
     cp::Fd again(::open((d/"state.lock").c_str(),O_RDWR|O_CLOEXEC));
     cp::lock(fd);
     rejects([&]{cp::lock(again);},"already in use");
+    // Publication can fail after writing bytes. The old state must survive.
+    rejects([&] {
+        cp::atomicReplace(state,[](auto emit) {
+            emit("new",3);
+            throw std::runtime_error("fault at publication");
+        });
+    },"fault at publication");
+    check(get(state)==bytes,"partial publication preserves prior checkpoint");
+    for (const auto& f:fs::directory_iterator(d))
+        check(f.path().filename().string().find("state.cpt.tmp.")==std::string::npos,"no aborted temporary");
+    for (const auto* name:{"run_summary.json","energies.csv","solute.xtc","traj.trr",".aa.lock"})
+        rejects([&]{options({"aa","--mode","md","--out-dir",d.string(),"--checkpoint",(d/"."/name).string()});},
+                "conflicts with engine output");
+    rejects([&]{options({"aa","--mode","g2-npt","--spot-steps","51","--out-dir",d.string(),
+                        "--checkpoint",(d/"spot_51_forces.f64").string()});},"conflicts with spot");
+    auto allowed=options({"aa","--mode","g2-npt","--spot-steps","51","--out-dir",d.string(),
+                          "--checkpoint",(d/"spot_51.cpt").string()});
+    check(allowed.cpo==(d/"spot_51.cpt").string(),"noncolliding state");
     cp::Outputs out;
     out.files[0].path=(d/"energies.csv").string();
     out.files[1].path=(d/"x.trr").string();
@@ -394,8 +503,11 @@ static void checkpointCases(const fs::path& d)
           "no truncation when another output failed verification");
     put(xtc,original);
     for (auto& f:recovery.files) f.sha=cp::Sha256{};
+    rejects([&]{recovery.verify(bound,true);},"uncommitted");
+    check(fs::file_size(trr)==bound[1].size+11,"reject extra bytes on a completed run without mutation");
     recovery.verify(bound);
     recovery.rollback(bound);
+    recovery.verify(bound,true);
     check(fs::file_size(trr)==bound[1].size && get(csv)=="step,t\n0,0\n25,.1\n","verified prefix rollback");
     put(trr,"new");
     for (auto& f:recovery.files) f.sha=cp::Sha256{};

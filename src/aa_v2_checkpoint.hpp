@@ -104,7 +104,12 @@ struct Fd
     Fd(const Fd&)=delete;
     Fd& operator=(const Fd&)=delete;
     ~Fd(){if (fd>=0) ::close(fd);}
-    void sync() const {require(::fsync(fd)==0,"checkpoint fsync failed");}
+    void sync() const
+    {
+        int rc;
+        do { rc=::fsync(fd); } while (rc!=0 && errno==EINTR);
+        require(rc==0,"checkpoint fsync failed");
+    }
     void close()
     {
         const int f=fd;fd=-1;
@@ -129,7 +134,7 @@ struct Output
 {
     std::string path;
     Sha256 sha;
-    OutputStamp snapshot(uint64_t limit=UINT64_MAX)
+    OutputStamp snapshot(uint64_t limit=UINT64_MAX,bool exact=false)
     {
         if (path.empty()) return {};
         Fd f(::open(path.c_str(),O_RDONLY|O_CLOEXEC|O_NOFOLLOW));
@@ -137,6 +142,7 @@ struct Output
         require(::fstat(f.fd,&s)==0 && S_ISREG(s.st_mode) && s.st_size>=0, "invalid output "+path);
         if (limit==UINT64_MAX) {f.sync();limit=uint64_t(s.st_size);}
         require(limit<=uint64_t(s.st_size) && limit>=sha.size(), "output truncated: "+path);
+        if (exact) require(limit==uint64_t(s.st_size),"uncommitted data after completed output: "+path);
         unsigned char buf[32768];
         while (sha.size()<limit)
         {
@@ -157,12 +163,12 @@ struct Outputs
         for (size_t i=0;i<files.size();++i) out[i]=files[i].snapshot();
         return out;
     }
-    void verify(const Stamps& stamps)
+    void verify(const Stamps& stamps,bool exact=false)
     {
         for (size_t i=0;i<files.size();++i)
         {
             auto& f=files[i];
-            const auto prefix=f.snapshot(stamps[i].size);
+            const auto prefix=f.snapshot(stamps[i].size,exact);
             require(prefix.size==stamps[i].size && prefix.digest==stamps[i].digest,
                     "checkpoint output prefix mismatch: "+f.path);
         }
@@ -221,6 +227,8 @@ inline void validate(const Snapshot& a)
         require(h.grid[i]>=4 && std::isfinite(h.box[i]) && h.box[i]>0 && std::isfinite(st.box[i]) && st.box[i]>0 &&
                 std::isfinite(st.lastBox[i]) && std::isfinite(st.vcm[i]) && std::isfinite(st.mu[i]) &&
                 std::isfinite(st.invMu[i]),"invalid checkpoint box or pressure coupling");
+    for (int i=0;i<3;++i)
+        require(double(h.box[i])==st.box[i],"checkpoint box and coupling state disagree");
     for (int i=0;i<6;++i)
         require(std::isfinite(st.ekinh[0][i]) && std::isfinite(st.ekinhOld[0][i]) && std::isfinite(st.ekinf[0][i]) &&
                 std::isfinite(st.pres[i]),"nonfinite checkpoint kinetic or pressure tensor");
@@ -229,35 +237,44 @@ inline void validate(const Snapshot& a)
     for (size_t i=0;i<n;++i) if (!std::isfinite(a.x[i]) || !std::isfinite(a.v[i]))
         throw std::runtime_error("nonfinite checkpoint coordinates or velocities");
 }
-inline void write(const std::string& path,const Snapshot& s)
+// Prepare a synced private file on the destination filesystem. Publish a
+// complete state only after the summary and trajectory prefixes are durable.
+template<class Emit>
+inline void atomicReplace(const std::string& path, Emit emit)
 {
-    validate(s);
     std::string tmp=path+".tmp.XXXXXX";
     Fd f(::mkstemp(tmp.data()));
     try
     {
-        Sha256 sha;
-        auto emit=[&](const void* data,size_t len)
+        emit([&](const void* data,size_t len)
         {
-            sha.update(data,len);
             auto* p=static_cast<const unsigned char*>(data);
             while (len)
             {
                 const auto written=::write(f.fd,p,len);
                 if (written<0 && errno==EINTR) continue;
-                require(written>0,"checkpoint write failed");
+                require(written>0,"write failed: "+path);
                 p+=written;len-=size_t(written);
             }
-        };
-        emit(&s.header,sizeof(s.header));emit(&s.state,sizeof(s.state));
-        emit(s.x.data(),s.x.size()*sizeof(float));emit(s.v.data(),s.v.size()*sizeof(float));
-        const auto digest=sha.digest();
-        emit(digest.data(),digest.size());
+        });
         f.sync(); f.close();
-        require(::rename(tmp.c_str(),path.c_str())==0,"cannot publish checkpoint "+path);
+        require(::rename(tmp.c_str(),path.c_str())==0,"cannot publish "+path);
         syncParent(path);
     }
     catch (...) {::unlink(tmp.c_str());throw;}
+}
+inline void write(const std::string& path,const Snapshot& s)
+{
+    validate(s);
+    atomicReplace(path,[&](auto put)
+    {
+        Sha256 sha;
+        auto emit=[&](const void* data,size_t len){sha.update(data,len);put(data,len);};
+        emit(&s.header,sizeof(s.header));emit(&s.state,sizeof(s.state));
+        emit(s.x.data(),s.x.size()*sizeof(float));emit(s.v.data(),s.v.size()*sizeof(float));
+        const auto digest=sha.digest();
+        put(digest.data(),digest.size());
+    });
 }
 inline Snapshot read(const std::string& path,const Header& expected)
 {
@@ -291,7 +308,7 @@ inline Snapshot read(const std::string& path,const Header& expected)
             "incompatible AA-V2 checkpoint format");
     require(h.sm==expected.sm,"checkpoint SM mismatch: sm_"+std::to_string(h.sm)+" vs sm_"+std::to_string(expected.sm));
     require(h.signature==expected.signature && h.nSolute==expected.nSolute && h.nWaters==expected.nWaters &&
-            h.npme==expected.npme && h.hmr==expected.hmr && h.dt==expected.dt &&
+            h.npme==expected.npme && h.hmr==expected.hmr && h.dt==expected.dt && h.ldSeed==expected.ldSeed &&
             std::equal(h.grid,h.grid+3,expected.grid), "checkpoint physics, topology or output schedule mismatch");
     require(expected.target>=h.step,"requested target precedes the checkpoint");
     validate(s);

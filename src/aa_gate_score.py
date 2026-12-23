@@ -71,6 +71,11 @@ AA-V2 (v2.0), fixed 2026-12-23 before any AA-V2 engine output was read; the lock
   R5  Step-by-step comparison and time reversal of the integrator: aa_fp64_md.py, limits given there.
   R6  Runs at 4 fs span the same physical time as at 2 fs; energies are sampled at PME steps (aa_dyn_score).
   R7  A stock run is a reference only at the engine's own dt, PME interval and kind of masses (aa_dyn_score).
+  R8  C1 (added 2026-12-23 AFTER the first AA-V2 cards; seen: 6.4e-8, 5.1e-8, 8.1e-7, 6.2e-7 for m1, m2, m3a, m3b): engine
+      and stock measure the LINCS deviation on stored float32 positions, the oracle on FP64 ones. A perfect engine then
+      misses the old limit of 2e-7 in 36, 44, 99.8 and 99.7 % of cases. Limit = the spec's own formula
+      min(cap, max(floor, 3 e)) with e = the larger of stock's value and the rms rounding error of a perfect engine on
+      this frame (rmsd_rounding). Floor and cap are unchanged. The receipt also gives limit and result of the old rule.
 """
 from __future__ import annotations
 
@@ -104,7 +109,7 @@ SPEC_A2_BYTES = 44364
 SPEC_V10_SHA256 = "b4f99b74f6505cdc6ff0cf385d0e0c3d3dbaf2f8766596b4a473b617e40bda1c"  # the locked v1.0 prefix
 SPEC_V10_BYTES = 33486
 ADDENDUM = "AA-SPEC-ADDENDUM-1 (2026-12-20 04:40 CST)"  # the G0-CAL addendum; Addendum 2 changes no G0-CAL rule
-SCORER_VERSION = "aa_gate_score/2.1"
+SCORER_VERSION = "aa_gate_score/2.2"
 TMP_DIR = _ROOT / ".work" / "lyra" / "tmp"
 
 
@@ -552,6 +557,23 @@ def oracle_frame(S, x32, H32, P):
     return _ORACLE_CACHE[key]
 
 
+def rmsd_rounding(x, ci, cj, cd, H, n=20000):
+    """R8: rms difference between the LINCS deviation measured on float32 positions and its FP64 value, for the FP64
+    solution x at n random rigid offsets of a few float32 steps (fixed generator): the error of a perfect engine."""
+    rng, L, sq = np.random.default_rng(8), np.diag(H), 0.0
+
+    def rms(y):
+        r = y[..., ci, :] - y[..., cj, :]
+        r = r - np.rint(r / L) * L
+        return np.sqrt(np.mean(((np.linalg.norm(r, axis=-1) - cd) / cd) ** 2, axis=-1))
+
+    ref = rms(x)
+    for _ in range(0, n, 5000):
+        y = (x + rng.uniform(-1e-6, 1e-6, (5000, 1, 3))).astype(np.float32).astype(np.float64)
+        sq += float(np.sum((rms(y) - ref) ** 2))
+    return float(np.sqrt(sq / n))
+
+
 def replay_step0(S, x0, v0, H, P, F, cfg, F_slow=None):
     """Leap-frog step 0 (C1, C2): stock-algorithm constraints; KE before, frame-1 v after COM removal.
 
@@ -569,7 +591,7 @@ def replay_step0(S, x0, v0, H, P, F, cfg, F_slow=None):
     vu = v0 + dt * F / m[:, None]
     xu = x0 + dt * vu
     G = O.constraint_groups(S)
-    out = dict(rmsd=None, rmsd_f32=None, lincs_max_rel_dev=None, newton_iters=None)
+    out = dict(rmsd=None, rmsd_f32=None, rmsd_rounding=None, lincs_max_rel_dev=None, newton_iters=None)
     if G is None:
         xn = xu
     else:
@@ -585,7 +607,8 @@ def replay_step0(S, x0, v0, H, P, F, cfg, F_slow=None):
             x32r = xn.astype(np.float32).astype(np.float64)
             d = np.linalg.norm(O.min_image(x32r[ci[lm]] - x32r[cj[lm]], H, np.linalg.inv(H)), axis=1)
             dev = (d - cd[lm]) / cd[lm]
-            out.update(rmsd=float(rmsd), lincs_max_rel_dev=float(mx), rmsd_f32=float(np.sqrt(np.mean(dev * dev))))
+            out.update(rmsd=float(rmsd), lincs_max_rel_dev=float(mx), rmsd_f32=float(np.sqrt(np.mean(dev * dev))),
+                       rmsd_rounding=rmsd_rounding(xl[:sol.max() + 1], ci[lm], cj[lm], cd[lm], H))
     v_new = (xn - x0) / dt
     ekh_old = 0.5 * np.einsum("i,ia,ib->ab", m, v0, v0)
     ekh_new = 0.5 * np.einsum("i,ia,ib->ab", m, v_new, v_new)
@@ -609,7 +632,7 @@ def oracle_raw(S, x32, H32, v32, P, cfg, forces=None):
         raw.update(vir_tot=vir_tot, P=Pt, Ps=float(np.trace(Pt) / 3.0), T=rp["T"], x1=rp["x_new"], v1=rp["v_out"],
                    rmsd_f32=rp["rmsd_f32"], lincs_max_rel_dev=rp["lincs_max_rel_dev"], newton_iters=rp["newton_iters"])
         if rp["rmsd"] is not None:
-            raw["rmsd"] = rp["rmsd"]
+            raw["rmsd"], raw["rmsd_rounding"] = rp["rmsd"], rp["rmsd_rounding"]
     return raw, R, gv
 
 
@@ -1173,7 +1196,10 @@ def cmd_g0_engine(a):
     em = compare(eraw, oraw, solute, H)
     lim = {k: dict(v) for k, v in cal["limits"].items()}
     for mname in applicable_metrics(counts):
-        L = lim.get(mname, {})
+        L, old = lim.get(mname, {}), None
+        if mname == "C1" and "limit" in L and oraw.get("rmsd_rounding") is not None:  # rule R8
+            old = L["limit"]
+            L = dict(L, limit=limit_formula(L["floor"], L["cap"], max(L["stock_max"], oraw["rmsd_rounding"])))
         if "limit" not in L:
             checks[mname] = dict(status="NOT-RUN", why=f"limit {L.get('status', 'absent')}: {L.get('why', '')}")
         elif mname not in em:
@@ -1182,6 +1208,9 @@ def cmd_g0_engine(a):
             checks[mname] = dict(status="NOT-RUN", why=why, limit=L["limit"])
         else:
             checks[mname] = dict(value=em[mname], limit=L["limit"], ok=bool(em[mname] <= L["limit"]))
+            if old is not None:
+                checks[mname].update(rounding=oraw["rmsd_rounding"], engine=eraw["rmsd"], oracle=oraw["rmsd"],
+                                     old_rule=dict(limit=old, ok=bool(em[mname] <= old)))
     if not miss_slots:
         es = R["E"]["Coul_Self"]
         d = abs(sl["Coul_Self"] - es)
@@ -1295,13 +1324,20 @@ def cmd_selftest_modes(a):
                        f32=True, scaled_virial=scaled))
         R = cached(S, x32.astype(np.float64), H32.astype(np.float64), dict(P, grid=K), True)
         gv, inv = O.grouped_virials(R["V"]), {q: k for k, q in NOVA_JSON_TO_SLOT.items()}
+        rmsd = f[0]["rmsd"]
+        if rmsd is not None:
+            q = O.constraint_groups(Se)
+            q = [z[q[3] == 0] for z in q[:3]]
+            r = O.min_image(f[1]["x"][q[0]].astype(np.float32).astype(float) - f[1]["x"][q[1]].astype(np.float32),
+                            H32.astype(float), np.linalg.inv(H32.astype(float)))
+            rmsd = float(np.sqrt(np.mean((np.linalg.norm(r, axis=1) / q[2] - 1.0) ** 2)))
         E = {inv[k]: float(R["E"][k]) for k in O.NOVA_SLOTS}
         if abs(float(np.sum(S["q"]))) <= UNCHARGED_Q:
             E[inv["Coul_Bg"]] = 0.0
         js = dict(GMX5X_AA_TRACK="A", n_solute=n_sol, n_waters=(S["natoms"] - n_sol) // 3, ndof=O.ndof(S), npme=npme,
                   dt=float(np.float32(dt)), beta=float(np.float32(P["beta"])), grid=K, missed_pairs=0, overflow_flags=0,
                   box=[float(H32[k, k]) for k in range(3)], energy=E, virial_force=O.vir6(gv["virialForce"]),
-                  virial_pme=O.vir6(gv["virialPme"]), step0_temperature=f[0]["T"], step0_constr_rmsd=f[0]["rmsd"],
+                  virial_pme=O.vir6(gv["virialPme"]), step0_temperature=f[0]["T"], step0_constr_rmsd=rmsd,
                   step0_pressure_tensor=list(np.asarray(f[0]["P"]).reshape(-1)),
                   step0_pressure=float(np.trace(f[0]["P"]) / 3.0), step0_virial_constraint=O.vir6(f[0]["vir_c"]),
                   hmr=bool(Se["mass"].min() >= 2.0), lincs_order=lincs[0], lincs_iter=lincs[1])

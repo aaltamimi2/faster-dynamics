@@ -33,8 +33,9 @@ def stock(text):
     """Extract only recorded fields, never infer their values from a filename."""
     def get(key):
         matches = re.findall(r"(?m)^\s*" + re.escape(key) + r"\s*[:=]\s*(\S+)", text)
-        if len(matches) != 1:
-            raise ValueError(f"expected exactly one gmx dump field {key}, got {len(matches)}")
+        # gmx dump also lists some output intervals in its module tree.
+        if len(set(matches)) != 1:
+            raise ValueError(f"expected a single value for gmx dump field {key}, got {len(matches)}")
         return matches[0]
 
     series = re.findall(r"(?m)^\s*atom\[\s*(\d+)\]=\{.*?\bm=\s*([^,]+)", text)
@@ -51,6 +52,12 @@ def stock(text):
     ref.update(ndof=int(get("nrdf")), npme=stride, hmr=float(get("mass-repartition-factor")) > 1,
                vrescale=get("tcoupl").lower() == "v-rescale", crescale=get("pcoupl").lower() == "c-rescale",
                grid=[int(get("fourier-n" + x)) for x in "xyz"], mO=float(series[-3][1]), mH=float(series[-2][1]))
+    for field in ("nstenergy","nstcalcenergy","nstlog","nstcomm"):
+        ref[field] = int(get(field))
+    if ref["vrescale"]:
+        ref["nsttcouple"] = int(get("nsttcouple"))
+    if ref["crescale"]:
+        ref["nstpcouple"] = int(get("nstpcouple"))
     return ref
 
 

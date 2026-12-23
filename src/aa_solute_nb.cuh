@@ -235,6 +235,29 @@ AA_HD void aaEvalSoluteSolutePair(
 
 #ifdef __CUDACC__
 
+// Adds the force f of every lane with atom >= 0 to dst[atom]; all 32 lanes of the warp must call it together. x, y and z
+// of one atom leave from three neighbouring lanes in one instruction, which is one memory request instead of three. The
+// requests are what these short kernels cost.
+AA_D void aaWarpAdd3(float4* __restrict__ dst, const int atom, const float3 f)
+{
+    const int lane = threadIdx.x & 31, part = lane & 3;
+#pragma unroll
+    for (int r = 0; r < 4; ++r)
+    {
+        const int   from = (lane & ~3) + r;
+        const int   a    = __shfl_sync(0xffffffffU, atom, from);
+        const float x    = __shfl_sync(0xffffffffU, f.x, from);
+        const float y    = __shfl_sync(0xffffffffU, f.y, from);
+        const float z    = __shfl_sync(0xffffffffU, f.z, from);
+        if (a >= 0 && part < 3)
+        {
+            atomicAdd(&dst[a].x + part, part == 0 ? x : (part == 1 ? y : z));
+        }
+    }
+}
+
+AA_HD bool aaAnyForce(float3 f) { return f.x != 0.0f || f.y != 0.0f || f.z != 0.0f; }
+
 // Exact power-of-2 fixed-point scale (2^24) for 100% commutative/associative 0-bit-repeat water force accum in K2_SW.
 constexpr float kSwFixScale    = 16777216.0f;
 constexpr float kSwFixInvScale = 1.0f / 16777216.0f;
@@ -244,8 +267,13 @@ constexpr float kSwFixInvScale = 1.0f / 16777216.0f;
 // M5 AddWaterToPme=true: adds water reaction forces onto W.fPme* so K2_SW runs concurrently on streamPme
 // after K3c while K2_WW runs on streamMain. When d_swFix != nullptr, accumulates water forces via exact
 // commutative int64 two's-complement fixed-point (0-bit repeat determinism!) and reduces S.fNb in smem!
+// The work of one block: every chunks-th group of 128 waters in the list of solute atom s, starting with group `chunk`.
+// All sums on shared arrays are atomic, so such blocks can run beside other solute blocks (aa_v2_colaunch.cuh).
 template<bool CalcEV, bool AddWaterToPme = false, bool UseLut = false>
-__global__ void aaSoluteWaterNbKernel(
+AA_D void aaSoluteWaterNbBlock(
+    const int                      s,
+    const int                      chunk,
+    const int                      chunks,
     AaSoluteArrays                 S,
     AaWaterArrays                  W,
     const AaBoxState* __restrict__ d_box,
@@ -266,17 +294,25 @@ __global__ void aaSoluteWaterNbKernel(
         __syncthreads();
     }
 
-    const int s    = blockIdx.x;
     const int tid  = threadIdx.x;
     const int lane = tid & 31;
     const int warp = tid >> 5;
     if (s >= S.nSolute) return;
 
-    const AaBoxState b = *d_box;
-    const float4 xq    = S.xq[s];
+    // Loads that do not depend on each other come first and together: the time of this short kernel is the length of
+    // its chain of loads. Row entries behind the count are never used, only read.
+    const uint32_t* const nbrRow = d_nbrSW + size_t(s) * size_t(maxSolWater);
+    int              k    = chunk * 128 + tid;  // entry of this lane; the warp's entries start at k - lane
+    uint32_t         next = k < maxSolWater ? __ldg(&nbrRow[k]) : 0U;
+    const AaBoxState b    = *d_box;
+    const float4     xq   = S.xq[s];
+    const int        type = S.atomType[s];
+    const int        cnt  = d_countSW[s];
+    if (chunk > 0 && chunk * 128 >= cnt) return; // a whole block without waters
+
     const float3 xs    = make_float3(xq.x, xq.y, xq.z);
     const float  qs    = xq.w;
-    const int    tIdx  = S.atomType[s] * p.nAtomTypes + p.owTypeIdx;
+    const int    tIdx  = type * p.nAtomTypes + p.owTypeIdx;
     const float  c6sO  = S.c6Table[tIdx];
     const float  c12sO = S.c12Table[tIdx];
 
@@ -284,34 +320,36 @@ __global__ void aaSoluteWaterNbKernel(
     [[maybe_unused]] double eLj    = 0.0, eCoul = 0.0;
     [[maybe_unused]] double vir[6] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
 
-    const int cnt  = d_countSW[s];
-    const uint32_t* const nbrRow = d_nbrSW + size_t(s) * size_t(maxSolWater);
     const float rSW_cut  = p.rc + fmaxf(p.dOH, 0.105f) + 0.005f;
     const float rSW_cut2 = rSW_cut * rSW_cut;
-    for (int k = tid; k < cnt; k += blockDim.x)
+    while (k - lane < cnt)  // the same for all lanes of the warp
     {
-        const int w     = int(nbrRow[k]);
+        const bool used = k < cnt;
+        const int  w    = used ? int(next) : 0;
         const float4 o4 = __ldg(&W.wO[w]);
+        const float4 h1 = __ldg(&W.wH1[w]);
+        const float4 h2 = __ldg(&W.wH2[w]);
+        k += chunks * 128;
+        next = k < cnt ? __ldg(&nbrRow[k]) : 0U;
         const float sx  = rintf((xs.x - o4.x) * b.invBox.x) * b.box.x;
         const float sy  = rintf((xs.y - o4.y) * b.invBox.y) * b.box.y;
         const float sz  = rintf((xs.z - o4.z) * b.invBox.z) * b.box.z;
         const float3 xss = make_float3(xs.x - sx, xs.y - sy, xs.z - sz);
         const float3 drO = make_float3(xss.x - o4.x, xss.y - o4.y, xss.z - o4.z);
-        if (drO.x * drO.x + drO.y * drO.y + drO.z * drO.z >= rSW_cut2) continue;
-
-        const float4 h1 = __ldg(&W.wH1[w]);
-        const float4 h2 = __ldg(&W.wH2[w]);
         float3 fOw  = make_float3(0.0f, 0.0f, 0.0f);
         float3 fH1w = make_float3(0.0f, 0.0f, 0.0f);
         float3 fH2w = make_float3(0.0f, 0.0f, 0.0f);
 
-        aaEvalSoluteWaterPair<CalcEV, UseLut>(
-            xs, qs, c6sO, c12sO,
-            make_float3(o4.x, o4.y, o4.z),
-            make_float3(h1.x, h1.y, h1.z),
-            make_float3(h2.x, h2.y, h2.z),
-            b.box, b.invBox, p,
-            fS, fOw, fH1w, fH2w, eLj, eCoul, vir, s_g, lutScale);
+        if (used && drO.x * drO.x + drO.y * drO.y + drO.z * drO.z < rSW_cut2)
+        {
+            aaEvalSoluteWaterPair<CalcEV, UseLut>(
+                xs, qs, c6sO, c12sO,
+                make_float3(o4.x, o4.y, o4.z),
+                make_float3(h1.x, h1.y, h1.z),
+                make_float3(h2.x, h2.y, h2.z),
+                b.box, b.invBox, p,
+                fS, fOw, fH1w, fH2w, eLj, eCoul, vir, s_g, lutScale);
+        }
 
         if (d_swFix != nullptr)
         {
@@ -340,18 +378,9 @@ __global__ void aaSoluteWaterNbKernel(
             float4* dstO  = AddWaterToPme ? W.fPmeO  : W.fNbO;
             float4* dstH1 = AddWaterToPme ? W.fPmeH1 : W.fNbH1;
             float4* dstH2 = AddWaterToPme ? W.fPmeH2 : W.fNbH2;
-            if (fOw.x != 0.0f || fOw.y != 0.0f || fOw.z != 0.0f)
-            {
-                atomicAdd(&dstO[w].x, fOw.x); atomicAdd(&dstO[w].y, fOw.y); atomicAdd(&dstO[w].z, fOw.z);
-            }
-            if (fH1w.x != 0.0f || fH1w.y != 0.0f || fH1w.z != 0.0f)
-            {
-                atomicAdd(&dstH1[w].x, fH1w.x); atomicAdd(&dstH1[w].y, fH1w.y); atomicAdd(&dstH1[w].z, fH1w.z);
-            }
-            if (fH2w.x != 0.0f || fH2w.y != 0.0f || fH2w.z != 0.0f)
-            {
-                atomicAdd(&dstH2[w].x, fH2w.x); atomicAdd(&dstH2[w].y, fH2w.y); atomicAdd(&dstH2[w].z, fH2w.z);
-            }
+            aaWarpAdd3(dstO, aaAnyForce(fOw) ? w : -1, fOw);
+            aaWarpAdd3(dstH1, aaAnyForce(fH1w) ? w : -1, fH1w);
+            aaWarpAdd3(dstH2, aaAnyForce(fH2w) ? w : -1, fH2w);
         }
     }
 
@@ -364,14 +393,10 @@ __global__ void aaSoluteWaterNbKernel(
     }
     if (lane == 0) s_fS[warp] = fS;
     __syncthreads();
-    if (tid == 0)
+    if (tid < 3) // x, y and z in one request
     {
-        const float fx = (s_fS[0].x + s_fS[1].x) + (s_fS[2].x + s_fS[3].x);
-        const float fy = (s_fS[0].y + s_fS[1].y) + (s_fS[2].y + s_fS[3].y);
-        const float fz = (s_fS[0].z + s_fS[1].z) + (s_fS[2].z + s_fS[3].z);
-        S.fNb[s].x += fx;
-        S.fNb[s].y += fy;
-        S.fNb[s].z += fz;
+        const float* part = &s_fS[0].x + tid;
+        atomicAdd(&S.fNb[s].x + tid, (part[0] + part[3]) + (part[6] + part[9]));
     }
 
     if constexpr (CalcEV)
@@ -389,6 +414,24 @@ __global__ void aaSoluteWaterNbKernel(
             for (int c = 0; c < 6; ++c) aaAtomicAddDouble(&d_acc->virialForce[c], vir[c]);
         }
     }
+}
+
+// 1 block of 128 threads per solute atom.
+template<bool CalcEV, bool AddWaterToPme = false, bool UseLut = false>
+__global__ void aaSoluteWaterNbKernel(
+    AaSoluteArrays                 S,
+    AaWaterArrays                  W,
+    const AaBoxState* __restrict__ d_box,
+    const uint32_t* __restrict__   d_nbrSW,
+    const int* __restrict__        d_countSW,
+    int                            maxSolWater,
+    AaPhysicsParams                p,
+    AaAccumulators* __restrict__   d_acc,
+    const float* __restrict__      d_ewaldG = nullptr,
+    unsigned long long* __restrict__ d_swFix = nullptr)
+{
+    aaSoluteWaterNbBlock<CalcEV, AddWaterToPme, UseLut>(int(blockIdx.x), 0, 1, S, W, d_box, d_nbrSW, d_countSW, maxSolWater,
+                                                        p, d_acc, d_ewaldG, d_swFix);
 }
 
 // Apply exact fixed-point K2_SW water forces onto W.fPme* or W.fNb* and fused-zero d_swFix (~0.8 us, 0-bit repeat!).
@@ -456,14 +499,20 @@ AA_HD void aaTrianglePair(int64_t pid, int& i, int& j)
 
 inline int aaSoluteSoluteBlocks(int nSolute) // 128 threads each
 {
-    const int64_t blocks = (aaTrianglePairs(nSolute) + 127) / 128;
-    return blocks < 32 ? int(blocks) : 32;
+    // One pair per thread as long as 32 blocks hold them (a chain of 0.35 us per pair and thread), then four pairs per
+    // thread, so that a large solute fills the GPU: 1,400 atoms take 18 us in 1,913 blocks and 155 us in 32.
+    const int64_t pairs = aaTrianglePairs(nSolute), one = (pairs + 127) / 128, four = (pairs + 511) / 512;
+    const int64_t blocks = four > 32 ? four : (one < 32 ? one : 32);
+    return blocks < 1048576 ? int(blocks) : 1048576;
 }
 
 // Solute-Solute all-pairs kernel for small solutes (nSolute <= 512; AA DDAO = 595 pairs in 1 block!).
 // Correct for any size, but the work grows with the square of the solute.
+// Block `block` of `blocks` (128 threads each).
 template<bool CalcEV>
-__global__ void aaSoluteSoluteAllPairsKernel(
+AA_D void aaSoluteSoluteBlock(
+    const int                      block,
+    const int                      blocks,
     AaSoluteArrays                 S,
     AaSoluteExclTable              excl,
     const AaBoxState* __restrict__ d_box,
@@ -472,17 +521,18 @@ __global__ void aaSoluteSoluteAllPairsKernel(
 {
     const int n      = S.nSolute;
     const int64_t nPairs = aaTrianglePairs(n);
-    const int tid    = blockIdx.x * blockDim.x + threadIdx.x;
-    const int stride = gridDim.x * blockDim.x;
+    const int lane   = threadIdx.x & 31;
+    const int stride = blocks * 128;
     const AaBoxState b = *d_box;
 
     double eLj = 0.0, eCoul = 0.0, eExcl = 0.0;
     double vir[6] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
 
-    for (int64_t pid = tid; pid < nPairs; pid += stride)
+    for (int64_t first = block * 128 + int(threadIdx.x) - lane; first < nPairs; first += stride) // 32 pairs of the warp
     {
+        const bool used = first + lane < nPairs;
         int i, j;
-        aaTrianglePair(pid, i, j);
+        aaTrianglePair(used ? first + lane : 0, i, j);
 
         const float4 xqi = S.xq[i];
         const float4 xqj = S.xq[j];
@@ -494,17 +544,17 @@ __global__ void aaSoluteSoluteAllPairsKernel(
 
         float3 fi = make_float3(0.0f, 0.0f, 0.0f);
         float3 fj = make_float3(0.0f, 0.0f, 0.0f);
-        aaEvalSoluteSolutePair<CalcEV>(
-            make_float3(xqi.x, xqi.y, xqi.z), xqi.w,
-            make_float3(xqj.x, xqj.y, xqj.z), xqj.w,
-            c6, c12, isExcl, b.box, b.invBox, p,
-            fi, fj, eLj, eCoul, eExcl, vir);
-
-        if (fi.x != 0.0f || fi.y != 0.0f || fi.z != 0.0f)
+        if (used)
         {
-            atomicAdd(&S.fNb[i].x, fi.x); atomicAdd(&S.fNb[i].y, fi.y); atomicAdd(&S.fNb[i].z, fi.z);
-            atomicAdd(&S.fNb[j].x, fj.x); atomicAdd(&S.fNb[j].y, fj.y); atomicAdd(&S.fNb[j].z, fj.z);
+            aaEvalSoluteSolutePair<CalcEV>(
+                make_float3(xqi.x, xqi.y, xqi.z), xqi.w,
+                make_float3(xqj.x, xqj.y, xqj.z), xqj.w,
+                c6, c12, isExcl, b.box, b.invBox, p,
+                fi, fj, eLj, eCoul, eExcl, vir);
         }
+        const bool any = aaAnyForce(fi);
+        aaWarpAdd3(S.fNb, any ? i : -1, fi);
+        aaWarpAdd3(S.fNb, any ? j : -1, fj);
     }
 
     if (CalcEV)
@@ -524,6 +574,17 @@ __global__ void aaSoluteSoluteAllPairsKernel(
             for (int c = 0; c < 6; ++c) aaAtomicAddDouble(&d_acc->virialForce[c], vir[c]);
         }
     }
+}
+
+template<bool CalcEV>
+__global__ void aaSoluteSoluteAllPairsKernel(
+    AaSoluteArrays                 S,
+    AaSoluteExclTable              excl,
+    const AaBoxState* __restrict__ d_box,
+    AaPhysicsParams                p,
+    AaAccumulators* __restrict__   d_acc)
+{
+    aaSoluteSoluteBlock<CalcEV>(int(blockIdx.x), int(gridDim.x), S, excl, d_box, p, d_acc);
 }
 
 // M5u Pillar 2: Multi-block L1-cached LUT1536 Solute-Water kernel (140 blocks x 64 threads on DDAO = full 66-SM saturation!).

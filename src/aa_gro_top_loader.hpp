@@ -389,6 +389,14 @@ inline void initExclusions(AaLoadedSystem& sys)
     }
 }
 
+// For constraints=h-bonds, grompp's topshake.cpp uses pdbio.cpp's
+// is_hydrogen name rule. Chemical identity remains separate for HMR.
+inline bool constraintHydrogen(const std::string& name)
+{
+    return !name.empty() && (name[0]=='H' ||
+            (name.size()>1 && name[0]>='0' && name[0]<='9' && name[1]=='H'));
+}
+
 inline void addMoleculeTerms(AaLoadedSystem& sys,const Topology& top,const Molecule& m,int32_t base,const AaMdp& md)
 {
     const size_t n=m.atoms.size();
@@ -464,7 +472,8 @@ inline void addMoleculeTerms(AaLoadedSystem& sys,const Topology& top,const Molec
                     if (fn==1) {adj[ai].push_back(aj);adj[aj].push_back(ai);}
                     const double d=real(a[0]), force=cons ? 0 : real(a[1]);
                     require(d>0 && force>=0,"invalid bond length or force");
-                    if (cons || md.constraints=="all-bonds" || (md.constraints=="h-bonds" && (u.hydrogen || v.hydrogen)))
+                    if (cons || md.constraints=="all-bonds" ||
+                        (md.constraints=="h-bonds" && (constraintHydrogen(u.name) || constraintHydrogen(v.name))))
                         sys.constraints.push_back({i,j,float(d)});
                     else sys.bonds.push_back({i,j,float(d),float(force)});
                 }

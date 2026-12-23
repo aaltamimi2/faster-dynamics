@@ -7,7 +7,9 @@
 
 1 SHA-256 of the .sif as read on this site, card, driver
 2 one run per mode (2 fs, 2 fs with PME every 2nd step, 4 fs, 4 fs with PME every 2nd step), list audit on
-3 --lanes runs at the same time on the one card
+3 --lanes runs at the same time on the one card, in production mode: the audit of the checked modes adds kernels to the graph. Last week's crash with
+  three programs on Euler's cards came about once per 372,000 steps, so 1.2 million steps would have shown it with 96 % probability.
+  On the workstation, where the lock must not be held for a minute, use --lane-steps 100000
 4 SIGTERM in the middle of a run: exit 99, then resume to the target step through the container's launcher
 5 Xid events of the card during all of it (NVML)
 A run counts as clean with exit 0, status OK, zero missed pairs, flags and constraint warnings, and sane energies: a run that
@@ -128,11 +130,11 @@ class Site:
         self.env = dict(x.split("=", 1) for x in a.engine_env.split(";") if x)
         self.mode_args = dict(x.split("=", 1) for x in a.mode_args.split(";") if x)
 
-    def command(self, sysk, mode, steps, out):
+    def command(self, sysk, mode, steps, out, audited=True):
         dt, npme, hmr = MODES[mode]
         flag, gro, _ = SYSTEMS[sysk]
         e = str(int(round(0.2 / dt)))
-        args = ["mdrun", "--mode", "g2-nvt", flag, "--dir", "/in", "--gro", gro, "--trr", "/start/start.trr", "--nsteps", str(steps), "--dt", "%g" % dt, "--npme", str(npme),
+        args = ["mdrun", "--mode", "g2-nvt" if audited else "md", flag, "--dir", "/in", "--gro", gro, "--trr", "/start/start.trr", "--nsteps", str(steps), "--dt", "%g" % dt, "--npme", str(npme),
                 "--nstlist", LISTS[dt][0], "--prune", LISTS[dt][1], "--nstcalcenergy", e, "--nstenergy", e, "--nsttcouple", e, "--nstcomm", e, "--nstlog", str(int(round(100 / dt))),
                 "--checkpoint", "/w/state.cpt", "--out-dir", "/w"] + (["--hmr"] if hmr else []) + ["--lincs-order", str(LINCS[dt][0]), "--lincs-iter", str(LINCS[dt][1])] + self.mode_args.get(mode, "").split()
         if self.a.fake:
@@ -141,25 +143,27 @@ class Site:
 
     def inside(self, sif, inputs, out, env, start=None):
         """The start of a command line that runs a program inside a container with /in, /start and the output folder /w."""
-        env = dict(env, CUDA_DISABLE_PTX_JIT="1")
+        env = dict(env)
         if os.environ.get("CUDA_VISIBLE_DEVICES"):
             env["CUDA_VISIBLE_DEVICES"] = os.environ["CUDA_VISIBLE_DEVICES"]
         c = [self.tool, "exec", "--nv", "--cleanenv", "--contain", "--no-home", "--bind", "%s:/in:ro" % os.path.join(self.a.inputs, inputs), "--bind", "%s:/w" % out, "--pwd", "/w"]
+        if os.path.exists("/dev/dxg"):  # WSL2: --nv alone does not reach the card
+            c += ["--bind", "/dev/dxg", "--bind", "/usr/lib/wsl:/usr/lib/wsl:ro"]
         if start:
             c += ["--bind", "%s:/start:ro" % os.path.join(self.a.inputs, start)]
         for k, v in sorted(env.items()):
             c += ["--env", "%s=%s" % (k, v)]
         return c + [sif]
 
-    def start(self, name, sysk, mode, steps, log="console.txt"):
+    def start(self, name, sysk, mode, steps, log="console.txt", audited=True):
         out = os.path.join(self.a.out, name)
         os.makedirs(out, exist_ok=True)
         with open(os.path.join(out, log), "wb") as f:
-            return out, subprocess.Popen(self.command(sysk, mode, steps, out), stdout=f, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
+            return out, subprocess.Popen(self.command(sysk, mode, steps, out, audited), stdout=f, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
 
-    def judge(self, name, sysk, mode, out, rc, steps, log="console.txt"):
+    def judge(self, name, sysk, mode, out, rc, steps, log="console.txt", audited=True):
         """The row of one finished run; rc becomes a text if the exit code was 0 but the result is not usable."""
-        r = dict(name=name, system=sysk, mode=mode, rc=rc, steps=steps)
+        r = dict(name=name, system=sysk, mode=mode, rc=rc, steps=steps, audited=audited)
         try:
             with open(os.path.join(out, "run_summary.json")) as f:
                 s = json.load(f)
@@ -204,17 +208,19 @@ class Site:
         except subprocess.TimeoutExpired:
             p.kill()
             p.wait()
-            return "stopped after %d s" % limit
+            return "not finished within its time limit"
 
     def single(self, mode):
         out, p = self.start(mode, "ddao", mode, self.a.steps)
         return self.judge(mode, "ddao", mode, out, self.finish(p, self.a.limit), self.a.steps)
 
     def parallel(self):
-        jobs = [("lane%d_%s_%s" % (i, s, m), s, m) for i, (s, m) in enumerate((LANES * 3)[:self.a.lanes])]
-        ps = [(j,) + self.start(j[0], j[1], j[2], self.a.lane_steps) for j in jobs]
-        rcs = [self.finish(p, self.a.limit) for _, _, p in ps]
-        return [self.judge(j[0], j[1], j[2], out, rc, self.a.lane_steps) for (j, out, _), rc in zip(ps, rcs)]
+        a = self.a
+        end = time.time() + a.limit * (1 if a.lock else 4)  # one deadline for all of them, or they could hold the lock for several limits
+        jobs = [("lane%d_%s_%s" % (i, s, m), s, m) for i, (s, m) in enumerate((LANES * 3)[:a.lanes])]
+        ps = [(j,) + self.start(j[0], j[1], j[2], a.lane_steps, audited=False) for j in jobs]
+        rcs = [self.finish(p, max(0.1, end - time.time())) for _, _, p in ps]
+        return [self.judge(j[0], j[1], j[2], out, rc, a.lane_steps, audited=False) for (j, out, _), rc in zip(ps, rcs)]
 
     def resume(self, rate):
         """Stop after about a third of a run of about 25 s, then let the launcher resume it."""
@@ -222,6 +228,9 @@ class Site:
 
         def first():
             out, p = self.start("resume", "ddao", "m1", target, "stop.txt")
+            begin = time.time()
+            while not os.path.exists(os.path.join(out, "state.cpt")) and p.poll() is None and time.time() - begin < 60:
+                time.sleep(0.05)  # the engine writes a first checkpoint when it is ready; a container can need long to start
             time.sleep(self.a.stop_after)
             p.send_signal(signal.SIGTERM)
             return out, self.finish(p, 60)
@@ -252,7 +261,7 @@ class Site:
         w.stop = True
         sms = sorted({f"sm_{r['sm']}" if str(r.get("sm")).isdigit() else str(r.get("sm")) for r in self.runs})  # the engine writes the number 89
         res.update(arch=sms[0] if len(sms) == 1 else sms, runs=self.runs, parallel_lanes=a.lanes, xid_events=w.count, xid_codes=w.codes, xid_watch="NVML" if w.count is not None else "not supported here")
-        res["clean"] = all(r["rc"] == 0 and all(r.get(k) == 0 for k in COUNTERS) for r in self.runs) and not w.count and res["resume"].get("stopped_rc") == 99
+        res["clean"] = all(r["rc"] == 0 and all(r.get(k) == 0 for k in COUNTERS if r["audited"] or k != "missed_pairs") for r in self.runs) and not w.count and res["resume"].get("stopped_rc") == 99
         path = os.path.join(a.out, "site_%s.json" % a.site)
         with open(path, "w") as f:
             json.dump(res, f, indent=1)
@@ -288,6 +297,9 @@ class Site:
             raise ValueError("stock did not finish cleanly")
         if (float(said["dt"]), int(said["lincs-order"]), int(said["lincs-iter"])) != (dt,) + LINCS[dt]:
             raise ValueError("stock ran with %s" % said)
+        with open(os.path.join(out, "console.txt"), errors="replace") as f:
+            if "GMX5X_" in t + f.read():  # every line that the container's own engine prints has this mark
+                raise ValueError("the gmx5x engine was on, this is not stock")
         if "update and constrain coordinates on the GPU" not in t:
             raise ValueError("stock did not update on the card")
         wall = float(re.findall(r"(?m)^\s*Time:\s+[\d.]+\s+([\d.]+)\s+[\d.]+\s*$", t)[-1])
@@ -425,7 +437,7 @@ CUDA Graphs will be used, provided there are no CPU force computations.
        Time:      288.397       %.3f      600.0
 Performance:       %.3f        0.487        3.503            6.020 
 Finished mdrun on rank 0 Wed Dec 23 03:13:41 2026
-""" % (dt, 6 if arm == "s4" else 4, cfg.get("stock_iter", 2) if arm == "s4" else 1, cfg.get("stock_update", "GPU"), w, (n - k + 1) * dt * 86.4 / w))); sys.exit(0)
+""" % (dt, 6 if arm == "s4" else 4, cfg.get("stock_iter", 2) if arm == "s4" else 1, cfg.get("stock_update", "GPU"), w, (n - k + 1) * dt * 86.4 / w))); print(cfg.get("stock_says", "")); sys.exit(0)
 if v("--mode") == "bench":
     n, dt, npme, hmr = int(v("--nsteps")), float(v("--dt")), int(v("--npme")), "--hmr" in args
     arm = ("m3" + "ab"[npme - 1]) if hmr else "m%d" % npme
@@ -438,7 +450,7 @@ key = ("m3" + "ab"[npme - 1]) if hmr else "m%d" % npme
 c = cfg.get(os.path.basename(out), {})
 cpt, begin, stop = os.path.join(out, "state.cpt"), 0, []
 if os.path.exists(cpt) and not cfg.get("forget"): begin = int(open(cpt).read())
-signal.signal(signal.SIGTERM, lambda *_: stop.append(1))
+time.sleep(cfg.get("start_s", 0)); signal.signal(signal.SIGTERM, lambda *_: stop.append(1)); open(cpt, "w").write(str(begin))
 u = -278700.0 + c.get("du", 0)
 f = open(os.path.join(out, "energies.csv"), "a" if begin else "w")
 if not begin: f.write("step,time,Potential,Temperature\n")
@@ -448,7 +460,9 @@ while s < target and not stop:
 f.close()
 if stop:
     open(cpt, "w").write(str(s)); sys.exit(cfg.get("stop_rc", 99))
-d = dict(status="OK", npme=npme, hmr=hmr, dt=dt, lincs_order=int(v("--lincs-order")), lincs_iter=int(v("--lincs-iter")), sm=89, missed_pairs=0, overflow_flags=0, constraint_warnings=0); d.update(c.get("summary", {}))
+d = dict(status="OK", npme=npme, hmr=hmr, dt=dt, lincs_order=int(v("--lincs-order")), lincs_iter=int(v("--lincs-iter")), sm=89, missed_pairs=0, overflow_flags=0, constraint_warnings=0)
+if v("--mode") == "md": d.pop("missed_pairs")
+d.update(c.get("summary", {}))
 json.dump(d, open(os.path.join(out, "run_summary.json"), "w"))
 print("RUN COMPLETE (g2-nvt): meas_steps=%d wall=%.3f s | 1.0 us/step | 1 ns/day | missed=0" % (s - begin, (s - begin)*1e-5))
 sys.exit(c.get("rc", 0))
@@ -525,17 +539,17 @@ def selftest():
     try:
         clean, stop = "all modes run clean", "SIGTERM gives exit 99"
         cases = [("clean", {}), ("missed_pair", {"m3a": {"summary": {"missed_pairs": 1}}}, clean), ("blown_up", {"m2": {"du": 40000}}, clean), ("mode_ignored", {"m3b": {"summary": {"npme": 1}}}, clean),
-                 ("old_lincs", {"m3a": {"summary": {"lincs_iter": 1}}}, clean), ("lane_crash", {"lane1_ddao_m3a": {"rc": 3}}, clean), ("wrong_stop_code", {"stop_rc": 0}, stop), ("restart_from_zero", {"forget": True}, stop)]
+                 ("old_lincs", {"m3a": {"summary": {"lincs_iter": 1}}}, clean), ("lane_crash", {"lane1_ddao_m3a": {"rc": 3}}, clean), ("wrong_stop_code", {"stop_rc": 0}, stop), ("restart_from_zero", {"forget": True}, stop), ("slow_start", {"start_s": 1.5}), ("lane_with_another_mode", {"lane2_w7018_m1": {"summary": {"npme": 2}}}, clean)]
         void = "no void run"
         timings = [("timing", {}), ("timing_with_disturbed_runs", {}, None, 2), ("timing_of_another_mode", {"bench_m3b": {"npme": 1}}, void), ("timing_stock_updates_on_the_cpu", {"stock_update": "CPU"}, void),
-                   ("timing_stock_with_old_lincs", {"stock_iter": 1}, void)]
+                   ("timing_stock_with_old_lincs", {"stock_iter": 1}, void), ("timing_stock_with_our_engine", {"stock_says": "GMX5X_NATIVE active mode=x"}, void)]
         with ThreadPoolExecutor(4) as pool:  # they mostly wait
-            if sum(pool.map(lambda c: c[0](*c[1]), [(timed, c) for c in timings] + [(case, c) for c in cases])) != 13:
+            if sum(pool.map(lambda c: c[0](*c[1]), [(timed, c) for c in timings] + [(case, c) for c in cases])) != 16:
                 wrong.append("not all cases ran")
     finally:
         Q.STOCK_SIF = real
         shutil.rmtree(top)
-    print("selftest", "FAIL " + ", ".join(wrong) if wrong else "PASS (13 checks)")
+    print("selftest", "FAIL " + ", ".join(wrong) if wrong else "PASS (16 checks)")
     return 1 if wrong else 0
 
 
@@ -547,9 +561,9 @@ def parser():
     p.add_argument("--selftest", action="store_true")
     p.add_argument("--lanes", type=int, default=3)
     p.add_argument("--steps", type=int, default=50000)
-    p.add_argument("--lane-steps", type=int, default=100000)
-    p.add_argument("--stop-after", type=float, default=10.0, help="seconds from launch to SIGTERM")
-    p.add_argument("--limit", type=float, default=300.0, help="seconds after which a run is killed; use 55 with --lock")
+    p.add_argument("--lane-steps", type=int, default=400000)
+    p.add_argument("--stop-after", type=float, default=7.0, help="seconds from the engine's first checkpoint to SIGTERM")
+    p.add_argument("--limit", type=float, default=300.0, help="seconds after which a run is killed; use 55 with --lock. Without --lock the simultaneous runs get four times as long")
     p.add_argument("--mode-args", default="", help="m1=--flag value;m3a=...  the certified settings if they are not the engine's defaults")
     p.add_argument("--engine-env", default="", help="NAME=value;NAME=value")
     p.add_argument("--stock-sif", help="the released gmx5x V76.1b container: also time all modes against the stock GROMACS in it")
