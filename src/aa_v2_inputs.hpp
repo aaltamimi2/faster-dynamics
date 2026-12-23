@@ -223,7 +223,7 @@ inline AaMdp readAaMdp(const std::string& path, double overrideDt=0)
             {
                 accept(token.size() > 2 && token.compare(0,2,k=="define" ? "-D" : "-I")==0);
                 const auto arg = token.substr(2);
-                if (k == "include") m.includeDirs.push_back((fs::path(path).parent_path()/arg).string());
+                if (k == "include") m.includeDirs.push_back(arg);
                 else
                 {
                     const auto eq = arg.find('=');
@@ -353,14 +353,19 @@ class Reader
                     require(arg.size() >= 3 && ((arg.front()=='"' && arg.back()=='"') ||
                                                 (arg.front()=='<' && arg.back()=='>')), where + " malformed #include");
                     const fs::path name = arg.substr(1,arg.size()-2);
-                    fs::path resolved = path.parent_path()/name;
+                    // gmxcpp changes directory for each file. Model that
+                    // without changing process-wide state. Relative -I and
+                    // GMXLIB paths start at the file containing this directive.
+                    const auto dir = path.parent_path();
+                    fs::path resolved = dir/name;
                     for (const auto& base : search_)
                     {
                         if (fs::is_regular_file(resolved)) break;
-                        resolved = base/name;
+                        resolved = dir/base/name;
                     }
                     require(fs::is_regular_file(resolved), where + " missing include " + arg);
-                    read(resolved.lexically_normal(),depth+1);
+                    // Preserve symlink/.. traversal as the filesystem sees it.
+                    read(resolved,depth+1);
                 }
                 else if (cmd == "define" && enabled)
                 {
@@ -397,11 +402,15 @@ public:
     explicit Reader(const AaMdp& m): definitions_(m.defines)
     {
         for (const auto& p : m.includeDirs) search_.emplace_back(p);
-        if (const char* lib = std::getenv("GMXLIB")) search_.emplace_back(lib);
+        if (const char* lib = std::getenv("GMXLIB"))
+        {
+            std::istringstream paths(lib);
+            for (std::string p; std::getline(paths,p,':');)
+                if (!p.empty()) search_.emplace_back(p);
+        }
     }
     std::vector<SourceLine> load(const std::string& path)
     {
-        search_.insert(search_.begin(),fs::path(path).parent_path());
         read(path,0);
         return std::move(out_);
     }

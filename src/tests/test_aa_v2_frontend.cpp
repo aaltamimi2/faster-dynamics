@@ -48,6 +48,50 @@ static AaOptions options(std::vector<std::string> args)
     return parseAaOptions(int(v.size()),v.data());
 }
 
+static void includeCases(const fs::path& dir)
+{
+    const auto root=dir/"tree", nested=root/"sub"/"ff", mdp=dir/"config";
+    for (const auto& base:{root,nested,mdp}) fs::create_directories(base/"inc");
+    const auto name="aa_v2_probe.itp";
+    put(root/name,"ROOT\n");
+    put(root/"inc"/name,"TOP_I\n");
+    put(mdp/"inc"/name,"MDP_I\n");
+    put(nested/"inc"/name,"NESTED_I\n");
+    put(root/"run.top","#include \"sub/ff/group.itp\"\n");
+    put(nested/"group.itp","#include <aa_v2_probe.itp>\n");
+    const auto options=mdp/"options.mdp";
+    const auto fetch=[&](const std::string& paths) {
+        put(options,"dt=.002\ncoulombtype=PME\ninclude="+paths+"\n");
+        const auto rows=aa_input::Reader(readAaMdp(options.string())).load((root/"run.top").string());
+        return rows.at(0).fields.at(0);
+    };
+    check(fetch("-Iinc")=="NESTED_I","nested -I is relative to current file");
+    check(fetch("-I../../inc")=="TOP_I","nested relative parent traversal");
+    check(fetch("-I"+(mdp/"inc").string()+" -Iinc")=="MDP_I","absolute -I precedence");
+    check(fetch("-Iinc -I"+(mdp/"inc").string())=="NESTED_I","relative -I precedence");
+    check(fetch("-Inot-present -Iinc")=="NESTED_I","missing earlier -I");
+    const auto* env=std::getenv("GMXLIB");
+    const bool hadEnv=env!=nullptr;
+    const std::string previous=env ? env : "";
+    const auto library="unavailable:"+(mdp/"inc").string();
+    check(::setenv("GMXLIB",library.c_str(),1)==0,"set test library path");
+    check(fetch("")=="MDP_I","ordered GMXLIB directories");
+    check(fetch("-Iinc")=="NESTED_I","explicit include before GMXLIB");
+    check(::setenv("GMXLIB","inc",1)==0,"set relative library path");
+    check(fetch("")=="NESTED_I","relative GMXLIB at nested include");
+    check(::unsetenv("GMXLIB")==0,"isolate missing include check");
+    rejects([&]{fetch("");},"missing include");
+    check(!hadEnv || ::setenv("GMXLIB",previous.c_str(),1)==0,"restore library path");
+    put(nested/name,"LOCAL\n");
+    check(fetch("-Iinc")=="LOCAL","current directory precedes -I");
+    put(root/"run.top","#include \"aa_v2_probe.itp\"\n");
+    check(fetch("-Iinc")=="ROOT","local include in top file");
+    fs::create_directory_symlink(mdp/"inc",root/"jump");
+    put(mdp/name,"PARENT");
+    put(root/"run.top","#include <jump/../aa_v2_probe.itp>");
+    check(fetch("")=="PARENT","follow directory symlink before parent traversal");
+}
+
 static void inputCases(const fs::path& dir)
 {
     fs::create_directories(dir/"inc");
@@ -907,6 +951,7 @@ int main() try
     std::string tmp=(fs::temp_directory_path()/"aa-frontend-XXXXXX").string();
     if (!::mkdtemp(tmp.data())) throw std::runtime_error("mkdtemp failed");
     struct Cleanup {fs::path path; ~Cleanup(){std::error_code ec;fs::remove_all(path,ec);}} cleanup{tmp};
+    includeCases(tmp);
     inputCases(tmp);
     dihedralCases();
     sparseCases();
