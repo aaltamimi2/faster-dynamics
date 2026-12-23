@@ -13,7 +13,7 @@ inline bool aaDue(int64_t s, int64_t interval) { return interval>0 && s%interval
 // Only a list implementation with look-ahead margins may skip checks.
 // Position resets at a mandatory list rebuild, never at a graph, output or
 // checkpoint boundary. The graph key already includes this phase and the
-// forced first rebuild on a mid-epoch restart.
+// first chunk when a forced rebuild needs a distinct launch sequence.
 struct AaShdCadence
 {
     int checkStride, rebuildStride;
@@ -42,14 +42,16 @@ struct AaGraphPlan
         return int(n);
     }
     template<class Integrator>
-    AaGraphKey key(const Integrator& integ,int64_t s,int len) const
+    AaGraphKey key(const Integrator& integ,int64_t s,int len,bool checkEpoch=false) const
     {
         // Every host-specialized choice must match. Device flags come from
         // currentStep. With nstlist=25, npme=2, consecutive epochs differ.
         uint64_t vir=0;
         for (int i=0;i<len;++i)
             if (integ.flags()[std::size_t(s+i)].calcVir) vir|=uint64_t(1)<<i;
-        return {int(s%nstlist),len,s==begin && s%nstlist!=0,plain?integ.plainMask(s,len):0,
+        // An aligned SHD start skips the retrospective skin check. Later
+        // aligned epochs with identical force masks must still execute it.
+        return {int(s%nstlist),len,s==begin && (checkEpoch || s%nstlist!=0),plain?integ.plainMask(s,len):0,
                 integ.pmeMask(s,len),vir};
     }
 };

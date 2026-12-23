@@ -111,8 +111,8 @@ def stock_cmd(sysk, arm, out, layout, nsteps, reset, name, tuned=False):
 
 
 def list_args(a, dt):
-    """Always explicit: without --nstlist the engine's bench mode falls back to 100 steps. 4 fs has its own values, because with
-    the same number of steps the atoms would move twice as long between two lists."""
+    """Always explicit, so that timing, parity and site runs use the same lists. ATLAS's list checks every 10 steps whether it is still good and builds a
+    new one if not; --nstlist is only the longest time without a new list. 4 fs has its own value, because the atoms move twice as far in one step."""
     n, p = (a.nstlist, a.prune) if dt < 0.003 else (a.nstlist4, a.prune4)
     return ["--nstlist", str(n), "--prune", str(p)]
 
@@ -123,9 +123,9 @@ def last(args, flag):
 
 
 def add_list_options(q):
-    q.add_argument("--nstlist", type=int, default=25, help="steps between list builds at 2 fs")
+    q.add_argument("--nstlist", type=int, default=100, help="most steps between list builds at 2 fs (ATLAS, 2026-12-23, for the list db21ae4e960e)")
     q.add_argument("--prune", type=int, default=5)
-    q.add_argument("--nstlist4", type=int, default=10, help="the same at 4 fs (KIRA's values)")
+    q.add_argument("--nstlist4", type=int, default=40, help="the same at 4 fs")
     q.add_argument("--prune4", type=int, default=5)
 
 
@@ -574,7 +574,7 @@ else:
     steps = nsteps - warm; wall = steps*us*1e-6
     if f.get("rc"): sys.exit(f["rc"])
     print(f"RUN COMPLETE (bench): meas_steps={steps} wall={wall:.3f} s | {us:.2f} us/step | {steps*dt*1e-3/wall*86400:.2f} ns/day | missed=0")
-    s = dict(status="OK", npme=2 if arm in ("m2", "m3b") else 1, hmr=arm.startswith("m3"), dt=dt, natoms=21089 if sysk == "ddao" else 21054, nstlist=10 if dt > .003 else 25, prune_stride=5,
+    s = dict(status="OK", npme=2 if arm in ("m2", "m3b") else 1, hmr=arm.startswith("m3"), dt=dt, natoms=21089 if sysk == "ddao" else 21054, nstlist=40 if dt > .003 else 100, prune_stride=5,
              lincs_order=6 if dt > .003 else 4, lincs_iter=2 if dt > .003 else 1, audit_enabled=False, overflow_flags=0, constraint_warnings=0)
     s.update(f.get("summary", {})); (out/"run_summary.json").write_text(json.dumps(s))
 d = f.get("disturb")
@@ -668,7 +668,7 @@ def cmd_selftest(a):
     case("mode_ignored_dt", mod("m3a", summary={"dt": 0.002}), void("m3a", "dt="), arms="s2,m3a")
     case("mode_ignored_hmr", mod("m3a", summary={"hmr": False}), void("m3a", "hmr"), arms="s2,m3a")
     case("one_lincs_iteration_at_4fs", mod("m3a", summary={"lincs_iter": 1}), void("m3a", "lincs_iter"), arms="s2,m3a")
-    case("other_nstlist", mod("m1", summary={"nstlist": 100}), void("m1", "list settings"), arms="s2,m1")
+    case("other_nstlist", mod("m1", summary={"nstlist": 25}), void("m1", "list settings"), arms="s2,m1")
     case("counter", mod("m1", summary={"constraint_warnings": 3}), void("m1", "counters"), arms="s2,m1")
     case("missed_pairs", mod("m1", summary={"audit_enabled": True, "missed_pairs": 1, "dup_pairs": 0, "core_violations": 0}), void("m1", "counters"), arms="s2,m1")
     case("void_status", mod("m1", summary={"status": "VOID"}), void("m1", "status"), arms="s2,m1")

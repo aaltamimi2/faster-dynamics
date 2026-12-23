@@ -37,7 +37,8 @@ inline const char* aaUsage()
   --trr FILE | --frame-prefix PATH       overlay a full-precision start frame
   --npme 1|2         reciprocal-force stride (r-RESPA, not MPI ranks)
   --dt 0.002|0.004   timestep in ps (also 2|4 fs)
-  --hmr [3|4]        stock factor 3 on raw inputs or use repartitioned masses
+  --hmr [3|MASS]     factor 3 on raw inputs, preserve repartitioned masses
+                     numeric 3 asserts factor 3, 3<MASS<=4 checks all H in u
   --lincs-order N --lincs-iter N   4 fs constrained solutes require at least 6 and 2
   --pme-grid stock|smooth|NX,NY,NZ      mesh from input box and fourierspacing
   --nsteps N         absolute target step, also on restart
@@ -150,10 +151,12 @@ inline AaOptions parseAaOptions(int argc,char** argv)
     require(m.lincsOrder>=1 && m.lincsOrder<=64 && m.lincsIter>=0 && m.lincsIter<=32,
             "invalid --lincs-order or --lincs-iter");
     m.requestHmr=args.count("--hmr")!=0;
-    if (!get("--hmr").empty() && get("--hmr")!="3")
+    if (!get("--hmr").empty())
     {
         o.requestedMass=real(get("--hmr"),"--hmr");
         require(o.requestedMass>=3 && o.requestedMass<=4,"invalid --hmr target");
+        require(o.requestedMass!=3 || m.massRepartitionFactor==1 || m.massRepartitionFactor==3,
+                "--hmr 3 conflicts with mass-repartition-factor");
     }
     const auto grid=get("--pme-grid","stock");
     if (grid=="smooth") o.smooth=true;
@@ -229,7 +232,18 @@ inline void aaValidateMasses(const AaLoadedSystem& s,const AaOptions& opt)
     using aa_input::require;
     const bool hasHmr=s.hydrogenMass>=2 || s.params.mH>=2;
     require((!opt.md.requestHmr && opt.md.massRepartitionFactor==1) || hasHmr,"HMR was requested but no masses changed");
+    // A bare flag preserves already modified masses. Numeric 3 means the
+    // stock factor, including for spellings such as 3.0. Pre-repartitioned
+    // inputs have no original mass, so accept only the standard 1.008 u
+    // reference for that assertion. Other numbers assert the final mass.
+    double target=opt.requestedMass;
+    if (target==3) target=s.appliedHmrMass>0 ? s.appliedHmrMass : 3.f*1.008f;
+    if (target>0 && s.nWaters)
+        require(std::abs(s.params.mH-target)<.0001,"unexpected HMR mass on TIP3P water");
     if (opt.md.dt>.002) require(hasHmr,"4 fs requires an HMR topology or --hmr");
+    if (opt.md.dt>.002 && s.nWaters)
+        require(s.params.mH>=2.9f && s.params.mH<=4.04f,
+                "4 fs requires HMR on TIP3P water as well as the solute");
     if (opt.md.dt>.003 && !s.constraints.empty())
         require(opt.md.lincsOrder>=6 && opt.md.lincsIter>=2,
                 "4 fs constrained solutes require lincs-order >= 6 and lincs-iter >= 2");
@@ -250,7 +264,7 @@ inline void aaValidateMasses(const AaLoadedSystem& s,const AaOptions& opt)
         const auto m=s.solMass[i];
         if (hasHmr) require(m>=2.9f && m<=4.04f,"incomplete solute HMR");
         if (opt.md.dt>.002) require(bonds[i]==1,"4 fs requires one constraint per solute H");
-        if (opt.requestedMass>0) require(std::abs(m-opt.requestedMass)<.0001,"unexpected HMR mass");
+        if (target>0) require(std::abs(m-target)<.0001,"unexpected HMR mass on solute");
     }
 }
 inline size_t aaInputOffset(const AaLoadedSystem& s,size_t i)

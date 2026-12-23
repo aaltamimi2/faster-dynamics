@@ -4,14 +4,18 @@
 // near the brick, so no pair needs a minimum image. A thread takes one column at a time: a water i with up to 16 partners. Forces on i stay
 // in registers, those on the partners go to shared memory as integers, because only integer additions are native there (a float atomicAdd in
 // shared memory is a compare-and-swap loop). The sums are therefore exact and do not depend on the order of the threads. At the end each
-// water of the brick gets one float atomicAdd per component.
+// water of the brick gets one float atomicAdd per component; 32 threads take the words of 8 waters in a row, so that few requests go out.
+//
+// The Ewald terms come from the polynomials of the list workspace (kShdFit), with 1/r from the hardware as in rsqrtf: over all distances the
+// force differs from FP64 by at most 9e-7 of 1/r^2, rms 1.4e-7, no more than with the tables.
 //
 // Unit of the integers: 2^-14 kJ/mol/nm, so a sum may reach 131072 kJ/mol/nm. Oxygens closer than kShdNear, as in a start structure before
 // its minimization, would come near that: the force of such a pair goes to global memory as a float, and so does a large sum on i. Forces
 // of that size without such oxygens (hydrogens on top of each other), or forces that are not finite, set kFlagNonFinite.
 //
 // Virial: all pairs of a brick use the same shifted positions, so the sum of (xi - xj) F over its pairs is the sum of x F over its waters. It
-// is taken once at the end, in FP64, and costs the pair loop nothing.
+// is taken once at the end and costs the pair loop nothing. Energies and virial are summed in pairs of floats; FP64, slow on most cards, only
+// adds the sums of the warps.
 #ifndef GMX5X_AA_V2_WATER_HALF_NB_CUH
 #define GMX5X_AA_V2_WATER_HALF_NB_CUH
 
@@ -32,13 +36,15 @@ namespace aa
 constexpr float kShdForceScale = 16384.0f;
 constexpr float kShdForceUnit  = 1.0f / kShdForceScale;
 constexpr float kShdForceLimit = 32768.0f * kShdForceScale;
+constexpr int   kShdForceThreads = 512;
 constexpr float kShdNear       = 0.21f; // nm; two oxygens at this distance repel each other with 19000 kJ/mol/nm
 
 enum AaShdEwald : int
 {
-    kShdDirect = 0,
-    kShdTable  = 1,
-    kShdPoly   = 2,
+    kShdDirect = 0, // erfc itself
+    kShdTable  = 1, // LUT1536F2 in shared memory
+    kShdPoly   = 2, // the polynomial of the caller, with a square root
+    kShdFit    = 3, // AaShdFit
 };
 
 // Constants of the pair loop; charges and LJ constants times kShdForceScale (a power of two: no rounding).
@@ -46,12 +52,14 @@ struct AaShdPairConst
 {
     float         rc2, qOO, qOH, qHH;
     float         lj12, lj6;          // 12 * c12, 6 * c6
-    float         swA, swB, rSwitch;  // force switch: (swA + swB * s) * s^2 / r with s = r - rSwitch
+    float         swA, swB, rSwitch;  // force switch: (swA + swB * d) * d^2 / r with d = r - rSwitch, 0 below it
+    float         c12, c6, enA, enB, enC; // energy: c12 / r^12 - c6 / r^6 - (enA + enB * d) * d^3 - enC, not scaled
     float         lutScale;
     AaEwaldPoly13 poly;
+    AaShdFit      fit;
 };
 
-inline AaShdPairConst aaShdPairConst(const AaPhysicsParams& p, const AaEwaldPoly13* poly)
+inline AaShdPairConst aaShdPairConst(const AaPhysicsParams& p, const AaEwaldPoly13* poly, const AaShdFit& fit)
 {
     AaShdPairConst c{};
     const double   s = kShdForceScale;
@@ -63,29 +71,82 @@ inline AaShdPairConst aaShdPairConst(const AaPhysicsParams& p, const AaEwaldPoly
     {
         c.swA = float((double(p.c12OO) * p.fsA12 - double(p.c6OO) * p.fsA6) * s);
         c.swB = float((double(p.c12OO) * p.fsB12 - double(p.c6OO) * p.fsB6) * s);
+        c.enA = float((double(p.c12OO) * p.fsA12 - double(p.c6OO) * p.fsA6) / 3.0);
+        c.enB = float((double(p.c12OO) * p.fsB12 - double(p.c6OO) * p.fsB6) / 4.0);
     }
+    c.c12 = p.c12OO, c.c6 = p.c6OO, c.enC = float(double(p.c12OO) * p.fsC12 - double(p.c6OO) * p.fsC6);
     c.lutScale = float(kEwaldLutN) / p.rc2;
     if (poly) c.poly = *poly;
+    c.fit = fit;
     return c;
 }
 
-struct AaShdSums
+// Sum of many floats: lo collects what the rounding of hi loses.
+struct AaShdSum
 {
-    double lj, coul, excl, vir[6];
+    float hi, lo;
 };
 
-// Adds the virial -1/2 x F of one water: positions x from an origin near the brick, forces f in integer units.
-AA_D void aaShdAddVirial(double (&vir)[6], const float3& origin, const float (&x)[9], const float (&f)[9])
+AA_D void aaShdAdd(AaShdSum& s, float x)
 {
-    const double h = -0.5 * double(kShdForceUnit);
+    const float a = s.hi + x, b = a - s.hi;
+    s.lo += (s.hi - (a - b)) + (x - b);
+    s.hi = a;
+}
+
+AA_D void aaShdAddProduct(AaShdSum& s, float x, float y)
+{
+    const float a = __fmul_rn(x, y); // not to be fused with the addition
+    s.lo += fmaf(x, y, -a);
+    aaShdAdd(s, a);
+}
+
+// Adds x F of one water: positions x from an origin near the brick, forces f in integer units.
+AA_D void aaShdAddVirial(AaShdSum* vir, const float3& origin, const float (&x)[9], const float (&f)[9])
+{
 #pragma unroll
     for (int a = 0; a < 9; a += 3)
     {
-        const double dx = double(x[a] - origin.x), dy = double(x[a + 1] - origin.y), dz = double(x[a + 2] - origin.z);
-        const double fx = h * double(f[a]), fy = h * double(f[a + 1]), fz = h * double(f[a + 2]);
-        vir[0] += dx * fx, vir[1] += dy * fy, vir[2] += dz * fz;
-        vir[3] += dx * fy, vir[4] += dx * fz, vir[5] += dy * fz;
+        const float dx = x[a] - origin.x, dy = x[a + 1] - origin.y, dz = x[a + 2] - origin.z;
+        aaShdAddProduct(vir[0], dx, f[a]), aaShdAddProduct(vir[1], dy, f[a + 1]), aaShdAddProduct(vir[2], dz, f[a + 2]);
+        aaShdAddProduct(vir[3], dx, f[a + 1]), aaShdAddProduct(vir[4], dx, f[a + 2]), aaShdAddProduct(vir[5], dy, f[a + 2]);
     }
+}
+
+// Takes the Ewald sum between the atoms of one water out again. Returns false if a force is not finite.
+template<bool EV>
+AA_D bool aaShdExclusions(const AaPhysicsParams& p, const float (&x)[9], float (&f)[9], AaShdSum& energy)
+{
+    float most = 0.0f;
+#pragma unroll
+    for (int k = 0; k < 3; ++k)
+    {
+        const int   a = k == 2 ? 3 : 0, b = k == 0 ? 3 : 6;
+        const float dx = x[a] - x[b], dy = x[a + 1] - x[b + 1], dz = x[a + 2] - x[b + 2], r2 = fmaf(dz, dz, fmaf(dy, dy, dx * dx)), q = k == 2 ? p.fcQHH : p.fcQOH;
+        float       e = 0.0f;
+        const float s = q * aaEwaldExclKernel<EV>(r2, aaRsqrtf(r2), p.ewaldBeta, p.ewaldBeta2, p.ewaldBeta3, e);
+        f[a] = fmaf(s, dx, f[a]), f[a + 1] = fmaf(s, dy, f[a + 1]), f[a + 2] = fmaf(s, dz, f[a + 2]);
+        f[b] = fmaf(-s, dx, f[b]), f[b + 1] = fmaf(-s, dy, f[b + 1]), f[b + 2] = fmaf(-s, dz, f[b + 2]);
+        most += fabsf(s) * (fabsf(dx) + fabsf(dy) + fabsf(dz));
+        if (EV) aaShdAdd(energy, q * e);
+    }
+    return most < 1.0e30f;
+}
+
+// 1/r as from rsqrtf, but numbers below 1.2e-38 count as 0: no two atoms are that near.
+AA_D float aaShdRsqrt(float x)
+{
+    float y;
+    asm("rsqrt.approx.ftz.f32 %0, %1;" : "=f"(y) : "f"(x));
+    return y;
+}
+
+AA_D float aaShdPolynomial(const float (&c)[kShdDegree + 1], float t)
+{
+    float h = c[kShdDegree];
+#pragma unroll
+    for (int k = kShdDegree - 1; k >= 0; --k) h = fmaf(h, t, c[k]);
+    return h;
 }
 
 // Pairs of one water i (positions x, forces f in integer units) with water j. The forces on j come back in g with the opposite sign.
@@ -102,11 +163,17 @@ AA_D bool aaShdPair(const AaShdPairConst& c, const AaPhysicsParams& p, const flo
         {
             const float dx = x[3 * a] - y[3 * b], dy = x[3 * a + 1] - y[3 * b + 1], dz = x[3 * a + 2] - y[3 * b + 2];
             const float r2 = fmaf(dz, dz, fmaf(dy, dy, dx * dx));
+#ifdef AA_SHD_LAB_NEWTON
             const float ri = aaRsqrtf(r2);
+#else
+            const float ri = Mode == kShdFit ? aaShdRsqrt(r2) : aaRsqrtf(r2);
+#endif
+            const float t  = fmaf(r2, c.fit.scale, -1.0f);
             const float q  = a + b == 0 ? c.qOO : (a == 0 || b == 0) ? c.qOH : c.qHH;
             const bool  in = r2 < c.rc2;
             float       e  = 0.0f, s;
-            if (Mode == kShdTable) s = aaEwaldDirectForceLut1536F2(r2, ri, c.lutScale, s_g);
+            if (Mode == kShdFit) s = fmaf(ri, ri * ri, -aaShdPolynomial(c.fit.force, t));
+            else if (Mode == kShdTable) s = aaEwaldDirectForceLut1536F2(r2, ri, c.lutScale, s_g);
             else if (Mode == kShdPoly) s = aaEwaldDirectForcePoly13(r2, ri, c.poly);
             else s = aaEwaldDirectKernel<false>(r2, ri, p.ewaldBeta, p.ewaldBeta2, p.twoBetaOverSqrtPi, p.ewaldShift, e);
             s *= q;
@@ -114,8 +181,9 @@ AA_D bool aaShdPair(const AaShdPairConst& c, const AaPhysicsParams& p, const flo
             {
                 near            = r2 < kShdNear * kShdNear;
                 const float ri2 = ri * ri, ri6 = ri2 * ri2 * ri2;
-                const float t   = fmaxf(r2 * ri - c.rSwitch, 0.0f);
-                s += fmaf(fmaf(c.lj12, ri6, -c.lj6), ri6 * ri2, fmaf(c.swB, t, c.swA) * (t * t * ri));
+                const float d   = fmaxf(r2 * ri - c.rSwitch, 0.0f);
+                s += fmaf(fmaf(c.lj12, ri6, -c.lj6), ri6 * ri2, fmaf(c.swB, d, c.swA) * (d * d * ri));
+                if (EV) eLj += in ? fmaf(fmaf(c.c12, ri6, -c.c6), ri6, -fmaf(fmaf(c.enB, d, c.enA), d * d * d, c.enC)) : 0.0f;
             }
             s = in ? s : 0.0f;
             f[3 * a]     = fmaf(s, dx, f[3 * a]);
@@ -124,16 +192,11 @@ AA_D bool aaShdPair(const AaShdPairConst& c, const AaPhysicsParams& p, const flo
             g[3 * b]     = fmaf(s, dx, g[3 * b]);
             g[3 * b + 1] = fmaf(s, dy, g[3 * b + 1]);
             g[3 * b + 2] = fmaf(s, dz, g[3 * b + 2]);
-            if (EV && in)
+            if (EV)
             {
-                (void)aaEwaldDirectKernel<true>(r2, ri, p.ewaldBeta, p.ewaldBeta2, p.twoBetaOverSqrtPi, p.ewaldShift, e);
-                eCoul = fmaf(q * kShdForceUnit, e, eCoul);
-                if (a + b == 0)
-                {
-                    float lj = 0.0f;
-                    (void)aaForceSwitchLJKernel<true>(r2, ri, p.c6OO, p.c12OO, p, lj);
-                    eLj += lj;
-                }
+                if (Mode == kShdDirect) (void)aaEwaldDirectKernel<true>(r2, ri, p.ewaldBeta, p.ewaldBeta2, p.twoBetaOverSqrtPi, p.ewaldShift, e);
+                else e = ri - aaShdPolynomial(c.fit.energy, t) - p.ewaldShift;
+                eCoul = fmaf(q * kShdForceUnit, in ? e : 0.0f, eCoul);
             }
         }
     }
@@ -148,25 +211,25 @@ AA_D void aaShdAddForce(const AaWaterArrays& W, uint32_t w, const float (&f)[9])
     atomicAdd(&W.fNbH2[w].x, f[6] * kShdForceUnit), atomicAdd(&W.fNbH2[w].y, f[7] * kShdForceUnit), atomicAdd(&W.fNbH2[w].z, f[8] * kShdForceUnit);
 }
 
-template<bool EV, int Mode, int Cap, int Block>
+template<bool EV, int Mode, int Cap>
 struct AaShdForceMem
 {
     float4 a[Cap], b[Cap]; // O.x O.y O.z H1.x and H1.y H1.z H2.x H2.y
     float2 g[Mode == kShdTable ? kEwaldLutSize : 1];
-    double e[9][EV ? Block / 32 : 1];
+    AaShdSum e[9][EV ? kShdForceThreads / 32 : 1];
     float  c[Cap];         // H2.z
-    int    f[9][Cap];
+    int    f[Cap][9];
     int    next;
 };
 
-template<bool EV, int Mode, int Cap, int Block>
-__global__ void __launch_bounds__(Block) aaShdWaterHalfKernel(AaWaterArrays W, AaShdView v, const AaBoxState* __restrict__ d_box, AaShdPairConst c, AaPhysicsParams p, AaAccumulators* __restrict__ d_acc, const float2* __restrict__ d_g2)
+template<bool EV, int Mode, int Cap>
+__global__ void __launch_bounds__(kShdForceThreads) aaShdWaterHalfKernel(AaWaterArrays W, AaShdView v, const AaBoxState* __restrict__ d_box, AaShdPairConst c, AaPhysicsParams p, AaAccumulators* __restrict__ d_acc, const float2* __restrict__ d_g2)
 {
-    using Mem = AaShdForceMem<EV, Mode, Cap, Block>;
+    using Mem = AaShdForceMem<EV, Mode, Cap>;
     Mem&      mem = *reinterpret_cast<Mem*>(aaShdMem);
     float4(&s_a)[Cap] = mem.a, (&s_b)[Cap] = mem.b;
     float(&s_c)[Cap] = mem.c;
-    int(&s_f)[9][Cap] = mem.f;
+    int(&s_f)[Cap][9] = mem.f;
     float2* const s_g = mem.g;
     const int             brick = blockIdx.x, t = threadIdx.x, T = blockDim.x, lane = t & 31;
     const AaBoxState      b = *d_box;
@@ -189,11 +252,11 @@ __global__ void __launch_bounds__(Block) aaShdWaterHalfKernel(AaWaterArrays W, A
         s_b[s] = make_float4(h1.y + k.y, h1.z + k.z, h2.x + k.x, h2.y + k.y);
         s_c[s] = h2.z + k.z;
 #pragma unroll
-        for (int q = 0; q < 9; ++q) s_f[q][s] = 0;
+        for (int q = 0; q < 9; ++q) s_f[s][q] = 0;
     }
     __syncthreads();
 
-    AaShdSums    sum{};
+    AaShdSum     sum[9] = {}; // LJ, Coulomb, exclusions, x F
     bool         bad    = false;
     const float3 origin = size.x > 0 ? make_float3(s_a[0].x, s_a[0].y, s_a[0].z) : make_float3(0.0f, 0.0f, 0.0f);
     for (;;)
@@ -228,12 +291,12 @@ __global__ void __launch_bounds__(Block) aaShdWaterHalfKernel(AaWaterArrays W, A
 #pragma unroll
                     for (int q = 0; q < 9; ++q) g[q] = -g[q];
                     aaShdAddForce(W, active[j] & kShdWaterMask, g);
-                    if (EV) aaShdAddVirial(sum.vir, origin, y, g);
+                    if (EV) aaShdAddVirial(sum + 3, origin, y, g);
                 }
                 else
                 {
 #pragma unroll
-                    for (int q = 0; q < 9; ++q) atomicAdd(&s_f[q][j], __float2int_rn(-g[q]));
+                    for (int q = 0; q < 9; ++q) atomicAdd(&s_f[j][q], __float2int_rn(-g[q]));
                 }
             }
         }
@@ -245,58 +308,75 @@ __global__ void __launch_bounds__(Block) aaShdWaterHalfKernel(AaWaterArrays W, A
             if (fits)
             {
 #pragma unroll
-                for (int q = 0; q < 9; ++q) atomicAdd(&s_f[q][i], __float2int_rn(f[q]));
+                for (int q = 0; q < 9; ++q) atomicAdd(&s_f[i][q], __float2int_rn(f[q]));
             }
             else
             {
                 for (int q = 0; q < 9; ++q) finite = finite && fabsf(f[q]) < 1.0e30f;
                 bad = bad || !near || !finite;
                 aaShdAddForce(W, active[i] & kShdWaterMask, f);
-                if (EV) aaShdAddVirial(sum.vir, origin, x, f);
+                if (EV) aaShdAddVirial(sum + 3, origin, x, f);
             }
         }
-        if (EV) sum.lj += double(eLj), sum.coul += double(eCoul);
+        if (EV) aaShdAdd(sum[0], eLj), aaShdAdd(sum[1], eCoul);
     }
     __syncthreads();
 
-    for (int s = t; s < size.x; s += T)
+    // the Ewald corrections inside the waters of this brick
+    for (int s = t; s < size.w; s += T)
     {
-        const uint32_t w = active[s] & kShdWaterMask;
-        const float4   a = s_a[s], d = s_b[s];
-        if (EV)
+        const float4 a = s_a[s], d = s_b[s];
+        const float  x[9] = {a.x, a.y, a.z, a.w, d.x, d.y, d.z, d.w, s_c[s]};
+        float        f[9] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
+        // a water without a finite position has no pairs, because no distance to it is below a cutoff: it shows here
+        bad = !aaShdExclusions<EV>(p, x, f, sum[2]) || bad;
+#pragma unroll
+        for (int q = 0; q < 9; ++q) s_f[s][q] += __float2int_rn(f[q] * kShdForceScale);
+    }
+    __syncthreads();
+    if (EV)
+    {
+        for (int s = t; s < size.x; s += T)
         {
-            const float x[9] = {a.x, a.y, a.z, a.w, d.x, d.y, d.z, d.w, s_c[s]};
-            const float f[9] = {float(s_f[0][s]), float(s_f[1][s]), float(s_f[2][s]), float(s_f[3][s]), float(s_f[4][s]), float(s_f[5][s]), float(s_f[6][s]), float(s_f[7][s]), float(s_f[8][s])};
-            aaShdAddVirial(sum.vir, origin, x, f);
+            const float4 a = s_a[s], d = s_b[s];
+            const float  x[9] = {a.x, a.y, a.z, a.w, d.x, d.y, d.z, d.w, s_c[s]};
+            float        f[9];
+#pragma unroll
+            for (int q = 0; q < 9; ++q) f[q] = float(s_f[s][q]);
+            aaShdAddVirial(sum + 3, origin, x, f);
         }
-        float3 fO = make_float3(float(s_f[0][s]) * kShdForceUnit, float(s_f[1][s]) * kShdForceUnit, float(s_f[2][s]) * kShdForceUnit);
-        float3 f1 = make_float3(float(s_f[3][s]) * kShdForceUnit, float(s_f[4][s]) * kShdForceUnit, float(s_f[5][s]) * kShdForceUnit);
-        float3 f2 = make_float3(float(s_f[6][s]) * kShdForceUnit, float(s_f[7][s]) * kShdForceUnit, float(s_f[8][s]) * kShdForceUnit);
-        if (s < size.w)
+    }
+    if ((t & 3) < 3)
+    {
+        for (int s = t >> 2, d = t & 3; s < size.x; s += T >> 2)
         {
-            aaEvalWaterIntraExcl<EV>(make_float3(a.x, a.y, a.z), make_float3(a.w, d.x, d.y), make_float3(d.z, d.w, s_c[s]), b.box, b.invBox, p, fO, f1, f2, sum.excl, sum.vir);
-            // a water without a finite position has no pairs, because no distance to it is below a cutoff: it shows here
-            bad = bad || !(fabsf(fO.x) + fabsf(fO.y) + fabsf(fO.z) + fabsf(f1.x) + fabsf(f1.y) + fabsf(f1.z) + fabsf(f2.x) + fabsf(f2.y) + fabsf(f2.z) < 1.0e30f);
+            const uint32_t w = active[s] & kShdWaterMask;
+            atomicAdd(&W.fNbO[w].x + d, float(s_f[s][d]) * kShdForceUnit);
+            atomicAdd(&W.fNbH1[w].x + d, float(s_f[s][3 + d]) * kShdForceUnit);
+            atomicAdd(&W.fNbH2[w].x + d, float(s_f[s][6 + d]) * kShdForceUnit);
         }
-        atomicAdd(&W.fNbO[w].x, fO.x), atomicAdd(&W.fNbO[w].y, fO.y), atomicAdd(&W.fNbO[w].z, fO.z);
-        atomicAdd(&W.fNbH1[w].x, f1.x), atomicAdd(&W.fNbH1[w].y, f1.y), atomicAdd(&W.fNbH1[w].z, f1.z);
-        atomicAdd(&W.fNbH2[w].x, f2.x), atomicAdd(&W.fNbH2[w].y, f2.y), atomicAdd(&W.fNbH2[w].z, f2.z);
     }
     if (__any_sync(0xffffffffu, bad) && lane == 0) atomicOr(&d_acc->overflowFlags, int(kFlagNonFinite));
 
     if constexpr (EV)
     {
-        double            e[9] = {sum.lj, sum.coul, sum.excl, sum.vir[0], sum.vir[1], sum.vir[2], sum.vir[3], sum.vir[4], sum.vir[5]};
+#pragma unroll
         for (int q = 0; q < 9; ++q)
         {
-            for (int o = 16; o > 0; o >>= 1) e[q] += __shfl_xor_sync(0xffffffffu, e[q], o);
-            if (lane == 0) mem.e[q][t >> 5] = e[q];
+#pragma unroll
+            for (int o = 16; o > 0; o >>= 1)
+            {
+                const float hi = __shfl_xor_sync(0xffffffffu, sum[q].hi, o), lo = __shfl_xor_sync(0xffffffffu, sum[q].lo, o);
+                aaShdAdd(sum[q], hi), sum[q].lo += lo;
+            }
+            if (lane == 0) mem.e[q][t >> 5] = sum[q];
         }
         __syncthreads();
         if (t < 9)
         {
             double all = 0.0;
-            for (int q = 0; q < (T >> 5); ++q) all += mem.e[t][q];
+            for (int q = 0; q < (T >> 5); ++q) all += double(mem.e[t][q].hi) + double(mem.e[t][q].lo);
+            if (t > 2) all *= -0.5 * double(kShdForceUnit);
             double* const to = t == 0 ? &d_acc->energy[kEnerLjSr] : t == 1 ? &d_acc->energy[kEnerCoulSr] : t == 2 ? &d_acc->energy[kEnerCoulExcl] : &d_acc->virialForce[t - 3];
             aaAtomicAddDouble(to, all);
             if (!(fabs(all) < 1.0e30)) atomicOr(&d_acc->overflowFlags, int(kFlagNonFinite));
@@ -315,21 +395,21 @@ __global__ void __launch_bounds__(Block) aaShdWaterHalfKernel(AaWaterArrays W, A
     }
 }
 
-template<int Mode, int Cap, int Block>
+template<int Mode, int Cap>
 inline void aaShdLaunchNb(AaWaterArrays W, const AaBoxState* d_box, const AaShdView& v, bool calcEV, const AaPhysicsParams& p, const AaShdPairConst& c, AaAccumulators* d_acc, cudaStream_t stream, const float2* d_g2)
 {
     // once per process and kernel: more shared memory than a kernel gets by itself
-    static const bool ready = cudaFuncSetAttribute(aaShdWaterHalfKernel<true, Mode, Cap, Block>, cudaFuncAttributeMaxDynamicSharedMemorySize, int(sizeof(AaShdForceMem<true, Mode, Cap, Block>))) == cudaSuccess
-                              && cudaFuncSetAttribute(aaShdWaterHalfKernel<false, Mode, Cap, Block>, cudaFuncAttributeMaxDynamicSharedMemorySize, int(sizeof(AaShdForceMem<false, Mode, Cap, Block>))) == cudaSuccess;
+    static const bool ready = cudaFuncSetAttribute(aaShdWaterHalfKernel<true, Mode, Cap>, cudaFuncAttributeMaxDynamicSharedMemorySize, int(sizeof(AaShdForceMem<true, Mode, Cap>))) == cudaSuccess
+                              && cudaFuncSetAttribute(aaShdWaterHalfKernel<false, Mode, Cap>, cudaFuncAttributeMaxDynamicSharedMemorySize, int(sizeof(AaShdForceMem<false, Mode, Cap>))) == cudaSuccess;
     if (!ready) throw std::runtime_error("AA-V2 water half list: the shared memory of this card is too small");
-    if (calcEV) aaShdWaterHalfKernel<true, Mode, Cap, Block><<<v.nBricks, Block, sizeof(AaShdForceMem<true, Mode, Cap, Block>), stream>>>(W, v, d_box, c, p, d_acc, d_g2);
-    else aaShdWaterHalfKernel<false, Mode, Cap, Block><<<v.nBricks, Block, sizeof(AaShdForceMem<false, Mode, Cap, Block>), stream>>>(W, v, d_box, c, p, d_acc, d_g2);
+    if (calcEV) aaShdWaterHalfKernel<true, Mode, Cap><<<v.nBricks, kShdForceThreads, sizeof(AaShdForceMem<true, Mode, Cap>), stream>>>(W, v, d_box, c, p, d_acc, d_g2);
+    else aaShdWaterHalfKernel<false, Mode, Cap><<<v.nBricks, kShdForceThreads, sizeof(AaShdForceMem<false, Mode, Cap>), stream>>>(W, v, d_box, c, p, d_acc, d_g2);
 }
 
 // Adds the short-range forces between waters and the Ewald corrections inside them to W.fNb*, which must be zero before (by the caller, or
-// here with zeroWaterNbBuffers). With calcEV also energies and virial. ewaldPoly chooses the polynomial, and any of the tables d_ewaldG,
-// d_ewaldG2, d_ewaldC64 (the default of the engine) the table of this list, which allocateShdListWorkspace made for the same beta and rc.
-// Only without all four, as with EwaldForceMode::Direct, does the kernel use erfc itself.
+// here with zeroWaterNbBuffers). With calcEV also energies and virial. The tables only say which way to go; whatever they hold, the kernel uses
+// what allocateShdListWorkspace made for the same beta and rc: d_ewaldC64 or d_ewaldG2 (the default of the engine) the polynomials of AaShdFit,
+// d_ewaldG the table LUT1536F2. ewaldPoly takes the polynomial of the caller, and nothing at all, as with EwaldForceMode::Direct, erfc itself.
 inline void launchShdWaterHalfNb(AaWaterArrays W, const AaBoxState* d_box, const AaShdListWorkspace& sws, bool calcEV, const AaPhysicsParams& params, AaAccumulators* d_acc, cudaStream_t stream, bool zeroWaterNbBuffers = true, const float* d_ewaldG = nullptr, const AaEwaldPoly13* ewaldPoly = nullptr, const float2* d_ewaldG2 = nullptr, const float4* d_ewaldC64 = nullptr)
 {
     if (W.nWaters <= 0 || !sws.impl) return;
@@ -337,17 +417,18 @@ inline void launchShdWaterHalfNb(AaWaterArrays W, const AaBoxState* d_box, const
     {
         for (float4* f : {W.fNbO, W.fNbH1, W.fNbH2}) cudaMemsetAsync(f, 0, size_t(W.nWaters) * sizeof(float4), stream);
     }
-    const bool table = d_ewaldG || d_ewaldG2 || d_ewaldC64;
-    if (table && (params.ewaldBeta != sws.impl->beta || params.rc != sws.impl->rc)) throw std::runtime_error("AA-V2 water half list: beta or rc differ from those of the table");
+    const bool fit = d_ewaldG2 || d_ewaldC64, table = !fit && !ewaldPoly && d_ewaldG;
+    if (params.ewaldBeta != sws.impl->beta || params.rc != sws.impl->rc) throw std::runtime_error("AA-V2 water half list: beta or rc differ from those of the lists");
     const float2* const  d_table = sws.impl->ewald;
     const AaShdView&     v       = sws.impl->v;
-    const AaShdPairConst c = aaShdPairConst(params, ewaldPoly);
+    const AaShdPairConst c = aaShdPairConst(params, ewaldPoly, sws.impl->fit);
     const auto           go = [&](auto mode) {
         constexpr int Mode = decltype(mode)::value;
-        if (v.capActive <= kShdActiveSmall) aaShdLaunchNb<Mode, kShdActiveSmall, 256>(W, d_box, v, calcEV, params, c, d_acc, stream, d_table);
-        else aaShdLaunchNb<Mode, kShdActiveLarge, 512>(W, d_box, v, calcEV, params, c, d_acc, stream, d_table);
+        if (v.capActive <= kShdActiveSmall) aaShdLaunchNb<Mode, kShdActiveSmall>(W, d_box, v, calcEV, params, c, d_acc, stream, d_table);
+        else aaShdLaunchNb<Mode, kShdActiveLarge>(W, d_box, v, calcEV, params, c, d_acc, stream, d_table);
     };
-    if (table) go(std::integral_constant<int, kShdTable>{});
+    if (fit) go(std::integral_constant<int, kShdFit>{});
+    else if (table) go(std::integral_constant<int, kShdTable>{});
     else if (ewaldPoly) go(std::integral_constant<int, kShdPoly>{});
     else go(std::integral_constant<int, kShdDirect>{});
 }

@@ -53,6 +53,7 @@ struct AaLoadedSystem
     bool hasVelocities = false;
     bool inputOrdered = true;
     double hydrogenMass = 0;
+    float appliedHmrMass = 0; // host metadata, zero for masses supplied by the topology
 };
 
 namespace aa_input {
@@ -547,9 +548,9 @@ inline void heal(float4& h,const float4& o,const AaBoxState& box)
 }
 // Follow the mixed-precision grompp transfer order. SETTLE hydrogens
 // each donate their increment from the oxygen, even in a water-only box.
-inline void repartition(Topology& top,const AaMdp& md)
+inline float repartition(Topology& top,const AaMdp& md)
 {
-    if (md.massRepartitionFactor==1 && !md.requestHmr) return;
+    if (md.massRepartitionFactor==1 && !md.requestHmr) return 0;
     std::set<std::string> used;
     float light=std::numeric_limits<float>::max();
     bool already=false;
@@ -565,7 +566,7 @@ inline void repartition(Topology& top,const AaMdp& md)
     if (already)
     {
         require(md.massRepartitionFactor==1,"cannot repartition an already modified topology");
-        return; // explicit HMR, preserve the exact input masses
+        return 0; // explicit HMR, preserve the exact input masses
     }
     const float target=light*(md.massRepartitionFactor>1 ? float(md.massRepartitionFactor) : 3.f);
     for (const auto& name:used)
@@ -595,12 +596,13 @@ inline void repartition(Topology& top,const AaMdp& md)
             a.mass=target;heavy.mass=after;
         }
     }
+    return target;
 }
 
 inline AaLoadedSystem expandSystem(Topology& top,const Gro& gro,const AaMdp& md, size_t skip=0)
 {
-    repartition(top,md);
     AaLoadedSystem sys;
+    sys.appliedHmrMass=repartition(top,md);
     sys.box=gro.box;
     sys.hasVelocities=gro.velocities;
     require(top.defaults && !top.blocks.empty(),"missing [ defaults ] or [ molecules ]");

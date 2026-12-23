@@ -275,6 +275,7 @@ struct Header
 struct Snapshot
 {
     Header header{};
+    Digest summaryDigest{}; // serialized only in v2, after the coordinates and velocities
     gmx5x::CouplingState state{};
     std::vector<float> x,v; // critical: canonical solute-first xyz, v(t-dt/2) before update
 };
@@ -294,6 +295,8 @@ inline void validate(const Snapshot& a)
     const size_t n=coordCount(h);
     require(a.x.size()==n && a.v.size()==n && h.step>=0 && h.step<=h.target && st.currentStep==h.step &&
             (h.complete==0 || (h.complete==1 && h.step==h.target)), "invalid checkpoint step or lengths");
+    require(h.version==1 || (h.version==2 && h.complete==1 && a.summaryDigest!=Digest{}),
+            "invalid checkpoint summary version or digest");
     require(h.sm>0 && h.dt>0 && std::isfinite(h.dt) && (h.npme==1 || h.npme==2),"invalid checkpoint parameters");
     for (int i=0;i<3;++i)
         require(h.grid[i]>=4 && std::isfinite(h.box[i]) && h.box[i]>0 && std::isfinite(st.box[i]) && st.box[i]>0 &&
@@ -308,6 +311,44 @@ inline void validate(const Snapshot& a)
             std::isfinite(st.lambda[0]),"invalid thermostat or barostat state");
     for (size_t i=0;i<n;++i) if (!std::isfinite(a.x[i]) || !std::isfinite(a.v[i]))
         throw std::runtime_error("nonfinite checkpoint coordinates or velocities");
+}
+// Only completed checkpoints carry a summary digest. Periodic saves and
+// preemption stay byte-compatible with v1. A failed later extension can
+// replace the summary before it publishes its state, so check it only
+// when returning success without integrating any more steps.
+inline void bindSummary(Snapshot& s,const std::string& text)
+{
+    require(!text.empty() && s.header.step==s.header.target,"invalid final summary or step");
+    Sha256 hash;
+    hash.update(text.data(),text.size());
+    s.summaryDigest=hash.digest();
+    s.header.version=2;
+    s.header.complete=1;
+}
+inline void verifySummary(const Snapshot& s,const std::string& path,const std::string& mode)
+{
+    require(s.header.complete==1,"summary check requires a complete checkpoint");
+    const auto n=fs::file_size(path);
+    require(n>0,"empty final summary");
+    if (s.header.version==2)
+    {
+        Output file{path,{}};
+        require(file.snapshot(n,true).digest==s.summaryDigest,"completed run summary checksum mismatch");
+        return;
+    }
+    // Legacy v1 has no summary hash. Validate the canonical metadata emitted
+    // by its writer without claiming byte identity.
+    // The fixed v1 writer emits fewer than 4 KiB, even with all counters.
+    require(s.header.version==1 && n<=65536 && !fs::is_symlink(path),"invalid legacy run summary");
+    std::ifstream in(path,std::ios::binary);
+    std::string text(std::istreambuf_iterator<char>(in),{});
+    const auto field=[&](const std::string& token){return text.find(token)!=std::string::npos;};
+    require(text.size()==n && text.size()>=2 && text.compare(text.size()-2,2,"}\n")==0 &&
+            text.rfind("{\n  \"GMX5X_AA_TRACK\": \"A\",\n  \"status\": \"OK\",\n  \"mode\": \""+mode+"\",\n",0)==0 &&
+            field("\"nsteps\": "+std::to_string(s.header.step)+",") &&
+            field("\"sm\": "+std::to_string(s.header.sm)+",") && field("\"checkpoint\": true,") &&
+            field("\"overflow_flags\": 0, \"constraint_warnings\": 0,"),
+            "legacy completed run summary mismatch");
 }
 // Prepare a synced private file on the destination filesystem. Publish a
 // complete state only after the summary and trajectory prefixes are durable.
@@ -344,6 +385,7 @@ inline void write(const std::string& path,const Snapshot& s)
         auto emit=[&](const void* data,size_t len){sha.update(data,len);put(data,len);};
         emit(&s.header,sizeof(s.header));emit(&s.state,sizeof(s.state));
         emit(s.x.data(),s.x.size()*sizeof(float));emit(s.v.data(),s.v.size()*sizeof(float));
+        if (s.header.version==2) emit(s.summaryDigest.data(),s.summaryDigest.size());
         const auto digest=sha.digest();
         put(digest.data(),digest.size());
     });
@@ -354,8 +396,9 @@ inline Snapshot read(const std::string& path,const Header& expected)
     Snapshot s;
     struct stat info{};
     const size_t n=coordCount(expected);
+    const uint64_t baseBytes=sizeof(s.header)+sizeof(s.state)+2*n*sizeof(float)+sizeof(Digest);
     require(::fstat(f.fd,&info)==0 && S_ISREG(info.st_mode) &&
-            uint64_t(info.st_size)==sizeof(s.header)+sizeof(s.state)+2*n*sizeof(float)+sizeof(Digest),
+            (uint64_t(info.st_size)==baseBytes || uint64_t(info.st_size)==baseBytes+sizeof(Digest)),
             "checkpoint length/atom count mismatch");
     Sha256 sha;
     auto receive=[&](void* data,size_t len)
@@ -372,10 +415,12 @@ inline Snapshot read(const std::string& path,const Header& expected)
     auto& h=s.header;
     receive(&h,sizeof(h));receive(&s.state,sizeof(s.state));
     s.x.resize(n);s.v.resize(n);receive(s.x.data(),n*sizeof(float));receive(s.v.data(),n*sizeof(float));
+    const bool hasSummary=uint64_t(info.st_size)>baseBytes;
+    if (hasSummary) receive(s.summaryDigest.data(),s.summaryDigest.size());
     Digest stored{};
     const auto computed=sha.digest();receive(stored.data(),stored.size());
     require(stored==computed,"checkpoint checksum mismatch");
-    require(std::memcmp(h.magic,expected.magic,sizeof(h.magic))==0 && h.version==expected.version &&
+    require(std::memcmp(h.magic,expected.magic,sizeof(h.magic))==0 && h.version==(hasSummary ? 2U : 1U) &&
             h.endian==expected.endian && h.headerBytes==sizeof(h) && h.stateBytes==sizeof(s.state),
             "incompatible AA-V2 checkpoint format");
     require(h.sm==expected.sm,"checkpoint SM mismatch: sm_"+std::to_string(h.sm)+" vs sm_"+std::to_string(expected.sm));

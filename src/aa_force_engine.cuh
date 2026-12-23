@@ -32,7 +32,9 @@
 #    endif
 #    if __has_include("aa_v2_pme_general.cuh")
 #        include "aa_v2_pme_general.cuh"
-#        include "aa_v2_colaunch.cuh"
+#        ifdef __CUDACC__
+#            include "aa_v2_colaunch.cuh"
+#        endif
 #        define GMX5X_AA_HAS_PME_GENERAL 1
 #    else
 #        define GMX5X_AA_HAS_PME_GENERAL 0
@@ -197,6 +199,12 @@ inline AaForceEngineConfig makeForceEngineConfigFromEnv(const AaPhysicsParams& p
 #endif
     }
     cfg.listCfg = makeDefaultListConfig(p.rc, p.dOH, (cfg.waterMode == WaterNbMode::Half));
+#if GMX5X_AA_HAS_SHD_HALF && defined(GMX5X_AA_SHD_SKIN_CADENCE_5_10)
+    if (cfg.waterMode == WaterNbMode::ShdHalf)
+    {
+        cfg.listCfg = aaShdListConfig(cfg.listCfg, p);
+    }
+#endif
     return cfg;
 }
 

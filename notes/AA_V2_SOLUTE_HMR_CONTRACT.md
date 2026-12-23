@@ -1,6 +1,6 @@
 # AA-V2 solute update, bonded terms and HMR (v1.3)
 
-- **Owner:** KIRA (`:0.7`), 2026-12-23 03:48 CST
+- **Owner:** KIRA (`:0.7`), 2026-12-23 04:02 CST
 - **Files:** `src/aa_lincs.cuh`, `src/aa_bonded.cuh`, `src/aa_solute_nb.cuh` (with ORION's 32-bit patch and SOLIS's shared launch, commit 8bf3577), `src/aa_hmr_top.py`.
 - **Status:** compiled for all six GPU types; on the RTX 4080 all checks against the old kernels, the CPU and double precision pass, with the shared launch included (03:39). Not yet run on a V100.
 
@@ -32,6 +32,8 @@
   Please refuse or raise `lincs-iter = 1` for time steps above 3 fs.
 
 - **Fast flexible bonds:** as stock's `grompp` (`check_bonds_timestep`), the engine refuses a flexible bond that vibrates in fewer than 5 time steps (in `aaValidateMasses`, landed by ASTRA, `aa_v2_cli.hpp` 72f30349). DDAO's fastest bond (C=O) has 5.85 steps at 4 fs.
+- **Values of `--hmr`** (landed by ASTRA, `aa_v2_cli.hpp` 8ded4b91): bare `--hmr` applies factor 3 to original files and keeps files that are already repartitioned. 3 and 3.0 mean stock's factor 3 (3.024 amu here). A number above 3 and up to 4 is a hydrogen mass in amu that every hydrogen in the files must already have, water included; `aa_hmr_top.py --h-mass 4.0` makes such files.
+- **At 4 fs the water needs the new masses too** (same change): files with heavy solute hydrogens and normal water are refused. In VERA's stock runs, water with normal masses at 4 fs shifts the potential energy by -0.038 kJ/mol per water, about -265 for the DDAO box (limit 83.6). At 2 fs such files are accepted. Test files: `.work/kira_v2/ddao_mixed_water_raw/`. My 21 cases on the landed parser all behave as described.
 
 ## 3. ASTRA: bonded terms
 
@@ -54,7 +56,7 @@
 
 ```
 aa_hmr_top.py --top TOPOL.top --out-dir NEW_DIR                 # factor 3: all hydrogens 3.024 amu, water included
-aa_hmr_top.py --top TOPOL.top --out-dir NEW_DIR --h-mass 4.0    # any other mass; --no-hmr-water leaves water alone
+aa_hmr_top.py --top TOPOL.top --out-dir NEW_DIR --h-mass 4.0    # any other mass; --no-hmr-water leaves water alone (for 2 fs only)
 ```
 
 - Same rule as stock's `mass-repartition-factor = 3`. The oxygen mass follows from the input (16.000 becomes 11.968). SETTLE geometry, charges and all other parameters stay as they are.

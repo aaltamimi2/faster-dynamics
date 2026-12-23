@@ -15,6 +15,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TARGETS="aa_md_cli.cu"
 OUT_DIR="${ROOT}/.work/nova_v2/gate_6arch"
 STRICT_32BIT=0
+LINT_ONLY=0
 ALLOW_WARNINGS=0
 ALLOW_SPILLS=0
 CUDA_IMAGE="${AA_V2_CUDA_IMAGE:-nvidia/cuda:12.2.2-devel-ubuntu22.04}"
@@ -25,6 +26,7 @@ while [[ $# -gt 0 ]]; do
         --targets)        TARGETS="$2"; shift 2 ;;
         --out-dir)        OUT_DIR="$2"; shift 2 ;;
         --strict-32bit)   STRICT_32BIT=1; shift ;;
+        --lint-only)      LINT_ONLY=1; shift ;;
         --allow-warnings) ALLOW_WARNINGS=1; shift ;;
         --allow-spills)   ALLOW_SPILLS=1; shift ;;
         *) echo "Unknown arg: $1" >&2; exit 2 ;;
@@ -90,7 +92,7 @@ ALLOWED = [
     ("aa_trr_io.hpp", r".", "TRR byte stream"),
     ("aa_v2_checkpoint.hpp", r"uint8_t|p\[0\]\)<<24", "checkpoint bytes & checksum"),
     ("aa_pme.cuh", r"d_brickG|\bgp\b", "unused legacy M5t 4x4x4 brick spread (not called in AA-V2)"),
-    ("aa_v2_shd_list.cuh", r"__shared__.*uint16_t|static_assert|\bouterJ\b|\bcols\b|\bs_col\b|\bhead\b|h >> 16|h & 0xffffu|x >> 16", "brick-local slot <1024 / head <=16 / Murmur3 hash (audited 0 global IDs)"),
+    ("aa_v2_shd_list.cuh", r"__shared__.*uint16_t|static_assert|\bouterJ\b|\bcols\b|\bs_col\b|\bhead\b|h >> 16|h & 0xffffu|x >> 16|uint32_t\(i\) << 16|kShdRow|\b(?:m\.)?(?:pair|to|test)\b|0xffffu|q\[2 \* k|&cell\[", "brick-local slot <1024 / head <=16 / Murmur3 hash / v2 local rows (audited 0 global IDs)"),
     ("aa_v2_water_half_nb.cuh", r"__shared__.*uint16_t|static_assert|h & 0xffffu|h >> 16|\bjs\.", "brick-local slot <1024 / pair header unpack (audited 0 global IDs)"),
 ]
 
@@ -118,6 +120,10 @@ if bad:
     sys.exit(11)
 print(f"[aa_v2_6arch_gate] --strict-32bit PASS ({checked_files} aa_*.{{cuh,hpp,cu}} files checked, 0 unsafe traps)")
 PY
+fi
+
+if (( LINT_ONLY == 1 )); then
+    exit 0
 fi
 
 WERROR_FLAG="-Werror all-warnings"

@@ -97,11 +97,24 @@ def checkpoint(path):
     data = path.read_bytes()
     need(data[:8] == b"AAV2CPT\0" and hashlib.sha256(data[:-32]).digest() == data[-32:], "CPT file digest")
     version, endian, hsize, csize, sm, sol, water, done, step, target = struct.unpack_from("<4I4i2q", data, 8)
-    need(version == 1 and endian == 0x01020304 and hsize + csize + (sol + 3*water)*24 + 32 == len(data),
+    extra = 32 if version == 2 else 0
+    need(version in (1, 2) and endian == 0x01020304 and hsize + csize + (sol + 3*water)*24 + extra + 32 == len(data),
          "CPT header")
     need(hsize == 336 and sol >= 0 and water > 0 and sm > 0 and 0 <= step <= target and done in (0, 1)
-         and (not done or step == target), "invalid checkpoint v1 state")
-    # Five {uint64 bytes, uint8 sha256[32]} records complete the v1 header.
+         and (not done or step == target), "invalid checkpoint state")
+    if version == 2:
+        need(done == 1, "interrupted checkpoint with final summary")
+    if done:
+        summary = path.with_name("run_summary.json")
+        need(not summary.is_symlink() and summary.is_file() and summary.stat().st_size > 0, "missing summary")
+        if version == 2:
+            need(sha(summary) == data[-64:-32].hex(), "completed run summary checksum mismatch")
+        else:
+            legacy = json.loads(summary.read_bytes())
+            need(legacy["GMX5X_AA_TRACK"] == "A" and legacy["status"] == "OK" and legacy["checkpoint"] is True and
+                 legacy["sm"] == sm and legacy["nsteps"] == step and legacy["overflow_flags"] == 0 and
+                 legacy["constraint_warnings"] == 0, "legacy summary mismatch")
+    # Five {uint64 bytes, uint8 sha256[32]} records end the common header.
     for idx, name in enumerate(("energies.csv", "traj.trr", "solute.trr", "solute.xtc", "traj.xtc")):
         size, digest = struct.unpack_from("<Q32s", data, hsize - 40*(5-idx))
         file = path.with_name(name)

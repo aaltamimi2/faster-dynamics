@@ -12,9 +12,8 @@
   On the workstation, where the lock must not be held for a minute, use --lane-steps 100000
 4 SIGTERM in the middle of a run: exit 99, then resume to the target step through the container's launcher
 5 Xid events of the card during all of it (NVML)
-6 the raw files of one G0 evaluation (DDAO, 2 fs) and of 12 steps of Mode 2 in OUT/lyra, laid out as by LYRA's run_engine.py. On the workstation, in gmx5x-aa:
-    bash .work/lyra/v2/score_all.sh OUT/lyra NEW_DIR
-    python3 -B src/aa_fp64_md.py follow --top .work/aa_inputs/ddao/SURF74__q0__pH4p8-AA.top --spots OUT/lyra/fwd_ddao_m2 --npme 2 --out NEW_DIR/follow.json
+6 the raw files of one G0 evaluation (DDAO, 2 fs) and of 12 steps of Mode 2 in OUT/lyra, laid out as by LYRA's run_engine.py. Copy OUT to the workstation, then in gmx5x-aa:
+    bash .work/lyra/v2/score_all.sh OUT/lyra NEW_DIR   ->  NEW_DIR/g0/ddao_m1 and NEW_DIR/split_m2/follow.json, one receipt each for the release gate
 A run counts as clean with exit 0, status OK, zero missed pairs, flags and constraint warnings, and sane energies: a run that
 blew up can be fast and have all counters at zero. The result, OUT/site_<site>.json, is what aa_v2_release_qual_gate.py reads.
 
@@ -43,7 +42,7 @@ LAUNCHER = "/opt/gmx5x_aa/bin/gmx5x_aa_hpc_run.sh"
 SYSTEMS = {"ddao": ("--full-ddao", "pre_em.gro", -278668.0), "w7018": ("--water-only", "w7018.gro", -278700.0)}
 MODES = {"m1": (0.002, 1, False), "m2": (0.002, 2, False), "m3a": (0.004, 1, True), "m3b": (0.004, 2, True)}
 LINCS = {0.002: (4, 1), 0.004: (6, 2)}  # order, iterations: with one iteration the solute heats up at 4 fs
-LISTS = {0.002: ("25", "5"), 0.004: ("10", "5")}  # steps between list builds and prunes, as in aa_v2_abba.py
+LISTS = {0.002: ("100", "5"), 0.004: ("40", "5")}  # most steps between list builds, steps between prunes; as in aa_v2_abba.py
 LANES = (("ddao", "m1"), ("ddao", "m3a"), ("w7018", "m1"), ("w7018", "m3b"))
 COUNTERS = ("missed_pairs", "overflow_flags", "constraint_warnings")
 ENGINE = "/opt/gmx5x_aa/bin/gmx5x_aa_v2"

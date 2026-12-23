@@ -238,6 +238,57 @@ continuation = yes
     check(heavy.constraints.size()==5 && heavy.solMass[9]==float(1.008f*3.f) && heavy.params.mH==heavy.solMass[9],
           "HMR all H sites including SETTLE");
     check(std::abs(heavy.params.mO-11.9674f)<3.e-6 && std::abs(heavy.solMass[8]-9.995f)<3.e-6,"HMR conserves masses");
+    {
+        auto h3=o;
+        for (const char* token:{"3","3.0","3e0"})
+        {
+            h3.requestedMass=options({"aa","--hmr",token}).requestedMass;
+            check(h3.requestedMass==3 && aaReadInputs(h3).params.mH==heavy.params.mH,
+                  "stock HMR spellings agree");
+        }
+        auto asserted=h3;
+        asserted.requestedMass=3.024;
+        aaValidateMasses(heavy,asserted);
+        auto waterOnly=heavy;
+        waterOnly.nSolute=0;waterOnly.solMass.clear();waterOnly.solHydrogen.clear();
+        waterOnly.constraints.clear();waterOnly.bonds.clear();waterOnly.hydrogenMass=0;
+        asserted.requestedMass=4;
+        rejects([&]{aaValidateMasses(waterOnly,asserted);},"HMR mass on TIP3P");
+        waterOnly.appliedHmrMass=0;waterOnly.params.mH=4;waterOnly.params.mO=10.0154f;
+        aaValidateMasses(waterOnly,asserted);
+        aaValidateMasses(waterOnly,o); // bare flag keeps explicit masses
+        rejects([&]{aaValidateMasses(waterOnly,h3);},"HMR mass on TIP3P");
+        auto pre=heavy;
+        pre.appliedHmrMass=0;pre.params.mH=3.024f;
+        aaValidateMasses(pre,h3);
+        auto mixed=pre;
+        mixed.params.mH=1.008f;mixed.params.mO=15.9994f;
+        auto mixedOpt=o;
+        for (bool flag:{false,true})
+        {
+            mixedOpt.md.requestHmr=flag;
+            mixedOpt.md.dt=.004;
+            rejects([&]{aaValidateMasses(mixed,mixedOpt);},"4 fs requires HMR on TIP3P");
+            mixedOpt.md.dt=.002;
+            aaValidateMasses(mixed,mixedOpt);
+        }
+        mixedOpt.md.dt=.004;
+        mixed.params.mH=2.016f;mixed.params.mO=13.9834f;
+        rejects([&]{aaValidateMasses(mixed,mixedOpt);},"4 fs requires HMR on TIP3P");
+        pre.solMass[9]=4.f;
+        rejects([&]{aaValidateMasses(pre,h3);},"HMR mass on solute");
+        // The raw factor scales the lightest input even if it is not 1.008.
+        auto top=get(dir/"main.top");
+        const std::string atom="2 HC 1 B 2H 1 -0.1";
+        top.insert(top.find(atom)+atom.size()," 1.00794");
+        put(dir/"lighter.top",top);
+        auto light=h3;
+        light.top=(dir/"lighter.top").string();
+        check(aaReadInputs(light).params.mH==3.f*1.00794f,"nonstandard raw H mass");
+        put(dir/"conflict.mdp",mdp+"mass-repartition-factor=2.5\n");
+        rejects([&]{options({"aa","--mdp",(dir/"conflict.mdp").string(),"--hmr","3.0"});},
+                "conflicts with mass-repartition-factor");
+    }
     // Threshold from T = 2*pi*sqrt(mu/k). Bracket k at five steps by one
     // representable float on each side. The second case uses the HMR masses.
     for (const double dt:{.002,.004})
@@ -478,6 +529,59 @@ static void checkpointCases(const fs::path& d)
     auto next=cp::read(state,h);
     check(next.x==saved.x && next.v==saved.v && next.header.step==25 && next.header.ldSeed==h.ldSeed &&
           std::memcmp(&next.state,&saved.state,sizeof(saved.state))==0,"restart state preservation");
+    {
+        auto done=saved;
+        done.header.complete=1;done.header.target=done.header.step;
+        const auto final=(d/"complete.cpt").string(),summary=(d/"run_summary.json").string();
+        const std::string text="{\n  \"GMX5X_AA_TRACK\": \"A\",\n  \"status\": \"OK\",\n  \"mode\": \"md\",\n"
+                               "  \"sm\": 89, \"checkpoint\": true, \"nsteps\": 25,\n"
+                               "  \"overflow_flags\": 0, \"constraint_warnings\": 0,\n  \"wall_s\": 9\n}\n";
+        put(summary,text);
+        cp::write(final,done);
+        const auto legacy=cp::read(final,h);
+        check(legacy.header.version==1,"read v1 final checkpoint");
+        cp::verifySummary(legacy,summary,"md");
+        rejects([&]{cp::verifySummary(legacy,summary,"g1-nve");},"legacy");
+        cp::bindSummary(done,text);
+        cp::write(final,done);
+        const auto done2=cp::read(final,h);
+        check(done2.header.version==2 && done2.header.complete &&
+              get(final).size()==get(state).size()+32,"v2 appends exactly one digest");
+        check(done2.x==saved.x && done2.v==saved.v,"coordinated v2 state");
+        cp::verifySummary(done2,summary,"md");
+        for (const std::string& corrupted:{std::string("!"),std::string("{\"status\":\"VOID\"}\n"),
+                                          std::string(text).replace(text.find("25,"),2,"26")})
+        {
+            put(summary,corrupted);
+            rejects([&]{cp::verifySummary(legacy,summary,"md");},"legacy");
+            rejects([&]{cp::verifySummary(done2,summary,"md");},"checksum");
+        }
+        put(summary,std::string(text).replace(text.find("9\n"),1,"8"));
+        rejects([&]{cp::verifySummary(done2,summary,"md");},"checksum");
+        // A later extension could replace the summary and crash before publishing.
+        check(cp::read(final,h).header.step==25,"extension reads state without the newer summary");
+        auto altered=get(final);altered[altered.size()-64]^=1;
+        put(d/"bad.cpt",altered);
+        rejects([&]{cp::read((d/"bad.cpt").string(),h);},"checksum");
+        altered.resize(altered.size()-1);
+        put(d/"bad.cpt",altered);
+        rejects([&]{cp::read((d/"bad.cpt").string(),h);},"length");
+        auto bad=done2;
+        bad.header.complete=0;
+        rejects([&]{cp::write(final,bad);},"summary");
+        bad=done2;bad.summaryDigest={};
+        rejects([&]{cp::write(final,bad);},"summary");
+        rejects([&]{cp::bindSummary(saved,text);},"final summary");
+        rejects([&]{cp::verifySummary(saved,summary,"md");},"complete checkpoint");
+        put(summary,"");
+        rejects([&]{cp::verifySummary(done2,summary,"md");},"empty");
+        fs::remove(summary);
+        put(d/"other.json",text);
+        fs::create_symlink("other.json",summary);
+        rejects([&]{cp::verifySummary(done2,summary,"md");},"checkpoint I/O");
+        rejects([&]{cp::verifySummary(legacy,summary,"md");},"legacy");
+        fs::remove(summary);
+    }
     auto wrong=h;
     wrong.sm=86;
     rejects([&]{cp::read(state,wrong);},"SM mismatch");
@@ -580,7 +684,7 @@ static void shdCadenceCases()
     static_assert(guarded.check(5) && !guarded.rebuild(5) && guarded.check(10) && guarded.rebuild(10),
                   "check and prune at 5, also rebuild at 10");
     static_assert(legacy.check(1) && legacy.rebuild(1),"no coarsening without the margins");
-    for (const int epoch:{1,2,4,5,6,7,9,10,11,19,20,21,25,61,64,65,100,257})
+    for (const int epoch:{1,2,4,5,6,7,9,10,11,19,20,21,25,40,60,61,64,65,100,257})
         for (const auto cadence:{legacy,guarded})
             for (int restart=0;restart<epoch;++restart)
             {
@@ -631,7 +735,7 @@ static void graphCases()
     sched.usePCouple=true;sched.useTCouple=true;sched.useStopCM=true;
     const HostIntegrator integ{aaBuildFlagsTable(sched,2)};
     const auto host=[](int64_t s){return aaDue(s,197)||aaDue(s,1127)||s==6325;};
-    for (int epoch:{1,7,25,64,100,257})
+    for (int epoch:{1,7,25,40,60,64,100,257})
     {
         for (int64_t resume:{0,1,7,25,99,321})
         {
@@ -642,8 +746,8 @@ static void graphCases()
                 const int len=plan.length(s,host);
                 if (!len) {check(host(s),"one-shot dispatch"); ++s;continue;}
                 check(len<=64 && len<=epoch-s%epoch && s+len<=sched.nsteps,"graph boundaries");
-                const auto key=plan.key(integ,s,len);
-                check(std::get<2>(key)==(s==resume && s%epoch!=0),"partial first epoch");
+                const auto key=plan.key(integ,s,len,true);
+                check(std::get<2>(key)==(s==resume),"first SHD chunk");
                 for (int i=0;i<len;++i)
                 {
                     const auto u=s+i;
@@ -653,7 +757,8 @@ static void graphCases()
                     const bool full=!pos || (!i && std::get<2>(key));
                     const bool expectFull=u==resume || u%epoch==0;
                     constexpr auto cadence=AaShdCadence::select(true);
-                    if (full!=expectFull ||
+                    const bool priorCheck=full && !std::get<2>(key);
+                    if (full!=expectFull || priorCheck!=(u!=resume && u%epoch==0) ||
                         (!full && (cadence.check(pos)!=(u%epoch%5==0) ||
                                    cadence.rebuild(pos)!=(u%epoch%10==0))))
                         throw std::runtime_error("graph aliases an SHD probe or forced rebuild");
@@ -668,6 +773,19 @@ static void graphCases()
             check(s==sched.nsteps,"no lost tail");
         }
     }
+    // With identical masks, only the initial skip distinguishes the SHD
+    // graph at launch or aligned restart from a recurring epoch boundary.
+    const HostIntegrator flat{std::vector<AaStepFlags>(1000)};
+    for (int epoch:{1,25,40,60,100})
+        for (int first:{0,epoch,2*epoch})
+        {
+            const AaGraphPlan p{first,999,0,0,epoch,0,false};
+            const int len=std::min(64,epoch);
+            const auto later=p.key(flat,first+epoch,len,true);
+            check(p.key(flat,first,len,true)!=later,"skip only initial SHD retrospective check");
+            check(p.key(flat,first+2*epoch,len,true)==later,"reuse recurring checked epoch");
+            check(p.key(flat,first,len)==p.key(flat,first+epoch,len),"other list graphs unchanged");
+        }
     AaGraphPlan odd{0,100,0,0,25,0,false};
     check(std::get<4>(odd.key(integ,0,25))!=std::get<4>(odd.key(integ,25,25)),"odd epoch PME phase alternates");
     check(std::get<4>(odd.key(integ,0,25))==std::get<4>(odd.key(integ,50,25)),"two epoch repeat");
@@ -683,7 +801,7 @@ int main() try
     checkpointCases(tmp);
     shdCadenceCases();
     graphCases();
-    std::cout<<"AA-V2 host frontend PASS ("<<tested<<" assertions, 36 graph walks)\n";
+    std::cout<<"AA-V2 host frontend PASS ("<<tested<<" assertions, 48 graph walks)\n";
     return 0;
 }
 catch(const std::exception& e)

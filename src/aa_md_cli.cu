@@ -741,9 +741,7 @@ int main(int argc, char** argv) try
             outputs.verify(saved.header.outputs,alreadyDone);
             if (alreadyDone)
             {
-                require(std::filesystem::is_regular_file(outDir+"/run_summary.json") &&
-                        std::filesystem::file_size(outDir+"/run_summary.json")>0,
-                        "complete checkpoint has no run summary");
+                checkpoint::verifySummary(saved,outDir+"/run_summary.json",mode);
                 std::printf("AA-V2 already complete at step %lld, checkpoint and outputs verified\n",(long long)nsteps);
                 return 0;
             }
@@ -1154,6 +1152,7 @@ int main(int argc, char** argv) try
         };
         auto captureState = [&](int64_t s) {
             saved.header=spec;
+            saved.summaryDigest={};
             saved.header.step=s;
             AaBoxState box{};
             CUDA_CHK(cudaMemcpy(&box,d_box,sizeof(box),cudaMemcpyDeviceToHost));
@@ -1164,14 +1163,14 @@ int main(int argc, char** argv) try
             downloadCanonicalState(W,S,&saved.x,&saved.v,nullptr,nullptr);
             checkpoint::validate(saved);
         };
-        auto publishState = [&](bool complete) {
-            if (!complete) flushOutputs();
+        auto publishState = [&](const std::string* summary=nullptr) {
+            if (summary) checkpoint::bindSummary(saved,*summary);
+            else flushOutputs();
             saved.header.outputs=outputs.save();
             checkpoint::syncParent(paths[0].path);
-            saved.header.complete=complete;
             checkpoint::write(opt.cpo,saved);
             std::fprintf(stderr,"AA-V2 checkpoint step=%lld complete=%d sm=%d signal=%d\n",
-                         (long long)saved.header.step,int(complete),sm,int(aaStop));
+                         (long long)saved.header.step,saved.header.complete,sm,int(aaStop));
         };
 
         const auto& flags=integ.flags();
@@ -1180,6 +1179,10 @@ int main(int argc, char** argv) try
             const bool isSpot=output && spotSteps.count(s)>0;
             if (pos==0 || s==startStep)
             {
+                // Check the previous step against the old references before
+                // the mandatory sort. Its prune propagates kFlagListStale.
+                // A fresh or resumed first step has no preceding interval.
+                if (shdRebuildStr && s!=startStep) forceEng.checkSkin(W,S,d_box);
                 forceEng.rebuildLists(W,S,d_box,d_acc);
                 if (enableAudit && !shdRebuildStr) launchAuditSnapshotOuter(W,S,auditWs,sMain);
             }
@@ -1228,7 +1231,7 @@ int main(int argc, char** argv) try
                                nstlist,solXtcOut?solXtcEvery:0,usePlainStep};
         std::map<AaGraphKey,cudaGraphExec_t> graphCache;
         auto getGraph = [&](int64_t s,int len) {
-            const auto key=plan.key(integ,s,len);
+            const auto key=plan.key(integ,s,len,shdRebuildStr!=0);
             auto it=graphCache.find(key);
             if (it!=graphCache.end()) return it->second;
             cudaGraph_t graph{};
@@ -1274,7 +1277,7 @@ int main(int argc, char** argv) try
         {
             require(verifyState(),"invalid state before first checkpoint");
             captureState(0);
-            publishState(false);
+            publishState();
         }
         auto wallT0=std::chrono::steady_clock::now();
         int64_t s=startStep,lastDrain=startStep,replays=0,graphSteps=0;
@@ -1285,7 +1288,7 @@ int main(int argc, char** argv) try
             {
                 drain();
                 if (!verifyState()) {runFailed=true;break;}
-                if (!(extend && s==startStep)) { captureState(s);publishState(false); }
+                if (!(extend && s==startStep)) { captureState(s);publishState(); }
                 preempted=true;
                 break;
             }
@@ -1314,7 +1317,7 @@ int main(int argc, char** argv) try
                 drain();
                 lastDrain=s;
                 if (!verifyState()) { runFailed=true;break; }
-                if (periodic) {captureState(s);publishState(false);}
+                if (periodic) {captureState(s);publishState();}
             }
         }
         if (!preempted)
@@ -1428,8 +1431,8 @@ int main(int argc, char** argv) try
             checkpoint::atomicReplace(outDir+"/run_summary.json",[&](auto put) {
                 put(summary.data(),summary.size());
             });
+            if (!runFailed && opt.checkpoint) publishState(&summary);
         }
-        if (!runFailed && opt.checkpoint) publishState(true);
 
         for (auto& kv : graphCache)
         {
