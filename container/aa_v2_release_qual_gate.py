@@ -45,6 +45,7 @@ MIN_REPS, MIN_WINDOW_S, POWER_W = 3, 30.0, 320.0
 STOCK_SIF = "5feaddc26a74a85f"  # released gmx5x V76.1b container; its GROMACS 2028.0-dev is stock on the clusters
 STOCK_LIB = "889c"  # first digits of the pinned stock libgromacs, see aa_bench.STOCK
 CAVEATS = ("mode3_water_dynamics", "mode3_bond_angle_shift")
+TWICE = {"Rg": 20001, "trans": 20001}  # samples in 40 ns, twice the planned 20 ns: solute frames every 2 ps, energies every 0.2 ps
 SHA = re.compile(r"^[0-9a-f]{64}$")
 
 
@@ -64,7 +65,7 @@ def two_iterations(s):
 
 class Gate:
     def __init__(self, man, root):
-        self.m, self.root, self.good, self.bad, self.report = man, Path(root), [], [], []
+        self.m, self.root, self.good, self.bad, self.report, self.open_rows = man, Path(root), [], [], [], []
         self.sif = (man.get("provenance") or {}).get("sif_sha256")
 
     def need(self, ok, what, why=""):
@@ -158,6 +159,22 @@ class Gate:
             used = {s.get("water_mode") for c in ((self.json(self.m.get("parity"), "parity receipt") or {}).get("configs") or {}).values() for s in c.get("settings") or []}
             self.need(used == {r.get("mode")}, f"{what}: the checked list is the one that the parity runs used", f"checked {r.get('mode')}, used {sorted(map(str, used))}")
 
+    def may_stay_open(self, sysk, mode, ens, n, x):
+        """Pre-registered ruling of 2026-12-23, 09:05, before the extended runs were read: follow the claim rule of LYRA's verification spec (section 4), DDAO needs
+        G2 PASS "or INCONCLUSIVE with the extension rule exhausted, reported as such". An average may stay open only if its run has twice the planned length, the
+        interval still touches the limits, and the certificate states it word for word as below. A FAIL anywhere fails the gate as before."""
+        lim = AVERAGE_LIMITS["nvt"].get(n)
+        if (sysk, ens) != ("ddao", "nvt") or lim is None or x["status"] != "INCONCLUSIVE" or "se" not in x or x.get("n", 0) < TWICE.get(n, 200001):
+            return False
+        d, se = x["mean"] - x["ref"], x["se"]
+        if x.get("ref_arm") != ("s4" if mode in ("m3a", "m3b") and n in SAME_STEP else "s2") or abs(x["limit"] / lim - 1) > 1e-6 or abs(d) - 2 * se > lim:
+            return False
+        k = 3 if lim < 0.1 else 2
+        say = f"DDAO {mode} {n}: engine {x['mean']:.{k}f}, stock {x['ref']:.{k}f}, difference {d:+.{k}f} ± {se:.{k}f}, interval {d - 2 * se:+.{k}f} to {d + 2 * se:+.{k}f}, limit ±{lim}"
+        if self.need(say in str((self.m.get("caveats") or {}).get("open_rows")), "certificate names every open row with its numbers", f"caveats.open_rows has to contain '{say}'"):
+            self.open_rows.append(say)
+        return True
+
     def parity(self):
         r = self.json(self.m.get("parity"), "parity receipt")
         if r is None:
@@ -167,6 +184,7 @@ class Gate:
             for mode in MODES:
                 cfg = (r.get("configs") or {}).get(f"{sysk}/{mode}") or {}
                 bad = []
+                fail = any(x.get("status") == "FAIL" for e in PARITY_ROWS for x in ((cfg.get(e) or {}).get("rows") or {}).values())  # then no row of this mode may stay open
                 for ens, names in PARITY_ROWS.items():
                     part = cfg.get(ens) or {}
                     if part.get("blocked"):
@@ -183,7 +201,7 @@ class Gate:
                             ok = lim is not None and abs(x["limit"] / lim - 1) < 1e-6 and abs(x["mean"] - x["ref"]) + 2 * x["se"] <= lim * (1 + 1e-9)
                         elif ok and (n in AVERAGE_LIMITS.get(ens, {}) or n == "density"):
                             ok = False
-                        if not ok:
+                        if not ok and (fail or not self.may_stay_open(sysk, mode, ens, n, x)):
                             bad.append(f"{ens} {n} {x['status']}")
                 self.need(not bad, f"parity {sysk} {mode}", "; ".join(bad[:6]))
                 if mode in ("m3a", "m3b"):
@@ -356,6 +374,7 @@ def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("manifest", nargs="?")
     p.add_argument("--write")
+    p.add_argument("--root", help="folder that the paths in the manifest start from; default: the manifest's own folder")
     p.add_argument("--template", action="store_true")
     p.add_argument("--fill", metavar="NEW", help="write a copy of the manifest with the missing hashes and stop; the copies on R:, Euler and Expanse need hashes read there")
     a = p.parse_args(argv)
@@ -367,7 +386,7 @@ def main(argv=None):
     except (OSError, ValueError, TypeError) as e:
         print(f"cannot read the manifest: {e}", file=sys.stderr)
         return 2
-    root = Path(a.manifest).resolve().parent
+    root = Path(a.root).resolve() if a.root else Path(a.manifest).resolve().parent
     if a.fill:
         sif = root / str((man.get("provenance") or {}).get("sif"))
         new = Path(a.fill)
@@ -383,10 +402,12 @@ def main(argv=None):
     print(f"{len(g.good)} requirements hold, {len(g.bad)} do not")
     if g.report:
         print("Speed (reported, not judged)\n  " + "\n  ".join(g.report))
-    print("RELEASE GATE", "PASS" if ok else "FAIL", str(g.sif)[:12])
+    for x in g.open_rows:
+        print("OPEN ", x, "(neither PASS nor FAIL after the one extension)")
+    print("RELEASE GATE", "PASS" if ok else "FAIL", str(g.sif)[:12], f"with {len(g.open_rows)} open row(s)" if g.open_rows else "")
     if a.write:
         Path(a.write).write_text(json.dumps(dict(schema="gmx5x.aa_v2.release_gate/1", verdict="PASS" if ok else "FAIL", sif_sha256=g.sif, manifest_sha256=sha256(a.manifest),
-                                                 gate_sha256=sha256(__file__), holds=g.good, fails=g.bad, speed=g.report), indent=1) + "\n")
+                                                 gate_sha256=sha256(__file__), holds=g.good, fails=g.bad, open_rows=g.open_rows, speed=g.report), indent=1) + "\n")
     return 0 if ok else 1
 
 

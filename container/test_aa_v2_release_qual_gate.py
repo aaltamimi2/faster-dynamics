@@ -215,6 +215,48 @@ def cases(sif):
     yield "damaged receipt", lambda m, d: (d / "site_euler.json").write_text("{"), "not readable as JSON", True
 
 
+def open_rows(top):
+    """The ruling of 2026-12-23 on DDAO averages that stay INCONCLUSIVE after the one extension: (right, all)"""
+    sif, right, n = "ab" * 32, 0, 0
+    good = json.loads(json.dumps(P.D.G._jsonable(parity(sif))))
+    angle = "DDAO m2 Angle: engine 68.11, stock 68.92, difference -0.81 ± 0.37, interval -1.55 to -0.07, limit ±1.5"
+
+    def case(what, want, key="ddao/m2", ens="nvt", row="Angle", say=angle, also=None, **kw):
+        nonlocal right, n
+        p = copy.deepcopy(good)
+        if row:
+            x = p["configs"][key][ens]["rows"][row]
+            x.update({**dict(status="INCONCLUSIVE", mean=68.11, ref=68.92, delta=-0.81, se=0.37, n=200001, limit=1.5), **kw})
+            for k in [k for k, v in kw.items() if v is None]:
+                del x[k]
+        if also:
+            p["configs"][key][also[0]]["rows"][also[1]]["status"] = "FAIL"
+        g = Q.Gate(dict(provenance=dict(sif_sha256=sif), parity=put(top, "open.json", p), caveats=dict(open_rows=say)), top)
+        g.parity()
+        n += 1
+        hit = (not g.bad, len(g.open_rows)) == (want, int(bool(want and row)))
+        right += hit
+        if not hit:
+            print("WRONG open row:", what, g.bad[:2], g.open_rows)
+    case("all rows pass", True, row=None)
+    case("open after the extension, named with its numbers", True)
+    case("not named", False, say="")
+    case("named without the interval", False, say="DDAO m2 Angle: difference -0.81 ± 0.37")
+    case("named with other numbers", False, say=angle.replace("-0.81", "-0.31"))
+    case("run not extended", False, n=100001)
+    case("a FAIL stays a FAIL", False, status="FAIL")
+    case("open, and another row of the mode is a FAIL", False, also=("nvt", "Bond"))
+    case("called open although clearly outside", False, mean=66.0)
+    case("W7018", False, key="w7018/m2", row="Potential", mean=0.0, ref=80.0, se=20.0, limit=83.6004)
+    case("constant pressure", False, ens="npt", row="density")
+    case("constant energy", False, ens="nve", row="N1_drift")
+    case("not an average", False, row="T3_drift")
+    case("wrong reference run", False, ref_arm="s4")
+    case("no error estimate", False, se=None)
+    case("other limit in the receipt", False, limit=3.0)
+    return right, n
+
+
 def main():
     top, wrong, n = Path(tempfile.mkdtemp(prefix="aa_v2_gate_")), 0, 0
     try:
@@ -256,6 +298,8 @@ def main():
         if rcs != [0, 1, 2, 1, 0, 0] or json.loads((top / "r.json").read_text())["verdict"] != "PASS":
             wrong += 1
             print("WRONG exit codes", rcs)
+        r, k = open_rows(top)
+        n, wrong = n + k, wrong + k - r
     finally:
         shutil.rmtree(top)
     print(f"{n - wrong} of {n} cases right")
