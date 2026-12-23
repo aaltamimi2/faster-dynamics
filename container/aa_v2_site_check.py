@@ -12,6 +12,9 @@
   On the workstation, where the lock must not be held for a minute, use --lane-steps 100000
 4 SIGTERM in the middle of a run: exit 99, then resume to the target step through the container's launcher
 5 Xid events of the card during all of it (NVML)
+6 the raw files of one G0 evaluation (DDAO, 2 fs) and of 12 steps of Mode 2 in OUT/lyra, laid out as by LYRA's run_engine.py. On the workstation, in gmx5x-aa:
+    bash .work/lyra/v2/score_all.sh OUT/lyra NEW_DIR
+    python3 -B src/aa_fp64_md.py follow --top .work/aa_inputs/ddao/SURF74__q0__pH4p8-AA.top --spots OUT/lyra/fwd_ddao_m2 --npme 2 --out NEW_DIR/follow.json
 A run counts as clean with exit 0, status OK, zero missed pairs, flags and constraint warnings, and sane energies: a run that
 blew up can be fast and have all counters at zero. The result, OUT/site_<site>.json, is what aa_v2_release_qual_gate.py reads.
 
@@ -245,13 +248,36 @@ class Site:
         done = r.get("measured_steps") or 0
         return dict(stopped_rc=rc1, checkpoint_written=have, resumed_rc=r["rc"], checkpoint_step=target - done, final_step=r.get("last_step"), target_step=target)
 
+    def for_lyra(self, sif_sha):
+        """Two short runs from LYRA's start frame, for her scorers: G0 runs the kernels of steps with energies, and steps 3-5 and 8-11 of the 12-step run of Mode 2 run the shared launch of
+        plain steps (notes/AA_V2_SOLUTE_HMR_CONTRACT.md, section 4). True if both wrote their files."""
+        rows, base = [], [SYSTEMS["ddao"][0], "--gro", SYSTEMS["ddao"][1], "--dir", "/in", "--trr", "/start/start.trr", "--dt", "0.002"]
+        rest = ["--prune", LISTS[0.002][1], "--nstlist", LISTS[0.002][0], "--lincs-order", str(LINCS[0.002][0]), "--lincs-iter", str(LINCS[0.002][1])]
+        for name, mode, npme, more, last in (("g0_ddao_m1", "m1", "1", ["--mode", "g0"], "g0_step01.trr"),
+                                             ("fwd_ddao_m2", "m2", "2", ["--mode", "g1-nve", "--nsteps", "12", "--spot-steps", "0,1,2,6,7,12"], "spot_12.trr")):
+            out = os.path.join(self.a.out, "lyra", name)
+            os.makedirs(out)
+            args = base + ["--npme", npme] + rest + more + ["--out-dir", "/w"]
+            c = [sys.executable, self.a.fake, out] if self.a.fake else self.inside(self.a.sif, "ddao", out, self.env, "ddao_g0") + [ENGINE]
+            with open(os.path.join(out, "log.txt"), "wb") as f:
+                rc = self.finish(subprocess.Popen(c + args, stdout=f, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL), self.a.limit / 2.0)
+            rows.append(dict(name=name, system="ddao", mode=mode, rc=rc, args=args, written=os.path.exists(os.path.join(out, last))))
+            self.say("%-14s rc=%s, files %s" % (name, rc, "written" if rows[-1]["written"] else "MISSING"))
+        ok = all(r["rc"] == 0 and r["written"] for r in rows)
+        with open(os.path.join(self.a.out, "lyra", "runs.json"), "w") as f:
+            json.dump(dict(engine=dict(kind="sif", path=os.path.basename(self.a.sif), sha256=sif_sha), env=self.env, tool_sha256=sha256(os.path.abspath(__file__)), rows=rows, ok=ok), f, indent=1)
+        return ok
+
     def check(self):
         a = self.a
+        if not a.fake and not os.path.exists(os.path.join(a.inputs, "ddao_g0", "start.trr")):
+            sys.exit("%s was packed by an older version of this script" % a.inputs)
         os.makedirs(a.out)
         res = dict(schema="vera.aa_v2.site/1", site=a.site, sif_sha256=sha256(a.sif), tool_sha256=sha256(os.path.abspath(__file__)), started=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
                    card=output(["nvidia-smi", "-i", str(card_index()), "--query-gpu=name,driver_version", "--format=csv,noheader"]).splitlines()[:1], mode_args=self.mode_args, engine_env=self.env)
         w = XidWatch()
         w.start()
+        res["lyra_files"] = self.locked(lambda: self.for_lyra(res["sif_sha256"]))
         rows = [self.locked(lambda m=m: self.single(m)) for m in MODES]
         if a.lanes > 1:
             self.locked(self.parallel)
@@ -261,7 +287,7 @@ class Site:
         w.stop = True
         sms = sorted({f"sm_{r['sm']}" if str(r.get("sm")).isdigit() else str(r.get("sm")) for r in self.runs})  # the engine writes the number 89
         res.update(arch=sms[0] if len(sms) == 1 else sms, runs=self.runs, parallel_lanes=a.lanes, xid_events=w.count, xid_codes=w.codes, xid_watch="NVML" if w.count is not None else "not supported here")
-        res["clean"] = all(r["rc"] == 0 and all(r.get(k) == 0 for k in COUNTERS if r["audited"] or k != "missed_pairs") for r in self.runs) and not w.count and res["resume"].get("stopped_rc") == 99
+        res["clean"] = all(r["rc"] == 0 and all(r.get(k) == 0 for k in COUNTERS if r["audited"] or k != "missed_pairs") for r in self.runs) and not w.count and res["resume"].get("stopped_rc") == 99 and res["lyra_files"]
         path = os.path.join(a.out, "site_%s.json" % a.site)
         with open(path, "w") as f:
             json.dump(res, f, indent=1)
@@ -412,6 +438,9 @@ def pack(dst):
             d = os.path.join(dst, "%s_start%d" % (s, k))
             os.makedirs(d)
             shutil.copyfile(os.path.join(root, ".work/vera/aa_v2/parity/inputs", s, "start%d" % k, "start.trr"), os.path.join(d, "start.trr"))
+        if s == "ddao":  # LYRA's G0 scorer accepts only this frame
+            os.makedirs(os.path.join(dst, "ddao_g0"))
+            shutil.copyfile(os.path.join(root, ".work/vera/aa_v2/ref_m0/ddao/start.trr"), os.path.join(dst, "ddao_g0", "start.trr"))
         os.makedirs(os.path.join(dst, s + "_stock"))
         for _, name in STOCK.values():
             shutil.copyfile(os.path.join(root, ".work/vera/aa_v2/ref_m0", s, name), os.path.join(dst, s + "_stock", name))
@@ -445,6 +474,11 @@ if v("--mode") == "bench":
     d = dict(status="OK", npme=npme, hmr=hmr, dt=dt, lincs_order=int(v("--lincs-order")), lincs_iter=int(v("--lincs-iter")), sm=89, overflow_flags=0, constraint_warnings=0, nstlist=int(v("--nstlist")), prune_stride=int(v("--prune")))
     d.update(cfg.get("bench_" + arm, {})); json.dump(d, open(os.path.join(out, "run_summary.json"), "w"))
     print("RUN COMPLETE (bench): meas_steps=%d wall=%.6f s | %.3f us/step | %.3f ns/day | missed=0" % (k, w, w / k * 1e6, k * dt * 86.4 / w)); sys.exit(0)
+if v("--mode") == "g0" or v("--spot-steps"):
+    k = "g0" if v("--mode") == "g0" else "fwd"
+    if not cfg.get(k + "_silent"):
+        open(os.path.join(out, "g0_step01.trr" if k == "g0" else "spot_12.trr"), "w").close()
+    sys.exit(cfg.get(k + "_rc", 0))
 target, dt, npme, hmr = int(v("--nsteps")), float(v("--dt")), int(v("--npme")), "--hmr" in args
 key = ("m3" + "ab"[npme - 1]) if hmr else "m%d" % npme
 c = cfg.get(os.path.basename(out), {})
@@ -497,6 +531,8 @@ def selftest():
         g.sites()
         bad = [x for x in g.bad if "euler" in x]
         ok = not bad if fails is None else any(fails in x for x in bad)
+        with open(os.path.join(d, "o", "lyra", "runs.json")) as f:
+            ok = ok and json.load(f)["ok"] is r["lyra_files"] is (not any(k[:2] in ("g0", "fw") for k in cfg)) and (r["lyra_files"] or not r["clean"])
         print("  %s %s" % ("ok   " if ok else "WRONG", name), "" if ok else bad)
         if not ok:
             wrong.append(name)
@@ -539,17 +575,17 @@ def selftest():
     try:
         clean, stop = "all modes run clean", "SIGTERM gives exit 99"
         cases = [("clean", {}), ("missed_pair", {"m3a": {"summary": {"missed_pairs": 1}}}, clean), ("blown_up", {"m2": {"du": 40000}}, clean), ("mode_ignored", {"m3b": {"summary": {"npme": 1}}}, clean),
-                 ("old_lincs", {"m3a": {"summary": {"lincs_iter": 1}}}, clean), ("lane_crash", {"lane1_ddao_m3a": {"rc": 3}}, clean), ("wrong_stop_code", {"stop_rc": 0}, stop), ("restart_from_zero", {"forget": True}, stop), ("slow_start", {"start_s": 1.5}), ("lane_with_another_mode", {"lane2_w7018_m1": {"summary": {"npme": 2}}}, clean)]
+                 ("old_lincs", {"m3a": {"summary": {"lincs_iter": 1}}}, clean), ("lane_crash", {"lane1_ddao_m3a": {"rc": 3}}, clean), ("wrong_stop_code", {"stop_rc": 0}, stop), ("restart_from_zero", {"forget": True}, stop), ("slow_start", {"start_s": 1.5}), ("g0_stops", {"g0_rc": 3}), ("no_forward_files", {"fwd_silent": 1}), ("lane_with_another_mode", {"lane2_w7018_m1": {"summary": {"npme": 2}}}, clean)]
         void = "no void run"
         timings = [("timing", {}), ("timing_with_disturbed_runs", {}, None, 2), ("timing_of_another_mode", {"bench_m3b": {"npme": 1}}, void), ("timing_stock_updates_on_the_cpu", {"stock_update": "CPU"}, void),
                    ("timing_stock_with_old_lincs", {"stock_iter": 1}, void), ("timing_stock_with_our_engine", {"stock_says": "GMX5X_NATIVE active mode=x"}, void)]
         with ThreadPoolExecutor(4) as pool:  # they mostly wait
-            if sum(pool.map(lambda c: c[0](*c[1]), [(timed, c) for c in timings] + [(case, c) for c in cases])) != 16:
+            if sum(pool.map(lambda c: c[0](*c[1]), [(timed, c) for c in timings] + [(case, c) for c in cases])) != 18:
                 wrong.append("not all cases ran")
     finally:
         Q.STOCK_SIF = real
         shutil.rmtree(top)
-    print("selftest", "FAIL " + ", ".join(wrong) if wrong else "PASS (16 checks)")
+    print("selftest", "FAIL " + ", ".join(wrong) if wrong else "PASS (18 checks)")
     return 1 if wrong else 0
 
 

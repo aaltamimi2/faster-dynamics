@@ -13,6 +13,7 @@
 
 #include "aa_types.cuh"
 #include <cmath>
+#include <stdexcept>
 #include <vector>
 
 #ifdef __CUDACC__
@@ -1712,7 +1713,10 @@ inline void launchPmeStep(
         }
     }
 
-    cufftExecR2C(plan.planR2C, plan.d_realGrid, plan.d_cplxGrid);
+    if (cufftExecR2C(plan.planR2C, plan.d_realGrid, plan.d_cplxGrid) != CUFFT_SUCCESS)
+    {
+        throw std::runtime_error("cuFFT refused a transform");
+    }
 
     const int solveBlocks = (int(plan.cplxCount) + 127) / 128;
     if (calcEV)
@@ -1728,7 +1732,10 @@ inline void launchPmeStep(
             d_box, plan.nx, plan.ny, plan.nz, p.fc, p.ewaldBeta2, d_acc);
     }
 
-    cufftExecC2R(plan.planC2R, plan.d_cplxGrid, plan.d_realGrid);
+    if (cufftExecC2R(plan.planC2R, plan.d_cplxGrid, plan.d_realGrid) != CUFFT_SUCCESS)
+    {
+        throw std::runtime_error("cuFFT refused a transform");
+    }
 
 #ifdef GMX5X_AA_LEGACY_M5_MODES
     if (useFastSpread)

@@ -820,7 +820,10 @@ inline void launchPmeSolveGeneral(AaPmeGeneral& p, const AaBoxState* d_box, bool
         aaPmeFft52ZPairedC2rKernel<<<169, 128, 0, stream>>>(p.d_cplx, p.d_real);
         return;
     }
-    cufftExecR2C(p.r2c, p.d_real, p.d_cplx);
+    if (cufftExecR2C(p.r2c, p.d_real, p.d_cplx) != CUFFT_SUCCESS)
+    {
+        throw std::runtime_error("cuFFT refused a transform");
+    }
     const int blocks = int((p.cplxCount + 127) / 128);
     if (calcEV)
     {
@@ -832,7 +835,10 @@ inline void launchPmeSolveGeneral(AaPmeGeneral& p, const AaBoxState* d_box, bool
         aaPmeSolveKernel<false><<<blocks, 128, 0, stream>>>(p.d_cplx, p.d_modX, p.d_modY, p.d_modZ, d_box, p.nx, p.ny, p.nz,
                                                             phys.fc, phys.ewaldBeta2, d_acc);
     }
-    cufftExecC2R(p.c2r, p.d_cplx, p.d_real);
+    if (cufftExecC2R(p.c2r, p.d_cplx, p.d_real) != CUFFT_SUCCESS)
+    {
+        throw std::runtime_error("cuFFT refused a transform");
+    }
 }
 
 inline void launchPmeGatherGeneral(AaPmeGeneral& p, AaWaterArrays W, AaSoluteArrays S, const AaBoxState* d_box,

@@ -54,12 +54,12 @@ def site_timing(sif, reps=1):
 
 def parity(sif):
     rng, runs = np.random.default_rng(3), {}
-    ps = {"nve": 100.0, "nvt": 20200.0, "npt": 5200.0}
+    ps = {"nve": 500.0, "nvt": 20200.0, "npt": 5200.0}
     for s in Q.SYSTEMS:
         for e in ps:
             for arm in ("s2", "s4", "s2m", "s4m", *Q.MODES):
                 if e == "nve" or not arm.endswith("m"):
-                    runs[f"{s}.{e}.{arm}"] = dict(P.synth(rng, s, e, 500.0 if (e, arm) == ("nve", "s2") else ps[e], drift=2e-5), engine=sif if arm in Q.MODES else None, settings=settings(arm))
+                    runs[f"{s}.{e}.{arm}"] = dict(P.synth(rng, s, e, ps[e], drift=2e-5), engine=sif if arm in Q.MODES else None, settings=settings(arm))
     return dict(schema=P.SCHEMA, engine_sha256=sif, configs={f"{s}/{m}": P.score_arm(s, m, runs.get) for s in Q.SYSTEMS for m in Q.MODES})
 
 
@@ -94,7 +94,8 @@ def base(d):
     man["g0"] = [dict(system=a, config=b, site=c, **s, path=f"g0_{a}_{b}.json", sha256=Q.sha256(d / f"g0_{a}_{b}.json")) for a, b, c in Q.G0_NEED]
     shutil.copyfile(LIST, d / "list.json")
     man["lists"] = [dict(system=a, config="2fs", site="rtx4080", list="inner", **s, path="list.json", sha256=Q.sha256(d / "list.json")) for a in Q.SYSTEMS]
-    man["split_step"] = [dict(mode=m, kind=k, **s, **put(d, f"split_{m}_{k}.json", dict(verdict="PASS"))) for m, k in Q.SPLIT_NEED]
+    man["split_step"] = [dict(mode=m, kind=k, site=x, **s, **put(d, f"split_{m}_{k}{'' if x == 'rtx4080' else '_' + x}.json", dict(verdict="PASS", kind=k, frames=x, mode=dict(npme=2, dt=0.004 if m == "m3b" else 0.002))))
+                         for m, k, x in Q.SPLIT_NEED]
     store_timing(man, d, *timing(sif))
     for site, sm in Q.SITES.items():
         run = dict(rc=0, missed_pairs=0, overflow_flags=0, constraint_warnings=0)
@@ -166,7 +167,19 @@ def cases(sif):
     yield "one LINCS iteration at 4 fs", j("parity.json", lambda r: r["configs"]["ddao/m3b"]["settings"][0].update(lincs_iter=1)), "parity ddao m3b: LINCS 6/2", True
     yield "one LINCS iteration at 4 fs on Euler", j("site_euler.json", lambda r: r["runs"][2].update(lincs_iter=1)), "site euler: all modes", True
     yield "parity from another engine", j("parity.json", lambda r: r.update(engine_sha256="f" * 64)), "parity runs used the release", True
-    yield "time reversal fails", j("split_m3b_reverse.json", lambda r: r.update(verdict="FAIL")), "split step m3b reverse passes", True
+    def swap(m, d):  # the receipts of Mode 2 and Mode 3 mixed up, each with its right hash
+        a, b = ([r for r in m["split_step"] if r["mode"] == x and r["kind"] == "follow"][0] for x in ("m2", "m3b"))
+        for k in ("path", "sha256"):
+            a[k], b[k] = b[k], a[k]
+    yield "split-step receipts mixed up", swap, "split step m3b follow on rtx4080 tested", True
+    yield "plain steps wrong on Expanse", j("split_m2_follow_expanse.json", lambda r: r.update(verdict="FAIL")), "split step m2 follow on expanse passes", True
+    yield "no forward run on Euler", lambda m, d: m.update(split_step=[r for r in m["split_step"] if r["site"] != "euler"]), "split step m2 follow on euler present", True
+
+    def copied(m, d):  # the receipt of the workstation entered for a cluster
+        a, b = ([r for r in m["split_step"] if (r["mode"], r["kind"], r["site"]) == ("m2", "follow", x)][0] for x in ("rtx4080", "euler"))
+        b.update(path=a["path"], sha256=a["sha256"])
+    yield "receipt of another site", copied, "every split step entry has its own receipt", True
+    yield "time reversal fails", j("split_m3b_reverse.json", lambda r: r.update(verdict="FAIL")), "split step m3b reverse on rtx4080 passes", True
     yield "a void timing run", t(leg=lambda g: g[20].update(ok=False, why="rc=3")), "no void timing run", True
     yield "timed with a thinner list than tested", t(leg=lambda g: [x["summary"].update(rlist_outer=1.25) for x in g if x["arm"] == "m1"]), "ddao m1 used the settings", True
     yield "a disturbed timing run that was repeated", t(leg=lambda g: g.insert(20, dict(g[20], ok=False, external=True, why="power state P5"))), None, True

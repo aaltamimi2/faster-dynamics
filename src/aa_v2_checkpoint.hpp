@@ -6,6 +6,8 @@
 #include "aa_gro_top_loader.hpp"
 #include "neon_coupling_kernels.cuh"
 #include <array>
+#include <cerrno>
+#include <cstdio>
 #include <cstring>
 #include <fcntl.h>
 #include <iomanip>
@@ -116,10 +118,80 @@ struct Fd
         require(::close(f)==0,"checkpoint close failed");
     }
 };
-inline void lock(Fd& f)
+// Use a persistent descriptor for flock. Some parallel mounts return ENOSYS
+// instead. Never bypass a busy lock, ENOLCK, permission error or I/O failure.
+// Reserve the same transient name on both paths to exclude mixed mounts:
+// a directory while fenced by flock, an O_EXCL file otherwise. Only the
+// directory can be reused after a crash, and only under an acquired flock.
+class WriterLock
 {
-    require(::flock(f.fd,LOCK_EX|LOCK_NB)==0,"checkpoint or output directory already in use");
-}
+    Fd file_;
+    const std::string marker_;
+    const pid_t owner_=::getpid();
+    int exclusive_=-1;
+    bool madeDir_=false;
+
+    [[noreturn]] void failure(const char* op,int err) const
+    {
+        throw std::runtime_error(std::string("writer ")+op+" failed for "+marker_+
+                                 ": errno "+std::to_string(err)+" ("+std::strerror(err)+")");
+    }
+    [[noreturn]] void conflict() const
+    {
+        throw std::runtime_error("writer marker already in use or stale: "+marker_+
+                                 ". Check all jobs before removing any stale marker");
+    }
+public:
+    explicit WriterLock(const std::string& path,int (*tryLock)(int,int)=::flock)
+        : file_(::open(path.c_str(),O_CREAT|O_RDWR|O_CLOEXEC|O_NOFOLLOW,0600)),
+          marker_(path+".exclusive")
+    {
+        int rc;
+        do {rc=tryLock(file_.fd,LOCK_EX|LOCK_NB);} while (rc<0 && errno==EINTR);
+        const int err=errno;
+        if (rc==0)
+        {
+            if (::mkdir(marker_.c_str(),0700)==0) {madeDir_=true;return;}
+            const int cause=errno;
+            if (cause!=EEXIST) failure("mkdir",cause);
+            struct stat st{};
+            if (::lstat(marker_.c_str(),&st)!=0) failure("lstat",errno);
+            if (!S_ISDIR(st.st_mode)) conflict();
+            return;
+        }
+        if (err==EWOULDBLOCK || err==EAGAIN)
+            throw std::runtime_error("checkpoint or output directory already in use: "+path);
+        if (err!=ENOSYS && err!=EOPNOTSUPP && err!=ENOTSUP) failure("flock",err);
+        do {exclusive_=::open(marker_.c_str(),O_CREAT|O_EXCL|O_WRONLY|O_CLOEXEC|O_NOFOLLOW,0600);}
+        while (exclusive_<0 && errno==EINTR);
+        if (exclusive_<0)
+        {
+            const int cause=errno;
+            if (cause==EEXIST || cause==EISDIR) conflict();
+            failure("O_EXCL",cause);
+        }
+        std::fprintf(stderr,"AA-V2: flock unsupported (errno %d), using O_EXCL writer marker %s\n",
+                     err,marker_.c_str());
+    }
+    WriterLock(const WriterLock&)=delete;
+    WriterLock& operator=(const WriterLock&)=delete;
+    ~WriterLock()
+    {
+        if (owner_==::getpid())
+        {
+            if (exclusive_>=0)
+            {
+                struct stat own{},live{};
+                if (::fstat(exclusive_,&own)!=0 || ::lstat(marker_.c_str(),&live)!=0 ||
+                    own.st_dev!=live.st_dev || own.st_ino!=live.st_ino || ::unlink(marker_.c_str())!=0)
+                    std::fprintf(stderr,"AA-V2: verify writer marker after release: %s\n",marker_.c_str());
+            }
+            else if (madeDir_ && ::rmdir(marker_.c_str())!=0)
+                std::fprintf(stderr,"AA-V2: unable to retire writer directory: %s\n",marker_.c_str());
+        }
+        if (exclusive_>=0) ::close(exclusive_);
+    }
+};
 inline void syncParent(const std::string& path)
 {
     auto parent=fs::path(path).parent_path();

@@ -388,6 +388,7 @@ int main(int argc, char** argv)
 
     cudaDeviceProp prop{};
     CUDA_CHECK(cudaGetDeviceProperties(&prop, 0));
+    if (aaNeedsOneChain(0)) overlap = false;  // driver 580: no concurrent branches in a graph
     std::printf("GMX5X_AA_TRACK=A | GPU: %s (sm_%d%d, %d SMs, L2=%.1f MB) | nSolute=%d nWaters=%d nAtoms=%d | halfList=%d cluster4x8=%d quad4x8=%d tile16=%d tileK1=%d twoZone=%d coreShell=%d threeZone=%d fastK1=%d cellSlot=%d pmeFast=%d solFast=%d fft52=%d overlap=%d ovSol=%d ewaldMode=%d\n",
                 prop.name, prop.major, prop.minor, prop.multiProcessorCount,
                 double(prop.l2CacheSize) / (1024.0 * 1024.0),

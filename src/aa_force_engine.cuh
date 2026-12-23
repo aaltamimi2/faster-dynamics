@@ -130,7 +130,7 @@ inline AaForceEngineConfig makeForceEngineConfigFromEnv(const AaPhysicsParams& p
     }
     if (const char* ov = std::getenv("GMX5X_AA_OVERLAP"))
     {
-        cfg.overlap         = (std::strcmp(ov, "0") != 0);
+        cfg.overlap         = (std::strcmp(ov, "1") == 0);  // an empty value or "false" must not add a stream
         cfg.overlapExplicit = true;
     }
     if (const char* np = std::getenv("GMX5X_AA_NPME"))

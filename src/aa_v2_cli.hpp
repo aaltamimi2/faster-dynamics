@@ -208,7 +208,7 @@ inline AaOptions parseAaOptions(int argc,char** argv)
         if (path.parent_path()==root)
         {
             const auto name=path.filename().string();
-            const std::set<std::string> managed={".aa.lock","run_summary.json","energies.csv",
+            const std::set<std::string> managed={".aa.lock",".aa.lock.exclusive","run_summary.json","energies.csv",
                     "traj.trr","solute.trr","traj.xtc","solute.xtc"};
             require(!managed.count(name),"checkpoint conflicts with engine output: "+name);
             if (name.rfind("spot_",0)==0)

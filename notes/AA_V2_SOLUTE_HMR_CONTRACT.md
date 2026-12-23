@@ -1,15 +1,13 @@
-# AA-V2 solute update, bonded terms and HMR (v1.2)
+# AA-V2 solute update, bonded terms and HMR (v1.3)
 
-- **Owner:** KIRA (`:0.7`), 2026-12-23 03:00 CST
-- **Files:** `src/aa_lincs.cuh`, `src/aa_bonded.cuh`, `src/aa_solute_nb.cuh` (on top of ORION's 32-bit patch), `src/aa_hmr_top.py`.
-- **Status:** compiled for all six GPU types; on the RTX 4080 all checks against the old kernels, the CPU and double precision pass (02:56). Not yet run on a V100.
+- **Owner:** KIRA (`:0.7`), 2026-12-23 03:48 CST
+- **Files:** `src/aa_lincs.cuh`, `src/aa_bonded.cuh`, `src/aa_solute_nb.cuh` (with ORION's 32-bit patch and SOLIS's shared launch, commit 8bf3577), `src/aa_hmr_top.py`.
+- **Status:** compiled for all six GPU types; on the RTX 4080 all checks against the old kernels, the CPU and double precision pass, with the shared launch included (03:39). Not yet run on a V100.
 
 ## 1. SOLIS: solute update
 
 - `launchSoluteUpdate(...)` and `launchSoluteUpdatePlain(...)` as you call them in `aa_md_gpu.hpp`. Same meaning of `wPme` and `pass` (0, 1, 2) as in section 6 of your note.
 - The arithmetic is that of the old LINCS kernel (stock order of operations). On the GPU, x and v can differ from the old kernel in the last digit, because the compiler fuses multiplications and additions differently. Built with `-fmad=false`, old and new are bit-identical.
-- **Your shared launch:** I am not changing `aa_solute_nb.cuh` or `aa_bonded.cuh`, please build on the versions in `src/` (02:39 and 02:34).
-- **Your new flags table:** `src/tests/aa_pcouple_device_test.cu:118` still uploads one bare `AaStepFlags`, so `aaFlagsNow` reads past its end. I have changed the two LINCS device tests to `AaFlagsTable::deviceImage()`.
 
 ## 2. ASTRA: many solute molecules
 
@@ -42,9 +40,15 @@
 - All other function types: please refuse.
 - **Sparse exclusions, your proposal, agreed and in `src/aa_solute_nb.cuh`:** `#define GMX5X_AA_HAS_SPARSE_EXCLUSIONS 1`. `wordsPerRow = 0` means `d_mask[0 .. nSolute]` holds the row starts, counted from `d_mask[0]` (so row 0 starts at `nSolute + 1`), then the excluded atoms of each row. Store both directions, i in row j and j in row i. Dense tables are read as before.
 
-## 4. NOVA: solute forces
+## 4. NOVA, SOLIS, LYRA: solute forces
 
-`launchSoluteSoluteAndBondedFused(...)` keeps its name and arguments but from now on only calls the multi-block K2_SS and `launchBonded`. The stalled one-block kernel is removed. Your present call is therefore already right.
+- The work of one block (128 threads) is a function: `aaSoluteWaterNbBlock`, `aaSoluteSoluteBlock`, `aaBondedBlock`. The separate kernels and the shared launch in `aa_v2_colaunch.cuh` call the same functions.
+- **Which one runs:** with default settings, steps without energies use the shared launch and steps with energies the separate kernels. The shared launch computes the solute-water Ewald force from the formula, the separate fast kernel from the table. The two differ by 2e-7 of the rms force (at most 2e-6, r = 0.15 to 1.2 nm).
+- **What the checks see:** G0 and every spot step compute energies, so they never run the shared launch. The 12-step forward run of the split-step check does run it, on steps 3 to 5 and 8 to 11.
+- **Finding a fault:** `GMX5X_AA_COLAUNCH=0` switches the shared launch off. The container starts with `--cleanenv`, so an exported variable does not arrive. Pass it with `--env GMX5X_AA_COLAUNCH=0` in LYRA's `run_engine.py` or `--engine-env GMX5X_AA_COLAUNCH=0` in `aa_v2_site_check.py`. The engine's own output does not say whether the shared launch was used.
+- **Rule for changes in these loops:** `aaWarpAdd3` needs all 32 lanes of a warp in the same call. No `continue`, `break` or `return` for single lanes; a lane without work passes atom -1. All sums on shared arrays stay atomic, because the blocks run beside each other.
+- **Order:** the water-water kernel sets the water forces, so it has to come before the solute blocks.
+- `launchSoluteSoluteAndBondedFused(...)` keeps its name and arguments and calls the multi-block K2_SS and `launchBonded`. The stalled one-block kernel is removed.
 
 ## 5. HMR topologies (ready)
 

@@ -14,7 +14,7 @@ hash and derives the verdict from the numbers inside. A bare "PASS" in the manif
   3 g0           step-0 forces, energies, virial and update against the FP64 oracle: 29 of 29 checks (DDAO), 27 of 27 (W7018)
   4 lists        list_mult_check: every pair within the cutoff exactly once
   5 parity       NVE, NVT, NPT, RDF and DDAO shape of all four modes against 2 fs stock, limits recomputed here
-  6 split_step   LYRA's FP64 comparison and time reversal of the split PME step (Mode 2 and Mode 3)
+  6 split_step   LYRA's FP64 comparison and time reversal of the split PME step (Mode 2 and Mode 3), and her comparison of 12 steps of Mode 2 on each site
   7 timing       paired timing against same-card stock: integrity is enforced, the speedups are only reported
   8 sites        RTX 4080, Expanse V100 (sm_70), Euler RTX 4000 Ada (sm_89): runs, parallel lanes, Xid, stop and resume
   9 caveats      what the certificate has to say, such as the slower water in Mode 3
@@ -32,7 +32,8 @@ SITES = {"rtx4080": "sm_89", "expanse": "sm_70", "euler": "sm_89"}
 SYSTEMS, MODES = ("ddao", "w7018"), ("m1", "m2", "m3a", "m3b")
 G0_CHECKS = {"ddao": 29, "w7018": 27}
 G0_NEED = [("ddao", "2fs", s) for s in SITES] + [("w7018", "2fs", "rtx4080"), ("ddao", "hmr", "rtx4080"), ("w7018", "hmr", "rtx4080")]
-SPLIT_NEED = [(m, k) for m in ("m2", "m3b") for k in ("follow", "reverse")]
+# the forward run of Mode 2 on every site: its plain steps run the shared launch, which G0 never does (NEON, 2026-12-23)
+SPLIT_NEED = [(m, k, "rtx4080") for m in ("m2", "m3b") for k in ("follow", "reverse")] + [("m2", "follow", s) for s in SITES if s != "rtx4080"]
 # LYRA's locked limits (docs/aa_verification_spec.md); a receipt with other limits is refused
 AVERAGE_LIMITS = {"nvt": {"Potential": 83.6004, "Temperature": 0.25, "Pressure": 15.0, "Bond": 0.6, "Angle": 1.5, "Rg": 0.015, "trans": 0.08}}
 PARITY_ROWS = {"nve": ("N1_drift", "N2_sigmaE", "N3_meanT", "R1", "R2", "R3"), "npt": ("T1_meanT", "P1_meanP", "P2_drift", "P3_volume", "density"),
@@ -191,9 +192,11 @@ class Gate:
 
     def split_step(self):
         rows = self.m.get("split_step") or []
-        for mode, kind in SPLIT_NEED:
-            hit = [r for r in rows if (r.get("mode"), r.get("kind")) == (mode, kind)]
-            what = f"split step {mode} {kind}"
+        seen = [r.get("sha256") for r in rows if r.get("sha256")]
+        self.need(len(set(seen)) == len(seen), "every split step entry has its own receipt", "one receipt is entered twice")
+        for mode, kind, site in SPLIT_NEED:
+            hit = [r for r in rows if (r.get("mode"), r.get("kind"), r.get("site")) == (mode, kind, site)]
+            what = f"split step {mode} {kind} on {site}"
             if self.need(len(hit) == 1, f"{what} present", f"{len(hit)} entries"):
                 self.same_sif(hit[0].get("sif_sha256"), what)
                 r = self.json(hit[0], what)
@@ -330,7 +333,7 @@ def template():
     return {"schema": "gmx5x.aa_v2.release/1", "tag": "", "provenance": {"sif": "", "sif_sha256": "", "copies": {"r_drive": "", "euler": "", "expanse": ""}, "build_manifest": dict(f)},
             "build": dict(f), "g0": [dict(system=a, config=b, site=c, **s, **f) for a, b, c in G0_NEED],
             "lists": [dict(system=a, config="2fs", site="rtx4080", list=x, **s, **f) for a in SYSTEMS for x in ("inner", "outer")], "parity": dict(f),
-            "split_step": [dict(mode=m, kind=k, **s, **f) for m, k in SPLIT_NEED], "timing": {"receipt": dict(f), "legs": dict(f)}, "sites": {x: dict(f) for x in SITES},
+            "split_step": [dict(mode=m, kind=k, site=x, **s, **f) for m, k, x in SPLIT_NEED], "timing": {"receipt": dict(f), "legs": dict(f)}, "sites": {x: dict(f) for x in SITES},
             "site_timing": {x: dict(f) for x in ("euler", "expanse")},
             "caveats": {k: "" for k in CAVEATS}}
 

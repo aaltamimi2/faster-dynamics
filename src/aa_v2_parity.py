@@ -52,10 +52,10 @@ NS = {("ddao", "nve"): 0.1, ("ddao", "nvt"): 10.2, ("ddao", "npt"): 5.2, ("w7018
 # (Angle 0.36 kJ/mol) a perfect engine passes all averages of one mode in 81 % of cases with 10 ns and in 97 % with 20 ns: an INCONCLUSIVE run is
 # extended with --ns 20.2, a FAIL is not. At constant pressure 5 ns are plenty: they give the density to 0.02 %, the limit is 0.4 %.
 # W7018: the energy row needs 6 ns of stock (OPUS: a correct engine passes 91 % with 3 ns of its own, 99 % after --ns 6.2).
-# Constant energy, s2: the water structure rows compare every mode with this run. With 90 frames a correct engine misses the limit in 2 to 4 % of the
-# comparisons, with 490 in 0.1 to 0.4 % (OPUS). Drift, noise and temperature still use the first part of the run, as long as the engine's.
+# Constant energy: all engine runs and s2 last 500 ps, for the water structure rows. With 490 frames on both sides a correct engine misses a limit in less
+# than 0.1 % of all eight comparisons together, with 90 frames on the engine's side in 11 % (OPUS, approved by NEON at 03:52). rows_nve has its own windows.
 NS_REF = {("ddao", "nvt", "s2"): 20.2, ("ddao", "nvt", "s4"): 20.2, ("w7018", "nvt", "s2"): 6.2, ("w7018", "nvt", "s4"): 6.2, ("ddao", "nve", "s2"): 0.5, ("w7018", "nve", "s2"): 0.5}
-NS_NVE_4FS = 0.5  # DDAO at 4 fs: a solute that heats up blew up only after 245 to 385 ps in KIRA's runs
+NS_NVE = 0.5  # engine, and stock with DDAO at 4 fs: a solute that heats up blew up only after 245 to 385 ps in KIRA's runs
 FOUR_FS = ("s4", "s4m", "m3a", "m3b")
 DISCARD_PS = 200.0
 START = {"ddao": ROOT / ".work/lyra/runs/g2start_e6a2b98/ddao_chtc.trr", "w7018": WORK / "ref_m0/w7018/start.trr"}
@@ -72,8 +72,8 @@ def steps(ps, dt):
 
 
 def run_ps(sysk, ens, arm):
-    if (sysk, ens) == ("ddao", "nve") and arm in FOUR_FS:
-        return 1000 * NS_NVE_4FS
+    if ens == "nve" and (arm in A.ENGINE_ARMS or sysk == "ddao" and arm in FOUR_FS):
+        return 1000 * NS_NVE
     return 1000 * NS_REF.get((sysk, ens, arm), NS[sysk, ens])
 
 
@@ -415,7 +415,7 @@ def load_run(top, name):
         key = [st["chunks"][-1]["n"], target]  # an extended run is evaluated again
         if not cache.exists() or json.loads(cache.read_text()).get("key") != key:
             oxy = np.asarray(system(sysk)["settles"])[:, 0]
-            g = D.rdf_from_xtc(traj, oxy, t_hi=target if (sysk, ens, arm) in NS_REF else 100.0)
+            g = D.rdf_from_xtc(traj, oxy, t_hi=target)
             cache.write_text(json.dumps(dict(key=key, g=list(map(float, g["g"])), n335=g["n335"], frames=g["frames"], null=g["r1_null_half_split"], water_D=water_diffusion(traj, oxy))))
         r["rdf"] = json.loads(cache.read_text())
     return r
@@ -445,15 +445,18 @@ def slope(r, q, natoms):
     return b / natoms, rms
 
 
-def rows_nve(e, p, natoms):
-    """N1-N3 against stock at the same time step, masses and PME interval, both over the length of the engine run"""
+def rows_nve(e, p, natoms, four_fs):
+    """N1-N3 against stock at the same time step, masses and PME interval. The engine's drift and noise are those of its whole run. Stock at 2 fs warms by 2 K in
+    500 ps, so its first 100 ps set these limits, and the mean temperatures are those of the first 100 ps of both runs. At 4 fs the limits come from the length
+    that both runs have. (NEON's ruling of 2026-12-23, 03:52; OPUS's thermo.py has the same windows.)"""
     if p is None:
         return {"N1_drift": missing("of the partner")}
-    keep = p["Time"] - p["Time"][0] <= e["Time"][-1] - e["Time"][0] + 1e-6
-    p = {k: p[k][keep] for k in ("Time", "Total Energy", "Temperature")}
-    (de, se), (dp, sp) = (slope(x, "Total Energy", natoms) for x in (e, p))
+
+    def cut(r, ps):
+        return {k: r[k][r["Time"] - r["Time"][0] <= ps + 1e-6] for k in ("Time", "Total Energy", "Temperature")}
+    (de, se), (dp, sp) = (slope(x, "Total Energy", natoms) for x in (e, cut(p, float(np.ptp(e["Time"])) if four_fs else 100.0)))
     lim = min(max(2 * abs(dp), 5e-5), 5e-4)
-    te, tp = float(e["Temperature"].mean()), float(p["Temperature"].mean())
+    te, tp = (float(cut(r, 100.0)["Temperature"].mean()) for r in (e, p))
     return {"N1_drift": row(abs(de) <= lim, engine=de, stock=dp, limit=lim), "N2_sigmaE": row(se <= 1.5 * sp + 0.5, engine=se, stock=sp, limit=1.5 * sp + 0.5),
             "N3_meanT": row(abs(te - tp) <= 1.0, engine=te, stock=tp, limit=1.0)}
 
@@ -461,8 +464,8 @@ def rows_nve(e, p, natoms):
 def rows_rdf(e, s2):
     if s2 is None or "rdf" not in s2 or "rdf" not in e:
         return {"R1": missing("with its frames")}
-    if e["rdf"]["frames"] != 90 or s2["rdf"]["frames"] != 490:
-        return {"R1": dict(status="NOT-RUN", why=f"frames {e['rdf']['frames']} and {s2['rdf']['frames']}, 90 and 490 needed")}
+    if e["rdf"]["frames"] != 490 or s2["rdf"]["frames"] != 490:
+        return {"R1": dict(status="NOT-RUN", why=f"frames {e['rdf']['frames']} and {s2['rdf']['frames']}, 490 needed")}
     c = 0.5 * (D.RDF_EDGES[1:] + D.RDF_EDGES[:-1])
     w = (c >= 0.24 - 1e-9) & (c <= 1.0 + 1e-9)
     ge, gs = np.array(e["rdf"]["g"]), np.array(s2["rdf"]["g"])
@@ -546,7 +549,7 @@ def score_arm(sysk, arm, get):
             res[ens] = dict(verdict="NOT-RUN" if e is None else "BLOCKED", blocked=[] if e is None else e["bad"], rows={})
             continue
         same = reference(f"{sysk}.{ens}.{(PARTNER if ens == 'nve' else SAME_DT).get(arm, arm)}")
-        rows = {"nve": lambda: {**rows_nve(e, same, natoms), **rows_rdf(e, s2)}, "nvt": lambda: rows_nvt(sysk, arm, e, s2, same, natoms),
+        rows = {"nve": lambda: {**rows_nve(e, same, natoms, arm in FOUR_FS), **rows_rdf(e, s2)}, "nvt": lambda: rows_nvt(sysk, arm, e, s2, same, natoms),
                 "npt": lambda: rows_npt(sysk, e, s2, same, natoms)}[ens]()
         if e.get("engine"):
             engines.add(e["engine"])
@@ -556,7 +559,7 @@ def score_arm(sysk, arm, get):
         if ens == "nve":  # for the certificate: water in 1e-5 cm2/s, [value, error]
             three = (("engine", e), ("stock_same_settings", same), ("stock_2fs", s2))
             res[ens]["water_D"] = {who: (r or {}).get("rdf", {}).get("water_D") for who, r in three}
-            res[ens]["mean_T"] = {who: float(r["Temperature"].mean()) for who, r in three if r}
+            res[ens]["mean_T"] = {who: float(r["Temperature"][r["Time"] >= r["Time"][0] + 10.0 - 1e-6].mean()) for who, r in three if r}  # of the frames behind water_D
         if ens == "nvt" and same is not None and same is not s2:  # reported only: engine against stock at the same time step
             if s2 is not None:  # for the certificate: what the 4 fs step does to stock and to the engine, both against stock at 2 fs
                 res[ens]["shift_4fs_minus_2fs"] = {k: {who: {q: r.get(q) for q in ("delta", "se")} for who, r in (("stock", mean_row(window(same, k), window(s2, k), v["delta"])), ("engine", mean_row(window(e, k), window(s2, k), v["delta"])))}
@@ -650,8 +653,8 @@ def synth(rng, sysk, ens, ps, shift=None, drift=0.0, e_noise=4.5, natoms=21089):
 
 def cmd_selftest(a):
     rng = np.random.default_rng(1)  # fixed, so that the result does not depend on the day
-    fails, long, short = [], {"nve": 100.0, "nvt": 20200.0, "npt": 5200.0}, {"nve": 100.0, "nvt": 1200.0, "npt": 1200.0}
-    ref = {f"ddao.{e}.{s}": synth(rng, "ddao", e, 500.0 if (e, s) == ("nve", "s2") else long[e], drift=2e-5) for e in long for s in ("s2", "s4", "s2m", "s4m") if e == "nve" or not s.endswith("m")}
+    fails, long, short = [], {"nve": 500.0, "nvt": 20200.0, "npt": 5200.0}, {"nve": 500.0, "nvt": 1200.0, "npt": 1200.0}
+    ref = {f"ddao.{e}.{s}": synth(rng, "ddao", e, run_ps("ddao", e, s) if e == "nve" else long[e], drift=2e-5) for e in long for s in ("s2", "s4", "s2m", "s4m") if e == "nve" or not s.endswith("m")}
 
     def case(tag, want, ens=None, rowname=None, arm="m3a", dur=long, **kw):
         runs = dict(ref)
@@ -699,7 +702,7 @@ def cmd_selftest(a):
     def peak(r):
         r["rdf"]["g"] = list(np.array(r["rdf"]["g"]) * (1 + 0.04 * np.exp(-((0.5 * (D.RDF_EDGES[1:] + D.RDF_EDGES[:-1]) - 0.2765) / 0.01) ** 2)))
     got = dict(ref)
-    r = synth(rng, "ddao", "nve", 100.0, drift=2e-5)
+    r = synth(rng, "ddao", "nve", 500.0, drift=2e-5)
     peak(r)
     rr = rows_rdf(r, got["ddao.nve.s2"])
     if rr["R1"]["status"] != "FAIL":
@@ -712,12 +715,17 @@ def cmd_selftest(a):
     hit = none is None and "10 ± 1 % lower" in texts["mode3_water_dynamics"] and "settings: 9 ± 1 %" in texts["mode3_water_dynamics"] and "DDAO Potential +1.1 ± 0.1 / +1.1 ± 0.1; DDAO Bond" in texts["mode3_bond_angle_shift"]
     fails += [] if hit else ["texts"]
     print(f"  {'ok   ' if hit else 'WRONG'} certificate texts carry the measured numbers" + ("" if hit else f" {texts}"))
-    # a longer reference must not widen the limits for drift and noise: from 100 ps on this one drifts and jumps
-    e, p = (synth(rng, "ddao", "nve", ps, drift=2e-5) for ps in (100.0, 500.0))
-    before = rows_nve(e, {k: p[k][:501] for k in ("Time", "Total Energy", "Temperature")}, 21089)
-    p["Total Energy"] = p["Total Energy"] + np.where(p["Time"] > 100.0, 50.0 + p["Time"], 0.0)
-    if rows_nve(e, p, 21089) != before or "limit" not in before["N1_drift"]:
-        fails.append("the later part of the reference changes the limits")
+    # windows of the constant-energy rows: 2 fs stock that warms by 2 K and drifts more and more after 100 ps must not fail an engine without drift, nor loosen its limits
+    e, p = (synth(rng, "ddao", "nve", 500.0, drift=d) for d in (0.0, 4e-5))
+    p["Temperature"] = p["Temperature"] + p["Time"] / 250.0
+    first = {k: p[k][:501] for k in ("Time", "Total Energy", "Temperature")}
+    p["Total Energy"] = p["Total Energy"] + np.where(p["Time"] > 100.0, 50.0 + 6 * p["Time"], 0.0)
+    late = dict(e, **{"Total Energy": e["Total Energy"] + np.where(e["Time"] > 100.0, 5.0 * (e["Time"] - 100.0), 0.0)})  # an engine that goes wrong only after 100 ps
+    two, four_long, four_short = rows_nve(e, p, 21089, False), rows_nve(e, p, 21089, True), rows_nve(e, first, 21089, True)
+    hit = (two == rows_nve(e, first, 21089, False) == four_short and all(x["status"] == "PASS" for x in two.values()) and four_long["N1_drift"]["limit"] > 3 * two["N1_drift"]["limit"]
+           and all(rows_nve(late, x, 21089, y)["N1_drift"]["status"] == "FAIL" for x, y in ((p, False), (first, True))))
+    fails += [] if hit else ["windows"]
+    print(f"  {'ok   ' if hit else 'WRONG'} windows at constant energy: a warming 2 fs reference changes nothing, an engine that drifts after 100 ps fails" + ("" if hit else f" {two} {four_long} {four_short}"))
     s = score_arm("ddao", "m3a", {**ref, **{f"ddao.{e}.m3a": synth(rng, "ddao", e, short[e], drift=2e-5) for e in short}}.get)
     if s["verdict"] in ("PASS", "FAIL"):
         fails.append("short")

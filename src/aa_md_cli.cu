@@ -680,8 +680,7 @@ int main(int argc, char** argv) try
 
     require(!outDir.empty(),"empty output directory");
     std::filesystem::create_directories(outDir);
-    checkpoint::Fd outLock(::open((outDir+"/.aa.lock").c_str(),O_CREAT|O_RDWR|O_CLOEXEC|O_NOFOLLOW,0600));
-    checkpoint::lock(outLock);
+    checkpoint::WriterLock outLock(outDir+"/.aa.lock");
     std::vector<float> x0Bitwise,v0Bitwise;
     if (mode=="g0")
     {
@@ -727,15 +726,14 @@ int main(int argc, char** argv) try
         if (opt.allXtcEvery) paths[4].path=outDir+"/traj.xtc";
     }
     if (sys.nSolute && solXtcEvery && mode!="g0") paths[3].path=outDir+"/solute.xtc";
-    std::unique_ptr<checkpoint::Fd> stateLock;
+    std::unique_ptr<checkpoint::WriterLock> stateLock;
     if (opt.checkpoint)
     {
         const auto statePath = std::filesystem::weakly_canonical(opt.cpo);
         for (const auto& file:paths)
             require(file.path.empty() || std::filesystem::weakly_canonical(file.path)!=statePath,
                     "checkpoint and trajectory paths must be distinct");
-        stateLock=std::make_unique<checkpoint::Fd>(::open((opt.cpo+".lock").c_str(),O_CREAT|O_RDWR|O_CLOEXEC|O_NOFOLLOW,0600));
-        checkpoint::lock(*stateLock);
+        stateLock=std::make_unique<checkpoint::WriterLock>(opt.cpo+".lock");
         if (resuming)
         {
             saved=checkpoint::read(opt.cpi,spec);
@@ -808,6 +806,10 @@ int main(int argc, char** argv) try
     CUDA_CHK(cudaMemsetAsync(W.fNbO, 0, wBytes, sMain));
     CUDA_CHK(cudaMemsetAsync(W.fNbH1, 0, wBytes, sMain));
     CUDA_CHK(cudaMemsetAsync(W.fNbH2, 0, wBytes, sMain));
+    // The finite-state check reads these rows before the first PME step.
+    CUDA_CHK(cudaMemsetAsync(W.fPmeO, 0, wBytes, sMain));
+    CUDA_CHK(cudaMemsetAsync(W.fPmeH1, 0, wBytes, sMain));
+    CUDA_CHK(cudaMemsetAsync(W.fPmeH2, 0, wBytes, sMain));
 
     AaSoluteArrays S{};
     S.nSolute = sys.nSolute;
@@ -827,6 +829,7 @@ int main(int argc, char** argv) try
         CUDA_CHK(cudaMemcpy(S.c6Table,  sys.c6Table.data(), sys.c6Table.size() * sizeof(float), cudaMemcpyHostToDevice));
         CUDA_CHK(cudaMemcpy(S.c12Table, sys.c12Table.data(), sys.c12Table.size() * sizeof(float), cudaMemcpyHostToDevice));
         CUDA_CHK(cudaMemset(S.fNb, 0, sBytes));
+        CUDA_CHK(cudaMemset(S.fPme, 0, sBytes));
 
         excl.nSolute     = S.nSolute;
         excl.wordsPerRow = sys.exclWordsPerRow;
@@ -944,6 +947,7 @@ int main(int argc, char** argv) try
         launchAuditBoundaryCheck(forceEng, W, S, d_box, auditRefs, d_acc, true, sMain);
         CUDA_CHK(cudaMemsetAsync(d_acc, 0, offsetof(AaAccumulators, overflowFlags), sMain));
         forceEng.computeForces(W, S, B, excl, d_box, true, d_acc, false, false);
+        CUDA_CHK(cudaGetLastError());
         CUDA_CHK(cudaStreamSynchronize(sMain));
 
         AaAccumulators initialAcc{};
@@ -1212,6 +1216,9 @@ int main(int argc, char** argv) try
                 integ.enqueueStepAuto(sMain,d_box,d_acc,s,plainZeroWaterNb,plainBlock,plainAuxStream,evPlainFork,evPlainJoin);
             else
                 integ.enqueueStep(sMain,d_box,d_acc,integ.pmeWeight(s));
+            // A refused launch only sets this error. In a graph, its kernel
+            // would be missing from every replay.
+            CUDA_CHK(cudaGetLastError());
         };
 
         const int64_t totalEpochs=nsteps/nstlist;
@@ -1229,6 +1236,20 @@ int main(int argc, char** argv) try
             CUDA_CHK(cudaStreamBeginCapture(sMain,cudaStreamCaptureModeThreadLocal));
             for (int i=0;i<len;++i) enqueueOne(s+i,false);
             CUDA_CHK(cudaStreamEndCapture(sMain,&graph));
+            // One chain has one root and one edge less than nodes. This also
+            // covers streams that cuFFT may use internally.
+            size_t nodes=0,edges=0,roots=0;
+            CUDA_CHK(cudaGraphGetNodes(graph,nullptr,&nodes));
+#if CUDART_VERSION >= 13000
+            CUDA_CHK(cudaGraphGetEdges(graph,nullptr,nullptr,nullptr,&edges));
+#else
+            CUDA_CHK(cudaGraphGetEdges(graph,nullptr,nullptr,&edges));
+#endif
+            CUDA_CHK(cudaGraphGetRootNodes(graph,nullptr,&roots));
+            const bool chain=roots==1 && edges+1==nodes;
+            if (graphCache.empty())
+                std::printf("AA-V2 graph nodes=%zu edges=%zu roots=%zu one_chain=%d\n",nodes,edges,roots,int(chain));
+            require(chain || fcfg.overlap,"captured graph is not one chain");
 #if CUDART_VERSION >= 12000
             CUDA_CHK(cudaGraphInstantiate(&exec,graph,0));
 #else

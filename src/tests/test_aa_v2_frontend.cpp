@@ -389,6 +389,68 @@ static void sparseCases()
     rejects([&] {aa_input::product(SIZE_MAX,2);},"overflow");
     check(aa_input::product(size_t(1000000),8192)==8192000000ULL,"64-bit byte offsets");
 }
+static int fakeErrno=0, interrupts=0;
+static int fakeFlock(int fd,int flags)
+{
+    check(fd>=0 && flags==(LOCK_EX|LOCK_NB),"nonblocking exclusive lock");
+    if (interrupts>0) {--interrupts;errno=EINTR;return -1;}
+    if (fakeErrno) {errno=fakeErrno;return -1;}
+    return ::flock(fd,flags);
+}
+static void writerCases(const fs::path& d)
+{
+    for (const auto* name:{".aa.lock","state.cpt.lock"})
+    {
+        const auto path=(d/name).string(),mark=path+".exclusive";
+        for (auto err:{EAGAIN,EWOULDBLOCK,EIO,EACCES,ENOLCK,EBADF,EINVAL,EPERM})
+        {
+            fakeErrno=err;
+            rejects([&]{cp::WriterLock bad(path,fakeFlock);},
+                    err==EAGAIN || err==EWOULDBLOCK?"already in use":"errno "+std::to_string(err)+" ");
+            check(!fs::exists(mark),"operational error created an alternate lock");
+        }
+        {
+            interrupts=2;fakeErrno=0;
+            cp::WriterLock held(path,fakeFlock);
+            check(!interrupts && fs::is_directory(mark),"flock after EINTR");
+            rejects([&]{cp::WriterLock busy(path);},"already in use");
+            fakeErrno=ENOSYS;
+            rejects([&]{cp::WriterLock other(path,fakeFlock);},"in use");
+        }
+        check(!fs::exists(mark),"native release");
+        for (auto err:{ENOSYS,EOPNOTSUPP})
+        {
+            fakeErrno=err;interrupts=2;
+            rejects([&]{
+                cp::WriterLock held(path,fakeFlock);
+                check(!interrupts && fs::is_regular_file(mark),"unsupported flock uses O_EXCL");
+                rejects([&]{cp::WriterLock other(path,fakeFlock);},"in use");
+                rejects([&]{cp::WriterLock other(path);},"in use");
+                throw std::runtime_error("injected unwinding");
+            },"injected unwinding");
+            check(!fs::exists(mark),"exception leaked fallback");
+        }
+        {
+            cp::WriterLock held(path,fakeFlock);
+            fs::remove(mark);
+            put(mark,"replacement");
+        }
+        check(get(mark)=="replacement","replacement marker ownership");
+        rejects([&]{cp::WriterLock busy(path,fakeFlock);},"stale");
+        rejects([&]{cp::WriterLock busy(path);},"stale");
+        fs::remove(mark);
+        fs::create_directory(mark); // stale native fence from a killed client
+        {cp::WriterLock resumed(path);}
+        rejects([&]{cp::WriterLock other(path,fakeFlock);},"stale");
+        fs::remove(mark);
+        fs::create_symlink("missing",mark);
+        rejects([&]{cp::WriterLock busy(path,fakeFlock);},"in use");
+        rejects([&]{cp::WriterLock busy(path);},"in use");
+        check(fs::is_symlink(mark) && !fs::exists(d/"missing"),"lock followed dangling symlink");
+        fs::remove(mark);
+    }
+}
+
 static void checkpointCases(const fs::path& d)
 {
     cp::Sha256 hash;
@@ -445,10 +507,6 @@ static void checkpointCases(const fs::path& d)
     rejects([&]{cp::write(state,invalid);},"step");
     invalid=saved;invalid.state.ekinhOld[0][5]=INFINITY;
     rejects([&]{cp::write(state,invalid);},"nonfinite");
-    cp::Fd fd(::open((d/"state.lock").c_str(),O_CREAT|O_RDWR|O_CLOEXEC,0600));
-    cp::Fd again(::open((d/"state.lock").c_str(),O_RDWR|O_CLOEXEC));
-    cp::lock(fd);
-    rejects([&]{cp::lock(again);},"already in use");
     // Publication can fail after writing bytes. The old state must survive.
     rejects([&] {
         cp::atomicReplace(state,[](auto emit) {
@@ -459,7 +517,7 @@ static void checkpointCases(const fs::path& d)
     check(get(state)==bytes,"partial publication preserves prior checkpoint");
     for (const auto& f:fs::directory_iterator(d))
         check(f.path().filename().string().find("state.cpt.tmp.")==std::string::npos,"no aborted temporary");
-    for (const auto* name:{"run_summary.json","energies.csv","solute.xtc","traj.trr",".aa.lock"})
+    for (const auto* name:{"run_summary.json","energies.csv","solute.xtc","traj.trr",".aa.lock",".aa.lock.exclusive"})
         rejects([&]{options({"aa","--mode","md","--out-dir",d.string(),"--checkpoint",(d/"."/name).string()});},
                 "conflicts with engine output");
     rejects([&]{options({"aa","--mode","g2-npt","--spot-steps","51","--out-dir",d.string(),
@@ -621,6 +679,7 @@ int main() try
     struct Cleanup {fs::path path; ~Cleanup(){std::error_code ec;fs::remove_all(path,ec);}} cleanup{tmp};
     inputCases(tmp);
     sparseCases();
+    writerCases(tmp);
     checkpointCases(tmp);
     shdCadenceCases();
     graphCases();
