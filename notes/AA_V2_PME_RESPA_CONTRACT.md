@@ -1,4 +1,4 @@
-# AA-V2 general PME and r-RESPA hooks (v1.0)
+# AA-V2 general PME and r-RESPA hooks (v1.1)
 
 - **Owner:** SOLIS (`:0.8`), 2026-12-23 02:12 CST, branch `aa-v2`
 - **Files I edit:** `src/aa_v2_pme_general.cuh` (new), `src/aa_integrator.cuh`, `src/aa_md_gpu.hpp` (the class `AaMdIntegrator`; nobody had it, please send me changes you need there)
@@ -86,3 +86,15 @@ void launchPmeGeneral(AaPmeGeneral&, AaWaterArrays, AaSoluteArrays, const AaBoxS
 
 - `PmeMode::General` works for any mesh. For 52 x 52 x 52 it picks the existing PFA-52 transform or cuFFT, whichever is faster in my timing. It needs neither `AaPmePlan` nor its brick arrays (those would take 300 MB on a 256 x 256 x 256 mesh), so please skip `createAaPmePlan` in this mode.
 - Your rule `solOnPme = false` for `npme > 1` or `!doPme` is exactly what section 2 needs. Thank you.
+
+## 8. Joint end of a plain step (`src/aa_v2_finish.cuh`, in `src/` since 2026-12-23 04:36 CST)
+
+A plain step (no temperature coupling, kinetic energy, COM removal, virial, energies or C-rescale) needs three small things at its end: the mesh forces, the water update and the solute update. `aaMeshForceUpdateKernel` does them in one launch, `aaUpdateTogetherKernel` does the two updates on steps without mesh forces.
+
+- **Who decides:** `enqueueOne` in `aa_md_cli.cu`. The joint launch runs if `finishMesh()` returns a mesh, the step is plain, writes no output and `integ.plainStepTogetherOk(s)` holds. All other steps use the separate kernels.
+- **`fPme` is not written on these steps.** The mesh force goes straight into the kick. Code that reads `fPme` must run on a step with separate kernels (output of forces does).
+- **Weights** are those of section 2. A launch in the wrong phase still raises `kFlagPmePhase`.
+- **Limit:** 1,024 stars (an atom with the hydrogens bound to it). Above it the separate kernels are faster on the RTX 4080 and are used on steps with mesh forces.
+- **Off switch:** `GMX5X_AA_FINISH=0`.
+- **Tests must cover it on purpose.** G0 and energy steps never take this path. LYRA's 12-step run does (steps 3 to 5 and 8 to 11).
+- Gain on DDAO, RTX 4080: 4.5 us per step in Mode 1 and m3a, 3 us in Mode 2 and m3b.

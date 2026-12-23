@@ -734,6 +734,7 @@ int main(int argc, char** argv) try
             require(file.path.empty() || std::filesystem::weakly_canonical(file.path)!=statePath,
                     "checkpoint and trajectory paths must be distinct");
         stateLock=std::make_unique<checkpoint::WriterLock>(opt.cpo+".lock");
+        checkpoint::checkDestination(opt.cpi,opt.cpo);
         if (resuming)
         {
             saved=checkpoint::read(opt.cpi,spec);
@@ -749,7 +750,6 @@ int main(int argc, char** argv) try
         }
         else
         {
-            require(!std::filesystem::exists(opt.cpo),"checkpoint exists, use --resume or --auto-resume");
             for (const auto& file:paths)
                 require(file.path.empty() || !std::filesystem::exists(file.path),
                         "refusing to overwrite existing output without checkpoint: "+file.path);
@@ -1213,9 +1213,14 @@ int main(int argc, char** argv) try
             const bool cev=flags[size_t(s)].calcVir!=0 || isSpot;
             const bool doPme=integ.pmeNeeded(s) || isSpot || (output && aaDue(s,md.nstfout));
             if (cev) CUDA_CHK(cudaMemsetAsync(d_acc,0,offsetof(AaAccumulators,overflowFlags),sMain));
-            forceEng.computeForces(W,S,B,excl,d_box,cev,d_acc,false,false,doPme);
+            // A plain step without output ends in one launch, which gathers the mesh forces itself.
+            const AaMeshView mesh=forceEng.finishMesh();
+            const bool joint=mesh.d_pot && usePlainStep && plainBlock!=0 && !output && !cev && integ.plainStepTogetherOk(s);
+            forceEng.computeForces(W,S,B,excl,d_box,cev,d_acc,false,false,doPme,!joint);
             if (output) dumpStepOutputs(s,isSpot);
-            if (usePlainStep)
+            if (joint)
+                integ.enqueueStepPlainTogether(sMain,d_box,d_acc,mesh,plainZeroWaterNb,integ.pmeWeight(s));
+            else if (usePlainStep)
                 integ.enqueueStepAuto(sMain,d_box,d_acc,s,plainZeroWaterNb,plainBlock,plainAuxStream,evPlainFork,evPlainJoin);
             else
                 integ.enqueueStep(sMain,d_box,d_acc,integ.pmeWeight(s));
@@ -1230,10 +1235,7 @@ int main(int argc, char** argv) try
         const AaGraphPlan plan{startStep,nsteps,timedStartStep,opt.checkpoint?opt.checkpointEvery:0,
                                nstlist,solXtcOut?solXtcEvery:0,usePlainStep};
         std::map<AaGraphKey,cudaGraphExec_t> graphCache;
-        auto getGraph = [&](int64_t s,int len) {
-            const auto key=plan.key(integ,s,len,shdRebuildStr!=0);
-            auto it=graphCache.find(key);
-            if (it!=graphCache.end()) return it->second;
+        auto captureGraph = [&](int64_t s,int len) {
             cudaGraph_t graph{};
             cudaGraphExec_t exec{};
             CUDA_CHK(cudaStreamBeginCapture(sMain,cudaStreamCaptureModeThreadLocal));
@@ -1259,14 +1261,17 @@ int main(int argc, char** argv) try
             CUDA_CHK(cudaGraphInstantiate(&exec,graph,nullptr,nullptr,0));
 #endif
             CUDA_CHK(cudaGraphDestroy(graph));
-            graphCache.emplace(key,exec);
             return exec;
+        };
+        auto getGraph = [&](int64_t s,int len) {
+            return aaCachedGraph(graphCache,plan.key(integ,s,len,shdRebuildStr!=0),
+                                 [&]{return captureGraph(s,len);});
         };
         // Bench arms use an explicit timing reset. Instantiate before either
         // leg starts and charge all subsequent launches, output and syncs.
         if (!opt.noGraph && mode=="bench")
         {
-            for (int64_t s=startStep;s<nsteps;)
+            for (int64_t s=startStep;s<nsteps && graphCache.size()<kAaGraphLimit;)
             {
                 const int n=plan.length(s,hostOutput);
                 if (n>0) getGraph(s,n);
@@ -1280,7 +1285,7 @@ int main(int argc, char** argv) try
             publishState();
         }
         auto wallT0=std::chrono::steady_clock::now();
-        int64_t s=startStep,lastDrain=startStep,replays=0,graphSteps=0;
+        int64_t s=startStep,lastDrain=startStep,replays=0,graphSteps=0,capacitySteps=0;
         bool runFailed=false, preempted=false;
         while (s<nsteps)
         {
@@ -1301,9 +1306,19 @@ int main(int argc, char** argv) try
             const int len=opt.noGraph ? 0 : plan.length(s,hostOutput);
             if (len>0)
             {
-                CUDA_CHK(cudaGraphLaunch(getGraph(s,len),sMain));
-                graphSteps+=len;
-                ++replays;
+                if (const auto exec=getGraph(s,len))
+                {
+                    CUDA_CHK(cudaGraphLaunch(exec,sMain));
+                    graphSteps+=len;
+                    ++replays;
+                }
+                else
+                {
+                    // Same calls and chunk boundaries as capture, without
+                    // allocating another executable or evicting one in use.
+                    for (int i=0;i<len;++i) enqueueOne(s+i,false);
+                    capacitySteps+=len;
+                }
                 s+=len;
             }
             else
@@ -1412,6 +1427,8 @@ int main(int argc, char** argv) try
             {
                 sf << "  \"wall_s\": " << wallSec << ", \"us_per_step\": " << usPerStep << ", \"ns_per_day\": " << nsPerDay << ",\n";
             }
+            if (capacitySteps)
+                sf << "  \"graph_capacity_fallback_steps\": " << capacitySteps << ",\n";
             sf << "  \"audit_enabled\": " << (enableAudit ? "true" : "false") << ",\n"
                << "  \"audit_passes\": " << finalRep.auditPasses << ",\n"
                << "  \"d_max_outer_nm\": " << double(finalRep.dMaxOuterNm)

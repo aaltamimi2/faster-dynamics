@@ -106,6 +106,7 @@ struct AaForceEngineConfig
     bool           useFastPme    = false; // M5v Pillar 1: Lean 6-thr/water fused K3a spread (+ fast 6.3 us gather; fused2 retired)
     bool           useFastSolute = true;  // AA-V2: Multi-block L1 LUT1536 K2_SW_fast_only (7.76 us) + multi-block K2_SS/K4 (2.96 us)
     bool           coLaunch      = true;  // AA-V2: solute forces in the launch of the charge spread (plain steps, one stream)
+    bool           joinFinish    = true;  // AA-V2: mesh force and both updates of a plain step in one launch (one stream)
     AaListConfig   listCfg       = makeDefaultListConfig();
 };
 
@@ -175,6 +176,10 @@ inline AaForceEngineConfig makeForceEngineConfigFromEnv(const AaPhysicsParams& p
     if (const char* cl = std::getenv("GMX5X_AA_COLAUNCH"))
     {
         cfg.coLaunch = (std::strcmp(cl, "0") != 0);
+    }
+    if (const char* jf = std::getenv("GMX5X_AA_FINISH"))
+    {
+        cfg.joinFinish = (std::strcmp(jf, "0") != 0);
     }
     if (const char* lt = std::getenv("GMX5X_AA_EWALD_LUT"))
     {
@@ -600,12 +605,22 @@ struct AaForceEngine
 #endif
     }
 
+#if GMX5X_AA_HAS_PME_GENERAL
+    // The mesh for the joint end of a plain step (aa_v2_finish.cuh); without d_pot the step ends with the separate kernels.
+    AaMeshView finishMesh() const
+    {
+        const bool ok = cfg.joinFinish && streamPme == streamMain && cfg.pmeMode == PmeMode::General;
+        return ok ? aaMeshView(pmeGen, params) : AaMeshView{};
+    }
+#endif
+
     // Compute ALL forces (Direct NB + Exclusions + Bonded on streamMain || Reciprocal PME on streamPme).
     // Synchronizes streamPme back onto streamMain via evPmeDone before returning so K5 can immediately
     // read fNb* + fPme* on streamMain!
     // Mode 2 r-RESPA: pass doPme=false on non-PME steps to skip K3 completely; when cfg.npme > 1 or !doPme,
     // solOnPme is forced false so W.fPme*/S.fPme remain 100% pure reciprocal PME forces!
     // Precondition: caller zeros d_acc when calcEV==true (energy & virial slots accumulate via atomicAdd).
+    // gatherPme = false: PME stops after the transform back, because the update gathers the mesh forces (see finishMesh).
     void computeForces(
         AaWaterArrays     W,
         AaSoluteArrays    S,
@@ -616,8 +631,13 @@ struct AaForceEngine
         AaAccumulators*   d_acc,
         bool              zeroWaterNbBuffers = true,
         bool              zeroSoluteNbBuffer = true,
-        bool              doPme              = true)
+        bool              doPme              = true,
+        bool              gatherPme          = true)
     {
+        if (!gatherPme && (calcEV || streamPme != streamMain || cfg.pmeMode != PmeMode::General))
+        {
+            throw std::runtime_error("computeForces: only PmeMode::General with one stream and without energies can leave out the gather");
+        }
         const bool doOverlap = cfg.overlap && (streamPme != streamMain) && doPme;
 
         // 1. Signal streamPme that W/S coordinates on streamMain are ready (safe for graph capture!)
@@ -642,7 +662,7 @@ struct AaForceEngine
             if (cfg.pmeMode == PmeMode::General)
             {
 #if GMX5X_AA_HAS_PME_GENERAL
-                launchPmeGeneral(pmeGen, W, S, d_box, calcEV, params, d_acc, streamPme);
+                launchPmeGeneral(pmeGen, W, S, d_box, calcEV, params, d_acc, streamPme, gatherPme);
 #endif
             }
             else if (cfg.pmeMode == PmeMode::Fft52)
@@ -755,7 +775,10 @@ struct AaForceEngine
             if (doPme)
             {
                 launchPmeSolveGeneral(pmeGen, d_box, false, params, d_acc, streamMain);
-                launchPmeGatherGeneral(pmeGen, W, S, d_box, params, streamMain);
+                if (gatherPme)
+                {
+                    launchPmeGatherGeneral(pmeGen, W, S, d_box, params, streamMain);
+                }
             }
         }
 #endif

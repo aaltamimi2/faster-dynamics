@@ -37,6 +37,8 @@ The 4 fs mode requires HMR on water as well as solute, one constraint per solute
 3. Repeat the invocation with the same engine, inputs, output directory and GPU SM. `--nsteps` is an absolute target and may increase. The checkpoint is AA-V2 binary state, incompatible with GROMACS XDR checkpoints. It saves coordinates, half-step velocities, coupling state and output prefix hashes. A new list is built on restart. Floating-point trajectories can diverge.
 4. Before appending, the engine verifies committed prefixes for energies and enabled TRR and XTC files. It trims uncommitted tails only after validation. When the checkpoint is complete and the requested target is unchanged, the engine verifies exact output lengths and checks the completed run summary, then exits without integrating. Keep every file in the run directory together.
 
+For an in-place resume, use `--resume FILE` on its own or repeat the same output path. To preserve the input checkpoint, use `--resume A --checkpoint B` with a new destination B. The writer checks the destination under its lock before trimming any outputs. It refuses an existing distinct B, including another hard link to A or a dangling symlink. Resuming a completed target at the same step only verifies the existing outputs. It does not make a second checkpoint.
+
 ### Checkpoint compatibility
 
 - Periodic and interrupted checkpoints use AA-V2 format version 1. Each file ends with the SHA-256 digest of all preceding bytes.
@@ -56,7 +58,13 @@ Normal completion and a handled interruption with exit 99 retire the markers. Th
 
 The default is a single-stream graph. `--single-stream` forces that choice. `GMX5X_AA_OVERLAP=1` requests overlap subject to the driver guard. The graph key includes list phase, length, a forced first rebuild, plain-step bits, reciprocal impulse bits and virial bits. Capture stops at checkpoints, host output, list boundaries and the endpoint.
 
-With `GMX5X_AA_WATER_MODE=shd_half`, each list epoch begins with a full rebuild. The engine checks displacement and conditionally rebuilds and prunes every intermediate step unless the list implementation advertises tested look-ahead margins. With `GMX5X_AA_SHD_SKIN_CADENCE_5_10` enabled, probes and conditional prunes occur every five steps and conditional rebuilds every ten. Read `prune_stride` and `shd_conditional_rebuild_stride` from the run summary. The `--prune` interval controls legacy lists.
+With general PME on a single stream the engine can gather mesh forces and update coordinates in one launch on eligible plain steps. Host output and energy evaluation retain the separate force path. Set `GMX5X_AA_FINISH=0` for a comparison using separate launches.
+
+The cache retains the first 64 graph variants, each up to 64 steps. Once full, a known variant still replays. A new variant runs the same step sequence directly on the existing streams. The summary reports these steps in `graph_capacity_fallback_steps` when nonzero. The count excludes host output and `--no-graph` steps. Unusual coupling and output intervals can make direct dispatch frequent. Capture or launch errors still fail the run.
+
+With `GMX5X_AA_WATER_MODE=shd_half`, each list epoch begins with a full rebuild. Immediately before each scheduled rebuild the engine checks the preceding interval against the old reference positions. The first step after startup or resume has no preceding interval and skips this check. The engine checks displacement and conditionally rebuilds and prunes every intermediate step unless the list implementation advertises tested look-ahead margins. With `GMX5X_AA_SHD_SKIN_CADENCE_5_10` enabled, probes and conditional prunes occur every five steps and conditional rebuilds every ten. Read `prune_stride` and `shd_conditional_rebuild_stride` from the run summary. The `--prune` interval controls legacy lists.
+
+On fresh G1 and G2 runs up to 100,000 atoms without additional spots, `audit_passes` includes one final energy evaluation beyond the count from `aa_dyn_score.boundary_count`. At list intervals of 40, 60 or 100 and a prune stride of 5, a 50,000-step run records 10,001 audits. Above 100,000 atoms the exhaustive audit is limited to the endpoint. Audit counters describe the current process. A resumed segment alone cannot establish full-run audit coverage.
 
 Atom and list identifiers are 32-bit. Byte offsets use `size_t`. Exclusion masks are dense through 8,192 solute atoms and CSR above that. Solute-pair computation remains quadratic. G0 and spot pair dumps are limited to 100,000 total and 8,192 solute atoms. The AA-V2 runtime validation scope covers DDAO and W7018 only.
 

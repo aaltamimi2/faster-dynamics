@@ -192,6 +192,17 @@ public:
         if (exclusive_>=0) ::close(exclusive_);
     }
 };
+// Call with the destination writer lock held, before output rollback.
+// A separate --cpo must be new. Canonical paths allow ./ and parent
+// aliases, but a second directory entry (even a hard link) stays protected.
+inline void checkDestination(const std::string& input,const std::string& output)
+{
+    const auto status=fs::symlink_status(output);
+    if (status.type()==fs::file_type::not_found) return;
+    require(!input.empty(),"checkpoint exists, use --resume or --auto-resume");
+    require(fs::is_regular_file(status) && fs::canonical(input)==fs::canonical(output),
+            "refusing to replace existing checkpoint destination, resume it or use a new path: "+output);
+}
 inline void syncParent(const std::string& path)
 {
     auto parent=fs::path(path).parent_path();

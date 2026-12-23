@@ -6,8 +6,25 @@
 #include <cstdint>
 #include <cstddef>
 #include <tuple>
+#include <map>
+#include <stdexcept>
 namespace gmx5x { namespace aa {
 using AaGraphKey=std::tuple<int,int,bool,uint64_t,uint64_t,uint64_t>;
+// Coprime coupling and output periods can produce thousands of masks.
+// Keep the first 64 variants (at most 64 steps each). A hit always wins,
+// even after saturation. Never hide a capture failure as a capacity miss.
+constexpr std::size_t kAaGraphLimit=64;
+template<class Handle,class Capture>
+inline Handle aaCachedGraph(std::map<AaGraphKey,Handle>& cache,const AaGraphKey& key,Capture capture)
+{
+    if (const auto it=cache.find(key);it!=cache.end()) return it->second;
+    if (cache.size()>=kAaGraphLimit) return {};
+    const auto exec=capture();
+    if (!exec) throw std::runtime_error("empty CUDA graph executable");
+    cache.emplace(key,exec);
+    return exec;
+}
+
 inline bool aaDue(int64_t s, int64_t interval) { return interval>0 && s%interval==0; }
 
 // Only a list implementation with look-ahead margins may skip checks.

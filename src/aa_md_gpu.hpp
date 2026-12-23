@@ -26,9 +26,11 @@
 #include <cstdio>
 #include <stdexcept>
 #include <string>
+#include <type_traits>
 #include <vector>
 
 #include "aa_integrator.cuh"
+#include "aa_v2_finish.cuh"
 #include "aa_lincs.cuh"
 
 namespace gmx5x
@@ -366,6 +368,50 @@ public:
             AA_MD_CHECK(cudaEventRecord(evJoin, streamAux));
             AA_MD_CHECK(cudaStreamWaitEvent(stream, evJoin, 0));
         }
+    }
+
+    // The plain step in one launch (aa_v2_finish.cuh): waters and solute side by side, the mesh forces gathered by the
+    // threads that use them, so PME runs only up to the transform back. With weight 0 the mesh is not read. fPme keeps
+    // whatever it held.
+    void enqueueStepPlainTogether(cudaStream_t      stream,
+                                  AaBoxState*       d_box,
+                                  AaAccumulators*   d_acc,
+                                  const AaMeshView& mesh,
+                                  bool              zeroWaterNb = true,
+                                  float             wPme        = 1.0f) const
+    {
+        if (S_.nSolute > 0 && !soluteReady_)
+        {
+            throw std::runtime_error("AaMdIntegrator: call initSolute() before stepping a system with a solute");
+        }
+        const bool pme = wPme != 0.0f;
+        if (pme && mesh.d_pot == nullptr)
+        {
+            throw std::runtime_error("AaMdIntegrator::enqueueStepPlainTogether: a kick with mesh forces needs the mesh");
+        }
+        const int  perStar = pme ? c_finishStars : 128, perWater = pme ? c_finishWaters : 128;
+        const int  nSol    = S_.nSolute > 0 ? (lincs_.view.nStars + perStar - 1) / perStar : 0;
+        const int  blocks  = std::max(1, nSol + (W_.nWaters + perWater - 1) / perWater);
+        const auto launch  = [&](auto zero) {
+            constexpr bool ZeroNb = decltype(zero)::value;
+            if (pme)
+            {
+                aaMeshForceUpdateKernel<ZeroNb><<<blocks, 128, 0, stream>>>(
+                        nSol, W_, S_, lincs_.view, mesh, sp_, dt_, invdt_, invMO_, invMH_, d_box, d_state_, d_acc, wPme);
+            }
+            else
+            {
+                aaUpdateTogetherKernel<ZeroNb><<<blocks, 128, 0, stream>>>(
+                        nSol, W_, S_, lincs_.view, sp_, dt_, invdt_, invMO_, invMH_, d_box, d_state_, d_acc);
+            }
+        };
+        zeroWaterNb ? launch(std::true_type{}) : launch(std::false_type{});
+    }
+    // May step rel use enqueueStepPlainTogether? With mesh forces a star takes a whole warp there, which costs more than the
+    // launches saved from about 2,000 stars on (RTX 4080, 5,000 atoms); larger solutes keep the separate kernels.
+    bool plainStepTogetherOk(int64_t rel) const
+    {
+        return plainStepOk(rel) && (pmeWeight(rel) == 0.0f || S_.nSolute == 0 || lincs_.view.nStars <= c_finishMaxStars);
     }
 
     // May step rel (= step - initStep, 0..nsteps) use enqueueStepPlain? True iff every kernel the plain step skips

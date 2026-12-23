@@ -658,6 +658,19 @@ struct AaPmeGeneral
     AaPmeFft      fft = AaPmeFft::CuFft;
 };
 
+// What a kernel needs to take the mesh forces itself (aa_v2_finish.cuh): the potential after the transform back, and the
+// charges of the water. Without d_pot: no such kernel.
+struct AaMeshView
+{
+    const float* d_pot = nullptr;
+    int          nx = 0, ny = 0, nz = 0;
+    float        qO = 0.0f, qH = 0.0f;
+};
+inline AaMeshView aaMeshView(const AaPmeGeneral& p, const AaPhysicsParams& phys)
+{
+    return AaMeshView{ p.d_pot, p.nx, p.ny, p.nz, phys.qO, phys.qH };
+}
+
 inline void destroyAaPmeGeneral(AaPmeGeneral& p)
 {
     if (p.haveR2c)
@@ -853,12 +866,16 @@ inline void launchPmeGatherGeneral(AaPmeGeneral& p, AaWaterArrays W, AaSoluteArr
 }
 
 // All of PME for the current coordinates: overwrites fPme of every atom with the plain mesh force.
+// gather = false: the caller takes the mesh forces from p.d_pot itself (aa_v2_finish.cuh).
 inline void launchPmeGeneral(AaPmeGeneral& p, AaWaterArrays W, AaSoluteArrays S, const AaBoxState* d_box, bool calcEV,
-                             const AaPhysicsParams& phys, AaAccumulators* d_acc, cudaStream_t stream)
+                             const AaPhysicsParams& phys, AaAccumulators* d_acc, cudaStream_t stream, bool gather = true)
 {
     launchPmeSpreadGeneral(p, W, S, d_box, phys, d_acc, stream);
     launchPmeSolveGeneral(p, d_box, calcEV, phys, d_acc, stream);
-    launchPmeGatherGeneral(p, W, S, d_box, phys, stream);
+    if (gather)
+    {
+        launchPmeGatherGeneral(p, W, S, d_box, phys, stream);
+    }
 }
 #endif // __CUDACC__
 

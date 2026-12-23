@@ -629,6 +629,27 @@ static void checkpointCases(const fs::path& d)
     auto allowed=options({"aa","--mode","g2-npt","--spot-steps","51","--out-dir",d.string(),
                           "--checkpoint",(d/"spot_51.cpt").string()});
     check(allowed.cpo==(d/"spot_51.cpt").string(),"noncolliding state");
+    {
+        const auto fresh=d/"new.cpt", other=d/"other.cpt", alias=d/"alias";
+        const auto link=d/"linked.cpt", sym=d/"sym.cpt", dangling=d/"dangling.cpt";
+        put(other,"preserve");
+        fs::create_directory_symlink(d,alias);
+        fs::create_hard_link(state,link);
+        fs::create_symlink(state,sym);
+        fs::create_symlink(fresh,dangling);
+        cp::checkDestination("",fresh.string());
+        cp::checkDestination(state,fresh.string());
+        cp::checkDestination(state,state);
+        cp::checkDestination(state,(d/"."/"state.cpt").string());
+        cp::checkDestination(state,(alias/"state.cpt").string());
+        rejects([&]{cp::checkDestination("",state);},"checkpoint exists");
+        rejects([&]{cp::checkDestination("",dangling.string());},"checkpoint exists");
+        for (const auto& path:{other,link,sym,dangling,d})
+            rejects([&]{cp::checkDestination(state,path.string());},"existing checkpoint destination");
+        check(!fs::exists(fresh) && get(state)==bytes && get(other)=="preserve" &&
+              fs::is_symlink(sym) && fs::is_symlink(dangling),"destination validation preserves files");
+        for (const auto& path:{other,link,sym,dangling,alias}) fs::remove(path);
+    }
     cp::Outputs out;
     out.files[0].path=(d/"energies.csv").string();
     out.files[1].path=(d/"x.trr").string();
@@ -707,6 +728,27 @@ static void shdCadenceCases()
                 check(checked==3*((epoch-1)/cadence.checkStride)-restart/cadence.checkStride,"skin count");
                 check(rebuilt==3*((epoch-1)/cadence.rebuildStride)-restart/cadence.rebuildStride,"rebuild count");
             }
+}
+
+static void graphCacheCases()
+{
+    std::map<AaGraphKey,int> cache;
+    int captures=0;
+    const auto key=[](uint64_t mask){return AaGraphKey{0,64,false,0,~uint64_t(0),mask};};
+    auto capture=[&]{return ++captures;};
+    rejects([&]{aaCachedGraph(cache,key(0),[]()->int{throw std::runtime_error("capture error");});},
+            "capture error");
+    rejects([&]{aaCachedGraph(cache,key(0),[]{return 0;});},"empty CUDA graph");
+    check(cache.empty(),"failed captures remain uncached");
+    for (int i=0;i<int(kAaGraphLimit);++i)
+        check(aaCachedGraph(cache,key(i),capture)==i+1,"first capture");
+    for (int i=0;i<4096;++i)
+    {
+        check(!aaCachedGraph(cache,key(kAaGraphLimit+i),capture),"unseen key at capacity");
+        const int slot=i%int(kAaGraphLimit);
+        check(aaCachedGraph(cache,key(slot),capture)==slot+1,"cached graph retained at capacity");
+    }
+    check(cache.size()==kAaGraphLimit && captures==int(kAaGraphLimit),"bounded CUDA graph count");
 }
 
 static void graphCases()
@@ -801,6 +843,7 @@ int main() try
     checkpointCases(tmp);
     shdCadenceCases();
     graphCases();
+    graphCacheCases();
     std::cout<<"AA-V2 host frontend PASS ("<<tested<<" assertions, 48 graph walks)\n";
     return 0;
 }

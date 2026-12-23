@@ -820,8 +820,13 @@ constexpr int c_solutePassUpdate = 2;  // force fNb + wPme fPme; writes everythi
 // The body is shared by the general kernel (Plain false: flags from the table) and the M5 plain kernel (Plain true: the
 // plain-step flags, all zero, as constants, so neither the table nor cs->currentStep nor cs->lambda is read and the KE /
 // virial code is dead).
+// st: the star of this thread, none from L.nStars on. first: one thread of the launch, which has room for `capacity` stars.
+// mesh: the mesh forces of the star's atoms, if the caller has just gathered them (aa_v2_finish.cuh); else S.fPme is read.
 template<bool Plain, bool IncStep>
-__device__ __forceinline__ void aaSoluteUpdateLincsBody(AaSoluteArrays S,
+__device__ __forceinline__ void aaSoluteUpdateLincsBody(const int st,
+                                                        const bool first,
+                                                        const size_t capacity,
+                                                        AaSoluteArrays S,
                                                         const AaLincsView L,
                                                         const float dt,
                                                         const float invdt,
@@ -832,7 +837,8 @@ __device__ __forceinline__ void aaSoluteUpdateLincsBody(AaSoluteArrays S,
                                                         AaAccumulators* __restrict__ acc,
                                                         const int zeroNb,
                                                         const float wPme,
-                                                        const int pass)
+                                                        const int pass,
+                                                        const float3* mesh = nullptr)
 {
     constexpr int     nAt   = 1 + c_starMaxArms;
     const AaStepFlags fl    = Plain ? AaStepFlags{} : aaFlagsNow(d_flags, cs, initStep);
@@ -843,8 +849,7 @@ __device__ __forceinline__ void aaSoluteUpdateLincsBody(AaSoluteArrays S,
     {
         return;  // the same decision in every thread
     }
-    const bool first = blockIdx.x == 0 && threadIdx.x == 0;
-    if (first && size_t(gridDim.x) * size_t(c_lincsThreads) < size_t(L.nStars))
+    if (first && capacity < size_t(L.nStars))
     {
         atomicOr(&acc->overflowFlags, int(kFlagListOverflow));  // launched with too few blocks: atoms would stand still
     }
@@ -854,7 +859,6 @@ __device__ __forceinline__ void aaSoluteUpdateLincsBody(AaSoluteArrays S,
     {
         red[k] = 0.0;
     }
-    const int st = blockIdx.x * c_lincsThreads + threadIdx.x;
     if (st < L.nStars)
     {
         const AaStar s      = aaLoadStar(L, st);
@@ -873,7 +877,8 @@ __device__ __forceinline__ void aaSoluteUpdateLincsBody(AaSoluteArrays S,
             {
                 const int    g  = s.atom[a];
                 const float4 xq = S.xq[g], vm = S.vm[g];
-                f[a]            = aaLoadKick(S.fNb, S.fPme, g, w);  // fNb + w fPme, as for the water
+                f[a] = mesh ? aaKickForce(S.fNb[g], make_float4(mesh[a].x, mesh[a].y, mesh[a].z, 0.f), w)
+                            : aaLoadKick(S.fNb, S.fPme, g, w);  // fNb + w fPme, as for the water
                 x0[a]           = aaXyz(xq);
                 q[a]            = xq.w;
                 v[a]            = aaXyz(vm);
@@ -975,7 +980,9 @@ __global__ void __launch_bounds__(c_lincsThreads)
                                   const float wPme = 1.0F,
                                   const int pass = c_solutePassFull)
 {
-    aaSoluteUpdateLincsBody<false, false>(S, L, dt, invdt, d_box, d_flags, initStep, cs, acc, zeroNb, wPme, pass);
+    aaSoluteUpdateLincsBody<false, false>(blockIdx.x * c_lincsThreads + threadIdx.x, blockIdx.x == 0 && threadIdx.x == 0,
+                                          size_t(gridDim.x) * size_t(c_lincsThreads), S, L, dt, invdt, d_box, d_flags,
+                                          initStep, cs, acc, zeroNb, wPme, pass);
 }
 
 // M5 Pillar 1 (VERA 0910 / NOVA 0911): the solute update on plain steps only (AaMdIntegrator::plainStepOk), bitwise
@@ -993,7 +1000,9 @@ __global__ void __launch_bounds__(c_lincsThreads)
                                        AaAccumulators* __restrict__ acc,
                                        const float wPme = 1.0F)
 {
-    aaSoluteUpdateLincsBody<true, IncStep>(S, L, dt, invdt, d_box, nullptr, 0, cs, acc, 1, wPme, c_solutePassFull);
+    aaSoluteUpdateLincsBody<true, IncStep>(blockIdx.x * c_lincsThreads + threadIdx.x, blockIdx.x == 0 && threadIdx.x == 0,
+                                           size_t(gridDim.x) * size_t(c_lincsThreads), S, L, dt, invdt, d_box, nullptr, 0,
+                                           cs, acc, 1, wPme, c_solutePassFull);
 }
 
 inline int aaSoluteUpdateBlocks(const AaLincsDevice& L)

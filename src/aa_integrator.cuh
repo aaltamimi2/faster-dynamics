@@ -690,6 +690,54 @@ __global__ void __launch_bounds__(BlockSize)
     }
 }
 
+// The plain step of water w. mesh: the mesh forces of its atoms, where the caller has just gathered them
+// (aa_v2_finish.cuh); otherwise they are read from W.fPme*.
+template<bool ZeroNb>
+AA_D void aaWaterUpdatePlain(const int w,
+                             AaWaterArrays W,
+                             const AaSettleParams& sp,
+                             const float dt,
+                             const float invdt,
+                             const float invMO,
+                             const float invMH,
+                             const float3 box,
+                             const float3 invBox,
+                             AaAccumulators* __restrict__ acc,
+                             const float wPme,
+                             const float3* mesh = nullptr)
+{
+    const auto   kick = [&](const float4* fNb, const float4* fPme, int a) {
+        return mesh ? aaKickForce(fNb[w], make_float4(mesh[a].x, mesh[a].y, mesh[a].z, 0.f), wPme)
+                    : aaLoadKick(fNb, fPme, w, wPme);
+    };
+    const float4 xO = W.wO[w], xH1 = W.wH1[w], xH2 = W.wH2[w];
+    float3       x[3] = { aaXyz(xO), aaXyz(xH1), aaXyz(xH2) };
+    float3       v[3] = { aaXyz(W.vO[w]), aaXyz(W.vH1[w]), aaXyz(W.vH2[w]) };
+    const float3 f[3] = { kick(W.fNbO, W.fPmeO, 0), kick(W.fNbH1, W.fPmeH1, 1), kick(W.fNbH2, W.fPmeH2, 2) };
+    if (ZeroNb)
+    {
+        const float4 z = make_float4(0.f, 0.f, 0.f, 0.f);
+        W.fNbO[w]      = z;
+        W.fNbH1[w]     = z;
+        W.fNbH2[w]     = z;
+    }
+    float vir[6];
+    if (aaWaterStep<false>(sp, dt, invdt, invMO, invMH, 1.0f, false, box, invBox, x, v, f, vir))
+    {
+        atomicAdd(&acc->constraintWarnings, 1);
+    }
+    if (!aaWaterFinite(x, v))  // the same bit as aaWaterUpdateSettleKernel
+    {
+        aaRaiseNonFinite(acc);
+    }
+    W.wO[w]  = make_float4(x[0].x, x[0].y, x[0].z, xO.w);
+    W.wH1[w] = make_float4(x[1].x, x[1].y, x[1].z, xH1.w);
+    W.wH2[w] = make_float4(x[2].x, x[2].y, x[2].z, xH2.w);
+    W.vO[w]  = make_float4(v[0].x, v[0].y, v[0].z, 0.f);
+    W.vH1[w] = make_float4(v[1].x, v[1].y, v[1].z, 0.f);
+    W.vH2[w] = make_float4(v[2].x, v[2].y, v[2].z, 0.f);
+}
+
 // M5 Pillar 1 (VERA 0910 / NOVA 0911): K5 water on plain steps only, i.e. where AaMdIntegrator::plainStepOk(rel)
 // holds (no TC, half-step KE, COM removal, virial, energy record or C-rescale; lambda already 1). It makes the same
 // aaWaterStep<false> call as aaWaterUpdateSettleKernel there (lambda 1.0f, doTC false) and the same loads and stores,
@@ -715,39 +763,10 @@ __global__ void __launch_bounds__(BlockSize)
         aaAdvancePlainStep(cs, wPme, acc);
     }
     const int w = blockIdx.x * BlockSize + threadIdx.x;
-    if (w >= W.nWaters)
+    if (w < W.nWaters)
     {
-        return;
+        aaWaterUpdatePlain<ZeroNb>(w, W, sp, dt, invdt, invMO, invMH, d_box->box, d_box->invBox, acc, wPme);
     }
-    const float3 box    = d_box->box;
-    const float3 invBox = d_box->invBox;
-    const float4 xO = W.wO[w], xH1 = W.wH1[w], xH2 = W.wH2[w];
-    float3       x[3] = { aaXyz(xO), aaXyz(xH1), aaXyz(xH2) };
-    float3       v[3] = { aaXyz(W.vO[w]), aaXyz(W.vH1[w]), aaXyz(W.vH2[w]) };
-    const float3 f[3] = { aaLoadKick(W.fNbO, W.fPmeO, w, wPme), aaLoadKick(W.fNbH1, W.fPmeH1, w, wPme),
-                          aaLoadKick(W.fNbH2, W.fPmeH2, w, wPme) };
-    if (ZeroNb)
-    {
-        const float4 z = make_float4(0.f, 0.f, 0.f, 0.f);
-        W.fNbO[w]      = z;
-        W.fNbH1[w]     = z;
-        W.fNbH2[w]     = z;
-    }
-    float vir[6];
-    if (aaWaterStep<false>(sp, dt, invdt, invMO, invMH, 1.0f, false, box, invBox, x, v, f, vir))
-    {
-        atomicAdd(&acc->constraintWarnings, 1);
-    }
-    if (!aaWaterFinite(x, v))  // the same bit as aaWaterUpdateSettleKernel
-    {
-        aaRaiseNonFinite(acc);
-    }
-    W.wO[w]  = make_float4(x[0].x, x[0].y, x[0].z, xO.w);
-    W.wH1[w] = make_float4(x[1].x, x[1].y, x[1].z, xH1.w);
-    W.wH2[w] = make_float4(x[2].x, x[2].y, x[2].z, xH2.w);
-    W.vO[w]  = make_float4(v[0].x, v[0].y, v[0].z, 0.f);
-    W.vH1[w] = make_float4(v[1].x, v[1].y, v[1].z, 0.f);
-    W.vH2[w] = make_float4(v[2].x, v[2].y, v[2].z, 0.f);
 }
 
 // One thread. The virials are this step's (doPC steps are calcVir steps); the force virial is NB + PME as the host
