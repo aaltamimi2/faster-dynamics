@@ -228,8 +228,9 @@ def one_run(name, a, eng, layout):
     st = out / "state.json"
     state = json.loads(st.read_text()) if st.exists() else dict(run=name, chunks=[], done=False, engine=eng if arm in A.ENGINE_ARMS else None)
     planned = state.setdefault("target_ps", run_ps(sysk, ens, arm))
+    longer = inp / f"{ens}.{arm}.long.tpr"  # for the one extension that the spec allows: the same run input with more steps (gmx convert-tpr)
     if a.ns and 1000 * a.ns > planned:
-        if arm not in A.ENGINE_ARMS:
+        if arm not in A.ENGINE_ARMS and not longer.exists():
             raise SystemExit(f"{name}: the length of a stock run is fixed in its run input")
         state.update(target_ps=1000 * a.ns, done=False)
     if arm in STOCK and state["done"] and planned < run_ps(sysk, ens, arm):  # the plan got longer: go on from the last checkpoint with the longer run input
@@ -270,7 +271,7 @@ def one_run(name, a, eng, layout):
                     "cpu" if npme > 1 else "gpu", "-bonded", "cpu" if npme > 1 else A.SYSTEMS[sysk]["bonded"], "-notunepme", "-maxh", f"{a.chunk / 3600:.5f}"]
             if k:
                 args += ["-cpi", "leg.cpt", "-append"]
-            cmd = A.stock_mdrun(inp / f"{ens}.{arm}.tpr", out, rec["name"], layout["graph"] and npme == 1, args)
+            cmd = A.stock_mdrun(longer if longer.exists() else inp / f"{ens}.{arm}.tpr", out, rec["name"], layout["graph"] and npme == 1, args)
             if not on_card(rec, cmd, log_name=f"console.{k}.txt"):
                 continue
             txt = (out / f"console.{k}.txt").read_text(errors="replace")
@@ -831,6 +832,10 @@ def cmd_selftest(a):
                 longer = chunked and longer == "ended" and targets()[0] == 10480000 and targets()[-1] == 20100000
                 go("ddao.nvt.m1", [], [*eng, "--ns", "40.2"])
                 longer = longer and not calls and "fixed in its run input" in go("ddao.nvt.s2", [], ["--ns", "40"])
+                (Path(d) / "inputs/ddao").mkdir(parents=True, exist_ok=True)
+                (Path(d) / "inputs/ddao/nvt.s2.long.tpr").write_text("x")
+                longer = longer and go("ddao.nvt.s2", ["ok"], ["--ns", "40.2"]) == "ended" and len(calls) == 1 and "nvt.s2.long.tpr" in calls[0] and "-cpi" in calls[0]
+                longer = longer and json.loads((Path(d) / "runs/ddao.nvt.s2/state.json").read_text())["target_ps"] == 40200.0
             finally:
                 sys.stdout = out
         hit = first == "ended" and seen == (4, 1, [30.0, 30.0, 5.0]) and again == "ended" and n_again == 0 and "npt.s2 stopped" in crash and "nvt.s4" not in crash and "2 calls" in crash and longer and held
@@ -838,7 +843,7 @@ def cmd_selftest(a):
         A.run_leg, time.sleep = real, nap
     if not hit:
         fails.append("chunk loop")
-    print(f"  {'ok   ' if hit else 'WRONG'} chunk loop: waits for a busy card, resumes after -maxh, skips finished runs, pauses while HOLD exists, gives each engine chunk a target it reaches, extends a finished engine run, reports a crash after the other runs" + ("" if hit else f" {first} {seen} {again} {n_again} {crash} {longer} {held}"))
+    print(f"  {'ok   ' if hit else 'WRONG'} chunk loop: waits for a busy card, resumes after -maxh, skips finished runs, pauses while HOLD exists, gives each engine chunk a target it reaches, extends finished engine and stock runs, reports a crash after the other runs" + ("" if hit else f" {first} {seen} {again} {n_again} {crash} {longer} {held}"))
     print("selftest", "FAIL " + ", ".join(fails) if fails else "PASS (29 checks)")
     return 1 if fails else 0
 
