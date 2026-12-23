@@ -47,14 +47,14 @@ SAME_DT = {"m1": "s2", "m2": "s2", "m3a": "s4", "m3b": "s4", "s4": "s4"}
 # for the potential energy (ruling of 03:22, before any stock run at constant temperature: OPUS expects about -51 kJ/mol from the water).
 # All other averages: stock at 2 fs. Limits unchanged. The certificate quotes the shift that stock itself shows (shift_4fs_minus_2fs).
 SAME_STEP_ROWS = {"m3a": ("Potential", "Bond", "Angle"), "m3b": ("Potential", "Bond", "Angle")}
-NS = {("ddao", "nve"): 0.1, ("ddao", "nvt"): 10.2, ("ddao", "npt"): 5.2, ("w7018", "nve"): 0.1, ("w7018", "nvt"): 3.2, ("w7018", "npt"): 3.2}
-# Stock runs that serve as reference are longer (s4 for Bond and Angle of the 4 fs modes, OPUS 2026-12-23). With the errors of last week's 10 ns run
-# (Angle 0.36 kJ/mol) a perfect engine passes all averages of one mode in 81 % of cases with 10 ns and in 97 % with 20 ns: an INCONCLUSIVE run is
-# extended with --ns 20.2, a FAIL is not. At constant pressure 5 ns are plenty: they give the density to 0.02 %, the limit is 0.4 %.
-# W7018: the energy row needs 6 ns of stock (OPUS: a correct engine passes 91 % with 3 ns of its own, 99 % after --ns 6.2).
+NS = {("ddao", "nve"): 0.1, ("ddao", "nvt"): 20.2, ("ddao", "npt"): 5.2, ("w7018", "nve"): 0.1, ("w7018", "nvt"): 6.2, ("w7018", "npt"): 3.2}
+# Constant temperature: the engine runs are as long as stock's (OPUS, approved by NEON on 2026-12-23 at 06:06, before the first engine run at constant
+# temperature). With the errors of stock's finished runs, a perfect engine passes all averages of all modes in 56 % of cases at once, and in over 99 % after the one
+# extension that the spec allows for an INCONCLUSIVE run, to 40.2 and 12.2 ns with --ns, stock too. A FAIL is not extended.
+# At constant pressure 5 ns are plenty: they give the density to 0.02 %, the limit is 0.4 %.
 # Constant energy: all engine runs and s2 last 500 ps, for the water structure rows. With 490 frames on both sides a correct engine misses a limit in less
 # than 0.1 % of all eight comparisons together, with 90 frames on the engine's side in 11 % (OPUS, approved by NEON at 03:52). rows_nve has its own windows.
-NS_REF = {("ddao", "nvt", "s2"): 20.2, ("ddao", "nvt", "s4"): 20.2, ("w7018", "nvt", "s2"): 6.2, ("w7018", "nvt", "s4"): 6.2, ("ddao", "nve", "s2"): 0.5, ("w7018", "nve", "s2"): 0.5}
+NS_REF = {("ddao", "nve", "s2"): 0.5, ("w7018", "nve", "s2"): 0.5}
 NS_NVE = 0.5  # engine, and stock with DDAO at 4 fs: a solute that heats up blew up only after 245 to 385 ps in KIRA's runs
 FOUR_FS = ("s4", "s4m", "m3a", "m3b")
 # Every engine run draws its own thermostat and barostat numbers: the engine's built-in start value plus the position in this list, from 1. With one value for all,
@@ -751,7 +751,7 @@ def cmd_selftest(a):
         fails.append("blocked")
     print(f"  {'ok   ' if s['verdict'] == 'BLOCKED' else 'WRONG'} a missed pair blocks the arm: {s['verdict']}")
     b = {k: dict(v) for k, v in ref.items()}
-    b["ddao.nvt.m1"] = dict(synth(rng, "ddao", "nvt", 20.0), short=True, bad=["covers 20 of 10200 ps"])
+    b["ddao.nvt.m1"] = dict(synth(rng, "ddao", "nvt", 20.0), short=True, bad=["covers 20 of 20200 ps"])
     b["ddao.nvt.s2"]["bad"] = ["constraint warnings"]
     b["ddao.npt.m1"] = synth(rng, "ddao", "npt", 5200.0, drift=2e-5)
     s = score_arm("ddao", "m1", b.get)
@@ -824,12 +824,12 @@ def cmd_selftest(a):
                 def targets():
                     return [int(c.split("--nsteps ")[1].split()[0]) for c in calls]
                 go("ddao.nvt.m1", ["ok", "stop"] + ["ok"] * 40, eng)  # 25,000 steps to learn the speed, then 380,000 at a time; a stopped chunk keeps its target
-                chunked = targets() == [25000, 405000, 405000, *range(785000, 5100000, 380000), 5100000]
+                chunked = targets() == [25000, 405000, 405000, *range(785000, 10100000, 380000), 10100000]
                 has = [bool(c.get("summary")) for c in json.loads((Path(d) / "runs/ddao.nvt.m1/state.json").read_text())["chunks"]]
                 chunked = chunked and has == [True, False] + [True] * (len(calls) - 2)  # the stopped one must not take over an old summary
-                longer = go("ddao.nvt.m1", ["ok"] * 40, [*eng, "--ns", "20.2"])
-                longer = chunked and longer == "ended" and targets()[0] == 5480000 and targets()[-1] == 10100000
-                go("ddao.nvt.m1", [], [*eng, "--ns", "20.2"])
+                longer = go("ddao.nvt.m1", ["ok"] * 40, [*eng, "--ns", "40.2"])
+                longer = chunked and longer == "ended" and targets()[0] == 10480000 and targets()[-1] == 20100000
+                go("ddao.nvt.m1", [], [*eng, "--ns", "40.2"])
                 longer = longer and not calls and "fixed in its run input" in go("ddao.nvt.s2", [], ["--ns", "40"])
             finally:
                 sys.stdout = out
