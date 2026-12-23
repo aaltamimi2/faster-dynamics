@@ -3,13 +3,13 @@
 # and atomic multi-site publish (R:, Euler, Expanse) for gmx5x AA-V2 (owned by NOVA 0.5).
 #
 # Usage:
-#   ./container/build_and_publish_aa_v2_sif.sh <tag> [--publish-r] [--publish-euler] [--publish-expanse] [--skip-gate] [--no-bench]
+#   ./container/build_and_publish_aa_v2_sif.sh <tag> [--publish-r] [--publish-euler] [--publish-expanse] [--reuse-gate <report.json>] [--skip-gate] [--with-bench]
 # Example:
 #   ./container/build_and_publish_aa_v2_sif.sh aa_v2_abcd1234 --publish-r --publish-euler --publish-expanse
 
 set -euo pipefail
 
-TAG="${1:?Usage: build_and_publish_aa_v2_sif.sh <tag> [--publish-r] [--publish-euler] [--publish-expanse] [--skip-gate] [--no-bench]}"
+TAG="${1:?Usage: build_and_publish_aa_v2_sif.sh <tag> [--publish-r] [--publish-euler] [--publish-expanse] [--reuse-gate <report.json>] [--skip-gate] [--with-bench]}"
 shift
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
@@ -17,19 +17,22 @@ PUB_R=0
 PUB_EULER=0
 PUB_EXPANSE=0
 RUN_GATE=1
-BUILD_BENCH=1
+REUSE_GATE=""
+BUILD_BENCH=0
 STRICT_32BIT=1
 
-for arg in "$@"; do
-    case "${arg}" in
-        --publish-r)       PUB_R=1 ;;
-        --publish-euler)   PUB_EULER=1 ;;
-        --publish-expanse) PUB_EXPANSE=1 ;;
-        --skip-gate)       RUN_GATE=0 ;;
-        --no-bench)        BUILD_BENCH=0 ;;
-        --strict-32bit)    STRICT_32BIT=1 ;;
-        --no-strict-32bit) STRICT_32BIT=0 ;;
-        *) echo "Unknown flag: ${arg}" >&2; exit 2 ;;
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --publish-r)       PUB_R=1; shift ;;
+        --publish-euler)   PUB_EULER=1; shift ;;
+        --publish-expanse) PUB_EXPANSE=1; shift ;;
+        --reuse-gate)      REUSE_GATE="$2"; RUN_GATE=0; shift 2 ;;
+        --skip-gate)       RUN_GATE=0; shift ;;
+        --with-bench)      BUILD_BENCH=1; shift ;;
+        --no-bench)        BUILD_BENCH=0; shift ;;
+        --strict-32bit)    STRICT_32BIT=1; shift ;;
+        --no-strict-32bit) STRICT_32BIT=0; shift ;;
+        *) echo "Unknown flag: $1" >&2; exit 2 ;;
     esac
 done
 
@@ -56,7 +59,22 @@ SRC_TREE_SHA256="$(
 
 echo "[aa_v2_sif] tag=${TAG} git=${GIT_SHA} src_tree_sha=${SRC_TREE_SHA256:0:12}"
 
-if (( RUN_GATE == 1 )); then
+if [[ -n "${REUSE_GATE}" ]]; then
+    echo "[aa_v2_sif] Verifying reused 6-arch gate report ${REUSE_GATE} against src_tree_sha=${SRC_TREE_SHA256:0:12}..."
+    python3 - "${REUSE_GATE}" "${SRC_TREE_SHA256}" "${STRICT_32BIT}" <<'PY'
+import json, sys
+rep_path, want_sha, want_strict = sys.argv[1], sys.argv[2], int(sys.argv[3])
+r = json.load(open(rep_path))
+assert r.get("pass") is True, f"gate report pass={r.get('pass')}"
+assert r.get("total_warnings") == 0, f"total_warnings={r.get('total_warnings')}"
+assert r.get("total_spills") == 0, f"total_spills={r.get('total_spills')}"
+assert (not want_strict) or r.get("strict_32bit") is True, f"strict_32bit={r.get('strict_32bit')}"
+assert r.get("src_tree_sha256") == want_sha, f"src_tree_sha256 mismatch: {r.get('src_tree_sha256')} != {want_sha}"
+print("[aa_v2_sif] Reused 6-arch gate report VERIFIED (exact src_tree_sha256 match, 0 warn, 0 spills)")
+PY
+    mkdir -p "${OUT}/gate_6arch"
+    cp -a "${REUSE_GATE}" "${OUT}/gate_6arch/gate_6arch_report.json"
+elif (( RUN_GATE == 1 )); then
     GATE_ARGS=(--targets "aa_md_cli.cu" --out-dir "${OUT}/gate_6arch")
     if (( STRICT_32BIT == 1 )); then
         GATE_ARGS+=(--strict-32bit)
@@ -99,7 +117,12 @@ apptainer build --force "${SIF}" "docker-daemon://${IMG}"
 docker run --rm --entrypoint /bin/bash "${IMG}" -c 'cat /opt/gmx5x_aa/BUILD_MANIFEST.txt' > "${OUT}/BUILD_MANIFEST.txt"
 docker run --rm --entrypoint /bin/bash "${IMG}" -c 'cat /opt/gmx5x_aa/compiled_sms.txt' > "${OUT}/compiled_sms.txt"
 
-(cd "${OUT}" && sha256sum "$(basename "${SIF}")" BUILD_MANIFEST.txt > SHA256SUMS.txt)
+if [[ -f "${OUT}/gate_6arch/gate_6arch_report.json" ]]; then
+    cp -a "${OUT}/gate_6arch/gate_6arch_report.json" "${OUT}/gate_6arch_report.json"
+    (cd "${OUT}" && sha256sum "$(basename "${SIF}")" BUILD_MANIFEST.txt gate_6arch_report.json > SHA256SUMS.txt)
+else
+    (cd "${OUT}" && sha256sum "$(basename "${SIF}")" BUILD_MANIFEST.txt > SHA256SUMS.txt)
+fi
 cat "${OUT}/SHA256SUMS.txt"
 ls -lh "${SIF}"
 
@@ -111,7 +134,9 @@ if (( PUB_R == 1 )); then
     mountpoint -q /mnt/r
     RDEST="/mnt/r/gmx5x-lab/releases/${TAG}"
     mkdir -p "${RDEST}"
-    for f in "$(basename "${SIF}")" BUILD_MANIFEST.txt compiled_sms.txt SHA256SUMS.txt; do
+    RFILES=("$(basename "${SIF}")" BUILD_MANIFEST.txt compiled_sms.txt SHA256SUMS.txt)
+    [[ -f "${OUT}/gate_6arch_report.json" ]] && RFILES+=(gate_6arch_report.json)
+    for f in "${RFILES[@]}"; do
         cp "${OUT}/${f}" "${RDEST}/${f}.part" && mv -f "${RDEST}/${f}.part" "${RDEST}/${f}"
     done
     (cd "${RDEST}" && sha256sum -c SHA256SUMS.txt)
@@ -122,8 +147,9 @@ if (( PUB_EULER == 1 )); then
     ssh euler "mkdir -p ~/gmx5x_sif/${TAG}"
     scp -q "${SIF}" "euler:~/gmx5x_sif/${TAG}/$(basename "${SIF}").part"
     scp -q "${OUT}/BUILD_MANIFEST.txt" "euler:~/gmx5x_sif/${TAG}/BUILD_MANIFEST.txt.part"
+    [[ -f "${OUT}/gate_6arch_report.json" ]] && scp -q "${OUT}/gate_6arch_report.json" "euler:~/gmx5x_sif/${TAG}/gate_6arch_report.json.part"
     scp -q "${OUT}/SHA256SUMS.txt" "euler:~/gmx5x_sif/${TAG}/SHA256SUMS.txt.part"
-    ssh euler "cd ~/gmx5x_sif/${TAG} && mv -f $(basename "${SIF}").part $(basename "${SIF}") && mv -f BUILD_MANIFEST.txt.part BUILD_MANIFEST.txt && mv -f SHA256SUMS.txt.part SHA256SUMS.txt && sha256sum -c SHA256SUMS.txt"
+    ssh euler "cd ~/gmx5x_sif/${TAG} && mv -f $(basename "${SIF}").part $(basename "${SIF}") && mv -f BUILD_MANIFEST.txt.part BUILD_MANIFEST.txt && ( [ ! -f gate_6arch_report.json.part ] || mv -f gate_6arch_report.json.part gate_6arch_report.json ) && mv -f SHA256SUMS.txt.part SHA256SUMS.txt && sha256sum -c SHA256SUMS.txt"
     echo "[publish] Euler verified -> ~/gmx5x_sif/${TAG}/"
 fi
 
@@ -132,8 +158,9 @@ if (( PUB_EXPANSE == 1 )); then
     ssh expanse "mkdir -p '${EXP_DIR}'"
     scp -q "${SIF}" "expanse:${EXP_DIR}/$(basename "${SIF}").part"
     scp -q "${OUT}/BUILD_MANIFEST.txt" "expanse:${EXP_DIR}/BUILD_MANIFEST.txt.part"
+    [[ -f "${OUT}/gate_6arch_report.json" ]] && scp -q "${OUT}/gate_6arch_report.json" "expanse:${EXP_DIR}/gate_6arch_report.json.part"
     scp -q "${OUT}/SHA256SUMS.txt" "expanse:${EXP_DIR}/SHA256SUMS.txt.part"
-    ssh expanse "cd '${EXP_DIR}' && mv -f $(basename "${SIF}").part $(basename "${SIF}") && mv -f BUILD_MANIFEST.txt.part BUILD_MANIFEST.txt && mv -f SHA256SUMS.txt.part SHA256SUMS.txt && sha256sum -c SHA256SUMS.txt"
+    ssh expanse "cd '${EXP_DIR}' && mv -f $(basename "${SIF}").part $(basename "${SIF}") && mv -f BUILD_MANIFEST.txt.part BUILD_MANIFEST.txt && ( [ ! -f gate_6arch_report.json.part ] || mv -f gate_6arch_report.json.part gate_6arch_report.json ) && mv -f SHA256SUMS.txt.part SHA256SUMS.txt && sha256sum -c SHA256SUMS.txt"
     echo "[publish] Expanse verified -> ${EXP_DIR}/"
 fi
 

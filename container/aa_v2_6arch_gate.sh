@@ -92,8 +92,8 @@ ALLOWED = [
     ("aa_trr_io.hpp", r".", "TRR byte stream"),
     ("aa_v2_checkpoint.hpp", r"uint8_t|p\[0\]\)<<24", "checkpoint bytes & checksum"),
     ("aa_pme.cuh", r"d_brickG|\bgp\b", "unused legacy M5t 4x4x4 brick spread (not called in AA-V2)"),
-    ("aa_v2_shd_list.cuh", r"__shared__.*uint16_t|static_assert|\bouterJ\b|\bcols\b|\bs_col\b|\bhead\b|h >> 16|h & 0xffffu|x >> 16|uint32_t\(i\) << 16|kShdRow|\b(?:m\.)?(?:pair|to|test)\b|0xffffu|q\[2 \* k|&cell\[", "brick-local slot <1024 / head <=16 / Murmur3 hash / v2 local rows (audited 0 global IDs)"),
-    ("aa_v2_water_half_nb.cuh", r"__shared__.*uint16_t|static_assert|h & 0xffffu|h >> 16|\bjs\.", "brick-local slot <1024 / pair header unpack (audited 0 global IDs)"),
+    ("aa_v2_shd_list.cuh", r"__shared__.*uint16_t|static_assert|\bouterJ\b|\bcols\b|\bs_col\b|\bhead\b|h >> 16|h & 0xffffu|x >> 16|uint32_t\(i\) << 16|kShdRow|\b(?:m\.)?(?:pair|to|test|from)\b|0xffffu|q\[2 \* k|&cell\[|\* 37\) >> 8", "brick-local slot <1024 / head <=16 / Murmur3 hash / v2-v3 local rows (audited 0 global IDs)"),
+    ("aa_v2_water_half_nb.cuh", r"__shared__.*uint16_t|static_assert|h & 0xffffu|h >> 16|\bjs\.|two >> 16|two & 0xffffu|\bpart[012]?\b.*(?:<< 16|>> 16|& 0xffffu)", "brick-local slot <1024 / pair header & part unpack (audited 0 global IDs)"),
 ]
 
 def code_lines(text):

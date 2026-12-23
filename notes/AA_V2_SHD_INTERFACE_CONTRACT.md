@@ -236,3 +236,11 @@ void launchShdWaterHalfNb(
 - **Certified SHAs in `src/`:** `aa_v2_shd_list.cuh` (`ddf977fa7233`, ORION PASS `inbox/neon_shd/20261223_0446_from_orion_aa_drop2b_equal_volume.md`) and `aa_v2_water_half_nb.cuh` (`156210b6a536`).
 - **Equal-volume bricks:** Replaced equal-water-count planes in `aaShdPlanKernel` with uniform equal-volume bricks + bulk-density sizing -> cures compact-hole (`0.8–4.0 nm` micelle/protein/tube) `0x1` overflows across `48 / 76 / 132` SMs (`<= 71%` slot fill, `12/12` exactness rows `0` missed / `0` double), cuts `K2_WW` `32.8 -> 31.8 µs` (`63.7 µs/step` 2 fs / `67.1 µs/step` 4 fs whole engine on RTX 4080).
 - **Pre-rebuild skin check & graph parity verified:** `64/64` single-chain graph sweep PASS (`0` key collisions), `3/3` direct vs graph replays bit-identical (incl. `2 fs`/`4 fs` mid-period restarts), hot-start `nstlist=5` now properly fails closed with `kFlagListStale` (`0x10`).
+
+---
+
+## 8. v1.0.7 Drop 3 Certified Contract (Landed 2026-12-23 05:47 CST)
+
+- **Certified SHAs in `src/`:** `aa_v2_shd_list.cuh` (`9212caa7029b`) and `aa_v2_water_half_nb.cuh` (`4f06d87f158d`); zero ABI/CLI/`--nstlist`/skin changes.
+- **ORION Independent Verification (`inbox/neon_shd/20261223_0550_from_orion_aa_drop3_pass.md`):** `12/12` exactness rows PASS (`48–132` SMs, vacuum, `2.1 nm` hole, `±5%` boxes, max rel force `9.1e-7`); distance-sorted near/middle/far kinds verified every step (`>= 0.033 nm` @ 2 fs, `>= 0.050 nm` @ 4 fs Stock motion margin); `0 / 10,582` SMEM launch failures across `sm_70..90` (`sm_75` Turing `kShdLargeBytes = 76000` + `kShdStaticBytes = 1024`) up to `17–21.5 nm` (`0.5–1M` atoms); whole-CLI `64/64` single-chain graph sweep PASS (`0` collisions), `0`-byte restart diff at `2`/`4 fs`, energies within `4e-7` of Drop 2b after 52 steps.
+- **Real RTX 4080 Engine Performance (`DDAO`, single-stream driver-580 safe, exact every-step PME):** `52.7–53.6 µs/step` @ `2 fs` (`~3,270 ns/day`, `~4.3×` Stock Mode 1) and `56.4–56.8 µs/step` @ `4 fs` (`~6,100 ns/day`, `~8.0×` Stock Mode 3a); `39/39` GPU exactness PASS (`75` & `225` bricks, `W7018`), NVT+NPT `2`/`4 fs` audits `0` missed / `0` double / `ovf=0`.

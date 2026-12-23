@@ -7,7 +7,8 @@
 // water of the brick gets one float atomicAdd per component; 32 threads take the words of 8 waters in a row, so that few requests go out.
 //
 // The Ewald terms come from the polynomials of the list workspace (kShdFit), with 1/r from the hardware as in rsqrtf: over all distances the
-// force differs from FP64 by at most 9e-7 of 1/r^2, rms 1.4e-7, no more than with the tables.
+// force differs from FP64 by at most 9e-7 of 1/r^2, rms 1.4e-7, no more than with the tables. Half of the pairs of waters are so far apart that
+// shorter polynomials give the whole force, without 1/r (AaShdKind, AaShdSmoothFit). With energies all pairs go the long way.
 //
 // Unit of the integers: 2^-14 kJ/mol/nm, so a sum may reach 131072 kJ/mol/nm. Oxygens closer than kShdNear, as in a start structure before
 // its minimization, would come near that: the force of such a pair goes to global memory as a float, and so does a large sum on i. Forces
@@ -33,10 +34,8 @@ namespace aa
 
 #ifdef __CUDACC__
 
-constexpr float kShdForceScale = 16384.0f;
 constexpr float kShdForceUnit  = 1.0f / kShdForceScale;
 constexpr float kShdForceLimit = 32768.0f * kShdForceScale;
-constexpr int   kShdForceThreads = 512;
 constexpr float kShdNear       = 0.21f; // nm; two oxygens at this distance repel each other with 19000 kJ/mol/nm
 
 enum AaShdEwald : int
@@ -47,6 +46,11 @@ enum AaShdEwald : int
     kShdFit    = 3, // AaShdFit
 };
 
+// Most threads of a block. 1024 fill a multiprocessor and leave 64 registers for each of them; a kernel within these bounds also runs with 512 threads,
+// two bricks at a time (aaShdThreads). With energies, or in the slower modes, a thread needs more registers than that.
+template<bool EV, int Mode>
+constexpr int kShdMostThreads = !EV && Mode == kShdFit ? 1024 : 512;
+
 // Constants of the pair loop; charges and LJ constants times kShdForceScale (a power of two: no rounding).
 struct AaShdPairConst
 {
@@ -55,11 +59,12 @@ struct AaShdPairConst
     float         swA, swB, rSwitch;  // force switch: (swA + swB * d) * d^2 / r with d = r - rSwitch, 0 below it
     float         c12, c6, enA, enB, enC; // energy: c12 / r^12 - c6 / r^6 - (enA + enB * d) * d^3 - enC, not scaled
     float         lutScale;
-    AaEwaldPoly13 poly;
-    AaShdFit      fit;
+    AaEwaldPoly13  poly;
+    AaShdFit       fit;
+    AaShdSmoothFit smooth;
 };
 
-inline AaShdPairConst aaShdPairConst(const AaPhysicsParams& p, const AaEwaldPoly13* poly, const AaShdFit& fit)
+inline AaShdPairConst aaShdPairConst(const AaPhysicsParams& p, const AaEwaldPoly13* poly, const AaShdFit& fit, const AaShdSmoothFit& smooth)
 {
     AaShdPairConst c{};
     const double   s = kShdForceScale;
@@ -77,7 +82,7 @@ inline AaShdPairConst aaShdPairConst(const AaPhysicsParams& p, const AaEwaldPoly
     c.c12 = p.c12OO, c.c6 = p.c6OO, c.enC = float(double(p.c12OO) * p.fsC12 - double(p.c6OO) * p.fsC6);
     c.lutScale = float(kEwaldLutN) / p.rc2;
     if (poly) c.poly = *poly;
-    c.fit = fit;
+    c.fit = fit, c.smooth = smooth;
     return c;
 }
 
@@ -163,11 +168,7 @@ AA_D bool aaShdPair(const AaShdPairConst& c, const AaPhysicsParams& p, const flo
         {
             const float dx = x[3 * a] - y[3 * b], dy = x[3 * a + 1] - y[3 * b + 1], dz = x[3 * a + 2] - y[3 * b + 2];
             const float r2 = fmaf(dz, dz, fmaf(dy, dy, dx * dx));
-#ifdef AA_SHD_LAB_NEWTON
-            const float ri = aaRsqrtf(r2);
-#else
             const float ri = Mode == kShdFit ? aaShdRsqrt(r2) : aaRsqrtf(r2);
-#endif
             const float t  = fmaf(r2, c.fit.scale, -1.0f);
             const float q  = a + b == 0 ? c.qOO : (a == 0 || b == 0) ? c.qOH : c.qHH;
             const bool  in = r2 < c.rc2;
@@ -203,6 +204,39 @@ AA_D bool aaShdPair(const AaShdPairConst& c, const AaPhysicsParams& p, const flo
     return near;
 }
 
+template<int Degree>
+AA_D float aaShdSmoothForce(const AaShdSmooth<Degree>& c, float dx, float dy, float dz)
+{
+    const float u = fmaf(dz, dz, fmaf(dy, dy, fmaf(dx, dx, -c.at)));
+    float       h = c.c[Degree];
+#pragma unroll
+    for (int k = Degree - 1; k >= 0; --k) h = fmaf(h, u, c.c[k]);
+    return u < c.most ? h : 0.0f;
+}
+
+// The same as aaShdPair for middle and far pairs.
+template<int Kind>
+AA_D void aaShdSmoothPair(const AaShdSmoothFit& c, const float (&x)[9], const float (&y)[9], float (&f)[9], float (&g)[9])
+{
+    constexpr int from = Kind == kShdFarPair ? 1 : 0;
+#pragma unroll
+    for (int a = from; a < 3; ++a)
+    {
+#pragma unroll
+        for (int b = from; b < 3; ++b)
+        {
+            const float dx = x[3 * a] - y[3 * b], dy = x[3 * a + 1] - y[3 * b + 1], dz = x[3 * a + 2] - y[3 * b + 2];
+            const float s  = Kind == kShdFarPair ? aaShdSmoothForce(c.far, dx, dy, dz) : a + b == 0 ? aaShdSmoothForce(c.oo, dx, dy, dz) : (a == 0 || b == 0) ? aaShdSmoothForce(c.oh, dx, dy, dz) : aaShdSmoothForce(c.hh, dx, dy, dz);
+            f[3 * a]     = fmaf(s, dx, f[3 * a]);
+            f[3 * a + 1] = fmaf(s, dy, f[3 * a + 1]);
+            f[3 * a + 2] = fmaf(s, dz, f[3 * a + 2]);
+            g[3 * b]     = fmaf(s, dx, g[3 * b]);
+            g[3 * b + 1] = fmaf(s, dy, g[3 * b + 1]);
+            g[3 * b + 2] = fmaf(s, dz, g[3 * b + 2]);
+        }
+    }
+}
+
 // Adds f, in integer units, to the forces of water w in global memory.
 AA_D void aaShdAddForce(const AaWaterArrays& W, uint32_t w, const float (&f)[9])
 {
@@ -216,14 +250,14 @@ struct AaShdForceMem
 {
     float4 a[Cap], b[Cap]; // O.x O.y O.z H1.x and H1.y H1.z H2.x H2.y
     float2 g[Mode == kShdTable ? kEwaldLutSize : 1];
-    AaShdSum e[9][EV ? kShdForceThreads / 32 : 1];
+    AaShdSum e[9][EV ? kShdMostThreads<EV, Mode> / 32 : 1];
     float  c[Cap];         // H2.z
     int    f[Cap][9];
     int    next;
 };
 
 template<bool EV, int Mode, int Cap>
-__global__ void __launch_bounds__(kShdForceThreads) aaShdWaterHalfKernel(AaWaterArrays W, AaShdView v, const AaBoxState* __restrict__ d_box, AaShdPairConst c, AaPhysicsParams p, AaAccumulators* __restrict__ d_acc, const float2* __restrict__ d_g2)
+__global__ void __launch_bounds__((kShdMostThreads<EV, Mode>), 1) aaShdWaterHalfKernel(AaWaterArrays W, AaShdView v, const AaBoxState* __restrict__ d_box, AaShdPairConst c, AaPhysicsParams p, AaAccumulators* __restrict__ d_acc, const float2* __restrict__ d_g2)
 {
     using Mem = AaShdForceMem<EV, Mode, Cap>;
     Mem&      mem = *reinterpret_cast<Mem*>(aaShdMem);
@@ -231,12 +265,11 @@ __global__ void __launch_bounds__(kShdForceThreads) aaShdWaterHalfKernel(AaWater
     float(&s_c)[Cap] = mem.c;
     int(&s_f)[Cap][9] = mem.f;
     float2* const s_g = mem.g;
-    const int             brick = blockIdx.x, t = threadIdx.x, T = blockDim.x, lane = t & 31;
+    const int             t = threadIdx.x, T = blockDim.x, lane = t & 31;
+    const int             brick = blockIdx.x;
     const AaBoxState      b = *d_box;
-    const int4            size = v.inner[brick]; // active slots, columns, pairs, waters of its own
+    const int2            size = {v.inner[brick].x, v.inner[brick].w}; // waters: all, those of the brick itself
     const uint32_t* const active = v.active + size_t(brick) * v.capActive;
-    const uint32_t* const head   = v.head + size_t(brick) * v.capCols;
-    const uint4* const    cols   = v.cols + size_t(brick) * 2u * v.capCols;
 
     if (t == 0) mem.next = 0;
     if (Mode == kShdTable)
@@ -259,79 +292,98 @@ __global__ void __launch_bounds__(kShdForceThreads) aaShdWaterHalfKernel(AaWater
     AaShdSum     sum[9] = {}; // LJ, Coulomb, exclusions, x F
     bool         bad    = false;
     const float3 origin = size.x > 0 ? make_float3(s_a[0].x, s_a[0].y, s_a[0].z) : make_float3(0.0f, 0.0f, 0.0f);
-    for (;;)
-    {
-        int chunk = 0;
-        if (lane == 0) chunk = atomicAdd(&mem.next, 1);
-        chunk = __shfl_sync(0xffffffffu, chunk, 0);
-        if (chunk * 32 >= size.y) break;
-        const int      col = chunk * 32 + lane;
-        const uint32_t h   = col < size.y ? head[col] : 0u;
-        const int      i = int(h & 0xffffu), n = int(h >> 16);
-        const int      most = __shfl_sync(0xffffffffu, n, 0); // columns are sorted: the first is the longest
-        uint4          js = cols[chunk * 64 + lane];
+    // Eight partners of the 32 columns of a chunk: the first eight, or the others.
+    const auto work = [&](auto kind, int chunk, int half) {
+        constexpr int  Kind = decltype(kind)::value, from = Kind == kShdFarPair ? 3 : 0;
+        const uint32_t h    = v.head[size_t(brick) * v.capCols + (chunk * 32 + lane)];
+        const int      i = int(h & 0xffffu), n = min(int(h >> 16) - half, 8);
+        uint4          js   = v.cols[size_t(brick) * 2u * v.capCols + (chunk * 64 + half * 4 + lane)];
         const float4   ia = s_a[i], ib = s_b[i];
         const float    x[9] = {ia.x, ia.y, ia.z, ia.w, ib.x, ib.y, ib.z, ib.w, s_c[i]};
         float          f[9] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
         float          eLj = 0.0f, eCoul = 0.0f; // of one column
         bool           near = false;
-        for (int k = 0; k < most; ++k)
+        for (int k = 0; __any_sync(0xffffffffu, k < n); k += 2)
         {
-            if (k == 8) js = cols[chunk * 64 + 32 + lane];
-            const int j = int(js.x & 0xffffu);
-            js.x = js.x >> 16 | js.y << 16, js.y = js.y >> 16 | js.z << 16, js.z = js.z >> 16 | js.w << 16, js.w >>= 16;
-            if (k < n)
+            const uint32_t two = js.x;
+            js.x = js.y, js.y = js.z, js.z = js.w;
+#pragma unroll
+            for (int q = 0; q < 2; ++q)
             {
+                if (k + q >= n) continue;
+                const int    j  = int(q ? two >> 16 : two & 0xffffu);
                 const float4 ja = s_a[j], jb = s_b[j];
                 const float  y[9] = {ja.x, ja.y, ja.z, ja.w, jb.x, jb.y, jb.z, jb.w, s_c[j]};
                 float        g[9] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
-                if (aaShdPair<EV, Mode>(c, p, s_g, x, y, f, g, eLj, eCoul))
+                if (Kind != kShdNearPair) aaShdSmoothPair<Kind>(c.smooth, x, y, f, g);
+                else if (aaShdPair<EV, Mode>(c, p, s_g, x, y, f, g, eLj, eCoul))
                 {
                     near = true;
 #pragma unroll
-                    for (int q = 0; q < 9; ++q) g[q] = -g[q];
+                    for (int d = 0; d < 9; ++d) g[d] = -g[d];
                     aaShdAddForce(W, active[j] & kShdWaterMask, g);
                     if (EV) aaShdAddVirial(sum + 3, origin, y, g);
+                    continue;
                 }
-                else
-                {
 #pragma unroll
-                    for (int q = 0; q < 9; ++q) atomicAdd(&s_f[j][q], __float2int_rn(-g[q]));
-                }
+                for (int d = from; d < 9; ++d) atomicAdd(&s_f[j][d], __float2int_rn(-g[d]));
             }
         }
-        if (n > 0)
+        if (n <= 0) return;
+        bool fits = true, finite = true;
+        if (Kind == kShdNearPair) // the forces of the others are small
         {
-            bool fits = true, finite = true;
 #pragma unroll
             for (int q = 0; q < 9; ++q) fits = fits && fabsf(f[q]) < kShdForceLimit;
-            if (fits)
-            {
+        }
+        if (fits)
+        {
 #pragma unroll
-                for (int q = 0; q < 9; ++q) atomicAdd(&s_f[i][q], __float2int_rn(f[q]));
-            }
-            else
-            {
-                for (int q = 0; q < 9; ++q) finite = finite && fabsf(f[q]) < 1.0e30f;
-                bad = bad || !near || !finite;
-                aaShdAddForce(W, active[i] & kShdWaterMask, f);
-                if (EV) aaShdAddVirial(sum + 3, origin, x, f);
-            }
+            for (int q = from; q < 9; ++q) atomicAdd(&s_f[i][q], __float2int_rn(f[q]));
+        }
+        else
+        {
+            for (int q = 0; q < 9; ++q) finite = finite && fabsf(f[q]) < 1.0e30f;
+            bad = bad || !near || !finite;
+            aaShdAddForce(W, active[i] & kShdWaterMask, f);
+            if (EV) aaShdAddVirial(sum + 3, origin, x, f);
         }
         if (EV) aaShdAdd(sum[0], eLj), aaShdAdd(sum[1], eCoul);
-    }
-    __syncthreads();
-
-    // the Ewald corrections inside the waters of this brick
-    for (int s = t; s < size.w; s += T)
+    };
+    // The warps take turns: first the waters of this brick themselves, then its pairs, the kinds that take less time later, so that all warps are
+    // through at about the same moment.
+    // For each kind: chunks | chunks with more than 8 rows << 16; in few registers, because 1024 threads have only 64 each.
+    const int4     two    = v.parts[2 * brick], one = v.parts[2 * brick + 1];
+    const uint32_t part0 = uint32_t(two.x | two.y << 16), part1 = uint32_t(two.z | two.w << 16), part2 = uint32_t(one.x | one.y << 16);
+    for (;;)
     {
-        const float4 a = s_a[s], d = s_b[s];
-        const float  x[9] = {a.x, a.y, a.z, a.w, d.x, d.y, d.z, d.w, s_c[s]};
-        float        f[9] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
-        // a water without a finite position has no pairs, because no distance to it is below a cutoff: it shows here
-        bad = !aaShdExclusions<EV>(p, x, f, sum[2]) || bad;
+        int u = 0;
+        if (lane == 0) u = atomicAdd(&mem.next, 1);
+        u = __shfl_sync(0xffffffffu, u, 0);
+        if (u * 32 < size.y)
+        {
+            const int s = u * 32 + lane;
+            if (s >= size.y) continue;
+            const float4 a = s_a[s], d = s_b[s];
+            const float  x[9] = {a.x, a.y, a.z, a.w, d.x, d.y, d.z, d.w, s_c[s]};
+            float        f[9] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
+            // a water without a finite position has no pairs, because no distance to it is below a cutoff: it shows here
+            bad = !aaShdExclusions<EV>(p, x, f, sum[2]) || bad;
 #pragma unroll
-        for (int q = 0; q < 9; ++q) s_f[s][q] += __float2int_rn(f[q] * kShdForceScale);
+            for (int q = 0; q < 9; ++q) atomicAdd(&s_f[s][q], __float2int_rn(f[q] * kShdForceScale));
+            continue;
+        }
+        u -= (size.y + 31) >> 5;
+        // of each kind the second halves of the long chunks, then the first halves of all
+        int      kind = 0, before = 0;
+        uint32_t part = part0;
+        if (const int n = int((part & 0xffffu) + (part >> 16)); u >= n) u -= n, before += int(part & 0xffffu), part = part1, kind = 1;
+        if (const int n = int((part & 0xffffu) + (part >> 16)); kind == 1 && u >= n) u -= n, before += int(part & 0xffffu), part = part2, kind = 2;
+        if (u >= int((part & 0xffffu) + (part >> 16))) break;
+        const int half = u < int(part >> 16) ? 8 : 0, chunk = before + u - (half ? 0 : int(part >> 16));
+        if (EV || Mode != kShdFit || kind == 0) work(std::integral_constant<int, kShdNearPair>{}, chunk, half);
+        else if (kind == 1) work(std::integral_constant<int, kShdMiddlePair>{}, chunk, half);
+        else work(std::integral_constant<int, kShdFarPair>{}, chunk, half);
     }
     __syncthreads();
     if (EV)
@@ -382,7 +434,7 @@ __global__ void __launch_bounds__(kShdForceThreads) aaShdWaterHalfKernel(AaWater
             if (!(fabs(all) < 1.0e30)) atomicOr(&d_acc->overflowFlags, int(kFlagNonFinite));
         }
         // once per step, as the other water kernels do: self energy, and the background of a net charge
-        if (t == 0 && brick == 0)
+        if (t == 0 && blockIdx.x == 0)
         {
             aaAtomicAddDouble(&d_acc->energy[kEnerCoulSelf], p.ewaldSelfEnergy);
             if (fabsf(p.totalCharge) > 1.0e-4f)
@@ -395,15 +447,15 @@ __global__ void __launch_bounds__(kShdForceThreads) aaShdWaterHalfKernel(AaWater
     }
 }
 
-template<int Mode, int Cap>
-inline void aaShdLaunchNb(AaWaterArrays W, const AaBoxState* d_box, const AaShdView& v, bool calcEV, const AaPhysicsParams& p, const AaShdPairConst& c, AaAccumulators* d_acc, cudaStream_t stream, const float2* d_g2)
+template<bool EV, int Mode, int Cap>
+inline void aaShdLaunchNb(AaWaterArrays W, const AaBoxState* d_box, const AaShdListWorkspace& sws, const AaPhysicsParams& p, const AaShdPairConst& c, AaAccumulators* d_acc, cudaStream_t stream, const float2* d_g2)
 {
+    constexpr size_t bytes = sizeof(AaShdForceMem<EV, Mode, Cap>);
+    static_assert(Cap <= kShdActiveSmall ? bytes <= 65536 : bytes <= kShdLargeBytes, "the grid was chosen for less shared memory");
     // once per process and kernel: more shared memory than a kernel gets by itself
-    static const bool ready = cudaFuncSetAttribute(aaShdWaterHalfKernel<true, Mode, Cap>, cudaFuncAttributeMaxDynamicSharedMemorySize, int(sizeof(AaShdForceMem<true, Mode, Cap>))) == cudaSuccess
-                              && cudaFuncSetAttribute(aaShdWaterHalfKernel<false, Mode, Cap>, cudaFuncAttributeMaxDynamicSharedMemorySize, int(sizeof(AaShdForceMem<false, Mode, Cap>))) == cudaSuccess;
+    static const bool ready = cudaFuncSetAttribute(aaShdWaterHalfKernel<EV, Mode, Cap>, cudaFuncAttributeMaxDynamicSharedMemorySize, int(bytes)) == cudaSuccess;
     if (!ready) throw std::runtime_error("AA-V2 water half list: the shared memory of this card is too small");
-    if (calcEV) aaShdWaterHalfKernel<true, Mode, Cap><<<v.nBricks, kShdForceThreads, sizeof(AaShdForceMem<true, Mode, Cap>), stream>>>(W, v, d_box, c, p, d_acc, d_g2);
-    else aaShdWaterHalfKernel<false, Mode, Cap><<<v.nBricks, kShdForceThreads, sizeof(AaShdForceMem<false, Mode, Cap>), stream>>>(W, v, d_box, c, p, d_acc, d_g2);
+    aaShdWaterHalfKernel<EV, Mode, Cap><<<sws.nBricks, std::min(kShdMostThreads<EV, Mode>, aaShdThreads(sws, bytes)), bytes, stream>>>(W, sws.impl->v, d_box, c, p, d_acc, d_g2);
 }
 
 // Adds the short-range forces between waters and the Ewald corrections inside them to W.fNb*, which must be zero before (by the caller, or
@@ -418,14 +470,21 @@ inline void launchShdWaterHalfNb(AaWaterArrays W, const AaBoxState* d_box, const
         for (float4* f : {W.fNbO, W.fNbH1, W.fNbH2}) cudaMemsetAsync(f, 0, size_t(W.nWaters) * sizeof(float4), stream);
     }
     const bool fit = d_ewaldG2 || d_ewaldC64, table = !fit && !ewaldPoly && d_ewaldG;
-    if (params.ewaldBeta != sws.impl->beta || params.rc != sws.impl->rc) throw std::runtime_error("AA-V2 water half list: beta or rc differ from those of the lists");
+    const AaPhysicsParams& q = sws.impl->params;
+    if (params.ewaldBeta != q.ewaldBeta || params.rc != q.rc || params.fcQOO != q.fcQOO || params.fcQOH != q.fcQOH || params.fcQHH != q.fcQHH || params.c6OO != q.c6OO || params.c12OO != q.c12OO
+        || params.useForceSwitch != q.useForceSwitch || params.rvdwSwitch != q.rvdwSwitch)
+    {
+        throw std::runtime_error("AA-V2 water half list: the forces between waters are not those the lists were made for");
+    }
     const float2* const  d_table = sws.impl->ewald;
-    const AaShdView&     v       = sws.impl->v;
-    const AaShdPairConst c = aaShdPairConst(params, ewaldPoly, sws.impl->fit);
+    const AaShdPairConst c = aaShdPairConst(params, ewaldPoly, sws.impl->fit, sws.impl->smooth);
     const auto           go = [&](auto mode) {
         constexpr int Mode = decltype(mode)::value;
-        if (v.capActive <= kShdActiveSmall) aaShdLaunchNb<Mode, kShdActiveSmall>(W, d_box, v, calcEV, params, c, d_acc, stream, d_table);
-        else aaShdLaunchNb<Mode, kShdActiveLarge>(W, d_box, v, calcEV, params, c, d_acc, stream, d_table);
+        const bool    small = sws.impl->v.capActive <= kShdActiveSmall;
+        if (calcEV && small) aaShdLaunchNb<true, Mode, kShdActiveSmall>(W, d_box, sws, params, c, d_acc, stream, d_table);
+        else if (calcEV) aaShdLaunchNb<true, Mode, kShdActiveLarge>(W, d_box, sws, params, c, d_acc, stream, d_table);
+        else if (small) aaShdLaunchNb<false, Mode, kShdActiveSmall>(W, d_box, sws, params, c, d_acc, stream, d_table);
+        else aaShdLaunchNb<false, Mode, kShdActiveLarge>(W, d_box, sws, params, c, d_acc, stream, d_table);
     };
     if (fit) go(std::integral_constant<int, kShdFit>{});
     else if (table) go(std::integral_constant<int, kShdTable>{});
