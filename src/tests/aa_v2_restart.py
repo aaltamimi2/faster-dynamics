@@ -6,7 +6,9 @@ Supply --engine /path/to/executable, --docker-bin /path/to/ELF, or
 The default paths select VERA's pinned 21k fixtures and the NPT DDAO arm.
 An --inputs directory from aa_v2_site_check.py --pack is also supported.
 Use VERA's aa_v2_site_check.py for the release gate. This script checks
-checkpoint integrity, prefix rollback and idempotence only.
+checkpoint integrity, prefix rollback and idempotence only. A live run retains
+interrupted.bin so --verify-receipt can recheck the committed output prefixes
+after the engine replaces state.cpt. Old receipts verify without that file.
 """
 import argparse
 import csv
@@ -37,11 +39,17 @@ def need(ok, text):
         raise RuntimeError(text)
 
 
-def sha(file):
+def sha(file, limit=None):
     h = hashlib.sha256()
     with Path(file).open("rb") as src:
-        for block in iter(lambda: src.read(1 << 20), b""):
+        while limit is None or limit:
+            block = src.read(1 << 20 if limit is None else min(limit, 1 << 20))
+            if not block:
+                need(limit is None, f"truncated output prefix: {file}")
+                break
             h.update(block)
+            if limit is not None:
+                limit -= len(block)
     return h.hexdigest()
 
 
@@ -93,7 +101,8 @@ if "wait" in args:signal.pause()
                 p.wait()
 
 
-def checkpoint(path):
+def checkpoint(path, *, prefix=False):
+    need(path.is_file() and not path.is_symlink(), "expected a regular checkpoint")
     data = path.read_bytes()
     need(data[:8] == b"AAV2CPT\0" and hashlib.sha256(data[:-32]).digest() == data[-32:], "CPT file digest")
     version, endian, hsize, csize, sm, sol, water, done, step, target = struct.unpack_from("<4I4i2q", data, 8)
@@ -102,6 +111,7 @@ def checkpoint(path):
          "CPT header")
     need(hsize == 336 and sol >= 0 and water > 0 and sm > 0 and 0 <= step <= target and done in (0, 1)
          and (not done or step == target), "invalid checkpoint state")
+    need(not prefix or not done, "prefix proof requires a partial checkpoint")
     if version == 2:
         need(done == 1, "interrupted checkpoint with final summary")
     if done:
@@ -119,11 +129,80 @@ def checkpoint(path):
         size, digest = struct.unpack_from("<Q32s", data, hsize - 40*(5-idx))
         file = path.with_name(name)
         if digest == bytes(32):
-            need(size == 0 and not file.exists(), f"unexpected output {name}")
+            need(size == 0 and not file.exists() and not file.is_symlink(), f"unexpected output {name}")
         else:
-            need(file.stat().st_size == size and sha(file) == digest.hex(), f"checkpoint output mismatch {name}")
+            need(file.is_file() and not file.is_symlink() and (prefix or file.stat().st_size == size)
+                 and sha(file, size) == digest.hex(), f"checkpoint output mismatch {name}")
     return dict(sm=sm, n_solute=sol, waters=water, step=step, target=target, complete=done,
                 sha256=sha(path))
+
+
+def verify_frames(path, atoms, dt, stride, target, stop_step, committed):
+    """Check the position-only TRR and compressed XTC headers of the two fixed fixtures."""
+    with path.open("rb") as src:
+        prefix_end = 0
+        for step in range(0, target + 1, stride):
+            if path.suffix == ".trr":
+                head = src.read(84)
+                need(len(head) == 84 and struct.unpack_from(">3i", head) == (1993, 13, 12)
+                     and head[12:24] == b"GMX_trn_file", f"invalid TRR header at {step}")
+                sizes = struct.unpack_from(">10i", head, 24)
+                need(sizes == (0, 0, 36, 0, 0, 0, 0, 12*atoms, 0, 0), "unexpected TRR components")
+                count, index, _, time_ps = struct.unpack_from(">3if", head, 64)
+                src.seek(sum(sizes), os.SEEK_CUR)
+            else:
+                head = src.read(92)
+                need(len(head) == 92 and atoms > 9, f"invalid compressed XTC header at {step}")
+                magic, count, index, time_ps = struct.unpack_from(">3if", head)
+                length, = struct.unpack_from(">i", head, 88)
+                need(magic == 1995 and struct.unpack_from(">i", head, 52)[0] == atoms
+                     and length > 0, "invalid XTC payload length or atom count")
+                src.seek((length + 3) & ~3, os.SEEK_CUR)
+            expected_ps, = struct.unpack(">f", struct.pack(">f", step*dt))
+            need((count, index, time_ps) == (atoms, step, expected_ps), f"{path.name} frame mismatch at {step}")
+            if step < stop_step:
+                prefix_end = src.tell()
+        need(prefix_end == committed, f"wrong interruption boundary in {path.name}")
+        need(src.tell() == path.stat().st_size, f"short or extra trajectory data in {path.name}")
+
+
+def verify_prefixes(folder, receipt):
+    stop = folder / "interrupted.bin"
+    if "interrupted.bin" not in receipt["artifacts"]:
+        # Early receipts kept only the interrupted checkpoint digest.
+        need(not stop.exists() and not stop.is_symlink() and receipt.get("tool_sha256") != sha(__file__),
+             "missing interrupted.bin receipt")
+        return
+    mid = receipt["interrupted"]
+    need(checkpoint(stop, prefix=True) == mid, "interrupted checkpoint changed")
+    # The v1/v2 common header binds the ABI, SM, atom counts, target, seed,
+    # dt, npme, HMR, grid and physics signature. Step and NPT box can change.
+
+    def identity(path):
+        with path.open("rb") as src:
+            h = src.read(136)
+        return h[12:36], h[48:80], h[92:136]
+
+    need(identity(stop) == identity(folder / "state.cpt"), "restart identity changed")
+    # A saved step has not yet produced a frame, including on an exact
+    # output boundary. Match the checkpoint offsets to whole output records.
+    stamps = stop.read_bytes()[136:336]
+
+    def size(index):
+        return struct.unpack_from("<Q", stamps, 40*index)[0]
+
+    step = mid["step"]
+    with (folder / "energies.csv").open("rb") as src:
+        src.readline()
+        for _ in range(0, step, 100):
+            src.readline()
+        need(src.tell() == size(0), "wrong interruption boundary in energies.csv")
+    dt = receipt["preflight"]["dt"]
+    ns, nw, target = mid["n_solute"], mid["waters"], mid["target"]
+    verify_frames(folder / "traj.trr", ns + 3*nw, dt, 2000, target, step, size(1))
+    if ns:
+        stride = 5000 if receipt["ensemble"] == "npt" else 1000
+        verify_frames(folder / "solute.xtc", ns, dt, stride, target, step, size(3))
 
 
 def verify_receipt(folder, receipt):
@@ -143,6 +222,12 @@ def verify_receipt(folder, receipt):
          end["step"] == end["target"] == summary["nsteps"] == target and
          end["sm"] == mid["sm"] == summary["sm"] and summary["resume_step"] == step and
          summary["meas_steps"] == target-step, "partial or inconsistent restart evidence")
+    verify_prefixes(folder, receipt)
+    with (folder / "energies.csv").open() as src:
+        rows = list(csv.DictReader(src))
+    expect = sorted(set(range(0, target+1, 100)) | {target})
+    need(len(rows) == receipt["energy_records"] and [int(row["step"]) for row in rows] == expect and
+         all(math.isfinite(float(v)) for row in rows for v in row.values()), "missing, duplicate or invalid energies")
     event = f"checkpoint step={step} complete=0 sm={end['sm']} signal=15"
     need(event in (folder / "interrupt.log").read_text(), "SIGTERM receipt missing")
 
@@ -262,7 +347,11 @@ def test_engine(a, output):
     if a.live:
         invoke("interrupt", common, 99, interrupt=True)
         state = output/"state.cpt"
-        interrupted = checkpoint(state)
+        stop = output / "interrupted.bin"
+        with stop.open("xb") as dst:
+            dst.write(state.read_bytes())
+        interrupted = checkpoint(stop)
+        need(sha(state) == interrupted["sha256"], "interrupted checkpoint copy mismatch")
         need(0 < interrupted["step"] < target and not interrupted["complete"], "checkpoint not intermediate")
         receipt["interrupted"] = interrupted
         csvpath = output/"energies.csv"
@@ -283,13 +372,10 @@ def test_engine(a, output):
         receipt["summary"] = summary
         need(csvpath.read_bytes().startswith(prefix) and b"broken" not in csvpath.read_bytes(), "wrong CSV prefix recovery")
         need(b"uncommitted" not in (output/"traj.trr").read_bytes(), "wrong TRR recovery")
-        with csvpath.open() as f:
-            rows = list(csv.DictReader(f))
-        expect = sorted(set(range(0, target+1, 100)) | {target})
-        need([int(row["step"]) for row in rows] == expect and
-             all(math.isfinite(float(v)) for row in rows for v in row.values()), "missing, duplicate or invalid energies")
-        receipt["energy_records"] = len(rows)
+        with csvpath.open() as src:
+            receipt["energy_records"] = sum(1 for _ in csv.DictReader(src))
         before = {p.name: sha(p) for p in output.iterdir() if p.suffix in {".trr",".xtc",".csv",".cpt"}}
+        before[stop.name] = interrupted["sha256"]
         need("already complete" in invoke("idempotent", common), "completed restart executed more steps")
         need(all(sha(output/f) == s for f, s in before.items()), "completed restart changed outputs")
         receipt["artifacts"] = before
@@ -326,6 +412,10 @@ def main():
         old = json.loads((a.verify_receipt / "receipt.json").read_text())
         verify_receipt(a.verify_receipt, old)
         print("Checkpoint and committed output hashes PASS")
+        if "interrupted.bin" in old["artifacts"]:
+            print("Interrupted output prefixes and resumed frame sequence PASS")
+        else:
+            print("Legacy receipt, no interrupted state retained for prefix checks")
         return
     wrapper_test()
     print("Wrapper PASS, PID inheritance, quoting, TERM and 99 exit")

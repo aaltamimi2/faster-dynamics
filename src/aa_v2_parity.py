@@ -57,6 +57,11 @@ NS = {("ddao", "nve"): 0.1, ("ddao", "nvt"): 10.2, ("ddao", "npt"): 5.2, ("w7018
 NS_REF = {("ddao", "nvt", "s2"): 20.2, ("ddao", "nvt", "s4"): 20.2, ("w7018", "nvt", "s2"): 6.2, ("w7018", "nvt", "s4"): 6.2, ("ddao", "nve", "s2"): 0.5, ("w7018", "nve", "s2"): 0.5}
 NS_NVE = 0.5  # engine, and stock with DDAO at 4 fs: a solute that heats up blew up only after 245 to 385 ps in KIRA's runs
 FOUR_FS = ("s4", "s4m", "m3a", "m3b")
+# Every engine run draws its own thermostat and barostat numbers: the engine's built-in start value plus the position in this list, from 1. With one value for all,
+# a single chance event counts in several modes (SOLIS, 2026-12-23: both 4 fs modes of W7018 would come out 0.15 K too warm). Fixed before any run of record and
+# without looking at what the new values give. Stock's run inputs have random values of their own.
+OWN_NOISE = [(s, e, m) for s in ("ddao", "w7018") for e in ("nvt", "npt") for m in ("m1", "m2", "m3a", "m3b")]
+BUILT_IN_SEED = 12345
 DISCARD_PS = 200.0
 START = {"ddao": ROOT / ".work/lyra/runs/g2start_e6a2b98/ddao_chtc.trr", "w7018": WORK / "ref_m0/w7018/start.trr"}
 TOP = {"ddao": "SURF74__q0__pH4p8-AA.top", "w7018": "w7018.top"}
@@ -205,6 +210,7 @@ def engine_run_args(sysk, ens, arm, a, to_step):
     x += (["--hmr"] if hmr else []) + A.lincs_args(dt)
     x += ["--nsttcouple", e] if ens != "nve" else []
     x += ["--nstpcouple", e] if ens == "npt" else []
+    x += ["--ld-seed", str(BUILT_IN_SEED + 1 + OWN_NOISE.index((sysk, ens, arm)))] if ens != "nve" else []
     x += ["--checkpoint", "/w/state.cpt", "--auto-resume"] + (["--trr-every", str(steps(1.0, dt))] if ens == "nve" else [])
     if sysk == "ddao" and ens != "nve":
         x += ["--solute-xtc-every", str(steps(2.0, dt))]
@@ -278,7 +284,8 @@ def one_run(name, a, eng, layout):
             rec["to_step"] = last["to_step"] if last["rc"] == 99 else min(goal, last["to_step"] + next_chunk(state["chunks"], a.chunk))
             start = inp / ("start2" if dt == 0.002 else "start4")
             cmd = A.engine_cmd(eng, sysk, out, ROOT / ".work/aa_inputs" / sysk, engine_run_args(sysk, ens, arm, a, rec["to_step"]), a.engine_env, rec["name"], start)
-            rec["argv"] = [x for x in cmd if "seed" not in x]
+            rec["argv"] = [x for x, before in zip(cmd, ["", *cmd]) if "seed" not in x + before]
+            rec["noise"] = None if ens == "nve" else f"built-in + {1 + OWN_NOISE.index((sysk, ens, arm))}"
             if not on_card(rec, cmd, soft=a.chunk, log_name=f"console.{k}.txt"):
                 continue
             ok = rec.get("rc") in (0, 99)
@@ -726,6 +733,11 @@ def cmd_selftest(a):
            and all(rows_nve(late, x, 21089, y)["N1_drift"]["status"] == "FAIL" for x, y in ((p, False), (first, True))))
     fails += [] if hit else ["windows"]
     print(f"  {'ok   ' if hit else 'WRONG'} windows at constant energy: a warming 2 fs reference changes nothing, an engine that drifts after 100 ps fails" + ("" if hit else f" {two} {four_long} {four_short}"))
+    v = lambda s, e, m, n: (lambda x: x[x.index("--ld-seed") + 1] if "--ld-seed" in x else None)(engine_run_args(s, e, m, argparse.Namespace(nstlist=100, prune=5, nstlist4=40, prune4=5, engine_args="", mode_args={}), n))
+    own = [v(*k, 25000) for k in OWN_NOISE]
+    hit = len(set(own)) == 16 and str(BUILT_IN_SEED) not in own and own == [v(*k, 50000) for k in OWN_NOISE] and v("ddao", "nve", "m1", 25000) is None
+    fails += [] if hit else ["noise"]
+    print(f"  {'ok   ' if hit else 'WRONG'} each of the 16 runs with random numbers has its own start value, the same in every chunk")
     s = score_arm("ddao", "m3a", {**ref, **{f"ddao.{e}.m3a": synth(rng, "ddao", e, short[e], drift=2e-5) for e in short}}.get)
     if s["verdict"] in ("PASS", "FAIL"):
         fails.append("short")
@@ -827,7 +839,7 @@ def cmd_selftest(a):
     if not hit:
         fails.append("chunk loop")
     print(f"  {'ok   ' if hit else 'WRONG'} chunk loop: waits for a busy card, resumes after -maxh, skips finished runs, pauses while HOLD exists, gives each engine chunk a target it reaches, extends a finished engine run, reports a crash after the other runs" + ("" if hit else f" {first} {seen} {again} {n_again} {crash} {longer} {held}"))
-    print("selftest", "FAIL " + ", ".join(fails) if fails else "PASS (28 checks)")
+    print("selftest", "FAIL " + ", ".join(fails) if fails else "PASS (29 checks)")
     return 1 if fails else 0
 
 
