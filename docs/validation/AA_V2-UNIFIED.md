@@ -175,5 +175,25 @@ All paired ABBA benchmarks compared the **exact sealed `.sif` `44eb4f61ff5f…`*
 
 ## 9. Post-Seal Supplemental Controls (Exact Same `.sif` `44eb4f61ff5f…`)
 
-1. **`DDAO` `trans`-Conformer `G0` (`O=C-O-H = -157°`) & `20.2 ns` Opposite-Conformer `m2` Confirmation:** Executing now (`11:32–11:53 CST`); results will be appended cleanly as Section 9.1 without modifying `.sif` `44eb4f61ff5f…`.
-2. **Second-Surfactant Control (`W5C_063_A2_06_AN_EO_SULFONATE`, `q=-1` EO-sulfonate `71` atoms + `1 Na+` + `7,004` TIP3P = `21,084` atoms, `NA` after `SOL`):** Offline CPU prep `100%` PASS (`ASTRA` `198/198` + `21/21` `NA`-after-`SOL` PASS; `LYRA` `G0`/lists/`12`-step rehearsed `29/29 × 4` with `Na+` at `0.24 nm` across PBC; `OPUS` pre-registered scale-invariant limits approved by `orch-auditor-neon` at `09:53 CST`). GPU `G0` executing now (`11:36 CST`), parity `~11:55–15:30 CST`; results will be appended cleanly as Section 9.2 before `19:00 CST`.
+### 9.1 `DDAO` (`SURF74`) `trans`-Conformer `G0` & Opposite-Conformer `m2` Bias Check — **COMPLETE (`PASS`)**
+1. **Instantaneous `G0` Force & Energy Verification on Turned-Away (`trans`) Conformer (`LYRA`, `44eb4f61ff5f…`):** Tested the `40.2 ns` last frame of `ddao.nvt.m1` (`O=C-O-H = -157°`, shifted inside box `start.trr` `cc3d76a519eb`) against `LYRA`'s FP64 oracle and Stock calibrations:
+   - **`m1` & `m2`:** **`29 / 29` PASS** in both modes; all-atom relative force error `1.0e-6` (limit `1.1e-5`), solute `2.1e-6` (limit `5.7e-6`), potential error `0.029 kJ/mol` (limit `8.3`), max force error on the four `-COOH` acid atoms `0.0086` of `1,136 kJ/mol/nm`, SHD lists `0` missing / `0` double. *(Scope: verifies instantaneous forces and energies at one turned-away frame in `m1` and `m2`, complementing the earlier `cis` `-4°`/`-6°` frames; equilibrium `cis`/`trans` populations rest on the long dynamics runs.)*
+2. **Opposite-Conformer `20.2 ns` Supplemental `m2` Run (`VERA` + `OPUS`, `44eb4f61ff5f…`):** Started from Stock `s2`'s final frame (`-COOH` H pointing toward `C=O`), `2.0M` list audits, `0` missed pairs, `0` flags:
+   - **Plain dynamics (`VERA`):** Acid H turned away **`46%`** of the time (Stock `44%`) with `3` flips; plain `Angle = -0.05 ± 0.44 kJ/mol` (limit `±1.5`), `Bond = 0.00 ± 0.09 kJ/mol` (limit `±0.6`).
+   - **Pre-registered equal-direction bias check (`OPUS`):** Extra 20 ns of `m2` from stock's last frame: with all 60 ns, Angle `-0.24 ± 0.26` and Bond `-0.01 ± 0.06 kJ/mol` at equal direction of the acid hydrogen (limits `1.5` and `0.6`; turned away `-0.25 ± 0.31`, towards `C=O` `-0.22 ± 0.45`; coordinate-defined direction on extra run `-0.01 ± 0.27`). Supplemental; the judged `40.2 ns` row stays open as reported in Section 4.2.
+
+### 9.2 Second-Surfactant Control: `W5C_063_A2_06_AN_EO_SULFONATE` (`q=-1` + `1 Na+`)
+- **System:** Anionic branched EO-sulfonate (`CCCCCCCCCC(CCCC)COCCOCCOCCS(=O)(=O)[O-]`, `71` atoms, `q=-1`, `43` H-bond constraints, `0` impropers) + `7,004` TIP3P waters + `1 Na+` counterion (`21,084` total atoms, `[ molecules ]` order `SUR 1 / SOL 7004 / NA 1` with `NA` after `SOL`).
+- **Offline CPU Loader & Atom-Order Parity (`ASTRA`, `44eb4f61ff5f…`):** **`PASS`** (`198/198` active fields vs pinned GROMACS `2026.4` at `2` & `4 fs HMR`, `8/8` topologies exact, `21/21` `NA`-after-`SOL` tag checks + `12/12` `G0`/`TRR` permutation checks mapping external index `21083 <->` canonical `71`, `5/5` expected refusals).
+- **Step-0 FP64 `G0`, Lists & `12`-Step `r-RESPA` Verification (`LYRA`, `44eb4f61ff5f…`):** **`PASS` in ALL 4 MODES** (including `start4` with `Na+` placed **`0.241 nm`** from sulfonate `O3` across a box corner so all `33` in-cutoff surfactant atoms cross a periodic boundary!):
+
+| Mode | `G0` | All Forces (rel) | Solute + `Na+` Forces | `U_pot` Error (`kJ/mol`) | `12`-Step Fwd `x` RMS (`nm`) | `6` Fwd + `6` Back (`nm`) |
+|---|---:|---:|---:|---:|---:|---:|
+| **`m1`** | **29 / 29** | `9.5e-7` | `1.4e-6` | `0.018` | `7.4e-7` | — |
+| **`m2`** | **29 / 29** | `9.5e-7` | `1.4e-6` | `0.019` | `7.3e-7` | `7.8e-7` |
+| **`m3a`** | **29 / 29** | `9.7e-7` | `1.7e-6` | `0.046` | `6.2e-7` | — |
+| **`m3b`** | **29 / 29** | `9.7e-7` | `1.7e-6` | `0.046` | `6.2e-7` | `6.3e-7` |
+| *Limit* | *29 / 29* | *`1.2e-5`* | *`7.5e-6`* | *`8.4`* | *`4.0e-6`* | *`6.0e-6`* |
+
+  - Lists (`~1.013M` water + `17,200` solute-water pairs): `0` missing / `0` double across all 4 modes. Direct `Na+`–`O3` contact (`0.241 nm` across PBC): force error `0.0017 / 215.5 kJ/mol/nm` on `Na+` and `0.0041 / 581.5 kJ/mol/nm` on `O3`.
+- **Thermodynamic & Structural Parity (`VERA` + `OPUS`, `44eb4f61ff5f…`):** Launched at `11:51 CST` under pre-registered scale-invariant limits (`Angle 2.2%`, `Bond 3.6%`, `Rg 0.034 nm`, `trans 0.08` over the `9` non-branch torsions; bulk unchanged; Stock `s2 40.2 ns`, `s4` + `m1`–`m3b` `20.2 ns` + NVE + NPT). Final parity table will be appended upon completion (`~15:30 CST`, `> 3.5 h` ahead of `19:00 CST`).
