@@ -107,9 +107,9 @@ All `24` production parity runs used the **exact sealed `.sif` `44eb4f61ff5f…`
 
 ## 5. Mandatory Physical Method Disclosures (Caveats)
 
-1. **`mode3_water_dynamics` (Mode 3 `4 fs` HMR water kinetics):** Mode 3 moves mass from the oxygen to the hydrogens of water (`m_H = 3.024 u`, `m_O = 11.968 u`), matching `mass-repartition-factor 3` in Stock GROMACS. Equilibrium averages remain within limits, but at **equal temperature** water self-diffusion is **`12 ± 0%` lower** than Stock at `2 fs` (identical to Stock at `4 fs` HMR: `12 ± 1%` lower; unadjusted NVE runs that were `1–2 K` colder show `14–16%` raw difference). **Do not use Mode 3 (`m3a`/`m3b`) for water diffusion, viscosity, or transport kinetics — equilibrium sampling only.**
-2. **`mode3_bond_angle_shift` (Mode 3 `4 fs` discrete-timestep shift in Potential, Bond, and Angle):** Measured directly over `40.2 ns` (`s4` vs `s2`, `kJ/mol`, Stock `4 fs` / Engine `4 fs`, both relative to Stock `2 fs`): **DDAO Potential `-48.1 ± 8.4` / `-66.0 ± 7.9`**, **DDAO Bond `+1.0 ± 0.1` / `+0.9 ± 0.1`**, **DDAO Angle `+1.0 ± 0.4` / `+0.5 ± 0.4`**, **W7018 Potential `-52.5 ± 20.3` / `-49.7 ± 17.5`**. Because Stock `4 fs` itself exceeds the `0.6 kJ/mol` Bond tolerance relative to Stock `2 fs`, compare Potential, Bond, and Angle only between runs at the same timestep (`m3a`/`m3b` judged against `s4` on these three terms, and against `s2` on all other rows).
-3. **Mode 2 / Mode 3b (`r-RESPA`, `--npme 2`) mean pressure shift:** Updating reciprocal PME forces every 2nd step introduces a systematic shadow-Hamiltonian pressure shift of **`+1.5 ± 0.5 bar` at `2 fs`** (`m2 +2.1 bar` vs same-step Stock) and **`+4.0 ± 0.5 bar` at `4 fs`** (`m3b +3.4 bar` vs same-step Stock) — far inside the `±15 bar` tolerance, with negligible NPT density impact (`-0.09 ± 0.18` and `-0.40 ± 0.24 kg/m³`, limit `±3.9 kg/m³`).
+1. **`mode3_water_dynamics` (Mode 3 `4 fs` HMR water kinetics):** Mode 3 moves mass from the oxygen to the hydrogens of water (`m_H = 3.024 u`, `m_O = 11.968 u`), matching `mass-repartition-factor 3` in Stock GROMACS. Equilibrium averages remain within limits, but at **equal temperature** water self-diffusion across all three validated boxes (`W7018`, `DDAO`, `W5C_063`) is **`12 to 14%` lower** than Stock at `2 fs` (matching Stock at `4 fs` HMR: `11 to 14%` lower; unadjusted NVE runs that were `1–2 K` colder show `14–16%` raw difference). **Do not use Mode 3 (`m3a`/`m3b`) for water diffusion, viscosity, or transport kinetics — equilibrium sampling only.**
+2. **`mode3_bond_angle_shift` (Mode 3 `4 fs` discrete-timestep shift in Potential, Bond, and Angle):** Measured directly over `40.2 ns` (`s4` vs `s2`, `kJ/mol`, Stock `4 fs` / Engine `4 fs`, both relative to Stock `2 fs`): **DDAO Potential `-48.1 ± 8.4` / `-66.0 ± 7.9`**, **DDAO Bond `+1.0 ± 0.1` / `+0.9 ± 0.1` (`6.1%`)**, **DDAO Angle `+1.0 ± 0.4` / `+0.5 ± 0.4` (`1.4%`)**, **W7018 Potential `-52.5 ± 20.3` / `-49.7 ± 17.5`**; confirmed independently on **`W5C_063` Stock `4 fs` vs `2 fs`**: **Bond `+2.37 ± 0.17` (`5.9%`)**, **Angle `+2.77 ± 0.52` (`1.6%`)**, **Potential `-63 ± 10 kJ/mol`**. Because Stock `4 fs` itself exceeds the Bond tolerance relative to Stock `2 fs`, compare Potential, Bond, and Angle only between runs at the same timestep (`m3a`/`m3b` judged against `s4` on these three terms, and against `s2` on all other rows).
+3. **Mode 2 / Mode 3b (`r-RESPA`, `--npme 2`) mean pressure shift:** Updating reciprocal PME forces every 2nd step introduces a systematic shadow-Hamiltonian pressure shift of **`+1.5 ± 0.5 bar` at `2 fs`** (`+2.3 ± 0.6 bar` on `W5C_063`) and **`+4.0 ± 0.5 bar` at `4 fs`** (`+3.8 ± 1.0 bar` on `W5C_063`) — far inside the `±15 bar` tolerance, with negligible NPT density impact (`<= 0.40 kg/m³`, limit `±3.9 kg/m³`).
 
 ---
 
@@ -169,7 +169,7 @@ All paired ABBA benchmarks compared the **exact sealed `.sif` `44eb4f61ff5f…`*
 - **Verdict:** **`RELEASE GATE PASS 44eb4f61ff5f`** — **`205` requirements hold, `0` do not**, `1` pre-registered open row disclosed verbatim (`DDAO m2 Angle`).
 - **Manifest SHA-256:** `43e0fc848a50088a9dfe0bba8eae30aba1a3f1cdeb309352c6dcc48e65a38946`
 - **Gate Receipt SHA-256:** `e9dcf10364e9c0dfb3b6cd9e68e093f1c753b5b8cb249e35506fe0c0b0e7f918` (independently reproduced byte-for-byte by `NEON`)
-- **R: Qualification Archives (`/mnt/r/gmx5x-lab/releases/aa_v2_34cf70a/`):** `AA_V2-UNIFIED.md`, `manifest_34cf70a_final.json`, `manifest_34cf70a_final.gate.json`, `qual_archives/site_expanse_56681844.tar.gz`, `qual_archives/site_euler_185412.tar.gz`, `qual_archives/lyra_g0_34cf70a_sif.tar.gz`, `qual_archives/local_rtx4080_34cf70a_receipts.tar.gz`.
+- **R: Qualification Archives (`/mnt/r/gmx5x-lab/releases/aa_v2_34cf70a/`):** `AA_V2-UNIFIED.md`, `manifest_34cf70a_final.json`, `manifest_34cf70a_final.gate.json`, `qual_archives/site_expanse_56681844.tar.gz`, `qual_archives/site_euler_185412.tar.gz`, `qual_archives/lyra_g0_34cf70a_sif.tar.gz`, `qual_archives/local_rtx4080_34cf70a_receipts.tar.gz`, `qual_archives/lyra_trans_and_w5c_34cf70a.tar.gz`, `qual_archives/w5c063_parity_34cf70a_receipts.tar.gz`.
 
 ---
 
@@ -182,7 +182,7 @@ All paired ABBA benchmarks compared the **exact sealed `.sif` `44eb4f61ff5f…`*
    - **Plain dynamics (`VERA`):** Acid H turned away **`46%`** of the time (Stock `44%`) with `3` flips; plain `Angle = -0.05 ± 0.44 kJ/mol` (limit `±1.5`), `Bond = 0.00 ± 0.09 kJ/mol` (limit `±0.6`).
    - **Pre-registered equal-direction bias check (`OPUS`):** Extra 20 ns of `m2` from stock's last frame: with all 60 ns, Angle `-0.24 ± 0.26` and Bond `-0.01 ± 0.06 kJ/mol` at equal direction of the acid hydrogen (limits `1.5` and `0.6`; turned away `-0.25 ± 0.31`, towards `C=O` `-0.22 ± 0.45`; coordinate-defined direction on extra run `-0.01 ± 0.27`). Supplemental; the judged `40.2 ns` row stays open as reported in Section 4.2.
 
-### 9.2 Second-Surfactant Control: `W5C_063_A2_06_AN_EO_SULFONATE` (`q=-1` + `1 Na+`)
+### 9.2 Second-Surfactant Control: `W5C_063_A2_06_AN_EO_SULFONATE` (`q=-1` + `1 Na+`) — **COMPLETE (`0` FAIL, `98 / 100` `OPUS` / `82 / 84` `VERA` PASS, `2` OPEN Accepted under PI-Signed Option 1)**
 - **System:** Anionic branched EO-sulfonate (`CCCCCCCCCC(CCCC)COCCOCCOCCS(=O)(=O)[O-]`, `71` atoms, `q=-1`, `43` H-bond constraints, `0` impropers) + `7,004` TIP3P waters + `1 Na+` counterion (`21,084` total atoms, `[ molecules ]` order `SUR 1 / SOL 7004 / NA 1` with `NA` after `SOL`).
 - **Offline CPU Loader & Atom-Order Parity (`ASTRA`, `44eb4f61ff5f…`):** **`PASS`** (`198/198` active fields vs pinned GROMACS `2026.4` at `2` & `4 fs HMR`, `8/8` topologies exact, `21/21` `NA`-after-`SOL` tag checks + `12/12` `G0`/`TRR` permutation checks mapping external index `21083 <->` canonical `71`, `5/5` expected refusals).
 - **Step-0 FP64 `G0`, Lists & `12`-Step `r-RESPA` Verification (`LYRA`, `44eb4f61ff5f…`):** **`PASS` in ALL 4 MODES** (including `start4` with `Na+` placed **`0.241 nm`** from sulfonate `O3` across a box corner so all `33` in-cutoff surfactant atoms cross a periodic boundary!):
@@ -196,4 +196,30 @@ All paired ABBA benchmarks compared the **exact sealed `.sif` `44eb4f61ff5f…`*
 | *Limit* | *29 / 29* | *`1.2e-5`* | *`7.5e-6`* | *`8.4`* | *`4.0e-6`* | *`6.0e-6`* |
 
   - Lists (`~1.013M` water + `17,200` solute-water pairs): `0` missing / `0` double across all 4 modes. Direct `Na+`–`O3` contact (`0.241 nm` across PBC): force error `0.0017 / 215.5 kJ/mol/nm` on `Na+` and `0.0041 / 581.5 kJ/mol/nm` on `O3`.
-- **Thermodynamic & Structural Parity (`VERA` + `OPUS`, `44eb4f61ff5f…`):** Launched at `11:51 CST` under pre-registered scale-invariant limits (`Angle 2.2%`, `Bond 3.6%`, `Rg 0.034 nm`, `trans 0.08` over the `9` non-branch torsions; bulk unchanged; Stock `s2 40.2 ns`, `s4` + `m1`–`m3b` `20.2 ns` + NVE + NPT). Final parity table will be appended upon completion (`~15:30 CST`, `> 3.5 h` ahead of `19:00 CST`).
+- **Full Thermodynamic & Structural Parity (`VERA` + `OPUS`, exact `.sif` `44eb4f61ff5f…`, completed `2026-12-23 16:39 CST`, `> 2.3 h` before `19:00 CST` deadline):**
+  - **Pre-registration & blinding:** All limits were fixed from Stock (`s2 40.2 ns`, `s4 20.2 ns`, `limits_before_engine_results.txt` SHA `84935301901b…`) before any engine average was read (at `15:01 CST`, still unread, `VERA` tightened Bond from `3.61%` to the approved `3.6%`). The PI signed `YES` at `15:31 CST` to apply the exact `09:05 CST` Option 1 rule to `W5C_063` prior to unblinding.
+  - **Total production volume:** **`58.9 million` steps**, **`11.8 million` live pair-list audits**, **`0` missed pairs**, **`0` double pairs**, **`0` overflow flags**, **`0` constraint warnings**.
+  - **First look (`20.2 ns` NVT + NVE + NPT):** `NVE` **`40 / 40` (`OPUS`) / `24 / 24` (`VERA`) PASS**, `NPT` **`20 / 20` PASS** (`density <= 0.33 kg/m³` vs `3.9` limit across all 4 modes), `m3a` & `m3b` **`25 / 25` (`OPUS`) / `21 / 21` (`VERA`) PASS** with zero extension; only `m1` & `m2` (`Rg` & `trans fraction` open, `0` FAIL) ran the single approved `2×` extension to `40.2 ns`.
+  - **Final Dual-Scorer Sign-Off (`parity.json` SHA `fa14a2c8b3f5…`, `score_final.txt` SHA `a72113604c84…`):**
+    - **`OPUS`:** **`98 / 100` rows PASS, `2` OPEN, `0` FAIL** (`m3a 25/25`, `m3b 25/25`, `m1 24/25`, `m2 24/25`).
+    - **`VERA`:** **`82 / 84` rows PASS, `2` OPEN, `0` FAIL** (`m3a 21/21`, `m3b 21/21`, `m1 20/21`, `m2 20/21`) — **`100%` row-by-row verdict agreement** with `OPUS`. Both open rows are accepted under PI-signed Option 1 (not counted as passed).
+
+| Observable (`Engine − Stock ± SE`) | Limit (`2 fs / 4 fs`) | `m1` (`40.2 ns`) | `m2` (`40.2 ns`) | `m3a` (`20.2 ns`) | `m3b` (`20.2 ns`) |
+|---|---:|---:|---:|---:|---:|
+| Potential energy (`kJ/mol`) | `83.6` | `-14.7 ± 5.4` | `-1.1 ± 6.6` | `-5.5 ± 11.5` | `+20.2 ± 13.3` |
+| Temperature (`K`) | `0.25` | `-0.024 ± 0.018` | `-0.018 ± 0.016` | `-0.024 ± 0.021` | `+0.008 ± 0.025` |
+| Pressure (`bar`) | `15` | `-0.6 ± 0.4` | `+1.7 ± 0.4` | `-5.2 ± 0.7` | `-1.4 ± 0.8` |
+| Bond (`kJ/mol`) | `1.436 / 1.521` | `+0.11 ± 0.19` | `+0.01 ± 0.17` | `-0.07 ± 0.20` | `-0.47 ± 0.18` |
+| Angle (`kJ/mol`) | `3.881 / 3.941` | `-0.05 ± 0.68` | `-0.29 ± 0.61` | `-0.20 ± 0.60` | `-1.17 ± 0.57` |
+| Radius of gyration `Rg` (`nm`) | `0.034` | **`-0.0155 ± 0.0108, OPEN`** | `-0.0035 ± 0.0120` | `+0.0042 ± 0.0124` | `+0.0059 ± 0.0116` |
+| `Trans` fraction (`9` non-branch torsions) | `0.08` | `-0.036 ± 0.019` | **`-0.0295 ± 0.0192, OPEN`** | `-0.025 ± 0.020` | `-0.025 ± 0.021` |
+| NPT density (`kg/m³`) | `3.9` | `+0.10 ± 0.24` | `+0.16 ± 0.32` | `+0.33 ± 0.25` | `+0.25 ± 0.32` |
+| Water `g_OO(r)` max diff (excl. `Na+`) | `0.05` | `0.015` | `0.028` | `0.011` | `0.013` |
+| NVE drift (`10⁻⁵ kJ/mol/ps/atom`) | `22.6 / 5.1 / 7.4 / 5.0` | `-1.82` | `-1.81` | `-1.07` | `-1.12` |
+| **Rows Passed (`OPUS` / `VERA`)** | | **`24/25` (`20/21`)** | **`24/25` (`20/21`)** | **`25/25` (`21/21`)** | **`25/25` (`21/21`)** |
+
+  - **Mandatory Verbatim Option 1 Open-Row Disclosures:**
+    - `W5C_063 m1 Rg: engine 0.5459 nm, stock 0.5614 nm, difference -0.0155 ± 0.0108, interval -0.0370 to +0.0061, limit ±0.034`
+    - `W5C_063 m2 trans fraction: engine 0.5937, stock 0.6232, difference -0.0295 ± 0.0192, interval -0.0678 to +0.0088, limit ±0.08; error blocks 4.4 correlation lengths long, 5 required`
+  - **First-Half vs Second-Half Breakdown (`09:05` rule):** `m1` `Rg` `-0.011 ± 0.014` (1st half) and `-0.020 ± 0.012 nm` (2nd half); `m2` `trans fraction` `-0.044 ± 0.024` (1st half) and `-0.015 ± 0.025` (2nd half).
+  - **Context & Transparency Note:** The long flexible EO-sulfonate chain reconfigures slowly, so after `40.2 ns` `m1 Rg`'s `±2 SE` interval still reaches `0.003 nm` past `±0.034` and `m2 trans`'s error blocks are `4.4` correlation lengths (`5` required, though its entire `±2 SE` interval lies within `±0.08`). All four engine modes lie `0.025–0.036` below Stock `s2` on `trans fraction` because they share one Stock `s2` reference (`0.6232`); Stock's own `4 fs` run gives `0.569` (`-0.054 ± 0.024`, lower than every engine mode), and pooling all four modes (`120 ns`) against both Stock runs (`60 ns`, extra comparison, not judged) gives `Rg = -0.002 ± 0.008 nm` and `trans = -0.012 ± 0.013` — no sign of an engine bias (while noting these runs alone cannot rule out a very small effect).
