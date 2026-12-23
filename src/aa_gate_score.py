@@ -109,7 +109,7 @@ SPEC_A2_BYTES = 44364
 SPEC_V10_SHA256 = "b4f99b74f6505cdc6ff0cf385d0e0c3d3dbaf2f8766596b4a473b617e40bda1c"  # the locked v1.0 prefix
 SPEC_V10_BYTES = 33486
 ADDENDUM = "AA-SPEC-ADDENDUM-1 (2026-12-20 04:40 CST)"  # the G0-CAL addendum; Addendum 2 changes no G0-CAL rule
-SCORER_VERSION = "aa_gate_score/2.2"
+SCORER_VERSION = "aa_gate_score/2.3"
 TMP_DIR = _ROOT / ".work" / "lyra" / "tmp"
 
 
@@ -950,32 +950,73 @@ def list_check(S, x32, H32, ent, lst, radius, kind):
         fmt.append("list entry outside the entity id range")
         pairs = pairs[(pairs.min(1) >= 0) & (pairs.max(1) < ne)]
     have = np.unique(np.minimum(pairs[:, 0], pairs[:, 1]) * ne + np.maximum(pairs[:, 0], pairs[:, 1]))
-    i, j, _, r2 = O.find_pairs(x32.astype(np.float64), H32.astype(np.float64), float(radius))
-    excl = np.isin(i * N + j, S["excl_keys"])
-    ei, ej = ent[i], ent[j]
-    inter = ei != ej
-    req_inter = inter & ~excl if kind == "L0" else inter
-    req_intra = ~inter & ~excl
-    k_inter = np.minimum(ei, ej) * ne + np.maximum(ei, ej)
-    k_intra = ei * ne + ei
-    need_inter = np.unique(k_inter[req_inter])
-    need_intra = np.unique(k_intra[req_intra])
-    miss_inter = np.setdiff1d(need_inter, have)
-    miss_intra = np.setdiff1d(need_intra, have)
-    first = []
-    for kk in np.concatenate([miss_inter[:10], miss_intra[:10]]):
-        sel = np.where(((k_inter == kk) & req_inter) | ((k_intra == kk) & req_intra))[0][:1]
-        if len(sel):
-            s = sel[0]
+    ekeys = np.unique(S["excl_keys"])
+    # The pairs come in parts, in the order of O.find_pairs; only entity keys are kept (holding all pairs took 2.6 GB at 1.70 nm).
+    n_pairs = n_excl_inter = 0
+    need, miss, lost_excl = ([], []), ([], []), []  # [0] inter-entity, [1] intra-entity
+    for i, j, r2 in pairs_in_parts(x32.astype(np.float64), H32.astype(np.float64), float(radius)):
+        n_pairs += len(i)
+        excl = _in_sorted(i * N + j, ekeys)
+        ei, ej = ent[i], ent[j]
+        inter = ei != ej
+        key = np.minimum(ei, ej) * ne + np.maximum(ei, ej)  # intra-entity: e * ne + e
+        for w, req in enumerate((inter & ~excl if kind == "L0" else inter, ~inter & ~excl)):
+            q = np.flatnonzero(req)
+            k, first_at = np.unique(key[q], return_index=True)
+            need[w].append(k)
+            lost = ~_in_sorted(k, have)
+            s = q[first_at[lost]]
+            miss[w].append((k[lost], i[s], j[s], r2[s]))
+        excl_inter = inter & excl
+        n_excl_inter += int(excl_inter.sum())
+        k = np.unique(key[excl_inter])
+        lost_excl.append(k[~_in_sorted(k, have)])
+    need_inter, need_intra = (np.unique(np.concatenate(q)) if q else np.zeros(0, np.int64) for q in need)
+    n_miss, first = [], []
+    for q in miss:
+        k, i, j, r2 = (np.concatenate(c) for c in zip(*q)) if q else (np.zeros(0, np.int64),) * 4
+        k, first_at = np.unique(k, return_index=True)  # the first pair of each missing key, in the order of the parts
+        n_miss.append(len(k))
+        for kk, s in zip(k[:10], first_at[:10]):
             first.append(dict(entities=[int(kk // ne), int(kk % ne)], atoms=[int(i[s]), int(j[s])],
                               r=float(np.sqrt(r2[s]))))
-    excl_inter = inter & excl
-    return dict(ok=not fmt and len(miss_inter) == 0 and len(miss_intra) == 0, format_errors=fmt, count=count,
-                capacity=cap, n_entities=ne, atom_pairs_within_radius=int(len(i)),
+    return dict(ok=not fmt and n_miss == [0, 0], format_errors=fmt, count=count,
+                capacity=cap, n_entities=ne, atom_pairs_within_radius=n_pairs,
                 required_inter_entity_pairs=int(len(need_inter)), required_intra_ee_entries=int(len(need_intra)),
-                missing_inter=int(len(miss_inter)), missing_intra_ee=int(len(miss_intra)), first_missing=first,
-                excluded_inter_entity_atom_pairs=int(excl_inter.sum()),
-                excluded_inter_entity_uncovered=int(len(np.setdiff1d(np.unique(k_inter[excl_inter]), have))))
+                missing_inter=n_miss[0], missing_intra_ee=n_miss[1], first_missing=first,
+                excluded_inter_entity_atom_pairs=n_excl_inter,
+                excluded_inter_entity_uncovered=int(len(np.unique(np.concatenate(lost_excl)))) if lost_excl else 0)
+
+
+def _in_sorted(k, ref):
+    """k in ref, for a sorted ref."""
+    if not len(ref):
+        return np.zeros(len(k), bool)
+    return ref[np.minimum(np.searchsorted(ref, k), len(ref) - 1)] == k
+
+
+def pairs_in_parts(x, H, rcut, part=1 << 19):
+    """The pairs of O.find_pairs, same rule and same order, as parts (i, j, r2). Its limits on the box apply."""
+    Hinv = np.linalg.inv(H)
+    diag = np.diag(H).copy()
+    off = float(np.abs(H - np.diag(diag)).sum())
+    if off > 1e-3 * diag.min():
+        raise ValueError("general triclinic boxes are not supported")
+    margin = 2.0 * off + 1e-7
+    if rcut + margin >= 0.5 * diag.min():
+        raise ValueError("cut-off exceeds half the box")
+    s = x @ Hinv
+    s -= np.floor(s)
+    xw = s * diag
+    xw = np.where(xw >= diag, xw - diag, xw)
+    xw = np.where(xw < 0.0, 0.0, xw)
+    P = O.cKDTree(xw, boxsize=diag).query_pairs(rcut + margin, output_type="ndarray")
+    for a in range(0, len(P), part):
+        i, j = P[a:a + part].min(1).astype(np.int64), P[a:a + part].max(1).astype(np.int64)
+        dr = O.min_image(x[j] - x[i], H, Hinv)
+        r2 = np.einsum("ij,ij->i", dr, dr)
+        k = r2 < rcut * rcut
+        yield i[k], j[k], r2[k]
 
 
 def read_u32(path):

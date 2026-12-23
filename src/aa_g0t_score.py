@@ -42,7 +42,7 @@ from pathlib import Path
 import numpy as np
 
 _HERE = Path(__file__).resolve().parent
-GATE_SCORE_SHA256 = "ea7d058273f78b67fe8cb917a026a6c9d517ae249a952ab46d0dd5bcd04e8fc3"
+GATE_SCORE_SHA256 = "1e6808e844208b13bb5109727d6ab873781227c7ad232e619c73b6717b955964"
 
 
 def _sha256_file(p):
