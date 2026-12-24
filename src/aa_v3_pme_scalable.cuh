@@ -421,6 +421,13 @@ AA_D void aaPmePassFlags(const AaPmeDev& p, int block, AaAccumulators* d_acc) //
         atomicOr(&d_acc->overflowFlags, *p.d_flags);
     }
 }
+// The same number, but the compiler no longer knows that. What follows from it is computed again instead of being kept in registers during a pass
+// of the transform, which needs all of them.
+AA_D int aaPmeAgain(int v)
+{
+    asm volatile("" : "+r"(v));
+    return v;
+}
 template<bool Beams>
 __global__ void __launch_bounds__(fft::planeThreads, 2) aaPmeForwardKernel(const AaPmeDev p, AaAccumulators* __restrict__ d_acc)
 {
@@ -482,6 +489,10 @@ __global__ void __launch_bounds__(fft::planeThreads, 2) aaPmeForwardKernel(const
         work.forward(step);
     }
     __syncthreads();
+    if constexpr (Beams)
+    {
+        beam = aaPmeBeam(f, aaPmeAgain(block));
+    }
     work.leave(p.d_spectrum + size_t(Beams ? beam.x : block) * f.stride + size_t(Beams ? beam.y : 0) * f.columns);
     aaPmeWaveTable(p, block + int(threadIdx.x) * int(gridDim.x));
 }
@@ -562,16 +573,26 @@ AA_D void aaPmeAddTotals(double (&t)[7], AaAccumulators* d_acc)
     }
 }
 
+// 3 blocks per SM instead of 4 with energies: 80 registers instead of 64, because the sums don't fit beside radix 13 (spills on sm_90)
 template<bool CalcEV>
-__global__ void __launch_bounds__(fft::lineThreads, 4) aaPmeLinesKernel(const AaPmeDev p, AaAccumulators* __restrict__ d_acc)
+__global__ void __launch_bounds__(fft::lineThreads, (CalcEV ? 3 : 4)) aaPmeLinesKernel(const AaPmeDev p, AaAccumulators* __restrict__ d_acc)
 {
     extern __shared__ float2 s_line[];
     const fft::Plan&         f    = p.f;
-    const int                line = blockIdx.x * f.lines + (threadIdx.x & (f.lines - 1));
-    const int                y = fft::quotient(line, f.perColumns), z = line - y * f.columns;
-    const bool               used = y < f.ny && z <= f.half; // the others only fill a cache line
-    const float2             v = used ? p.d_wave[kMeshAxisMax + y] : make_float2(0.0f, 0.0f), w = used ? p.d_wave[2 * kMeshAxisMax + z] : v;
-    const float              across = fmaf(v.x, v.x, w.x * w.x), scale = v.y * w.y;
+    int                      y, z;
+    bool                     used; // the other lines only fill a cache line
+    float                    waveY, waveZ, across, scale;
+    const auto               modes = [&] {
+        const int line = blockIdx.x * f.lines + (threadIdx.x & (f.lines - 1));
+        y = fft::quotient(line, f.perColumns), z = line - y * f.columns;
+        used = y < f.ny && z <= f.half;
+        const float2 v = used ? p.d_wave[kMeshAxisMax + y] : make_float2(0.0f, 0.0f), w = used ? p.d_wave[2 * kMeshAxisMax + z] : v;
+        waveY = v.x, waveZ = w.x, across = fmaf(v.x, v.x, w.x * w.x), scale = v.y * w.y;
+    };
+    if constexpr (!CalcEV) // on their way during the first passes, which have no register to spare in a step with energies
+    {
+        modes();
+    }
     for (int i = blockIdx.x * fft::lineThreads + threadIdx.x; i < p.lists; i += gridDim.x * fft::lineThreads)
     {
         p.d_count[size_t(i) * kMeshCounterStep] = 0; // 'forward' is done with the lists
@@ -590,11 +611,15 @@ __global__ void __launch_bounds__(fft::lineThreads, 4) aaPmeLinesKernel(const Aa
         lines.forward(i);
     }
     __syncthreads();
+    if constexpr (CalcEV)
+    {
+        modes();
+    }
     lines.middle<CalcEV>(solve);
     if constexpr (CalcEV) // before the way back, which needs the registers
     {
         double t[7];
-        aaPmeModeTotals(sum, v.x, w.x, y == f.edgeY, z == f.half, z == 0 || z == f.half ? 0.5 : 1.0, t);
+        aaPmeModeTotals(sum, waveY, waveZ, y == f.edgeY, z == f.half, z == 0 || z == f.half ? 0.5 : 1.0, t);
         aaPmeAddTotals<fft::lineThreads / 32>(t, d_acc);
     }
     for (int i = inner; i > 0; --i)
@@ -667,8 +692,7 @@ __global__ void __launch_bounds__(fft::planeThreads, 2)
     }
     __syncthreads();
     // The first charge is on its way while the last pass runs.
-    const int  all = aaPmeBlockCounts<Beams>(p, p.d_counted, 1, block, count);
-    int        k = threadIdx.x, charge = 0;
+    int        all = aaPmeBlockCounts<Beams>(p, p.d_counted, 1, block, count), k = threadIdx.x, charge = 0;
     uint4      e  = make_uint4(0, 0, 0, 0);
     AaPmeEntry at = { 0, 0 };
     const auto request = [&] {
@@ -682,6 +706,14 @@ __global__ void __launch_bounds__(fft::planeThreads, 2)
     }
     work.fill();
     __syncthreads();
+    if constexpr (!Beams)
+    {
+        k = aaPmeAgain(int(threadIdx.x)), all = count[0] + count[1] + count[2] + count[3];
+        if (k < all)
+        {
+            at = aaPmeEntry<Beams>(p, count, block, k);
+        }
+    }
     const float3 inv   = d_box->invBox;
     const float3 perNm = make_float3(float(f.nx) * inv.x, float(f.ny) * inv.y, float(2 * f.half) * inv.z);
     while (k < all)

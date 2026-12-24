@@ -39,6 +39,54 @@ std::vector<T> down(const T* d, size_t n)
     return v;
 }
 
+#ifdef CUDA_ON_CPU
+// On the CPU the shared memory is an array that is larger than the part of a block. What lies behind that part must not be read (the forces would be no
+// numbers) or written.
+namespace gmx5x
+{
+namespace aa
+{
+namespace v3
+{
+extern float2 s_mesh[], s_line[];
+}
+} // namespace aa
+} // namespace gmx5x
+struct BehindTheBlock
+{
+    static constexpr size_t   all  = 1 << 16; // tests/cuda_on_cpu/build.sh
+    static constexpr uint32_t mark = 0x7fc01234U; // not a number
+    size_t                    mesh = 0, line = 0;
+    explicit BehindTheBlock(const AaPmeSizes& s)
+    {
+        if (s.mode == AaMeshMode::CuFft) mesh = line = all;
+        else mesh = (fft::planeBytes(s.f) + 7) / 8, line = (std::max(fft::lineBytes(s.f, s.f.nx, 2), fft::lineBytes(s.f, s.f.ny, 1)) + 7) / 8;
+        visit([](uint32_t& v) { v = mark; });
+    }
+    bool untouched()
+    {
+        bool same = true;
+        visit([&](uint32_t& v) { same = same && v == mark; });
+        return same;
+    }
+    template<class F>
+    void visit(F&& f)
+    {
+        for (const auto& part : { std::make_pair(s_mesh, mesh), std::make_pair(s_line, line) })
+        {
+            uint32_t* bits = reinterpret_cast<uint32_t*>(part.first);
+            for (size_t i = 2 * part.second; i < 2 * all; ++i) f(bits[i]);
+        }
+    }
+};
+#else
+struct BehindTheBlock // a GPU stops by itself
+{
+    explicit BehindTheBlock(const AaPmeSizes&) {}
+    bool untouched() { return true; }
+};
+#endif
+
 int main(int argc, char** argv)
 {
     if (argc < 13) return 2;
@@ -153,6 +201,7 @@ int main(int argc, char** argv)
     AaBoxState*       d_box = up(std::vector<AaBoxState>{ sys.box });
     AaAccumulatorsV3* d_acc = up(std::vector<AaAccumulatorsV3>(1));
     const AaPmeSizes& size  = mesh.sizes();
+    BehindTheBlock    behind(size);
     const AaPmeDev&   dev   = mesh.device();
     const auto        locate = [&](const AaPmeLocate& guest) { aaPmeLocateKernel<<<guest.blocks(), kMeshGuestBlock, 0, stream>>>(guest); };
     const auto        step   = [&](bool energies) {
@@ -244,6 +293,11 @@ int main(int argc, char** argv)
     {
         if (c != 0 && size.mode != AaMeshMode::CuFft) bad = 1, std::printf("FAIL a list is not empty after the step\n");
     }
+    if (!behind.untouched())
+    {
+        std::printf("FAIL a kernel has written behind the shared memory of its block\n");
+        bad = 1;
+    }
     static const char* names[] = { "planes", "beams", "cuFFT" };
     std::printf("%s, mesh %d x %d x %d, %d lists of %d, %.1f MB, energy %.4f\n", names[int(size.mode)], nx, ny, nz, size.lists, size.capacity, double(mesh.deviceBytes()) / 1048576, energy);
     if (FILE* out = std::fopen(argv[1], "wb"))
@@ -259,14 +313,26 @@ int main(int argc, char** argv)
     // ------------------------------------------------------------------------------------------------------------- timing
     if (const char* n = std::getenv("STEPS"))
     {
-        const int  steps = std::max(1, std::atoi(n));
-        const auto time  = [&](auto&& work) {
-            for (int i = 0; i < steps / 4; ++i) work();
-            CHECK(cudaStreamSynchronize(stream));
+        constexpr int perGraph = 20; // graphs of many steps, as in the engine
+        const int     graphs   = std::max(1, std::atoi(n) / perGraph), steps = graphs * perGraph;
+        const auto    time     = [&](auto&& work) {
+            cudaGraph_t     graph;
+            cudaGraphExec_t exec;
+            CHECK(cudaStreamBeginCapture(stream, cudaStreamCaptureModeThreadLocal));
+            for (int i = 0; i < perGraph; ++i) work();
+            CHECK(cudaStreamEndCapture(stream, &graph));
+            CHECK(cudaGraphInstantiate(&exec, graph, 0));
+            const auto run = [&](int count) {
+                for (int i = 0; i < count; ++i) CHECK(cudaGraphLaunch(exec, stream));
+                CHECK(cudaStreamSynchronize(stream));
+            };
+            run(graphs / 4 + 1);
             const auto start = std::chrono::steady_clock::now();
-            for (int i = 0; i < steps; ++i) work();
-            CHECK(cudaStreamSynchronize(stream));
-            return std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - start).count() / steps;
+            run(graphs);
+            const double t = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - start).count() / steps;
+            CHECK(cudaGraphExecDestroy(exec));
+            CHECK(cudaGraphDestroy(graph));
+            return t;
         };
         AaStepV3     k;
         const auto   guest = mesh.locate(W, S, d_box);
