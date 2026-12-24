@@ -1,12 +1,14 @@
 # How much of each GPU does V77 use? Baseline for CG-V78
 
-V77 `65c7397eff0e`, 12 benchmark boxes, 4 cards, 2026-12-23. Metrics as in SPEC-08, section 5. No new runs: everything comes from the V77 release benchmarks.
+V77 `65c7397eff0e`, 12 benchmark boxes, 4 cards, 2026-12-23; clock and power of the Ada added on 2026-12-24. Metrics as in SPEC-08, section 5. Everything comes from the V77 release benchmarks, except one run of 32 s for the clock and power of the Ada.
 
 ## Result
 
 1. **No card is near its compute limit.** The useful arithmetic takes 0.8 to 5.5 % of the FP32 peak. Judging by the kernel traces, the time goes into waiting for memory and for the previous kernel, and into work that is not arithmetic (lists, masks, adding up forces).
 2. **`S_norm` should not be used to rank the cards yet.** The formula of the spec gives Ada 1.30, RTX 4080 1.00, A4500 0.52, V100 0.33. In 38 of 48 rows it assumes that the DRAM sets the limit. But on the Ada and the RTX 4080 the data of the pair kernels (3 to 34 MB per step) fit into the L2 cache, so this limit does not apply there. Without it the order becomes A4500 1.74, V100 1.03, RTX 4080 1.00, Ada 0.77. Until the DRAM traffic is measured, **ns/day per TFLOPS** is the safer comparison (V100 1.28, Ada 1.23, RTX 4080 1.00, A4500 0.98).
-3. **Largest single gap: the Ada with boxes of 139k beads and more.** Boxes of 64k to 91k beads take 1.8 to 2.2 times as long as on the RTX 4080, the three large ones 2.9 to 3.0 times. That is about 70 to 100 µs per step too much. The A4500 and the V100 show no such jump. Two causes are possible: the 70 W limit lowers the clock, or 32 to 34 MB no longer stay in the L2 cache. A run of about 10 s that logs clock and power decides.
+3. **Largest single gap: the Ada with boxes of 139k beads and more.** Boxes of 64k to 91k beads take 1.8 to 2.2 times as long as on the RTX 4080, the three large ones 2.9 to 3.0 times. That is about 70 to 100 µs per step too much. The A4500 and the V100 show no such jump. In DOPE142k two causes of about equal size add up:
+   - **Power limit, about 47 µs.** The card is at its 70 W limit all the time (136 of 137 samples) and runs at 1,590 MHz, in DOPE71k at 1,898 MHz. The other two large boxes ran just as slowly in the release benchmark (1,560 MHz).
+   - **Something besides the clock, about 50 µs, probably memory.** Counted in clock cycles, the Ada needs as many as the A4500 in DOPE71k and in the 180k box (0 and 2 % more), but 16 and 20 % more in the two large membranes with a mesh. There 33 to 34 MB of lists and coordinates plus the mesh come close to the 48 MB of its L2 cache. The DRAM traffic itself was not measured.
 4. **A4500 and V100: the lists are too large for the cache (6 MB).** In 9 of 12 boxes V77 has to read lists and coordinates from the DRAM in every step. At the peak rate of the DRAM this alone takes 19 to 31 % of the step on the A4500 and 11 to 22 % on the V100. Smaller lists would help there.
 5. **Small boxes with a mesh wait for the chain of kernels.** Three kernels have to run one after another. The launches alone cost 6 to 10 % of the step in the 10k and 18k boxes. In DOPE71k the mesh needs 0.6 µs of arithmetic at the peak of the RTX 4080, but its three kernels take 16.9 µs.
 
@@ -18,12 +20,12 @@ V77 `65c7397eff0e`, 12 benchmark boxes, 4 cards, 2026-12-23. Metrics as in SPEC-
 ## What is not settled yet
 
 - **Stock reference.** `S_raw` and `S_norm` use stock on our RTX 4080, which runs under WSL2 with 4 CPU threads. Stock spends 24 to 70 % of its time there waiting for data from the GPU. In 5 of 12 boxes it is even faster on the V100 node. A box B with the same 67,566 beads and 20 fs reached 11,240 ns/day with stock on a Linux host with an RTX 4080 SUPER (2026-12-18; other settings may differ), here it reaches 2,635. So the level of both numbers is too high, for B by up to about 4 times. The order of the cards is not affected, because stock cancels out. A clean reference needs 12 short stock runs on a Linux host with an RTX 4080, and the PI's permission.
-- **Power of V77 (`P_sust`): not measured.** The values in the benchmark files (31 to 33 W on the Ada) include the start of the program. Table 4 therefore gives lower bounds, calculated with the power limit.
-- **Clocks.** RTX 4080: 2,820 MHz, measured while V77 was running (the benchmark file says 2,505 to 2,812, which is too low). Ada and A4500: from the benchmark files, whose runs were short. The Ada ran a mesh test at 2,295 MHz; if it also does so in the three large boxes, its ns/day per TFLOPS there drops from about 0.96 to 0.66 of the RTX 4080, and its median from 1.23 to 0.99.
+- **Power of V77 (`P_sust`): measured in one box only.** Ada, DOPE142k: 70.0 W, which is the power limit. The values in the benchmark files (31 to 33 W on the Ada) include the start of the program. For all other rows Table 4 gives lower bounds, calculated with the power limit.
+- **Clocks.** RTX 4080: 2,820 MHz, measured while V77 was running (the benchmark file says 2,505 to 2,812, which is too low). Ada, DOPE142k: 1,590 MHz, measured under load; the benchmark file says 1,560. All other clocks of the Ada and the A4500 are from the benchmark files, whose runs were short.
 - **L2 cache.** 48 MB for the Ada and 6 MB for the A4500 are from data sheets and card databases, not read from the cards.
 - **RTX 4070 Ti SUPER.** Ready in the script, no measurement yet.
 
-NOVA's new benchmark script (`v78_paired_bench.py`) records clock and power under load and the time of the steps alone. With its files, power and clocks are settled without any change to this script.
+NOVA's new benchmark script (`v78_paired_bench.py`) records clock and power under load and the time of the steps alone. With its files, power and clocks of the other boxes are settled without any change to this script.
 
 ## Method
 
@@ -57,6 +59,7 @@ gpu_roofline_scorecard.py --selftest
 
 Engine: v77, 48 rows. Where the numbers come from:
 
+- RTX 4000 SFF Ada: time from the whole run; clock: DOPE142k: 10 samples per second over 17 s of steps, card at its 70 W limit, Euler job 186159; other boxes: whole short run
 - RTX 4000 SFF Ada: time from the whole run; clock: whole short run
 - RTX A4500: time from the whole run; clock: whole short run
 - RTX 4080: time from the steps alone; clock: nvidia-smi for 30 s while V77 ran a small Swarm-CG box at 72 to 74 W, 2026-12-23; stock runs at 139 to 200 W: 2805 MHz
@@ -115,7 +118,7 @@ Engine: v77, 48 rows. Where the numbers come from:
 | W4_POPG71k_L_pme | RTX A4500 | 133.2 | 12,973 | 1,762 | 25.3 | 514 | 2.7 | 20,270 | 8.3 | 11.0 DRAM | 8 % | 17.7 | 9.8 |
 | W4_POPG71k_L_pme | RTX 4080 | 64.5 | 26,791 | 2,820 | 54.9 | 488 | 2.6 | 37,375 | 15.2 | 9.8 DRAM | 15 % | 18.0 | 18.0 |
 | W4_POPG71k_L_pme | V100 SXM2 | 169.2 | 10,213 | 1,530 | 15.7 | 652 | 3.4 | 11,348 | 4.6 | 8.7 launch | 5 % | 15.0 | 6.1 |
-| W4_POPC_DOPE_142k_pme | RTX 4000 SFF Ada | 293.9 | 5,881 | 1,560 | 19.2 | 307 | 4.0 | 21,002 | 20.0 | 58.6 DRAM | 20 % | n/a | 20.1 |
+| W4_POPC_DOPE_142k_pme | RTX 4000 SFF Ada | 293.9 | 5,881 | 1,590 | 19.5 | 301 | 3.9 | 21,002 | 20.0 | 58.6 DRAM | 20 % | n/a | 20.1 |
 | W4_POPC_DOPE_142k_pme | RTX A4500 | 230.8 | 7,488 | 1,680 | 24.1 | 311 | 4.0 | 11,700 | 11.1 | 25.6 DRAM | 11 % | n/a | 11.2 |
 | W4_POPC_DOPE_142k_pme | RTX 4080 | 97.8 | 17,669 | 2,820 | 54.9 | 322 | 4.2 | 24,649 | 23.4 | 22.9 DRAM | 23 % | 23.6 | 23.6 |
 | W4_POPC_DOPE_142k_pme | V100 SXM2 | 258.5 | 6,686 | 1,530 | 15.7 | 427 | 5.5 | 7,429 | 7.1 | 18.2 DRAM | 7 % | 14.8 | 7.1 |
@@ -160,7 +163,7 @@ Per watt under load where it was measured; otherwise a lower bound (≥) with th
 | W3_POPG_pme | ≥ 596 | ≥ 157 | ≥ 158 | 229,665 | ≥ 61 |
 | W4_DOPE71k_pme | ≥ 206 | ≥ 67 | ≥ 87 | 126,686 | ≥ 34 |
 | W4_POPG71k_L_pme | ≥ 199 | ≥ 65 | ≥ 84 | 121,776 | ≥ 34 |
-| W4_POPC_DOPE_142k_pme | ≥ 84 | ≥ 37 | ≥ 55 | 80,312 | ≥ 22 |
+| W4_POPC_DOPE_142k_pme | 84 at 70 W | ≥ 37 | ≥ 55 | 80,312 | ≥ 22 |
 | W4_POPC_CHOL_139k_pme | ≥ 87 | ≥ 38 | ≥ 57 | 83,293 | ≥ 23 |
 
 ### Table 5. Useful work per MD step
