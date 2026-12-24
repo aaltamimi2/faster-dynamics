@@ -10,10 +10,12 @@ Reads files only, starts nothing, needs only the Python standard library (3.6 or
 
 --bench      files of v77_paired_bench.py or v78_paired_bench.py. A new card (e.g. a Vast RTX 4070 Ti SUPER) is one more file. A site may have
              several files, for example V78 and V77 in one and stock in another; of two runs of the same thing the newer one counts.
-             Runs whose path_status is not OK (fallback, flags) are left out and named under the tables.
+             Runs whose path_status is not OK (fallback, flags) are left out and named under the tables. If the rounds of a run (steps alone)
+             differ by more than 10 %, the faster round counts, because a disturbance only makes a run slower. Such rows are marked.
 --engine     what to score: V78 if a file contains it, otherwise V77.
 --before     engine to compare with. Without this option V77, if V78 is scored and V77 is there. It is taken from the same file as V78 if possible.
 --stock      site whose stock runs are the reference of S_norm, on any card (default: the RTX 4080). A file with stock alone is enough.
+             S_raw compares with stock on the same kind of card: from the same site, or from a site of that card that ran stock alone.
 --work       useful work per MD step (rules: inputs/COUNTING_RULES.txt). If two files count the same thing, the first one wins and the
              second one is used as a check. t_roof belongs to card and box (SPEC-08), so V77 and V78 are measured with the same work.
 --steps      SITE=FILE, times of the steps alone for benchmark files that do not hold them (old format).
@@ -76,6 +78,12 @@ def stock_of(v):
     return (t if t and t > 0 else None), ok
 
 
+def steps_of(v):
+    """(us per step of the steps alone, rounds if they differ too much and the faster one was taken)"""
+    legs = [x for x in v.get('md_graph_us_per_step_legs') or [] if x is not None and x > 0]
+    return (min(legs), legs) if len(legs) > 1 and max(legs) > (1 + CLEAN) * min(legs) else (v.get('md_graph_us_per_step_med'), None)
+
+
 def metrics(card, t_step, f_mhz, watt, dt_ps, w, l2_mb=None):
     """all numbers of section 5 that need only this card; t_step in us"""
     g = GPUS[card]; rate = 86400e6 / t_step * dt_ps / 1000                                    # ns/day
@@ -114,7 +122,9 @@ def method(v):
 
 def score(bench, work, steps=None, lists=None, telemetry=None, engine=None, before=None, stock=None, steps_engine='v77'):
     """bench: list of dicts (content of the benchmark files). Returns the rows (one per site and box), the pairs before/after and what was left out."""
-    cards, boxes = merge(bench); names = {s: c if list(cards.values()).count(c) == 1 else '%s (%s)' % (c, s) for s, c in cards.items()}
+    cards, boxes = merge(bench)
+    runs = {s for (s, _), (_, V) in boxes.items() if set(V) - {'stock'}}                       # sites that ran more than stock
+    names = {s: c if s in runs and sum(cards[x] == c for x in runs) == 1 else '%s (%s)' % (c, s) for s, c in cards.items()}
     e = engine or next((k for k in ('v78', 'v77') if any(k in v for _, v in boxes.values())), None)
     if e is None: sys.exit('no V77 or V78 in the benchmark files')
     if before is None and e == 'v78': before = 'v77'
@@ -127,8 +137,14 @@ def score(bench, work, steps=None, lists=None, telemetry=None, engine=None, befo
         return ok
 
     def alone(site, box, name, v):                                                             # us per step without start and end of the run
-        t = v.get('md_graph_us_per_step_med')
+        t = steps_of(v)[0]
         return t if t is not None or name != steps_engine else (steps or {}).get(site, {}).get(box)
+
+    def stock_near(site, box):                                                                 # stock on the same kind of card: (us per step, clean?, site)
+        for s in [site] + sorted(s for s in cards if cards[s] == cards[site] and s not in runs):
+            V = boxes.get((s, box), (0, {}))[1]
+            if 'stock' in V: return stock_of(V['stock'][-1][2]) + (s,)
+        return None, False, None
 
     def row(site, box, dt, name, v, t, src):
         if box not in work: sys.exit('no work count for box %s: add it to a --work file (count_work.py)' % box)
@@ -143,20 +159,21 @@ def score(bench, work, steps=None, lists=None, telemetry=None, engine=None, befo
     rows, pairs = [], []
     for (site, box), (dt, V) in boxes.items():
         if e not in V: continue
-        _, k, v = V[e][-1]; st, ok = stock_of(V['stock'][-1][2] if 'stock' in V else None)
+        _, k, v = V[e][-1]; st, ok, where = stock_near(site, box)
         if not usable(site, box, e, v): continue
         t = alone(site, box, e, v); m = row(site, box, dt, e, v, v['us_per_step_med'] if t is None else t, 'whole run' if t is None else 'steps alone')
-        m['stock_us'] = st; m['stock_clean'] = ok; m['s_raw'] = st / m['t_step_us'] if ok else None; rows.append(m)
+        m['stock_us'] = st; m['stock_clean'] = ok; m['stock_site'] = where; m['s_raw'] = st / m['t_step_us'] if ok else None; rows.append(m)
         if not before or before not in V: continue
         _, k0, v0 = ([x for x in V[before] if x[1] == k] or V[before])[-1]                     # same job, same card if possible
         if not usable(site, box, before, v0): continue
         t0 = alone(site, box, before, v0); src = 'whole run' if t is None or t0 is None else 'steps alone'   # the same kind of time for both
         old, new = [row(site, box, dt, n, x, x['us_per_step_med'] if src == 'whole run' else y, src) for n, x, y in ((before, v0, t0), (e, v, t))]
         for x in (old, new): x['s_raw'] = st / x['t_step_us'] if ok else None
+        cut = [(n, steps_of(x)[1]) for n, x in ((before, v0), (e, v)) if src != 'whole run' and steps_of(x)[1]]
         g0, g1 = [x.get('us_per_step_legs' if src == 'whole run' else 'md_graph_us_per_step_legs') or [] for x in (v0, v)]
         q = [a / b for a, b in zip(g0, g1) if a > 0 and b > 0] if k0 == k and len(g0) == len(g1) else []
-        pairs.append(dict(site=site, name=names[site], box=box, before=old, after=new, speedup=old['t_step_us'] / new['t_step_us'], spread=(max(q) - min(q)) / 2 if len(q) > 1 else None,
-                          same_file=k0 == k, time_source=src, method_before=method(v0), method_after=method(v)))
+        pairs.append(dict(site=site, name=names[site], box=box, before=old, after=new, speedup=old['t_step_us'] / new['t_step_us'], spread=(max(q) - min(q)) / 2 if len(q) > 1 and not cut else None,
+                          faster_round=cut, same_file=k0 == k, time_source=src, method_before=method(v0), method_after=method(v)))
     ref = {}                                                                                   # rows of the RTX 4080
     for m in rows:
         if m['card'] == REF: ref.setdefault(m['box'], m)
@@ -190,24 +207,26 @@ def before_after(pairs, cards):
 
     def change(ps, k, d=1, unit='', f=1.0):                                                     # medians over the boxes that have both values
         v = [(p['before'][k], p['after'][k]) for p in ps if p['before'][k] is not None and p['after'][k] is not None]
-        return to(*['{:,.{}f}'.format(f * statistics.median(x), d) for x in zip(*v)]) + unit if v else 'n/a'
-    cols = (('nsd_per_tflops', 0, '', 1), ('pct_fp32', 1, ' %', 1), ('pct_dram', 1, ' %', 1), ('eta_roof', 1, ' %', 100), ('s_norm', 1, '', 1), ('nsd_per_w', 0, '', 1))
-    head = ['ns/day per TFLOPS', 'FP32 peak', 'DRAM peak', 'η_roof', 'S_norm', 'ns/day per W']; lines = []
+        return to(*['{:,.{}f}'.format(f * statistics.median(x), d) for x in zip(*v)]) + unit + ('' if len(v) == len(ps) else ' (%d boxes)' % len(v)) if v else 'n/a'
+    cols = (('nsd_per_tflops', 0, '', 1), ('pct_fp32', 1, ' %', 1), ('pct_dram', 1, ' %', 1), ('eta_roof', 1, ' %', 100), ('s_raw', 1, '', 1), ('s_norm', 1, '', 1), ('nsd_per_w', 0, '', 1))
+    head = ['ns/day per TFLOPS', 'FP32 peak', 'DRAM peak', 'η_roof', 'S_raw', 'S_norm', 'ns/day per W']; lines = []
     for c in cards:
         ps = [p for p in pairs if p['name'] == c]; s = [p['speedup'] for p in ps]
         if s: lines.append([c, str(len(s)), '%.3f' % math.exp(statistics.mean(math.log(x) for x in s)), '%.2f to %.2f' % (min(s), max(s))] + [change(ps, *x) for x in cols])
     out = ['### Before and after 1. %s against %s, by card' % (new, old), '', 'Medians over the boxes; the speedup is the geometric mean. Both versions are measured with the same work, because `t_roof` depends only on card and box (SPEC-08).', '',
            table(['Card', 'Boxes', 'Speedup', 'Range'] + head, lines), '', '### Before and after 2. By box and card', '',
-           '±: half the difference between the rounds. S_norm with ~: the stock value is not clean.', '']
+           '±: half the difference between the rounds. S_raw: times stock on the same kind of card, n/a without a clean stock run. S_norm with ~: the stock value is not clean.', '']
     lines = []; order = {b: i for i, b in enumerate(dict.fromkeys(p['box'] for p in pairs))}
     for p in sorted(pairs, key=lambda p: (order[p['box']], cards.index(p['name']))):
-        mark = ('' if p['same_file'] else ' ¹') + ('' if p['time_source'] == 'steps alone' else ' ²')
+        mark = ('' if p['same_file'] else ' ¹') + ('' if p['time_source'] == 'steps alone' else ' ²') + (' ³' if p['faster_round'] else '')
         lines.append([p['box'], p['name'], to(num(p['before']['t_step_us'], 2), num(p['after']['t_step_us'], 2)), '%.3f%s%s' % (p['speedup'], '' if p['spread'] is None else ' ± %.3f' % p['spread'], mark)]
                      + [change([p], *x) + (' ~' if x[0] == 's_norm' and p['after']['s_norm'] is not None and not p['after']['stock_ref_clean'] else '') for x in cols]
                      + [p['method_after'] if p['method_after'] == p['method_before'] else to(p['method_before'], p['method_after'])])
     out += [table(['Box', 'Card', 't_step (µs)', 'Speedup'] + head + ['Charges'], lines), '']
     if any(not p['same_file'] for p in pairs): out += ['¹ %s is from another job, so the two runs are not a pair.' % old, '']
     if any(p['time_source'] != 'steps alone' for p in pairs): out += ['² Time of the whole run, because one version has no time of the steps alone.', '']
+    cut = ['%s on %s: %s %s µs' % (p['box'], p['name'], n.upper(), ' and '.join('%.1f' % x for x in legs)) for p in pairs for n, legs in p['faster_round']]
+    if cut: out += ['³ The rounds differ by more than %.0f %%, so the faster one counts: %s.' % (100 * CLEAN, '; '.join(cut)) + ' Clock and power still come from both rounds.', '']
     other = list(dict.fromkeys(p['box'] for p in pairs if p['method_after'] != p['method_before']))
     if other: out += ['%s handles the charges with another method in %s. Their useful work is still counted with the method of %s.' % (new, ', '.join(other), old), '']
     return out
@@ -224,6 +243,8 @@ def markdown(rows, work, pairs=(), left=(), stock=None):
 
     engines = sorted({m['engine'] for m in rows}); src = sorted({(m['name'], m['time_source'], m['clock_source']) for m in rows}, key=lambda s: (cards.index(s[0]), s))
     out = ['Engine: %s, %d rows. Where the numbers come from:' % (' and '.join(engines), len(rows)), ''] + ['- %s: time from the %s; clock: %s' % s for s in src] + ['']
+    far = sorted({(m['name'], m['stock_site']) for m in rows if m.get('stock_site') not in (None, m['site'])})
+    if far: out += ['Stock for S_raw comes from another job on the same kind of card: %s.' % ', '.join('%s from %s' % x for x in far), '']
     if stock: out += ['Stock reference of S_norm: %s, %d boxes, %d of them clean.' % (stock['name'], stock['boxes'], stock['clean']), '']
     if left: out += ['Left out, because the run was not clean:', ''] + ['- %s, %s, %s: %s' % x for x in left] + ['']
     if pairs: out += before_after(pairs, cards)
@@ -304,10 +325,19 @@ def selftest():
     is_('one row, one pair', (len(rows), len(pairs)) == (1, 1), True); is_('fallback is left out', left[0][3], 'FALLBACK(4/4)'); is_('V78 is scored', r['engine'], 'v78'); is_('newer run counts', r['t_step_us'], 40.0)
     is_('clock of the run wins over the file', r['f_sust_mhz'], 2500.0); is_('power of the run', r['nsd_per_w'], 360.0); is_('speedup', p['speedup'], 1.25); is_('spread of the rounds', p['spread'], 0.025)
     is_('eta before', p['before']['eta_roof'], 0.2); is_('eta after', p['after']['eta_roof'], 0.25); is_('same job', p['same_file'], True); is_('method before', p['method_before'], 'mesh'); is_('method after', p['method_after'], 'direct sum')
-    is_('S_norm with stock on another card', r['s_norm'], 5 * 736 / 716.8); is_('S_norm before', p['before']['s_norm'], 4 * 736 / 716.8); is_('one round is not enough', stock_of(dict(us_per_step_med=9.0, us_per_step_legs=[9.0]))[1], False); is_('stock reference', '%(name)s %(boxes)d %(clean)d' % stock, 'RTX 4080 SUPER 1 1')
+    is_('S_norm with stock on another card', r['s_norm'], 5 * 736 / 716.8); is_('S_norm before', p['before']['s_norm'], 4 * 736 / 716.8); is_('one round is not enough', stock_of(dict(us_per_step_med=9.0, us_per_step_legs=[9.0]))[1], False); is_('stock reference', '%(name)s %(boxes)d %(clean)d' % stock, 'RTX 4080 SUPER (l) 1 1')
     text = markdown(rows, w, pairs, left, stock); is_('tables', all(k in text for k in ('| X | RTX 4080 | 50.00 → 40.00 | 1.250 ± 0.025 |', 'mesh → direct sum', 'Y, v78: FALLBACK(4/4)')), True)
     only = json.loads(json.dumps(new)); [x['variants'].pop('v77') for x in only['rows']]; gone = json.loads(json.dumps(old)); gone['rows'][0]['variants']['v77'].pop('md_graph_us_per_step_med')
     p = score([only, gone], w)[1][0]; is_('V77 from another job', p['same_file'], False); is_('no spread then', p['spread'], None); is_('same kind of time', p['speedup'], 55 / 45)
+    # one slow round; stock in a job of its own on the same kind of card
+    slow = json.loads(json.dumps(new)); x = slow['rows'][0]['variants']['v77']; x['md_graph_us_per_step_legs'] = [70.0, 50.0]; x['md_graph_us_per_step_med'] = 60.0
+    same = json.loads(json.dumps(linux)); same.update(site='s', gpu='NVIDIA GeForce RTX 4080, 1')
+    rows, pairs, _, stock = score([slow, linux, same], w, stock='l'); p = pairs[0]; text = markdown(rows, w, pairs, (), stock)
+    is_('faster round counts', p['speedup'], 1.25); is_('no spread for it', p['spread'], None); is_('it is marked', '| 1.250 ³ |' in text and '³ The rounds differ by more than 10 %, so the faster one counts: X on RTX 4080: V77 70.0 and 50.0 µs.' in text, True)
+    is_('rounds within 10 %', steps_of(v77)[0], 50.0); is_('stock from the same kind of card', rows[0]['s_raw'], 5.0); is_('S_raw before', p['before']['s_raw'], 4.0); is_('its site', rows[0]['stock_site'], 's')
+    part = json.loads(json.dumps(p)); part['before']['s_raw'] = None
+    is_('median over some boxes', [x in '\n'.join(before_after(q, ['RTX 4080'])) for q in ([p, part], [p, p]) for x in ('| 4.0 → 5.0 (1 boxes) |', '| 4.0 → 5.0 |')] == [True, True, False, True], True)
+    is_('its site is named', 'RTX 4080 from s.' in text, True); is_('other cards are no S_raw', score([slow, linux], w)[0][0]['s_raw'], None); is_('names', (rows[0]['name'], stock['name']) == ('RTX 4080', 'RTX 4080 SUPER (l)'), True)
     only['rows'][0]['variants']['v78']['steady_state_ok'] = False; is_('clock without load is not used', score([only], w, telemetry=tel)[0][0]['f_sust_mhz'], 1000)
     with tempfile.TemporaryDirectory() as t:
         for k, (u, i) in enumerate(((10, 'lj_rf_pairs'), (11, 'lj_rf_pairs'))):
