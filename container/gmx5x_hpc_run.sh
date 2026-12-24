@@ -15,12 +15,14 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 export GMX5X_ROOT="${GMX5X_ROOT:-$(cd "${SCRIPT_DIR}/.." && pwd)}"
-if [[ -x "${GMX5X_ROOT}/v76/bin/gmx" ]]; then
+if [[ -x "${GMX5X_ROOT}/v77/bin/gmx" ]]; then
+    GMX5X_INSTALL="${GMX5X_ROOT}/v77"
+elif [[ -x "${GMX5X_ROOT}/v76/bin/gmx" ]]; then
     GMX5X_INSTALL="${GMX5X_ROOT}/v76"
 else
-    GMX5X_FOUND="$(ls -1 "${GMX5X_ROOT}"/*/bin/gmx 2>/dev/null | head -n 1 || true)"
+    GMX5X_FOUND="$(ls -1 "${GMX5X_ROOT}"/*/bin/gmx 2>/dev/null | sed -n '1p' || true)"
     GMX5X_INSTALL="${GMX5X_FOUND:+$(dirname "$(dirname "${GMX5X_FOUND}")")}"
-    GMX5X_INSTALL="${GMX5X_INSTALL:-${GMX5X_ROOT}/v76}"
+    GMX5X_INSTALL="${GMX5X_INSTALL:-${GMX5X_ROOT}/v77}"
 fi
 export GMX5X_BIN="${GMX5X_INSTALL}/bin/gmx"
 export GMXDATA="${GMX5X_INSTALL}/share/gromacs"
@@ -28,8 +30,8 @@ export LD_LIBRARY_PATH="${GMX5X_INSTALL}/lib:${GMX5X_INSTALL}/lib64:${GMX5X_ROOT
 export PATH="${GMX5X_INSTALL}/bin:${GMX5X_ROOT}/bin:${PATH}"
 
 MIN_SM=70
-GMX5X_SPME_MAX_RADIUS="3.4"
-GMX5X_ENGINE_SERIES="v76.1"
+GMX5X_SPME_MAX_RADIUS="${GMX5X_SPME_MAX_RADIUS:-v77_auto}"
+GMX5X_ENGINE_SERIES="${GMX5X_ENGINE_SERIES:-v77}"
 
 log() {
     printf '[gmx5x-hpc %s] %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*" >&2
@@ -41,7 +43,7 @@ probe_gpu() {
         return 78
     fi
     local gpu_line
-    if ! gpu_line="$(nvidia-smi --query-gpu=name,driver_version,compute_cap,memory.total --format=csv,noheader 2>/dev/null | head -n 1)"; then
+    if ! gpu_line="$(nvidia-smi --query-gpu=name,driver_version,compute_cap,memory.total --format=csv,noheader 2>/dev/null | sed -n '1p')"; then
         log "FAIL-CLOSED (exit 78): nvidia-smi reported no accessible GPU (check --nv / GPU allocation)."
         return 78
     fi
@@ -66,7 +68,7 @@ probe_gpu() {
     fi
     local gmx_sha lib_path lib_sha
     gmx_sha="$(sha256sum "${GMX5X_BIN}" 2>/dev/null | awk '{print substr($1,1,12)}' || echo unknown)"
-    lib_path="$(ls -1 "${GMX5X_INSTALL}"/lib*/libgromacs.so.*.*.* 2>/dev/null | head -n 1 || true)"
+    lib_path="$(ls -1 "${GMX5X_INSTALL}"/lib*/libgromacs.so.*.*.* 2>/dev/null | sed -n '1p' || true)"
     lib_sha="$( [[ -n "${lib_path}" ]] && sha256sum "${lib_path}" 2>/dev/null | awk '{print substr($1,1,12)}' || echo unknown )"
     CUR_LIB_SHA="${lib_sha}"
     log "Engine binary: ${GMX5X_BIN} (gmx=${gmx_sha}, libgromacs=${lib_sha}, GMX5X_NATIVE=${GMX5X_NATIVE:-graph}, min_sm=sm_${MIN_SM})"
@@ -79,7 +81,7 @@ shift || true
 case "${cmd}" in
     probe)
         probe_gpu
-        "${GMX5X_BIN}" --version | head -n 20
+        "${GMX5X_BIN}" --version | sed -n '1,20p'
         ;;
 
     gmx)
@@ -153,6 +155,12 @@ case "${cmd}" in
             fi
             prev="$a"
         done
+
+        # Fail closed on raw -cpo so checkpoint path, .meta sidecar, auto-resume -cpi, and preemption guard never diverge
+        if (( has_cpo == 1 )); then
+            log "FAIL-CLOSED (exit 80): raw -cpo is not allowed through gmx5x_hpc_run.sh mdrun (it would desync .meta/auto-resume). Pass --cpt-file <file.cpt> instead."
+            exit 80
+        fi
 
         # Guard --no-resume against silently relabeling an existing checkpoint's .meta sidecar
         if (( AUTO_RESUME == 0 && has_cpi == 0 )) && [[ -e "${CPT_FILE}" ]]; then
@@ -272,11 +280,11 @@ case "${cmd}" in
 
     *)
         cat <<'EOF'
-gmx5x_hpc_run.sh — Unified Faster Dynamics V76 HPC Container Entrypoint
+gmx5x_hpc_run.sh — Unified Faster Dynamics V77 HPC Container Entrypoint
   probe                 Verify GPU/SM >= sm_70 (refuses CPU-only slots) and print build info
-  mdrun [opts] -- ...   Run GPU-resident V76 mdrun with single-SIGTERM preemption flush & auto -cpi resume
+  mdrun [opts] -- ...   Run GPU-resident V77 mdrun with single-SIGTERM preemption flush & auto -cpi resume
   gmx [args...]         Run any GROMACS tool (grompp, energy, dump, etc.)
-  swarmcg [cmd...]      Run inside the bundled py39 + V76 Swarm-CG environment (no mid-fit -cpi)
+  swarmcg [cmd...]      Run inside the bundled py39 + V77 Swarm-CG environment (no mid-fit -cpi)
 EOF
         exit 0
         ;;

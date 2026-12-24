@@ -1,0 +1,560 @@
+{
+ "sif_sha256": "65c7397eff0e66ff41db72d0df850382aed2b3187b6f0424e987202d94afc01c",
+ "tiers_sha256": "80eafffeeff9a9f37bbdad6499819e1d5fc18030d3704c3cd97f6769fe20cf6e",
+ "score_sha256": "88bbe826663ea6fd93b013ca6a2c8bcdc5e246d050f8ed0a7cfd2c7eeb82eda5",
+ "fast_recip_sha256": "7c35d30639ccb06cc4de29e736f1334556d3345b7578a2fb645e33a601fc4806",
+ "rows": {
+  "fluid/DOPE_rf": {
+   "verdict": "PASS",
+   "beads": 17798,
+   "electrostatics": "rf",
+   "tolerance_bar": 0.5,
+   "nvt_drift": {
+    "mean": 85.57,
+    "se": 2.75,
+    "limit": 267.0,
+    "per_1000_beads": 4.808
+   },
+   "npt_minus_nvt": {
+    "mean": 135.95,
+    "se": 17.07,
+    "limit": 1292.1,
+    "per_1000_beads": 7.639
+   },
+   "paths": {
+    "lj": {
+     "shd": 15
+    },
+    "charge": {
+     "rf": 15
+    },
+    "bonded": {
+     "own_molecules": 15
+    },
+    "update": {
+     "free+hybrid": 15
+    },
+    "tier": {
+     "none": 15
+    },
+    "mesh": {
+     "0x0x0": 15
+    },
+    "renew": {
+     "10": 15
+    },
+    "regrown": {
+     "0": 15
+    },
+    "reimports": {
+     "0": 15
+    },
+    "fallbacks": {
+     "0": 15
+    },
+    "flags": {
+     "0x0": 15
+    }
+   },
+   "v76_1b": {
+    "verdict": "PASS",
+    "beads": 17798,
+    "electrostatics": "rf",
+    "tolerance_bar": 0.5,
+    "nvt_drift": {
+     "mean": -109.78,
+     "se": 11.25,
+     "limit": 267.0,
+     "per_1000_beads": -6.168
+    },
+    "npt_minus_nvt": {
+     "mean": 215.93,
+     "se": 50.19,
+     "limit": 1292.1,
+     "per_1000_beads": 12.132
+    },
+    "run_parts": 15,
+    "kernels": {
+     "V74 kernels": 15
+    },
+    "inner_nm": [
+     1.155,
+     1.161
+    ]
+   }
+  },
+  "fluid/DOPE_pme": {
+   "verdict": "PASS",
+   "beads": 17798,
+   "electrostatics": "spme",
+   "tolerance_bar": 0.5,
+   "nvt_drift": {
+    "mean": 85.91,
+    "se": 13.4,
+    "limit": 267.0,
+    "per_1000_beads": 4.827
+   },
+   "npt_minus_nvt": {
+    "mean": 89.84,
+    "se": 48.16,
+    "limit": 1292.1,
+    "per_1000_beads": 5.047
+   },
+   "paths": {
+    "lj": {
+     "shd": 15
+    },
+    "charge": {
+     "spme_bricks": 15
+    },
+    "bonded": {
+     "joined_molecules": 15
+    },
+    "update": {
+     "free+hybrid": 15
+    },
+    "tier": {
+     "spme": 15
+    },
+    "mesh": {
+     "40x40x42": 15
+    },
+    "renew": {
+     "10": 15
+    },
+    "regrown": {
+     "0": 15
+    },
+    "reimports": {
+     "0": 15
+    },
+    "fallbacks": {
+     "0": 15
+    },
+    "flags": {
+     "0x0": 15
+    }
+   },
+   "v76_1b": {
+    "verdict": "PASS",
+    "beads": 17798,
+    "electrostatics": "direct",
+    "tolerance_bar": 0.5,
+    "nvt_drift": {
+     "mean": -100.12,
+     "se": 4.76,
+     "limit": 267.0,
+     "per_1000_beads": -5.625
+    },
+    "npt_minus_nvt": {
+     "mean": 203.97,
+     "se": 57.12,
+     "limit": 1292.1,
+     "per_1000_beads": 11.46
+    },
+    "run_parts": 15,
+    "kernels": {
+     "V74 kernels": 15
+    },
+    "inner_nm": [
+     1.155,
+     1.165
+    ]
+   }
+  },
+  "fluid/DOPE71k_rf": {
+   "verdict": "PASS",
+   "beads": 71192,
+   "electrostatics": "rf",
+   "tolerance_bar": 0.5,
+   "nvt_drift": {
+    "mean": 308.72,
+    "se": 8.27,
+    "limit": 1067.9,
+    "per_1000_beads": 4.336
+   },
+   "npt_minus_nvt": {
+    "mean": 172.21,
+    "se": 26.98,
+    "limit": 5168.5,
+    "per_1000_beads": 2.419
+   },
+   "paths": {
+    "lj": {
+     "shd": 15
+    },
+    "charge": {
+     "rf": 15
+    },
+    "bonded": {
+     "own_molecules": 15
+    },
+    "update": {
+     "free+fast": 15
+    },
+    "tier": {
+     "none": 15
+    },
+    "mesh": {
+     "0x0x0": 15
+    },
+    "renew": {
+     "10": 15
+    },
+    "regrown": {
+     "0": 15
+    },
+    "reimports": {
+     "0": 15
+    },
+    "fallbacks": {
+     "0": 15
+    },
+    "flags": {
+     "0x0": 15
+    }
+   },
+   "v76_1b": {
+    "verdict": "PASS",
+    "beads": 71192,
+    "electrostatics": "rf",
+    "tolerance_bar": 0.5,
+    "nvt_drift": {
+     "mean": -159.85,
+     "se": 48.2,
+     "limit": 1067.9,
+     "per_1000_beads": -2.245
+    },
+    "npt_minus_nvt": {
+     "mean": 237.58,
+     "se": 83.69,
+     "limit": 5168.5,
+     "per_1000_beads": 3.337
+    },
+    "run_parts": 15,
+    "kernels": {
+     "SHD bricks": 15
+    },
+    "inner_nm": [
+     1.155,
+     1.174
+    ]
+   }
+  },
+  "fluid/DOPE71k_pme": {
+   "verdict": "PASS",
+   "beads": 71192,
+   "electrostatics": "spme",
+   "tolerance_bar": 0.5,
+   "nvt_drift": {
+    "mean": 367.09,
+    "se": 12.04,
+    "limit": 1067.9,
+    "per_1000_beads": 5.156
+   },
+   "npt_minus_nvt": {
+    "mean": 127.82,
+    "se": 15.34,
+    "limit": 5168.5,
+    "per_1000_beads": 1.795
+   },
+   "paths": {
+    "lj": {
+     "shd": 15
+    },
+    "charge": {
+     "spme_bricks": 15
+    },
+    "bonded": {
+     "joined_molecules": 15
+    },
+    "update": {
+     "free+fast": 15
+    },
+    "tier": {
+     "spme": 15
+    },
+    "mesh": {
+     "80x80x42": 15
+    },
+    "renew": {
+     "10": 15
+    },
+    "regrown": {
+     "0": 15
+    },
+    "reimports": {
+     "0": 15
+    },
+    "fallbacks": {
+     "0": 15
+    },
+    "flags": {
+     "0x0": 15
+    }
+   },
+   "v76_1b": {
+    "verdict": "PASS",
+    "beads": 71192,
+    "electrostatics": "spme",
+    "tolerance_bar": 0.5,
+    "nvt_drift": {
+     "mean": -189.98,
+     "se": 22.05,
+     "limit": 1067.9,
+     "per_1000_beads": -2.669
+    },
+    "npt_minus_nvt": {
+     "mean": 208.86,
+     "se": 36.22,
+     "limit": 5168.5,
+     "per_1000_beads": 2.934
+    },
+    "run_parts": 15,
+    "kernels": {
+     "SHD bricks": 15
+    },
+    "inner_nm": [
+     1.156,
+     1.167
+    ]
+   }
+  },
+  "fluid/POPG_rf": {
+   "verdict": "PASS",
+   "beads": 9839,
+   "electrostatics": "rf",
+   "tolerance_bar": 0.5,
+   "nvt_drift": {
+    "mean": 48.31,
+    "se": 6.79,
+    "limit": 147.6,
+    "per_1000_beads": 4.91
+   },
+   "npt_minus_nvt": {
+    "mean": 127.44,
+    "se": 33.89,
+    "limit": 714.3,
+    "per_1000_beads": 12.953
+   },
+   "paths": {
+    "lj": {
+     "shd": 15
+    },
+    "charge": {
+     "rf": 15
+    },
+    "bonded": {
+     "own_molecules": 15
+    },
+    "update": {
+     "early_triangles+fast": 15
+    },
+    "tier": {
+     "none": 15
+    },
+    "mesh": {
+     "0x0x0": 15
+    },
+    "renew": {
+     "10": 15
+    },
+    "regrown": {
+     "0": 15
+    },
+    "reimports": {
+     "0": 15
+    },
+    "fallbacks": {
+     "0": 15
+    },
+    "flags": {
+     "0x0": 15
+    }
+   },
+   "v76_1b": {
+    "verdict": "PASS",
+    "beads": 9839,
+    "electrostatics": "rf",
+    "tolerance_bar": 0.5,
+    "nvt_drift": {
+     "mean": -29.91,
+     "se": 4.61,
+     "limit": 147.6,
+     "per_1000_beads": -3.04
+    },
+    "npt_minus_nvt": {
+     "mean": 180.71,
+     "se": 12.94,
+     "limit": 714.3,
+     "per_1000_beads": 18.367
+    },
+    "run_parts": 15,
+    "kernels": {
+     "V74 kernels": 15
+    },
+    "inner_nm": [
+     1.154,
+     1.171
+    ]
+   }
+  },
+  "fluid/POPG_pme": {
+   "verdict": "PASS",
+   "beads": 9839,
+   "electrostatics": "spme",
+   "tolerance_bar": 0.5,
+   "nvt_drift": {
+    "mean": 70.9,
+    "se": 7.0,
+    "limit": 147.6,
+    "per_1000_beads": 7.206
+   },
+   "npt_minus_nvt": {
+    "mean": 89.06,
+    "se": 56.28,
+    "limit": 714.3,
+    "per_1000_beads": 9.052
+   },
+   "paths": {
+    "lj": {
+     "shd": 15
+    },
+    "charge": {
+     "spme_bricks": 15
+    },
+    "bonded": {
+     "joined_molecules": 15
+    },
+    "update": {
+     "early_triangles+fast": 15
+    },
+    "tier": {
+     "spme": 15
+    },
+    "mesh": {
+     "48x32x40": 15
+    },
+    "renew": {
+     "10": 15
+    },
+    "regrown": {
+     "0": 15
+    },
+    "reimports": {
+     "0": 15
+    },
+    "fallbacks": {
+     "0": 15
+    },
+    "flags": {
+     "0x0": 15
+    }
+   },
+   "v76_1b": {
+    "verdict": "PASS",
+    "beads": 9839,
+    "electrostatics": "direct",
+    "tolerance_bar": 0.5,
+    "nvt_drift": {
+     "mean": -8.33,
+     "se": 6.65,
+     "limit": 147.6,
+     "per_1000_beads": -0.847
+    },
+    "npt_minus_nvt": {
+     "mean": 99.7,
+     "se": 11.87,
+     "limit": 714.3,
+     "per_1000_beads": 10.133
+    },
+    "run_parts": 15,
+    "kernels": {
+     "V74 kernels": 15
+    },
+    "inner_nm": [
+     1.153,
+     1.16
+    ]
+   }
+  },
+  "fluid/SC13": {
+   "verdict": "PASS",
+   "beads": 20540,
+   "electrostatics": "none",
+   "tolerance_bar": 0.5,
+   "nvt_drift": {
+    "mean": 119.36,
+    "se": 1.56,
+    "limit": 308.1,
+    "per_1000_beads": 5.811
+   },
+   "npt_minus_nvt": {
+    "mean": 511.14,
+    "se": 25.1,
+    "limit": 1491.2,
+    "per_1000_beads": 24.885
+   },
+   "paths": {
+    "lj": {
+     "shd": 15
+    },
+    "charge": {
+     "none": 15
+    },
+    "bonded": {
+     "own_molecules": 15
+    },
+    "update": {
+     "early_triangles+hybrid": 15
+    },
+    "tier": {
+     "none": 15
+    },
+    "mesh": {
+     "0x0x0": 15
+    },
+    "renew": {
+     "10": 15
+    },
+    "regrown": {
+     "0": 15
+    },
+    "reimports": {
+     "0": 15
+    },
+    "fallbacks": {
+     "0": 15
+    },
+    "flags": {
+     "0x0": 15
+    }
+   },
+   "v76_1b": {
+    "verdict": "PASS",
+    "beads": 20540,
+    "electrostatics": "none",
+    "nvt_drift": {
+     "mean": 66.29,
+     "se": 11.6,
+     "limit": 308.1,
+     "per_1000_beads": 3.227
+    },
+    "npt_minus_nvt": {
+     "mean": 505.02,
+     "se": 34.6,
+     "limit": 1491.2,
+     "per_1000_beads": 24.587
+    },
+    "run_parts": 15,
+    "kernels": {
+     "V74 kernels": 15
+    },
+    "inner_nm": [
+     1.153,
+     1.168
+    ]
+   }
+  }
+ }
+}

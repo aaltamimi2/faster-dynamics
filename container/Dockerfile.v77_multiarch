@@ -1,0 +1,143 @@
+# Multi-stage lightweight portable container for Faster Dynamics Unified V77 (CG Martini 3)
+# Owned by NOVA (0.5). Drop-in compatible across Euler (vanlehn 4000 SFF Ada / research 4000 Ada + A4500),
+# Expanse (V100 sm_70), Vast (sm_89), CHTC, Delta, and Colab.
+#
+# Invariants:
+#   - Base toolchain + CMake 3.30.9 + upstream GROMACS 05a553da8a cached in lower layers
+#   - Slim runtime base (CUDA 12.2.2 -> host driver >= 535.104.05, Ubuntu 22.04 glibc 2.35)
+#   - Fatbin -> sm_70, sm_75, sm_80, sm_86, sm_89, sm_90 + compute_90 PTX JIT (fail-closed build verification)
+#   - Strict IEEE physics: FAST_MATH=OFF verified against gmx5x-native-flags.txt and recorded in BUILD_MANIFEST.txt
+#   - SIMD -> AVX2_256 (portable across Intel & AMD x86_64 HPC/Colab CPUs)
+
+FROM nvidia/cuda:12.2.2-devel-ubuntu22.04 AS builder-base
+SHELL ["/bin/bash", "-euo", "pipefail", "-c"]
+
+ENV DEBIAN_FRONTEND=noninteractive
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        build-essential ninja-build patch zstd curl ca-certificates \
+        libfftw3-dev pkg-config python3 \
+    && rm -rf /var/lib/apt/lists/*
+
+# CMake 3.30.9 required so check_compiler_flag(CUDA ...) works natively with CUDA 12.2 + GCC 11.4
+RUN curl -fsSL https://github.com/Kitware/CMake/releases/download/v3.30.9/cmake-3.30.9-linux-x86_64.tar.gz \
+    | tar -xz -C /usr/local --strip-components=1
+
+WORKDIR /build
+COPY gromacs-05a553da8a.tar.zst ./
+RUN mkdir -p /build/upstream \
+    && tar --zstd -xf gromacs-05a553da8a.tar.zst -C /build/upstream --strip-components=1 \
+    && rm -f gromacs-05a553da8a.tar.zst
+
+# -----------------------------------------------------------------------------
+# Thin patch/compile layer (rebuilds rapidly whenever a new V77 patch lands)
+# -----------------------------------------------------------------------------
+FROM builder-base AS builder
+SHELL ["/bin/bash", "-euo", "pipefail", "-c"]
+
+ARG CUDA_ARCHES="70-real;75-real;80-real;86-real;89-real;90-real;90-virtual"
+ARG BUILD_JOBS=2
+
+COPY gromacs-05a553da8a-gmx5x-v77.patch /build/patch.diff
+
+RUN cp -a /build/upstream /build/src \
+    && rm -f /build/src/cmake/CheckCompilerFlag.cmake \
+    && cd /build/src \
+    && patch --batch --forward -p1 --fuzz=0 < /build/patch.diff
+
+RUN cmake -S /build/src -B /build/obj -G Ninja \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_INSTALL_PREFIX=/opt/gmx5x/v77 \
+        -DGMX_GPU=CUDA \
+        -DCMAKE_CUDA_ARCHITECTURES="${CUDA_ARCHES}" \
+        -DGMX_SIMD=AVX2_256 \
+        -DGMX_FFT_LIBRARY=fftw3 \
+        -DGMX_MPI=OFF \
+        -DGMX_THREAD_MPI=ON \
+        -DGMX_OPENMP=ON \
+        -DGMX_DOUBLE=OFF \
+        -DGMX_BUILD_OWN_FFTW=OFF \
+        -DGMX_BUILD_UNITTESTS=OFF \
+        -DREGRESSIONTEST_DOWNLOAD=OFF \
+        -DGMX_INSTALL_LEGACY_API=OFF \
+    && ninja -C /build/obj -j"${BUILD_JOBS}" gmx \
+    && ninja -C /build/obj install \
+    && mkdir -p /opt/gmx5x/cuda_libs \
+    && cp -a /usr/local/cuda/lib64/libcudart.so* /opt/gmx5x/cuda_libs/ \
+    && cp -a /usr/local/cuda/lib64/libcufft.so* /opt/gmx5x/cuda_libs/ \
+    && cp -a /usr/lib/x86_64-linux-gnu/libfftw3f.so* /opt/gmx5x/cuda_libs/ \
+    && rm -rf /opt/gmx5x/v77/include /opt/gmx5x/v77/share/man /opt/gmx5x/v77/share/gromacs/template \
+    && cp /build/obj/src/gromacs/gmx5x-native-flags.txt /opt/gmx5x/v77/gmx5x-native-flags.txt \
+    && ! grep -E -- '(^|[^[:alnum:]_])-?-[u]se_fast_math\b' /opt/gmx5x/v77/gmx5x-native-flags.txt \
+    && REAL_LIB="$(ls -1 /opt/gmx5x/v77/lib/libgromacs.so.*.*.* | sed -n '1p')" \
+    && cuobjdump --list-elf "${REAL_LIB}" | grep -oE "sm_[0-9]+" | sort | uniq -c > /opt/gmx5x/v77/compiled_sms.txt \
+    && cuobjdump --list-ptx "${REAL_LIB}" | grep -oE "(sm|compute)_[0-9]+" | sort | uniq -c > /opt/gmx5x/v77/compiled_ptx.txt \
+    && for sm in sm_70 sm_75 sm_80 sm_86 sm_89 sm_90; do \
+         grep -q "${sm}" /opt/gmx5x/v77/compiled_sms.txt || { echo "MISSING ${sm} cubin in libgromacs!" >&2; exit 1; }; \
+       done \
+    && grep -qE "(sm|compute)_90" /opt/gmx5x/v77/compiled_ptx.txt || { echo "MISSING compute_90 PTX in libgromacs!" >&2; exit 1; }
+
+# -----------------------------------------------------------------------------
+# Stage 2: Minimal Cached Runtime Base (CUDA 12.2.2 + relocatable py39 Swarm-CG)
+# -----------------------------------------------------------------------------
+FROM nvidia/cuda:12.2.2-base-ubuntu22.04 AS runtime-base
+SHELL ["/bin/bash", "-euo", "pipefail", "-c"]
+
+ENV DEBIAN_FRONTEND=noninteractive
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        libgomp1 libfftw3-single3 libstdc++6 ca-certificates zstd procps \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY py39.tar.zst /tmp/py39.tar.zst
+RUN mkdir -p /opt/gmx5x/py39 \
+    && tar --zstd -xf /tmp/py39.tar.zst -C /opt/gmx5x/py39 \
+    && rm -f /tmp/py39.tar.zst \
+    && (test -e /opt/gmx5x/py39/bin/python3 || ln -s python3.9 /opt/gmx5x/py39/bin/python3)
+
+# -----------------------------------------------------------------------------
+# Final Thin Runtime Image (copies /opt/gmx5x/v77 + wrappers on rebuild)
+# -----------------------------------------------------------------------------
+FROM runtime-base AS runtime
+SHELL ["/bin/bash", "-euo", "pipefail", "-c"]
+
+ARG PATCH_TAG="v77_dev"
+ARG PATCH_SHA="unknown"
+
+COPY --from=builder /opt/gmx5x /opt/gmx5x
+COPY --from=builder /build/patch.diff /tmp/patch.diff
+COPY gmx5x_hpc_run.sh /opt/gmx5x/bin/gmx5x_hpc_run.sh
+COPY gmx_swarmcg_wrapper_prod.py /opt/gmx5x/bin/gmx_swarmcg_wrapper_prod.py
+RUN echo "${PATCH_SHA}  /tmp/patch.diff" | sha256sum -c - \
+    && rm -f /tmp/patch.diff \
+    && chmod +x /opt/gmx5x/bin/gmx5x_hpc_run.sh /opt/gmx5x/bin/gmx_swarmcg_wrapper_prod.py
+
+ENV GMX5X_ROOT=/opt/gmx5x \
+    GMX5X_BIN=/opt/gmx5x/v77/bin/gmx \
+    GMXDATA=/opt/gmx5x/v77/share/gromacs \
+    GMX5X_ENGINE_SERIES=v77 \
+    LD_LIBRARY_PATH=/opt/gmx5x/v77/lib:/opt/gmx5x/v77/lib64:/opt/gmx5x/cuda_libs \
+    PATH=/opt/gmx5x/v77/bin:/opt/gmx5x/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+
+RUN ldd /opt/gmx5x/v77/bin/gmx | tee /opt/gmx5x/ldd_gmx.txt \
+    && ! grep -q "not found" /opt/gmx5x/ldd_gmx.txt \
+    && /opt/gmx5x/py39/bin/python3 -c "import numpy, scipy, MDAnalysis; print('PY39_OK', numpy.__version__, scipy.__version__, MDAnalysis.__version__)" \
+    && { \
+         echo "GMX5X_CONTAINER=gmx5x_${PATCH_TAG}_multiarch"; \
+         echo "ENGINE_SERIES=v77"; \
+         echo "BASE_COMMIT=05a553da8ab70cec2657bb669adbc3927ba42d64"; \
+         echo "REMOVED_SHIM=cmake/CheckCompilerFlag.cmake"; \
+         echo "PATCH_SHA256=${PATCH_SHA}"; \
+         echo "GMX_BIN_SHA256=$(sha256sum /opt/gmx5x/v77/bin/gmx | awk '{print $1}')"; \
+         echo "LIBGROMACS_SHA256=$(sha256sum /opt/gmx5x/v77/lib/libgromacs.so.*.*.* | awk '{print $1}')"; \
+         echo "CUDA_TOOLKIT=12.2.2"; \
+         echo "MIN_HOST_DRIVER=535.104.05"; \
+         echo "CUDA_ARCHES=sm_70,sm_75,sm_80,sm_86,sm_89,sm_90,compute_90"; \
+         echo "FAST_MATH=OFF"; \
+         echo "GMX_SIMD=AVX2_256"; \
+         echo "SWARMCG_WRAPPER_SHA256=$(sha256sum /opt/gmx5x/bin/gmx_swarmcg_wrapper_prod.py | awk '{print $1}')"; \
+       } > /opt/gmx5x/BUILD_MANIFEST.txt \
+    && cat /opt/gmx5x/BUILD_MANIFEST.txt
+
+ENTRYPOINT ["/opt/gmx5x/bin/gmx5x_hpc_run.sh"]
+CMD ["help"]

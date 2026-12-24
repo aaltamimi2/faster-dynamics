@@ -1,0 +1,1023 @@
+{
+ "opus_g3": {
+  "membranes_v77_sm89": {
+   "sif_sha256": "65c7397eff0e66ff41db72d0df850382aed2b3187b6f0424e987202d94afc01c",
+   "rows": {
+    "DOPE142k_pme": {
+     "verdict": "PASS",
+     "beads": 142384,
+     "electrostatics": "spme",
+     "tolerance_bar": 0.5,
+     "nvt_drift": {
+      "mean": 657.44,
+      "se": 38.39,
+      "limit": 2135.8,
+      "per_1000_beads": 4.617,
+      "status": "PASS"
+     },
+     "npt_minus_nvt": {
+      "mean": 133.85,
+      "se": 48.12,
+      "limit": 10337.1,
+      "per_1000_beads": 0.94,
+      "status": "PASS"
+     },
+     "run_parts": 15,
+     "kernels": {
+      "SHD bricks": 15
+     },
+     "inner_nm": [
+      1.288,
+      1.288
+     ],
+     "constraints": {}
+    },
+    "CHOL139k_pme": {
+     "verdict": "PASS",
+     "beads": 139544,
+     "electrostatics": "spme",
+     "tolerance_bar": 0.5,
+     "nvt_drift": {
+      "mean": 648.89,
+      "se": 3.61,
+      "limit": 2093.2,
+      "per_1000_beads": 4.65,
+      "status": "PASS"
+     },
+     "npt_minus_nvt": {
+      "mean": 195.36,
+      "se": 23.5,
+      "limit": 10130.9,
+      "per_1000_beads": 1.4,
+      "status": "PASS"
+     },
+     "run_parts": 15,
+     "kernels": {
+      "SHD bricks": 15
+     },
+     "inner_nm": [
+      1.288,
+      1.288
+     ],
+     "constraints": {
+      "triangle shapes=3b/3e:816": 15
+     }
+    },
+    "SC23k": {
+     "verdict": "PASS",
+     "beads": 23210,
+     "electrostatics": "none",
+     "tolerance_bar": 0.5,
+     "nvt_drift": {
+      "mean": 167.45,
+      "se": 5.3,
+      "limit": 348.1,
+      "per_1000_beads": 7.214,
+      "status": "PASS"
+     },
+     "npt_minus_nvt": {
+      "mean": 349.35,
+      "se": 24.52,
+      "limit": 1685.0,
+      "per_1000_beads": 15.052,
+      "status": "PASS"
+     },
+     "run_parts": 15,
+     "kernels": {
+      "SHD bricks": 15
+     },
+     "inner_nm": [
+      1.283,
+      1.283
+     ],
+     "constraints": {
+      "triangle shapes=3b/3e:384": 15
+     }
+    }
+   }
+  },
+  "fluid_membranes_sm_89": {
+   "sif_sha256": "65c7397eff0e66ff41db72d0df850382aed2b3187b6f0424e987202d94afc01c",
+   "rows": {
+    "DOPE_rf": {
+     "verdict": "PASS",
+     "beads": 17798,
+     "electrostatics": "rf",
+     "tolerance_bar": 0.5,
+     "nvt_drift": {
+      "mean": 98.18,
+      "se": 13.48,
+      "limit": 267.0,
+      "per_1000_beads": 5.516
+     },
+     "npt_minus_nvt": {
+      "mean": 126.82,
+      "se": 29.45,
+      "limit": 1292.1,
+      "per_1000_beads": 7.125
+     }
+    },
+    "DOPE_pme": {
+     "verdict": "PASS",
+     "beads": 17798,
+     "electrostatics": "spme",
+     "tolerance_bar": 0.5,
+     "nvt_drift": {
+      "mean": 83.51,
+      "se": 20.72,
+      "limit": 267.0,
+      "per_1000_beads": 4.692
+     },
+     "npt_minus_nvt": {
+      "mean": 75.15,
+      "se": 34.12,
+      "limit": 1292.1,
+      "per_1000_beads": 4.222
+     }
+    },
+    "DOPE71k_rf": {
+     "verdict": "PASS",
+     "beads": 71192,
+     "electrostatics": "rf",
+     "tolerance_bar": 0.5,
+     "nvt_drift": {
+      "mean": 351.71,
+      "se": 5.71,
+      "limit": 1067.9,
+      "per_1000_beads": 4.94
+     },
+     "npt_minus_nvt": {
+      "mean": 61.27,
+      "se": 35.12,
+      "limit": 5168.5,
+      "per_1000_beads": 0.861
+     }
+    },
+    "DOPE71k_pme": {
+     "verdict": "PASS",
+     "beads": 71192,
+     "electrostatics": "spme",
+     "tolerance_bar": 0.5,
+     "nvt_drift": {
+      "mean": 310.13,
+      "se": 13.14,
+      "limit": 1067.9,
+      "per_1000_beads": 4.356
+     },
+     "npt_minus_nvt": {
+      "mean": 209.07,
+      "se": 17.25,
+      "limit": 5168.5,
+      "per_1000_beads": 2.937
+     }
+    },
+    "POPG_rf": {
+     "verdict": "PASS",
+     "beads": 9839,
+     "electrostatics": "rf",
+     "tolerance_bar": 0.5,
+     "nvt_drift": {
+      "mean": 70.19,
+      "se": 2.19,
+      "limit": 147.6,
+      "per_1000_beads": 7.133
+     },
+     "npt_minus_nvt": {
+      "mean": 80.78,
+      "se": 31.05,
+      "limit": 714.3,
+      "per_1000_beads": 8.211
+     }
+    },
+    "POPG_pme": {
+     "verdict": "PASS",
+     "beads": 9839,
+     "electrostatics": "spme",
+     "tolerance_bar": 0.5,
+     "nvt_drift": {
+      "mean": 49.34,
+      "se": 6.36,
+      "limit": 147.6,
+      "per_1000_beads": 5.015
+     },
+     "npt_minus_nvt": {
+      "mean": 85.8,
+      "se": 31.84,
+      "limit": 714.3,
+      "per_1000_beads": 8.721
+     }
+    },
+    "SC13": {
+     "verdict": "PASS",
+     "beads": 20540,
+     "electrostatics": "none",
+     "tolerance_bar": 0.5,
+     "nvt_drift": {
+      "mean": 102.81,
+      "se": 15.83,
+      "limit": 308.1,
+      "per_1000_beads": 5.005
+     },
+     "npt_minus_nvt": {
+      "mean": 529.85,
+      "se": 35.28,
+      "limit": 1491.2,
+      "per_1000_beads": 25.796
+     }
+    }
+   }
+  },
+  "bulk_sm89": {
+   "sif_sha256": "65c7397eff0e66ff41db72d0df850382aed2b3187b6f0424e987202d94afc01c",
+   "rows": {
+    "SURF1149_rf": {
+     "verdict": "PASS",
+     "beads": 67704,
+     "electrostatics": "none",
+     "tolerance_bar": 0.5,
+     "nvt_drift": {
+      "mean": 314.4,
+      "se": 15.4,
+      "limit": 1015.6,
+      "per_1000_beads": 4.644
+     },
+     "npt_minus_nvt": {
+      "mean": -3.37,
+      "se": 19.64,
+      "limit": 4915.3,
+      "per_1000_beads": -0.05
+     }
+    },
+    "B_rf": {
+     "verdict": "PASS",
+     "beads": 67566,
+     "electrostatics": "none",
+     "tolerance_bar": 0.5,
+     "nvt_drift": {
+      "mean": 294.34,
+      "se": 37.98,
+      "limit": 1013.5,
+      "per_1000_beads": 4.356
+     },
+     "npt_minus_nvt": {
+      "mean": 155.57,
+      "se": 38.87,
+      "limit": 4905.3,
+      "per_1000_beads": 2.303
+     }
+    },
+    "B_rf_p01": {
+     "verdict": "PASS",
+     "beads": 67566,
+     "electrostatics": "none",
+     "tolerance_bar": 0.100000001,
+     "nvt_drift": {
+      "mean": 330.66,
+      "se": 26.23,
+      "limit": 1013.5,
+      "per_1000_beads": 4.894
+     },
+     "npt_minus_nvt": {
+      "mean": 178.49,
+      "se": 27.67,
+      "limit": 4905.3,
+      "per_1000_beads": 2.642
+     }
+    },
+    "SURF103_rf": {
+     "verdict": "PASS",
+     "beads": 67850,
+     "electrostatics": "rf",
+     "tolerance_bar": 0.5,
+     "nvt_drift": {
+      "mean": 297.97,
+      "se": 13.98,
+      "limit": 1017.8,
+      "per_1000_beads": 4.392
+     },
+     "npt_minus_nvt": {
+      "mean": 6.36,
+      "se": 18.22,
+      "limit": 4925.9,
+      "per_1000_beads": 0.094
+     }
+    },
+    "SURF103_pme": {
+     "verdict": "PASS",
+     "beads": 67850,
+     "electrostatics": "direct",
+     "tolerance_bar": 0.5,
+     "nvt_drift": {
+      "mean": 308.09,
+      "se": 7.49,
+      "limit": 1017.8,
+      "per_1000_beads": 4.541
+     },
+     "npt_minus_nvt": {
+      "mean": 17.05,
+      "se": 9.78,
+      "limit": 4925.9,
+      "per_1000_beads": 0.251
+     }
+    },
+    "SURF102_rf": {
+     "verdict": "PASS",
+     "beads": 67683,
+     "electrostatics": "rf",
+     "tolerance_bar": 0.5,
+     "nvt_drift": {
+      "mean": 715.53,
+      "se": 15.29,
+      "limit": 1015.2,
+      "per_1000_beads": 10.572
+     },
+     "npt_minus_nvt": {
+      "mean": 2.35,
+      "se": 24.42,
+      "limit": 4913.8,
+      "per_1000_beads": 0.035
+     }
+    },
+    "SURF102_pme": {
+     "verdict": "PASS",
+     "beads": 67683,
+     "electrostatics": "direct",
+     "tolerance_bar": 0.5,
+     "nvt_drift": {
+      "mean": 689.52,
+      "se": 29.43,
+      "limit": 1015.2,
+      "per_1000_beads": 10.188
+     },
+     "npt_minus_nvt": {
+      "mean": 39.46,
+      "se": 32.82,
+      "limit": 4913.8,
+      "per_1000_beads": 0.583
+     }
+    },
+    "SURF102_spme": {
+     "verdict": "PASS",
+     "beads": 67683,
+     "electrostatics": "spme",
+     "tolerance_bar": 0.5,
+     "nvt_drift": {
+      "mean": 684.9,
+      "se": 44.61,
+      "limit": 1015.2,
+      "per_1000_beads": 10.119
+     },
+     "npt_minus_nvt": {
+      "mean": 44.76,
+      "se": 44.62,
+      "limit": 4913.8,
+      "per_1000_beads": 0.661
+     }
+    },
+    "SURF674_rf": {
+     "verdict": "PASS",
+     "beads": 91300,
+     "electrostatics": "rf",
+     "tolerance_bar": 0.5,
+     "nvt_drift": {
+      "mean": 983.71,
+      "se": 43.75,
+      "limit": 1369.5,
+      "per_1000_beads": 10.774
+     },
+     "npt_minus_nvt": {
+      "mean": 32.97,
+      "se": 49.19,
+      "limit": 6628.4,
+      "per_1000_beads": 0.361
+     }
+    },
+    "SURF674_pme": {
+     "verdict": "PASS",
+     "beads": 91300,
+     "electrostatics": "spme",
+     "tolerance_bar": 0.5,
+     "nvt_drift": {
+      "mean": 1005.11,
+      "se": 25.47,
+      "limit": 1369.5,
+      "per_1000_beads": 11.009
+     },
+     "npt_minus_nvt": {
+      "mean": 59.48,
+      "se": 43.01,
+      "limit": 6628.4,
+      "per_1000_beads": 0.652
+     }
+    }
+   },
+   "neutral_mdp_pressure_tol_bar": 0.5
+  },
+  "extra_31bit_sm89": {
+   "sif_sha256": "65c7397eff0e66ff41db72d0df850382aed2b3187b6f0424e987202d94afc01c",
+   "rows": {
+    "SURF1033x2_10fs": {
+     "verdict": "PASS",
+     "beads": 180476,
+     "electrostatics": "spme",
+     "tolerance_bar": 0.5,
+     "nvt_drift": {
+      "mean": -46.29,
+      "se": 24.83,
+      "limit": 2707.1,
+      "per_1000_beads": -0.256,
+      "status": "PASS"
+     },
+     "npt_minus_nvt": {
+      "mean": 207.73,
+      "se": 57.89,
+      "limit": 13102.6,
+      "per_1000_beads": 1.151,
+      "status": "PASS"
+     },
+     "run_parts": 15,
+     "kernels": {
+      "SHD bricks": 15
+     },
+     "inner_nm": [
+      1.187,
+      1.187
+     ],
+     "constraints": {
+      "triangle shapes=3b/3e:1156": 15
+     }
+    }
+   }
+  },
+  "p1_sm89": {
+   "sif_sha256": "65c7397eff0e66ff41db72d0df850382aed2b3187b6f0424e987202d94afc01c",
+   "rows": {
+    "SURF1033_10fs": {
+     "verdict": "PASS",
+     "beads": 90238,
+     "electrostatics": "spme",
+     "tolerance_bar": 0.5,
+     "nvt_drift": {
+      "mean": -17.82,
+      "se": 16.23,
+      "limit": 1353.6,
+      "per_1000_beads": -0.197,
+      "status": "PASS"
+     },
+     "npt_minus_nvt": {
+      "mean": 159.74,
+      "se": 24.0,
+      "limit": 6551.3,
+      "per_1000_beads": 1.77,
+      "status": "PASS"
+     },
+     "run_parts": 15,
+     "kernels": {
+      "SHD bricks": 15
+     },
+     "inner_nm": [
+      1.187,
+      1.187
+     ],
+     "constraints": {
+      "triangle shapes=3b/3e:578": 15
+     }
+    },
+    "SURF1033_15fs": {
+     "verdict": "PASS",
+     "beads": 90238,
+     "electrostatics": "spme",
+     "tolerance_bar": 0.5,
+     "nvt_drift": {
+      "mean": 279.03,
+      "se": 16.02,
+      "limit": 1353.6,
+      "per_1000_beads": 3.092,
+      "status": "PASS"
+     },
+     "npt_minus_nvt": {
+      "mean": 360.69,
+      "se": 27.19,
+      "limit": 6551.3,
+      "per_1000_beads": 3.997,
+      "status": "PASS"
+     },
+     "run_parts": 15,
+     "kernels": {
+      "SHD bricks": 15
+     },
+     "inner_nm": [
+      1.234,
+      1.234
+     ],
+     "constraints": {
+      "triangle shapes=3b/3e:578": 15
+     }
+    },
+    "SURF1472_10fs": {
+     "verdict": "PASS",
+     "beads": 70039,
+     "electrostatics": "none",
+     "tolerance_bar": 0.5,
+     "nvt_drift": {
+      "mean": 140.64,
+      "se": 9.89,
+      "limit": 1050.6,
+      "per_1000_beads": 2.008,
+      "status": "PASS"
+     },
+     "npt_minus_nvt": {
+      "mean": 180.64,
+      "se": 23.72,
+      "limit": 5084.8,
+      "per_1000_beads": 2.579,
+      "status": "PASS"
+     },
+     "run_parts": 15,
+     "kernels": {
+      "SHD bricks": 15
+     },
+     "inner_nm": [
+      1.186,
+      1.186
+     ],
+     "constraints": {
+      "triangle shapes=3b/3e:1734": 15
+     }
+    },
+    "SURF1472_15fs": {
+     "verdict": "PASS",
+     "beads": 70039,
+     "electrostatics": "none",
+     "tolerance_bar": 0.5,
+     "nvt_drift": {
+      "mean": 763.52,
+      "se": 29.53,
+      "limit": 1050.6,
+      "per_1000_beads": 10.901,
+      "status": "PASS"
+     },
+     "npt_minus_nvt": {
+      "mean": 297.59,
+      "se": 30.62,
+      "limit": 5084.8,
+      "per_1000_beads": 4.249,
+      "status": "PASS"
+     },
+     "run_parts": 15,
+     "kernels": {
+      "SHD bricks": 15
+     },
+     "inner_nm": [
+      1.233,
+      1.233
+     ],
+     "constraints": {
+      "triangle shapes=3b/3e:1734": 15
+     }
+    },
+    "SURF477_20fs": {
+     "verdict": "PASS",
+     "beads": 67901,
+     "electrostatics": "direct",
+     "tolerance_bar": 0.5,
+     "nvt_drift": {
+      "mean": 219.1,
+      "se": 6.85,
+      "limit": 1018.5,
+      "per_1000_beads": 3.227,
+      "status": "PASS"
+     },
+     "npt_minus_nvt": {
+      "mean": 267.26,
+      "se": 21.89,
+      "limit": 4929.6,
+      "per_1000_beads": 3.936,
+      "status": "PASS"
+     },
+     "run_parts": 15,
+     "kernels": {
+      "SHD bricks": 15
+     },
+     "inner_nm": [
+      1.282,
+      1.282
+     ],
+     "constraints": {
+      "warp shapes=3b/3e:217": 15
+     }
+    },
+    "SURF484_20fs": {
+     "verdict": "PASS",
+     "beads": 67853,
+     "electrostatics": "direct",
+     "tolerance_bar": 0.5,
+     "nvt_drift": {
+      "mean": 251.78,
+      "se": 10.44,
+      "limit": 1017.8,
+      "per_1000_beads": 3.711,
+      "status": "PASS"
+     },
+     "npt_minus_nvt": {
+      "mean": 207.08,
+      "se": 21.91,
+      "limit": 4926.1,
+      "per_1000_beads": 3.052,
+      "status": "PASS"
+     },
+     "run_parts": 15,
+     "kernels": {
+      "SHD bricks": 15
+     },
+     "inner_nm": [
+      1.282,
+      1.282
+     ],
+     "constraints": {
+      "warp shapes=4b/5e:217": 15
+     }
+    },
+    "SURF292_20fs": {
+     "verdict": "PASS",
+     "beads": 68196,
+     "electrostatics": "direct",
+     "tolerance_bar": 0.5,
+     "nvt_drift": {
+      "mean": 309.84,
+      "se": 25.95,
+      "limit": 1022.9,
+      "per_1000_beads": 4.543,
+      "status": "PASS"
+     },
+     "npt_minus_nvt": {
+      "mean": 235.25,
+      "se": 44.14,
+      "limit": 4951.0,
+      "per_1000_beads": 3.45,
+      "status": "PASS"
+     },
+     "run_parts": 15,
+     "kernels": {
+      "SHD bricks": 15
+     },
+     "inner_nm": [
+      1.281,
+      1.281
+     ],
+     "constraints": {
+      "triangle shapes=3b/3e:217": 15
+     }
+    },
+    "SURF1491_20fs": {
+     "verdict": "PASS",
+     "beads": 68105,
+     "electrostatics": "none",
+     "tolerance_bar": 0.5,
+     "nvt_drift": {
+      "mean": 537.73,
+      "se": 10.6,
+      "limit": 1021.6,
+      "per_1000_beads": 7.896,
+      "status": "PASS"
+     },
+     "npt_minus_nvt": {
+      "mean": 194.2,
+      "se": 13.02,
+      "limit": 4944.4,
+      "per_1000_beads": 2.852,
+      "status": "PASS"
+     },
+     "run_parts": 15,
+     "kernels": {
+      "SHD bricks": 15
+     },
+     "inner_nm": [
+      1.28,
+      1.28
+     ],
+     "constraints": {
+      "warp shapes=5b/5e:217": 15
+     }
+    }
+   }
+  },
+  "parity_sm89": {
+   "sif_sha256": "65c7397eff0e66ff41db72d0df850382aed2b3187b6f0424e987202d94afc01c",
+   "rows": {
+    "SURF561_15fs": {
+     "verdict": "PASS",
+     "beads": 90065,
+     "npt_drift_per_1000_beads": 567.3,
+     "runs": [
+      570.6,
+      572.7,
+      558.4
+     ],
+     "stock_last_log_value": 580.0,
+     "limit": 595.0
+    },
+    "SURF1021_10fs": {
+     "verdict": "PASS",
+     "beads": 90316,
+     "npt_drift_per_1000_beads": 305.2,
+     "runs": [
+      305.8,
+      306.5,
+      303.2
+     ],
+     "stock_last_log_value": 325.0,
+     "limit": 340.0
+    },
+    "SURF303_10fs": {
+     "verdict": "PASS",
+     "beads": 68280,
+     "npt_drift_per_1000_beads": 156.2,
+     "runs": [
+      157.2,
+      157.2,
+      154.1
+     ],
+     "stock_last_log_value": 158.0,
+     "limit": 173.0
+    },
+    "SURF927_10fs": {
+     "verdict": "PASS",
+     "beads": 90462,
+     "npt_drift_per_1000_beads": 778.0,
+     "runs": [
+      786.0,
+      774.4,
+      773.7
+     ],
+     "stock_last_log_value": 823.0,
+     "limit": 838.0
+    },
+    "SURF269_15fs": {
+     "verdict": "PASS",
+     "beads": 50063,
+     "npt_drift_per_1000_beads": 329.7,
+     "runs": [
+      324.5,
+      328.2,
+      336.3
+     ],
+     "stock_last_log_value": 341.0,
+     "limit": 356.0
+    }
+   },
+   "rule_positive_stock_only": true
+  },
+  "addendum_sm89": {
+   "sif_sha256": "65c7397eff0e66ff41db72d0df850382aed2b3187b6f0424e987202d94afc01c",
+   "rows": {
+    "SURF1482_20fs": {
+     "verdict": "PASS",
+     "beads": 68223,
+     "electrostatics": "none",
+     "tolerance_bar": 0.5,
+     "nvt_drift": {
+      "mean": 284.45,
+      "se": 20.45,
+      "limit": 1023.3,
+      "per_1000_beads": 4.169,
+      "status": "PASS"
+     },
+     "npt_minus_nvt": {
+      "mean": 170.74,
+      "se": 30.16,
+      "limit": 4953.0,
+      "per_1000_beads": 2.503,
+      "status": "PASS"
+     },
+     "run_parts": 15,
+     "kernels": {
+      "SHD bricks": 15
+     },
+     "inner_nm": [
+      1.28,
+      1.281
+     ],
+     "constraints": {
+      "triangle shapes=3b/3e:217": 15
+     }
+    },
+    "SURF1491_10fs": {
+     "verdict": "PASS",
+     "beads": 68105,
+     "electrostatics": "none",
+     "tolerance_bar": 0.5,
+     "nvt_drift": {
+      "mean": -69.11,
+      "se": 12.46,
+      "limit": 1021.6,
+      "per_1000_beads": -1.015,
+      "status": "PASS"
+     },
+     "npt_minus_nvt": {
+      "mean": 153.64,
+      "se": 18.12,
+      "limit": 4944.4,
+      "per_1000_beads": 2.256,
+      "status": "PASS"
+     },
+     "run_parts": 15,
+     "kernels": {
+      "SHD bricks": 15
+     },
+     "inner_nm": [
+      1.185,
+      1.185
+     ],
+     "constraints": {
+      "warp shapes=5b/5e:217": 15
+     }
+    },
+    "SURF292_10fs": {
+     "verdict": "PASS",
+     "beads": 68196,
+     "electrostatics": "direct",
+     "tolerance_bar": 0.5,
+     "nvt_drift": {
+      "mean": -69.84,
+      "se": 2.82,
+      "limit": 1022.9,
+      "per_1000_beads": -1.024,
+      "status": "PASS"
+     },
+     "npt_minus_nvt": {
+      "mean": 117.04,
+      "se": 33.34,
+      "limit": 4951.0,
+      "per_1000_beads": 1.716,
+      "status": "PASS"
+     },
+     "run_parts": 15,
+     "kernels": {
+      "SHD bricks": 15
+     },
+     "inner_nm": [
+      1.186,
+      1.186
+     ],
+     "constraints": {
+      "triangle shapes=3b/3e:217": 15
+     }
+    },
+    "SURF484_10fs": {
+     "verdict": "PASS",
+     "beads": 67853,
+     "electrostatics": "direct",
+     "tolerance_bar": 0.5,
+     "nvt_drift": {
+      "mean": -69.69,
+      "se": 6.69,
+      "limit": 1017.8,
+      "per_1000_beads": -1.027,
+      "status": "PASS"
+     },
+     "npt_minus_nvt": {
+      "mean": 140.12,
+      "se": 26.06,
+      "limit": 4926.1,
+      "per_1000_beads": 2.065,
+      "status": "PASS"
+     },
+     "run_parts": 15,
+     "kernels": {
+      "SHD bricks": 15
+     },
+     "inner_nm": [
+      1.186,
+      1.186
+     ],
+     "constraints": {
+      "warp shapes=4b/5e:217": 15
+     }
+    },
+    "SURF1027_15fs": {
+     "verdict": "PASS",
+     "beads": 90499,
+     "npt_drift_per_1000_beads": 85.5,
+     "se": 0.4,
+     "runs": [
+      86.3,
+      85.3,
+      84.9
+     ],
+     "limit": 101.9,
+     "expected": null,
+     "above_expected_by_more_than_25_percent": false,
+     "stock_last_log_value": 86.9,
+     "stock_settings": "15 fs, coupling 10/10, tau_p 4: the settings of this row",
+     "inner_nm": [
+      "1.23500001"
+     ]
+    },
+    "SURF1021_5fs": {
+     "verdict": "PASS",
+     "beads": 90316,
+     "npt_drift_per_1000_beads": 113.5,
+     "se": 1.0,
+     "runs": [
+      112.7,
+      112.4,
+      115.5
+     ],
+     "limit": 340.0,
+     "expected": 111,
+     "above_expected_by_more_than_25_percent": false,
+     "stock_last_log_value": 325.0,
+     "stock_settings": "10 fs, coupling 20/25, tau_p 12",
+     "inner_nm": [
+      "1.14100003"
+     ]
+    },
+    "SURF303_5fs": {
+     "verdict": "PASS",
+     "beads": 68280,
+     "npt_drift_per_1000_beads": 64.4,
+     "se": 0.7,
+     "runs": [
+      65.4,
+      63.0,
+      64.7
+     ],
+     "limit": 173.0,
+     "expected": 62,
+     "above_expected_by_more_than_25_percent": false,
+     "stock_last_log_value": 158.0,
+     "stock_settings": "10 fs, coupling 10/10, tau_p 12",
+     "inner_nm": [
+      "1.14100003"
+     ]
+    },
+    "SURF269_5fs": {
+     "verdict": "PASS",
+     "beads": 50063,
+     "npt_drift_per_1000_beads": 71.1,
+     "se": 0.2,
+     "runs": [
+      70.9,
+      71.0,
+      71.5
+     ],
+     "limit": 356.0,
+     "expected": 59,
+     "above_expected_by_more_than_25_percent": false,
+     "stock_last_log_value": 341.0,
+     "stock_settings": "15 fs, coupling 10/10, tau_p 4",
+     "inner_nm": [
+      "1.14100003"
+     ]
+    },
+    "SURF561_10fs": {
+     "verdict": "PASS",
+     "beads": 90065,
+     "npt_drift_per_1000_beads": 329.9,
+     "se": 1.5,
+     "runs": [
+      329.8,
+      332.6,
+      327.3
+     ],
+     "limit": 595.0,
+     "expected": 328,
+     "above_expected_by_more_than_25_percent": false,
+     "stock_last_log_value": 580.0,
+     "stock_settings": "15 fs, coupling 10/10, tau_p 4",
+     "inner_nm": [
+      "1.18599999"
+     ]
+    },
+    "SURF1033x2_10fs_spme": {
+     "verdict": "PASS",
+     "beads": 180476,
+     "electrostatics": "spme",
+     "runs_scored": 1,
+     "drift_without_barostat_work_per_1000_beads": 1.09,
+     "limit": 15.0,
+     "same_input_with_the_direct_sum": [
+      -0.56,
+      -0.4,
+      -1.22
+     ],
+     "max_dP_bar": 0.0024,
+     "max_dW": 1.5066348169057164e-10,
+     "checks": {
+      "SPME in every part": true,
+      "barostat": true,
+      "checkpoints against the exact Ewald sum": true,
+      "10 ns": true,
+      "drift": true,
+      "same size as the direct runs": true
+     },
+     "worst_energy_of_tolerance": 0.003,
+     "inner_nm": [
+      "1.18700004"
+     ]
+    }
+   }
+  }
+ }
+}

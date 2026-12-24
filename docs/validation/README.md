@@ -1,11 +1,15 @@
-# Faster Dynamics `V76` Validation & Benchmarks
+# Faster Dynamics Validation & Benchmarks (`V77` / `V76.1b` / `V76`)
 
-This directory houses the signed qualification record, architecture documentation, and reproduction instructions for **Faster Dynamics `V76`** (`cd6f7d44` / `gmx5x_v76_cd6f7d44_sm70-90.sif`, SHA-256 `0eae177dc6a0d5c95647e35d3fe5e78f478e7a37847c8783af3cd8ebe7e57747`).
+This directory houses the signed qualification records, architecture documentation, and reproduction instructions for **Faster Dynamics**:
+- **Current Release (`V77`):** `v77_rc2_570137fe` / `gmx5x_v77_rc2_570137fe_sm70-90.sif` (SHA-256 `65c7397eff0e66ff41db72d0df850382aed2b3187b6f0424e987202d94afc01c`, patch `570137fefa2c…`) — see **[`V77-UNIFIED.md`](V77-UNIFIED.md)** and [`../../results/v77_rc2_570137fe/`](../../results/v77_rc2_570137fe/).
+- **Previous Releases:** **`V76.1b`** (`v76_1b_f1f3af34`, **[`V76_1B-UNIFIED.md`](V76_1B-UNIFIED.md)**) and **`V76`** (`cd6f7d44`, **[`V76-UNIFIED.md`](V76-UNIFIED.md)**).
 
 ## Document Index
 
 | Document | Contents |
 |---|---|
+| **[`V77-UNIFIED.md`](V77-UNIFIED.md)** | Complete `V77` single-SHA 4-card qualification certificate (`RTX 4080`, `Euler Ada`, `Euler A4500`, `Expanse V100`): `668/668×8` `0`-spill gate, `LYRA` `4/4` GPUs `A–D` (`26,564/26,564` FP64 checks), `OPUS` `44/44` `sm_89` + `V100` fluid drift parity, `48/48` paired ABBA benchmarks, `4/4` `SIGTERM` resume, and Swarm-CG `C-rescale` certification |
+| **[`V76_1B-UNIFIED.md`](V76_1B-UNIFIED.md)** | Signed Option 2 pure single-SHA `V76.1b` production certificate (`f1f3af34`, `.sif` `5feaddc26a74…`) |
 | **[`V76-UNIFIED.md`](V76-UNIFIED.md)** | Complete PI-signed `V76` release report: independent `LYRA` & `OPUS` verdicts, bare-metal Euler `350 ns` energy parity & preemption proof, Expanse `V100` & 5-GPU throughput tables, signed `0.5 bar` / `0.1 bar` dispositions, and explicit scope limits |
 | **[`ENGINE.md`](ENGINE.md)** | Technical architecture of the `V76` GPU-resident engine (`SHD` + `DeviceBricks`, Two-Tier Sparse-Ewald PME, CUDA-graph scheduler, coupling, constraints, and `sm_70..90` fatbin) |
 | **[`REPRODUCE.md`](REPRODUCE.md)** | Patch application, multi-arch `.sif` container build, HPC site templates (`Euler`, `Expanse`, `Delta`, `CHTC/OSPool`, `Colab`), certified runtime flags, and pre-flight topology screeners |
