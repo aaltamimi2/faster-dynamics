@@ -25,7 +25,8 @@ Reads files only, starts nothing, needs only the Python standard library (3.6 or
 import argparse, csv, json, math, os, re, statistics, sys, tempfile
 
 # cores: FP32 units. bw: GB/s of the DRAM. l2: MB. tdp: W. launch: us, the shortest kernel plus the pause before the next one, from traces
-# (RTX 4080: V77; Ada, A4500, V100: V76.1b; 4070 Ti cards: same generation as the RTX 4080, not measured). usd: per hour, Vast, December 2026.
+# (RTX 4080: V77; Ada, A4500, V100, A100 40 GB, H100 SXM: V76.1b; the cards in NO_TRACE: value of a card of the same generation, not measured).
+# usd: per hour, Vast, December 2026.
 GPUS = {
     'RTX 4000 SFF Ada': dict(match=r'RTX 4000 SFF Ada', sm=48, cores=6144, bw=280.0, l2=48.0, tdp=70, launch=1.2, usd=None),
     'RTX A4500': dict(match=r'RTX A4500', sm=56, cores=7168, bw=640.0, l2=6.0, tdp=200, launch=1.2, usd=None),
@@ -34,7 +35,12 @@ GPUS = {
     'RTX 4080': dict(match=r'RTX 4080(?! SUPER)', sm=76, cores=9728, bw=716.8, l2=64.0, tdp=320, launch=1.1, usd=0.22),    # price of an RTX 4080 SUPER
     'RTX 4080 SUPER': dict(match=r'RTX 4080 SUPER', sm=80, cores=10240, bw=736.0, l2=64.0, tdp=320, launch=1.1, usd=0.22),
     'V100 SXM2': dict(match=r'V100-SXM2', sm=80, cores=5120, bw=900.0, l2=6.0, tdp=300, launch=2.9, usd=None),
+    'A100 SXM4 40GB': dict(match=r'A100-SXM4-40GB', sm=108, cores=6912, bw=1555.0, l2=40.0, tdp=400, launch=1.8, usd=None),
+    'A100 SXM4 80GB': dict(match=r'A100-SXM4-80GB', sm=108, cores=6912, bw=2039.0, l2=40.0, tdp=400, launch=1.8, usd=None),
+    'H100 SXM5': dict(match=r'H100 80GB HBM3', sm=132, cores=16896, bw=3352.0, l2=50.0, tdp=700, launch=1.3, usd=None),
+    'H100 PCIe': dict(match=r'H100 PCIe', sm=114, cores=14592, bw=2000.0, l2=50.0, tdp=350, launch=1.3, usd=None),
 }
+NO_TRACE = ('RTX 4070 Ti', 'RTX 4070 Ti SUPER', 'RTX 4080 SUPER', 'A100 SXM4 80GB', 'H100 PCIe')    # launch time not measured
 REF = 'RTX 4080'
 MARK = '<!-- tables written by gpu_roofline_scorecard.py, do not edit below -->'
 CLEAN = 0.10            # stock counts as clean if there are two or more rounds, all positive, that differ by at most 10 %
@@ -243,6 +249,8 @@ def markdown(rows, work, pairs=(), left=(), stock=None):
 
     engines = sorted({m['engine'] for m in rows}); src = sorted({(m['name'], m['time_source'], m['clock_source']) for m in rows}, key=lambda s: (cards.index(s[0]), s))
     out = ['Engine: %s, %d rows. Where the numbers come from:' % (' and '.join(engines), len(rows)), ''] + ['- %s: time from the %s; clock: %s' % s for s in src] + ['']
+    guess = ['%s (%d of %d boxes)' % (c, sum(m['roof_by'] == 'launch' for m in rows if m['name'] == c), sum(m['name'] == c for m in rows)) for c in cards if any(m['name'] == c and m['card'] in NO_TRACE for m in rows)]
+    if guess: out += ['Launch time not measured, taken from a similar card: %s. In these boxes launches set the limit, so `η_roof` and `S_norm` are estimates there.' % ', '.join(guess), '']
     far = sorted({(m['name'], m['stock_site']) for m in rows if m.get('stock_site') not in (None, m['site'])})
     if far: out += ['Stock for S_raw comes from another job on the same kind of card: %s.' % ', '.join('%s from %s' % x for x in far), '']
     if stock: out += ['Stock reference of S_norm: %s, %d boxes, %d of them clean.' % (stock['name'], stock['boxes'], stock['clean']), '']
@@ -311,6 +319,8 @@ def selftest():
     x = score([d4080], w, steps={'a': {'X': 40.0}}, telemetry={'a': {'*': {'f_sust_mhz': 2800, 'p_sust_w': 100, 'source': 't'}}})[0][0]
     is_('steps file', x['t_step_us'], 40.0); is_('telemetry file, clock', x['f_sust_mhz'], 2800); is_('telemetry file, power', x['nsd_per_w'], 432.0); is_('no list file', x['fits_l2'], None)
     is_('card names', ' '.join(card_of(t) for t in ('NVIDIA GeForce RTX 4070 Ti SUPER', 'NVIDIA GeForce RTX 4070 Ti', 'Tesla V100-SXM2-32GB')), 'RTX 4070 Ti SUPER RTX 4070 Ti V100 SXM2')
+    is_('names of data center cards', ', '.join(card_of(t) for t in ('NVIDIA A100-SXM4-40GB, 580.1, 8.0', 'NVIDIA A100-SXM4-80GB', 'NVIDIA H100 80GB HBM3', 'NVIDIA H100 PCIe')), 'A100 SXM4 40GB, A100 SXM4 80GB, H100 SXM5, H100 PCIe')
+    is_('FP32 units per SM', {k: g['cores'] / g['sm'] for k, g in GPUS.items()} == {k: 64 if k[:4] in ('V100', 'A100') else 128 for k in GPUS}, True)
     is_('no V78, no comparison', len(pairs) + len(left), 0)
     # V77 and V78 in one file, stock alone on another card, a run with a fallback, a repeated run
     meta = lambda tier: [dict(path_line='GMX5X_PATH lj=shd tier=%s mesh=0x0x0' % tier, path_end='')]
@@ -321,6 +331,7 @@ def selftest():
     linux = dict(site='l', gpu='NVIDIA GeForce RTX 4080 SUPER, 1', timestamp_utc='2', rows=[dict(id='X', dt_ps=0.02, variants=dict(stock=dict(us_per_step_med=200.0, us_per_step_legs=[198.0, 202.0], sm_mhz_sust=2500.0, steady_state_ok=True)))])
     w['Y'] = w['X']; old = json.loads(json.dumps(new)); old['timestamp_utc'] = '1'; old['rows'][0]['variants']['v78']['md_graph_us_per_step_med'] = 1.0
     tel = {'a': {'*': {'f_sust_mhz': 1000, 'p_sust_w': 1, 'source': 't'}}}
+    is_('launch time not measured', ['Launch time not measured' in markdown(score([dict(new, gpu=g)], w)[0], w) for g in (new['gpu'], 'NVIDIA H100 80GB HBM3', 'NVIDIA H100 PCIe')] == [False, False, True], True)
     rows, pairs, left, stock = score([new, linux, old], w, telemetry=tel, stock='l'); r, p = rows[0], pairs[0]
     is_('one row, one pair', (len(rows), len(pairs)) == (1, 1), True); is_('fallback is left out', left[0][3], 'FALLBACK(4/4)'); is_('V78 is scored', r['engine'], 'v78'); is_('newer run counts', r['t_step_us'], 40.0)
     is_('clock of the run wins over the file', r['f_sust_mhz'], 2500.0); is_('power of the run', r['nsd_per_w'], 360.0); is_('speedup', p['speedup'], 1.25); is_('spread of the rounds', p['spread'], 0.025)
