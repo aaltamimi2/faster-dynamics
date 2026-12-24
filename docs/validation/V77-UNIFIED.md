@@ -3,7 +3,7 @@
 - **Release Tag:** `v77_rc2_570137fe` (Frozen **Stack 16**, `KIRA P11` excluded)
 - **Qualification Date:** `2026-12-23`
 - **Qualification Scope:** Pure Single-SHA Zero-Waiver 4-Card Production Certification (`sm_70..sm_90 + compute_90` PTX, `FAST_MATH=OFF`), cryptographically verified (`sha256sum -c OK`) across all 4 storage sites (`Local`, `R:`, `UW Euler`, `SDSC Expanse`) and independently qualified across **4 physical GPU architectures/cards** (`RTX 4080 sm_89 76 SM`, `Euler vanlehn 70W RTX 4000 SFF Ada sm_89 48 SM`, `Euler research RTX A4500 sm_86 56 SM`, `SDSC Expanse Tesla V100 sm_70 80 SM`).
-- **Zero Per-System Env Workarounds:** All `48` paired ABBA benchmark rows and all `51` `OPUS` drift parity rows (`44 sm_89 + 7 sm_70`) ran with **zero `GMX5X_SHD_EXTRA_BRICKS`** and default `V77` auto-dispatch.
+- **Zero-Env-Var Qualification Scope & Operational Exceptions:** All `48` paired ABBA benchmark rows and all `51` `OPUS` drift parity rows (`44 sm_89 + 7 sm_70`) ran with `GMX5X_SHD_EXTRA_BRICKS` unset and default `V77` auto-dispatch. For production campaigns, two operational env switches apply: dense pure-surfactant boxes in `auto-pure` still require `GMX5X_SHD_EXTRA_BRICKS=0..3` from `AUDITOR`'s `V77` table (Section 4C / Section 7), and cubic boxes below `9.5 nm` (`7.5–8.0 nm` tested on `76`-SM RTX 4080) require `GMX5X_NB=i16` (Section 6B / Section 7).
 
 ---
 
@@ -27,6 +27,7 @@
 | **`OPUS` `44/44` `sm_89` Drift Summary** | `results/v77_rc2_570137fe/opus_drift_sm89_summary.json` | `32a554fafdd8b64357571e837bec4180309cce5af06eab4260f8324211e46b51` (`all.txt`: `dc7377ffd515dec2…`) |
 | **`OPUS` `7/7` `sm_70` (`V100`) Fluid Drift Summary & Archive** | `results/v77_rc2_570137fe/opus_drift_sm70_summary.json` (`R:` `v77_fluid_v100_65c7397e.tar.gz`) | `8a9f79264bc1234ff004062fba9279120973e5f9fb2340ce9d4105de2e276a22` (tarball: `404cc3857fe309cb…`) |
 | **`OPUS` Combined 2-Card Release-Gate Rows (`45/45` PASS, `0` waivers)** | `results/v77_rc2_570137fe/opus_drift_both_cards_gate_rows.json` | `a0b81ea7468ed80e0c5c2640661b71a0114c015095863d09c023caad0476f187` |
+| **`OPUS` Machine-Readable Feature × `dt` Coverage Table** | `results/v77_rc2_570137fe/coverage_65c7397e.json` | `f05b08c0a153c804e3a9fabfdc8e2d19e2b9f4859d4d1cdb2aecc1c19d192100` |
 
 ### Unified `V77` Engineering Stack (`Stack 16`, Strict IEEE `FAST_MATH=OFF`, `100%` Stock Physics)
 
@@ -119,6 +120,55 @@ Sealed receipt: `results/v77_rc2_570137fe/opus_drift_sm70_summary.json` (`8a9f79
 | `POPG_rf` / `POPG_pme` | `+4.9` / `+7.2` | `+7.1` / `+5.0` | `-3.0` / `-0.9` | `+13.0` / `+9.1` |
 | `SC13` | `+5.8` | `+5.0` | `+3.2` | `+24.9` |
 
+### C. Coverage by Feature and Time Step (`V77`, `.sif` `65c7397eff0e…`, Confirmed by `OPUS`)
+
+**V77 covers the same features at the same time steps as V76.1b's certificate and its addendum. All 40 test rows were repeated on V77 and passed.**
+
+RTX 4080, the same run inputs as for `V76.1b`, all flags `0x0`, no fallback. The sentence covers this table, the coupling intervals, and the membranes. Items carried from `V76.1b` tests not repeated on `V77` are listed explicitly below.
+
+Isotropic bulk. A number is the SURF molecule of the test row: `1033` under "PME 10 fs" is row `SURF1033_10fs`. `d` = direct Ewald sum; all other PME rows ran with SPME. Machine-readable JSON: `results/v77_rc2_570137fe/coverage_65c7397e.json`.
+
+| Feature | PME 5 fs | PME 10 fs | PME 15 fs | PME 20 fs | neutral 10 fs | neutral 15 fs | neutral 20 fs |
+|---|---|---|---|---|---|---|---|
+| Bonds, angles, Lennard-Jones | 1021, 303 d, 269 | 1033, 1021, 303 d, 927, 1033x2, 561, 292 d, 484 d | 1033, 561, 269, 1027 | 477 d, 484 d, 292 d, 674, 103 d, 102 d, 102 | 1472, 1491 | 1472 | 1491, B, 1149, 1482 |
+| Proper dihedrals (function 1) | 1021, 303 d, 269 | 1033, 1021, 303 d, 927, 1033x2, 561 | 1033, 561, 269, 1027 | 674 | 1472 | 1472 | - |
+| Impropers (function 2) | 269 | 292 d, 484 d | 269 | 477 d, 484 d, 292 d | 1472 | 1472 | 1482 |
+| Dihedrals of function 11 | - | - | - | 477 d | - | - | - |
+| Closed 3-bead constraint rings | 269 | 1033, 927, 1033x2, 292 d | 1033, 269, 1027 | 477 d, 292 d, 674, 102 d, 102 | 1472 | 1472 | 1149, 1482 |
+| Any other constraint group | 303 d | 303 d, 484 d | 1027 | 477 d, 484 d | 1491 | - | 1491 |
+| `virtual_sitesn` | 269 | 292 d | 269 | 292 d | 1472 | 1472 | 1482 |
+| `virtual_sites2` | - | 484 d | - | 484 d | - | - | - |
+| Extra exclusions | 269 | 292 d, 484 d | 269 | 477 d, 484 d, 292 d | 1472 | 1472 | 1482 |
+
+- `-` = not certified. Neutral molecules with proper dihedrals must not run at `20 fs`.
+- **PME:** `V77` chooses the direct sum or SPME automatically (`tier=` in log). `14` of the `26` PME rows ran with the direct sum on `V76.1b` and with SPME on `V77`. No `V77` row at `15 fs` used the direct sum; direct was tested at `5`, `10`, and `20 fs`.
+- Passed by the Stock rule (at most `15` above the last value in the Stock log): `SURF561_15fs`, `SURF1021_10fs`, `SURF303_10fs`, `SURF927_10fs`, `SURF269_15fs`, `SURF1027_15fs`, `SURF1021_5fs`, `SURF303_5fs`, `SURF269_5fs`, `SURF561_10fs`. All other rows passed the standard `15` and `72.6 kJ/mol/ns` per `1,000` beads limits.
+- Constraint groups in passed rows (`beads/constraints`): `2b/1e`, `3b/3e`, `4b/4e`, `4b/5e`, `5b/5e`.
+- Settings of all rows: `-nstlist 50`, LINCS `8/2/90` where constraints exist, pressure tolerance `0.5 bar`, `GMX5X_SHD_EXTRA_BRICKS` unset.
+- Membranes (`20 fs`, semi-isotropic pressure, adding `virtual_sites3`): `DOPE_rf`, `DOPE_pme`, `DOPE71k_rf`, `DOPE71k_pme`, `POPG_rf`, `POPG_pme`, `SC13` passed on BOTH `RTX 4080` and `Expanse V100` (plus `DOPE142k_pme`, `CHOL139k_pme`, `SC23k` on `RTX 4080`).
+- Energy drift was tested on the `RTX 4080` (all rows) and `Expanse V100` (membranes only), not on the Euler cards (covered by `LYRA` Checks `A–D`).
+
+**Coupling intervals** (at `5 fs`, temperature and pressure couple every `40` steps = `0.2 ps`):
+
+| Time step | Temperature/pressure every | Tested with |
+|---|---|---|
+| `5 fs` | `40/40` steps (`0.2/0.2 ps`) | PME, `tau_p=12` |
+| `10 fs` | `10/10` steps (`0.1/0.1 ps`) | PME, `tau_p=4` and `12`; neutral, `tau_p=4` |
+| `10 fs` | `20/25` steps (`0.2/0.25 ps`) | PME, `tau_p=12` |
+| `15 fs` | `10/10` steps (`0.15/0.15 ps`) | PME, `tau_p=4`; neutral, `tau_p=4` |
+| `20 fs` | `10/5` steps (`0.2/0.1 ps`) | PME, `tau_p=4` and `12`; charged RF, `tau_p=4` and `12`; neutral, `tau_p=4` and `12` |
+
+**Scope & Operational Sentences (`V77`):**
+1. *"Charged bulk without constraints and without proper dihedrals, 20 fs, PME, coupled every 10/5 steps"* (row `SURF103_pme`).
+2. *"With proper dihedrals, the energy drift is no higher than in stock GROMACS at the same settings (tested at 10 and 15 fs on SURF561, SURF1021, SURF303, SURF927 and SURF269; applies only where the last stock value is positive)."* On `V77` these five rows lie `1–6%` below stock (`V76.1b`: `3–6%`).
+3. **`SURF269` (`5 fs`):** `5 fs`, `tau_p=12 ps`, `40/40` coupling; in mixed boxes at most `3.5` `SURF269` per `1,000` beads; pure boxes covered by `SURF269_5fs`.
+4. **Library rows `172`, `340`, `743`, `755`, `1053` (`10 fs`):** Covered by feature combinations in `SURF1491_10fs`, `SURF292_10fs`, `SURF484_10fs`.
+5. **Untested neutral PDIHS + non-ring constraint group (`9` molecules):** `SURF1505`, `2176`, `2182`, `2184`, `2185`, `2191`, `2205`, `2209`, `2212` have no test row.
+6. **`GMX5X_SHD_EXTRA_BRICKS` (Updated for `V77`):** Dense pure-surfactant boxes STILL require `GMX5X_SHD_EXTRA_BRICKS=0..3` from `AUDITOR`'s `V77` table (confirmed by `ATLAS` on released `V77`: `SURF422` row `863` on `48` SMs with `96` bricks and `V77` weight `37/16` has fullest brick `3,117 ± 63` of `3,728` slots, `~1.2` expected full lists in `500 ns` vs `0.01` limit). If a brick list overflows, `V77` stops cleanly with a flag and does not add bricks mid-run. Launchers must pass an integer `0..3` (never empty string `""`). Note: none of the `51` drift rows or `LYRA`'s `22` runs per card set `extra > 0` (`1..9` bricks/SM passed `LYRA` on `4` cards; `20/20` list parity and `14/14` dense stress runs with `extra > 0` ran on `V76.1b`; a `1-min` `V77` `LYRA` spot-check with `extra=1` is queued post-`VERA`).
+7. **Boxes above `131,072` beads:** *"PME with SPME, tested up to 180,476 beads at 10 fs, coupled every 10/10 steps: energy drift on the RTX 4080, forces and 60 steps against a double-precision reference on four cards (LYRA)."* Two membranes (`139k` and `142k` beads) passed at `20 fs` with SPME. Direct Ewald has `LYRA`'s `60` steps at `180k`, but no drift row.
+8. **Small cubic boxes (`< 9.5 nm`):** `V77` failed closed (`SHD brick list flags 4`) in cubic boxes of `7.5` and `8.0 nm` and ran clean for `20 ns` at `9.5 nm` (`VERA`, `RTX 4080`). Cubic boxes below `9.5 nm` require `GMX5X_NB=i16`. Non-cubic membranes such as `POPG` (`12.5 × 8.3 × 10.4 nm`) ran clean on `SHD` on both `RTX 4080` and `V100`.
+9. **Tested on `V76.1b`, not repeated on `V77`:** `KIRA`'s mixed binary boxes (`SURF269 + SURF2023 @ 5 fs`, `+5.0 ± 0.6`; siloxane pair `SURF1319 + SURF2116 @ 20 fs`, `+1.6 ± 0.2`; no `V77` test box contains siloxane `DMS` beads) and `ATLAS`'s 1-step constraint comparison for `3b/2e` (`SURF1189`, row `172`). These do not affect pure single-component `auto-pure` boxes, and should be noted before binary/siloxane campaigns on `V77`.
+
 ---
 
 ## 5. Official Zero-Env-Var Paired ABBA Cross-Architecture Performance (`48 / 48` `OK(4/4 0x0)`)
@@ -167,7 +217,17 @@ Per PI Directive (`2026-12-23`), `V77` Swarm-CG certification binds **BOTH** the
   5. Post-run audit uses `VERA`'s `receipt.json` + `check_runs.py` AND `ASTRA`'s read-only `crosscheck.py` (verified on `4` positives + `62` altered negatives).
 
 ### B. Live RTX 4080 End-to-End GPU Swarm-CG Qualification (`SURF1375` Neutral RF + `SURF457` Charged PME)
-- **Status (`2026-12-23 21:51 CST`):** **RUNNING LIVE ON RTX 4080** (`-bonds_max_range 3`, exact `.sif` `65c7397eff0e` + pinned kit `711a6321dc97`). Early live telemetry confirmed clean: **`9.2 s`** per `10 ns` fit evaluation (`500,001` steps, `1,639` beads -> **`~99,000 ns/day`**), `14.4 s` total per evaluation including scoring, `failure_flags=0x0`, observed route `lj=v74` (`DOCUMENTED_SMALL_BOX_V74`, matching `ASTRA`'s preflight audit). Expected completion: `SURF1375` `~22:55 CST`, `SURF457` `~23:50 CST`. Final per-leg `lj=v74` vs `lj=shd` counts, official `VERA` `AUDIT_PASS` verdicts, `LINCS` counts, split wall times, and `ASTRA` `crosscheck.py` verdicts will be appended here and pushed as an addendum upon completion.
+
+- **Critical Real-Hardware Catch & Box-Size Rule (`VERA` + `ORION` + `ASTRA`):**
+  - Under initial `kit_v1` (`711a6321dc97`), **`SURF1375`'s full `264`-evaluation fit PASSED (`0` failures, `0` LINCS warnings across `528/528` native `V77` runs, `95,941.8 ns/d` true median on `lj=v74`)**, then `V77`'s automatic `76`-brick `SHD` layout failed closed loudly (`flags=0x400000`, `SHD brick list flags 4` = `kShdFailFrameUnsafe`) at step `1,599` of `8.0 nm` `G1.7` `eq` and again at step `3,049` of `20 ns` from equilibrated `8.03 nm` (and `SURF457` `eq` step `49`).
+  - **Root cause (`ORION` + `ASTRA` CPU proof):** On a `76`-SM card in an `8.0 nm` cubic box, cutting columns every `16` beads yields bricks up to `4.7 nm` long vs the `4.16 nm` (`L/2`) frame-safety limit (`~1.4%`–`9%` of frames fail: `14/1,001` `G1.7` frames in `ASTRA`'s control, so `13` step-0 trials can miss it). Zero bad forces were ever produced (`V77` failed closed cleanly).
+  - **`VERA` Cubic Box-Size Sweep (`RTX 4080`, `65c7397eff0e`):** `6.5 nm` auto-selects `lj=v74` (clean `eq + 10 ns`); `7.5 nm` & `8.0 nm` fail closed (`7/7` automatic `SHD` runs stop with `flag 4`, affecting `5/50` Swarm-CG table molecules with `7.5 nm` fit boxes); **`9.5 nm` runs clean `eq + 20 ns` on `SHD` for both molecules**. With **`GMX5X_NB=i16`**, all `7.5` and `8.0 nm` runs pass cleanly (`0x0`, `~86,000 ns/d` on `8.0 nm` `20 ns`). **Rule for `V77`:** pass `GMX5X_NB=i16` for cubic boxes below `9.5 nm` (both fit and `20 ns` `G1.7` in migration kits).
+- **Updated Companion Kit (`kit_v2`, `SHA256SUMS 5637d63d1be6`, `check_runs_v2.py 0cbe7650`):** Sets `GMX5X_NB=i16` in the `8 nm` `G1.7` stage (fit & sealed `.sif 65c7397eff0e` unchanged), counts LINCS warnings across BOTH `.log` and `.out`, and separates stock-CPU steepest-descent EM rotation warnings (diagnostic-only when `rc=0` and converged `Fmax < 100`) from the hard zero-warning native `V77` MD gate.
+- **`SURF1375` (Neutral RF, `kit_v2`, `ASTRA` Independent Crosscheck PASS `097b26b5108e`):**
+  - **Verdict:** **`AUDIT_PASS`** (`0` failed gates; `7/7` targets PASS; `Rg ratio = 1.037` [`1.0366`] vs mapped COG+H; `SASA = -1.29%` vs AA; best row `241/264`, score `29.455`).
+  - **Native `V77` MD runs:** **`530 / 530` `rc=0`, `0` LINCS warnings in BOTH `.log` and `.out`** (`528` auto `lj=v74` fit runs + `2` `GMX5X_NB=i16` `8 nm` `G1.7` runs). Stock-CPU EM: `265/265` converged `Fmax < 100` (`1,202 + 23` diagnostic `.out` steepest-descent rotation warnings). Original `kit_v1` `SHD` failure retained (`aa76352dd1e3`).
+  - **Split Wall Times (fit reused cleanly from completed `264`-eval fit):** Fit **`4,271 s`** (`1.88×` faster than `V73`'s `8,031 s`); `20 ns` G1.7 + scoring **`38 s`** (`6.68×` faster than `V73`'s `254 s`).
+- **`SURF457` (`q=+1` Charged PME, `kit_v2`):** **RUNNING LIVE UNBROKEN END-TO-END** on RTX 4080 since `23:12 CST` (ETA `~01:15 CST`); final `AUDIT_PASS` verdict, per-leg routes, split times, and `ASTRA` `crosscheck.py` receipt will be appended here upon completion.
 
 ---
 
@@ -180,7 +240,9 @@ export GMX5X_NATIVE=graph
 export GMX5X_FULL=1
 export GMX_DD_SINGLE_RANK=0
 export OMP_NUM_THREADS=1
-# Leave GMX5X_NB, GMX5X_PRUNE, GMX5X_EWALD_TIER, GMX5X_SHD_EXTRA_BRICKS unset (V77 auto-dispatch)
+# Leave GMX5X_PRUNE and GMX5X_EWALD_TIER unset.
+# GMX5X_SHD_EXTRA_BRICKS: integer 0..3 from AUDITOR's V77 table for dense pure-surfactant boxes (never empty string "").
+# GMX5X_NB=i16: required only for cubic boxes below 9.5 nm (e.g., Swarm-CG fit/G1.7 boxes; non-cubic membranes like POPG run SHD cleanly).
 ```
 - Invoke via `/opt/gmx5x/bin/gmx5x_hpc_run.sh mdrun --cpt-file state.cpt --cpt-min 5 -s prod.tpr -deffnm prod -pin off`.
 - **Fail-closed wrapper guards (`57ce6a53`):** refuses raw `-cpo` (`exit 80` — use `--cpt-file`), refuses `-nsteps` on resume (`exit 83`), refuses cross-architecture resume (`exit 81`), and refuses legacy `V76` `spme_max_radius=3.4` checkpoints (`exit 84`, even with `--allow-arch-mismatch`).

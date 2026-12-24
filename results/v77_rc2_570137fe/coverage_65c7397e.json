@@ -1,0 +1,1728 @@
+{
+ "build": "v77_rc2_570137fe",
+ "sif_sha256": "65c7397eff0e66ff41db72d0df850382aed2b3187b6f0424e987202d94afc01c",
+ "features": {
+  "bonds_angles": "bonds, angles, Lennard-Jones",
+  "pdih": "proper dihedrals (function 1)",
+  "impr": "impropers (function 2)",
+  "cbt": "dihedrals of function 11",
+  "ring3": "closed 3-bead constraint rings",
+  "constr_other": "any other constraint group",
+  "vsitesn": "`virtual_sitesn`",
+  "vsites2": "`virtual_sites2`",
+  "vsites3": "`virtual_sites3`",
+  "excl": "extra exclusions"
+ },
+ "rows": {
+  "SURF1033_10fs": {
+   "section": "p1_sm89",
+   "molecule": "SURF1033",
+   "beads": 90238,
+   "dt_fs": 10.0,
+   "electrostatics": "PME, mesh",
+   "coupling_T_P": "10/10",
+   "tau_p": 4.0,
+   "pcoupltype": "Isotropic",
+   "lincs": "8/2/90",
+   "features": [
+    "bonds_angles",
+    "pdih",
+    "ring3"
+   ],
+   "constraint_groups": [
+    "3b/3e"
+   ],
+   "rule": "usual limits",
+   "verdict": "PASS",
+   "electrostatics_v76_1b": "PME, direct sum"
+  },
+  "SURF1033_15fs": {
+   "section": "p1_sm89",
+   "molecule": "SURF1033",
+   "beads": 90238,
+   "dt_fs": 15.0,
+   "electrostatics": "PME, mesh",
+   "coupling_T_P": "10/10",
+   "tau_p": 4.0,
+   "pcoupltype": "Isotropic",
+   "lincs": "8/2/90",
+   "features": [
+    "bonds_angles",
+    "pdih",
+    "ring3"
+   ],
+   "constraint_groups": [
+    "3b/3e"
+   ],
+   "rule": "usual limits",
+   "verdict": "PASS",
+   "electrostatics_v76_1b": "PME, direct sum"
+  },
+  "SURF1472_10fs": {
+   "section": "p1_sm89",
+   "molecule": "SURF1472",
+   "beads": 70039,
+   "dt_fs": 10.0,
+   "electrostatics": "neutral, RF",
+   "coupling_T_P": "10/10",
+   "tau_p": 4.0,
+   "pcoupltype": "Isotropic",
+   "lincs": "8/2/90",
+   "features": [
+    "bonds_angles",
+    "excl",
+    "impr",
+    "pdih",
+    "ring3",
+    "vsitesn"
+   ],
+   "constraint_groups": [
+    "3b/3e"
+   ],
+   "rule": "usual limits",
+   "verdict": "PASS",
+   "electrostatics_v76_1b": "neutral, RF"
+  },
+  "SURF1472_15fs": {
+   "section": "p1_sm89",
+   "molecule": "SURF1472",
+   "beads": 70039,
+   "dt_fs": 15.0,
+   "electrostatics": "neutral, RF",
+   "coupling_T_P": "10/10",
+   "tau_p": 4.0,
+   "pcoupltype": "Isotropic",
+   "lincs": "8/2/90",
+   "features": [
+    "bonds_angles",
+    "excl",
+    "impr",
+    "pdih",
+    "ring3",
+    "vsitesn"
+   ],
+   "constraint_groups": [
+    "3b/3e"
+   ],
+   "rule": "usual limits",
+   "verdict": "PASS",
+   "electrostatics_v76_1b": "neutral, RF"
+  },
+  "SURF477_20fs": {
+   "section": "p1_sm89",
+   "molecule": "SURF477",
+   "beads": 67901,
+   "dt_fs": 20.0,
+   "electrostatics": "PME, direct sum",
+   "coupling_T_P": "10/5",
+   "tau_p": 4.0,
+   "pcoupltype": "Isotropic",
+   "lincs": "8/2/90",
+   "features": [
+    "bonds_angles",
+    "cbt",
+    "constr_other",
+    "excl",
+    "impr",
+    "ring3"
+   ],
+   "constraint_groups": [
+    "3b/3e",
+    "4b/5e"
+   ],
+   "rule": "usual limits",
+   "verdict": "PASS",
+   "electrostatics_v76_1b": "PME, direct sum"
+  },
+  "SURF484_20fs": {
+   "section": "p1_sm89",
+   "molecule": "SURF484",
+   "beads": 67853,
+   "dt_fs": 20.0,
+   "electrostatics": "PME, direct sum",
+   "coupling_T_P": "10/5",
+   "tau_p": 4.0,
+   "pcoupltype": "Isotropic",
+   "lincs": "8/2/90",
+   "features": [
+    "bonds_angles",
+    "constr_other",
+    "excl",
+    "impr",
+    "vsites2"
+   ],
+   "constraint_groups": [
+    "4b/5e"
+   ],
+   "rule": "usual limits",
+   "verdict": "PASS",
+   "electrostatics_v76_1b": "PME, direct sum"
+  },
+  "SURF292_20fs": {
+   "section": "p1_sm89",
+   "molecule": "SURF292",
+   "beads": 68196,
+   "dt_fs": 20.0,
+   "electrostatics": "PME, direct sum",
+   "coupling_T_P": "10/5",
+   "tau_p": 4.0,
+   "pcoupltype": "Isotropic",
+   "lincs": "8/2/90",
+   "features": [
+    "bonds_angles",
+    "excl",
+    "impr",
+    "ring3",
+    "vsitesn"
+   ],
+   "constraint_groups": [
+    "3b/3e"
+   ],
+   "rule": "usual limits",
+   "verdict": "PASS",
+   "electrostatics_v76_1b": "PME, direct sum"
+  },
+  "SURF1491_20fs": {
+   "section": "p1_sm89",
+   "molecule": "SURF1491",
+   "beads": 68105,
+   "dt_fs": 20.0,
+   "electrostatics": "neutral, RF",
+   "coupling_T_P": "10/5",
+   "tau_p": 4.0,
+   "pcoupltype": "Isotropic",
+   "lincs": "8/2/90",
+   "features": [
+    "bonds_angles",
+    "constr_other"
+   ],
+   "constraint_groups": [
+    "5b/5e"
+   ],
+   "rule": "usual limits",
+   "verdict": "PASS",
+   "electrostatics_v76_1b": "neutral, RF"
+  },
+  "SURF561_15fs": {
+   "section": "parity_sm89",
+   "molecule": "SURF561",
+   "beads": 90065,
+   "dt_fs": 15.0,
+   "electrostatics": "PME, mesh",
+   "coupling_T_P": "10/10",
+   "tau_p": 4.0,
+   "pcoupltype": "Isotropic",
+   "lincs": null,
+   "features": [
+    "bonds_angles",
+    "pdih"
+   ],
+   "constraint_groups": [],
+   "rule": "stock",
+   "verdict": "PASS",
+   "electrostatics_v76_1b": "PME, direct sum"
+  },
+  "SURF1021_10fs": {
+   "section": "parity_sm89",
+   "molecule": "SURF1021",
+   "beads": 90316,
+   "dt_fs": 10.0,
+   "electrostatics": "PME, mesh",
+   "coupling_T_P": "20/25",
+   "tau_p": 12.0,
+   "pcoupltype": "Isotropic",
+   "lincs": null,
+   "features": [
+    "bonds_angles",
+    "pdih"
+   ],
+   "constraint_groups": [],
+   "rule": "stock",
+   "verdict": "PASS",
+   "electrostatics_v76_1b": "PME, direct sum"
+  },
+  "SURF303_10fs": {
+   "section": "parity_sm89",
+   "molecule": "SURF303",
+   "beads": 68280,
+   "dt_fs": 10.0,
+   "electrostatics": "PME, direct sum",
+   "coupling_T_P": "10/10",
+   "tau_p": 12.0,
+   "pcoupltype": "Isotropic",
+   "lincs": "8/2/90",
+   "features": [
+    "bonds_angles",
+    "constr_other",
+    "pdih"
+   ],
+   "constraint_groups": [
+    "2b/1e",
+    "4b/4e"
+   ],
+   "rule": "stock",
+   "verdict": "PASS",
+   "electrostatics_v76_1b": "PME, direct sum"
+  },
+  "SURF927_10fs": {
+   "section": "parity_sm89",
+   "molecule": "SURF927",
+   "beads": 90462,
+   "dt_fs": 10.0,
+   "electrostatics": "PME, mesh",
+   "coupling_T_P": "10/10",
+   "tau_p": 12.0,
+   "pcoupltype": "Isotropic",
+   "lincs": "8/2/90",
+   "features": [
+    "bonds_angles",
+    "pdih",
+    "ring3"
+   ],
+   "constraint_groups": [
+    "3b/3e"
+   ],
+   "rule": "stock",
+   "verdict": "PASS",
+   "electrostatics_v76_1b": "PME, direct sum"
+  },
+  "SURF269_15fs": {
+   "section": "parity_sm89",
+   "molecule": "SURF269",
+   "beads": 50063,
+   "dt_fs": 15.0,
+   "electrostatics": "PME, mesh",
+   "coupling_T_P": "10/10",
+   "tau_p": 4.0,
+   "pcoupltype": "Isotropic",
+   "lincs": "8/2/90",
+   "features": [
+    "bonds_angles",
+    "excl",
+    "impr",
+    "pdih",
+    "ring3",
+    "vsitesn"
+   ],
+   "constraint_groups": [
+    "3b/3e"
+   ],
+   "rule": "stock",
+   "verdict": "PASS",
+   "electrostatics_v76_1b": "PME, direct sum"
+  },
+  "SURF1033x2_10fs": {
+   "section": "extra_31bit_sm89",
+   "molecule": "SURF1033",
+   "beads": 180476,
+   "dt_fs": 10.0,
+   "electrostatics": "PME, mesh",
+   "coupling_T_P": "10/10",
+   "tau_p": 4.0,
+   "pcoupltype": "Isotropic",
+   "lincs": "8/2/90",
+   "features": [
+    "bonds_angles",
+    "pdih",
+    "ring3"
+   ],
+   "constraint_groups": [
+    "3b/3e"
+   ],
+   "rule": "usual limits",
+   "verdict": "PASS",
+   "electrostatics_v76_1b": "PME, direct sum"
+  },
+  "B_rf": {
+   "section": "bulk_sm89",
+   "molecule": "B",
+   "beads": 67566,
+   "dt_fs": 20.0,
+   "electrostatics": "neutral, RF",
+   "coupling_T_P": "10/5",
+   "tau_p": 4.0,
+   "pcoupltype": "Isotropic",
+   "lincs": null,
+   "features": [
+    "bonds_angles"
+   ],
+   "constraint_groups": [],
+   "rule": "usual limits",
+   "verdict": "PASS",
+   "electrostatics_v76_1b": "neutral, RF"
+  },
+  "SURF1149_rf": {
+   "section": "bulk_sm89",
+   "molecule": "SURF1149",
+   "beads": 67704,
+   "dt_fs": 20.0,
+   "electrostatics": "neutral, RF",
+   "coupling_T_P": "10/5",
+   "tau_p": 12.0,
+   "pcoupltype": "Isotropic",
+   "lincs": "8/2/90",
+   "features": [
+    "bonds_angles",
+    "ring3"
+   ],
+   "constraint_groups": [
+    "3b/3e"
+   ],
+   "rule": "usual limits",
+   "verdict": "PASS",
+   "electrostatics_v76_1b": "neutral, RF"
+  },
+  "SURF674_pme": {
+   "section": "bulk_sm89",
+   "molecule": "SURF674",
+   "beads": 91300,
+   "dt_fs": 20.0,
+   "electrostatics": "PME, mesh",
+   "coupling_T_P": "10/5",
+   "tau_p": 12.0,
+   "pcoupltype": "Isotropic",
+   "lincs": "8/2/90",
+   "features": [
+    "bonds_angles",
+    "pdih",
+    "ring3"
+   ],
+   "constraint_groups": [
+    "3b/3e"
+   ],
+   "rule": "usual limits",
+   "verdict": "PASS",
+   "electrostatics_v76_1b": "PME, direct sum"
+  },
+  "SURF674_rf": {
+   "section": "bulk_sm89",
+   "molecule": "SURF674",
+   "beads": 91300,
+   "dt_fs": 20.0,
+   "electrostatics": "charged, RF",
+   "coupling_T_P": "10/5",
+   "tau_p": 12.0,
+   "pcoupltype": "Isotropic",
+   "lincs": "8/2/90",
+   "features": [
+    "bonds_angles",
+    "pdih",
+    "ring3"
+   ],
+   "constraint_groups": [
+    "3b/3e"
+   ],
+   "rule": "usual limits",
+   "verdict": "PASS",
+   "electrostatics_v76_1b": "charged, RF"
+  },
+  "SURF103_pme": {
+   "section": "bulk_sm89",
+   "molecule": "SURF103",
+   "beads": 67850,
+   "dt_fs": 20.0,
+   "electrostatics": "PME, direct sum",
+   "coupling_T_P": "10/5",
+   "tau_p": 12.0,
+   "pcoupltype": "Isotropic",
+   "lincs": null,
+   "features": [
+    "bonds_angles"
+   ],
+   "constraint_groups": [],
+   "rule": "usual limits",
+   "verdict": "PASS",
+   "electrostatics_v76_1b": "PME, direct sum"
+  },
+  "SURF103_rf": {
+   "section": "bulk_sm89",
+   "molecule": "SURF103",
+   "beads": 67850,
+   "dt_fs": 20.0,
+   "electrostatics": "charged, RF",
+   "coupling_T_P": "10/5",
+   "tau_p": 12.0,
+   "pcoupltype": "Isotropic",
+   "lincs": null,
+   "features": [
+    "bonds_angles"
+   ],
+   "constraint_groups": [],
+   "rule": "usual limits",
+   "verdict": "PASS",
+   "electrostatics_v76_1b": "charged, RF"
+  },
+  "SURF102_pme": {
+   "section": "bulk_sm89",
+   "molecule": "SURF102",
+   "beads": 67683,
+   "dt_fs": 20.0,
+   "electrostatics": "PME, direct sum",
+   "coupling_T_P": "10/5",
+   "tau_p": 12.0,
+   "pcoupltype": "Isotropic",
+   "lincs": "8/2/90",
+   "features": [
+    "bonds_angles",
+    "ring3"
+   ],
+   "constraint_groups": [
+    "3b/3e"
+   ],
+   "rule": "usual limits",
+   "verdict": "PASS",
+   "electrostatics_v76_1b": "PME, direct sum"
+  },
+  "SURF102_spme": {
+   "section": "bulk_sm89",
+   "molecule": "SURF102",
+   "beads": 67683,
+   "dt_fs": 20.0,
+   "electrostatics": "PME, mesh",
+   "coupling_T_P": "10/5",
+   "tau_p": 12.0,
+   "pcoupltype": "Isotropic",
+   "lincs": "8/2/90",
+   "features": [
+    "bonds_angles",
+    "ring3"
+   ],
+   "constraint_groups": [
+    "3b/3e"
+   ],
+   "rule": "usual limits",
+   "verdict": "PASS",
+   "electrostatics_v76_1b": "PME, mesh"
+  },
+  "SURF102_rf": {
+   "section": "bulk_sm89",
+   "molecule": "SURF102",
+   "beads": 67683,
+   "dt_fs": 20.0,
+   "electrostatics": "charged, RF",
+   "coupling_T_P": "10/5",
+   "tau_p": 12.0,
+   "pcoupltype": "Isotropic",
+   "lincs": "8/2/90",
+   "features": [
+    "bonds_angles",
+    "ring3"
+   ],
+   "constraint_groups": [
+    "3b/3e"
+   ],
+   "rule": "usual limits",
+   "verdict": "PASS",
+   "electrostatics_v76_1b": "charged, RF"
+  },
+  "DOPE_rf": {
+   "section": "fluid_membranes_sm_89",
+   "molecule": "DOPE",
+   "beads": 17798,
+   "dt_fs": 20.0,
+   "electrostatics": "charged, RF",
+   "coupling_T_P": "10/5",
+   "tau_p": 4.0,
+   "pcoupltype": "Semiisotropic",
+   "lincs": null,
+   "features": [
+    "bonds_angles"
+   ],
+   "constraint_groups": [],
+   "rule": "usual limits",
+   "verdict": "PASS",
+   "electrostatics_v76_1b": "charged, RF"
+  },
+  "DOPE_pme": {
+   "section": "fluid_membranes_sm_89",
+   "molecule": "DOPE",
+   "beads": 17798,
+   "dt_fs": 20.0,
+   "electrostatics": "PME, mesh",
+   "coupling_T_P": "10/5",
+   "tau_p": 4.0,
+   "pcoupltype": "Semiisotropic",
+   "lincs": null,
+   "features": [
+    "bonds_angles"
+   ],
+   "constraint_groups": [],
+   "rule": "usual limits",
+   "verdict": "PASS",
+   "electrostatics_v76_1b": "PME, direct sum"
+  },
+  "DOPE71k_rf": {
+   "section": "fluid_membranes_sm_89",
+   "molecule": "DOPE",
+   "beads": 71192,
+   "dt_fs": 20.0,
+   "electrostatics": "charged, RF",
+   "coupling_T_P": "10/5",
+   "tau_p": 4.0,
+   "pcoupltype": "Semiisotropic",
+   "lincs": null,
+   "features": [
+    "bonds_angles"
+   ],
+   "constraint_groups": [],
+   "rule": "usual limits",
+   "verdict": "PASS",
+   "electrostatics_v76_1b": "charged, RF"
+  },
+  "DOPE71k_pme": {
+   "section": "fluid_membranes_sm_89",
+   "molecule": "DOPE",
+   "beads": 71192,
+   "dt_fs": 20.0,
+   "electrostatics": "PME, mesh",
+   "coupling_T_P": "10/5",
+   "tau_p": 4.0,
+   "pcoupltype": "Semiisotropic",
+   "lincs": null,
+   "features": [
+    "bonds_angles"
+   ],
+   "constraint_groups": [],
+   "rule": "usual limits",
+   "verdict": "PASS",
+   "electrostatics_v76_1b": "PME, mesh"
+  },
+  "POPG_rf": {
+   "section": "fluid_membranes_sm_89",
+   "molecule": "POPG",
+   "beads": 9839,
+   "dt_fs": 20.0,
+   "electrostatics": "charged, RF",
+   "coupling_T_P": "10/5",
+   "tau_p": 4.0,
+   "pcoupltype": "Semiisotropic",
+   "lincs": "8/2/90",
+   "features": [
+    "bonds_angles",
+    "excl",
+    "impr",
+    "ring3",
+    "vsites3"
+   ],
+   "constraint_groups": [
+    "3b/3e"
+   ],
+   "rule": "usual limits",
+   "verdict": "PASS",
+   "electrostatics_v76_1b": "charged, RF"
+  },
+  "POPG_pme": {
+   "section": "fluid_membranes_sm_89",
+   "molecule": "POPG",
+   "beads": 9839,
+   "dt_fs": 20.0,
+   "electrostatics": "PME, mesh",
+   "coupling_T_P": "10/5",
+   "tau_p": 4.0,
+   "pcoupltype": "Semiisotropic",
+   "lincs": "8/2/90",
+   "features": [
+    "bonds_angles",
+    "excl",
+    "impr",
+    "ring3",
+    "vsites3"
+   ],
+   "constraint_groups": [
+    "3b/3e"
+   ],
+   "rule": "usual limits",
+   "verdict": "PASS",
+   "electrostatics_v76_1b": "PME, direct sum"
+  },
+  "SC13": {
+   "section": "fluid_membranes_sm_89",
+   "molecule": "SC13",
+   "beads": 20540,
+   "dt_fs": 20.0,
+   "electrostatics": "neutral, RF",
+   "coupling_T_P": "10/5",
+   "tau_p": 4.0,
+   "pcoupltype": "Semiisotropic",
+   "lincs": "8/2/90",
+   "features": [
+    "bonds_angles",
+    "excl",
+    "impr",
+    "ring3",
+    "vsites3"
+   ],
+   "constraint_groups": [
+    "3b/3e"
+   ],
+   "rule": "usual limits",
+   "verdict": "PASS",
+   "electrostatics_v76_1b": "neutral, RF"
+  },
+  "SURF1482_20fs": {
+   "section": "addendum_sm89",
+   "molecule": "SURF1482",
+   "beads": 68223,
+   "dt_fs": 20.0,
+   "electrostatics": "neutral, RF",
+   "coupling_T_P": "10/5",
+   "tau_p": 4.0,
+   "pcoupltype": "Isotropic",
+   "lincs": "8/2/90",
+   "features": [
+    "bonds_angles",
+    "excl",
+    "impr",
+    "ring3",
+    "vsitesn"
+   ],
+   "constraint_groups": [
+    "3b/3e"
+   ],
+   "rule": "usual limits",
+   "verdict": "PASS",
+   "electrostatics_v76_1b": "neutral, RF"
+  },
+  "SURF1027_15fs": {
+   "section": "addendum_sm89",
+   "molecule": "SURF1027",
+   "beads": 90499,
+   "dt_fs": 15.0,
+   "electrostatics": "PME, mesh",
+   "coupling_T_P": "10/10",
+   "tau_p": 4.0,
+   "pcoupltype": "Isotropic",
+   "lincs": "8/2/90",
+   "features": [
+    "bonds_angles",
+    "constr_other",
+    "pdih",
+    "ring3"
+   ],
+   "constraint_groups": [
+    "2b/1e",
+    "3b/3e"
+   ],
+   "rule": "stock",
+   "verdict": "PASS",
+   "electrostatics_v76_1b": "PME, direct sum"
+  },
+  "SURF1021_5fs": {
+   "section": "addendum_sm89",
+   "molecule": "SURF1021",
+   "beads": 90316,
+   "dt_fs": 5.0,
+   "electrostatics": "PME, mesh",
+   "coupling_T_P": "40/40",
+   "tau_p": 12.0,
+   "pcoupltype": "Isotropic",
+   "lincs": null,
+   "features": [
+    "bonds_angles",
+    "pdih"
+   ],
+   "constraint_groups": [],
+   "rule": "stock",
+   "verdict": "PASS",
+   "electrostatics_v76_1b": "PME, direct sum"
+  },
+  "SURF303_5fs": {
+   "section": "addendum_sm89",
+   "molecule": "SURF303",
+   "beads": 68280,
+   "dt_fs": 5.0,
+   "electrostatics": "PME, direct sum",
+   "coupling_T_P": "40/40",
+   "tau_p": 12.0,
+   "pcoupltype": "Isotropic",
+   "lincs": "8/2/90",
+   "features": [
+    "bonds_angles",
+    "constr_other",
+    "pdih"
+   ],
+   "constraint_groups": [
+    "2b/1e",
+    "4b/4e"
+   ],
+   "rule": "stock",
+   "verdict": "PASS",
+   "electrostatics_v76_1b": "PME, direct sum"
+  },
+  "SURF269_5fs": {
+   "section": "addendum_sm89",
+   "molecule": "SURF269",
+   "beads": 50063,
+   "dt_fs": 5.0,
+   "electrostatics": "PME, mesh",
+   "coupling_T_P": "40/40",
+   "tau_p": 12.0,
+   "pcoupltype": "Isotropic",
+   "lincs": "8/2/90",
+   "features": [
+    "bonds_angles",
+    "excl",
+    "impr",
+    "pdih",
+    "ring3",
+    "vsitesn"
+   ],
+   "constraint_groups": [
+    "3b/3e"
+   ],
+   "rule": "stock",
+   "verdict": "PASS",
+   "electrostatics_v76_1b": "PME, direct sum"
+  },
+  "SURF561_10fs": {
+   "section": "addendum_sm89",
+   "molecule": "SURF561",
+   "beads": 90065,
+   "dt_fs": 10.0,
+   "electrostatics": "PME, mesh",
+   "coupling_T_P": "10/10",
+   "tau_p": 4.0,
+   "pcoupltype": "Isotropic",
+   "lincs": null,
+   "features": [
+    "bonds_angles",
+    "pdih"
+   ],
+   "constraint_groups": [],
+   "rule": "stock",
+   "verdict": "PASS",
+   "electrostatics_v76_1b": "PME, direct sum"
+  },
+  "SURF1033x2_10fs_spme": {
+   "section": "addendum_sm89",
+   "molecule": "SURF1033x2",
+   "beads": 180476,
+   "dt_fs": 10.0,
+   "electrostatics": "PME, mesh",
+   "coupling_T_P": "10/10",
+   "tau_p": 4.0,
+   "pcoupltype": "Isotropic",
+   "lincs": "8/2/90",
+   "features": [
+    "bonds_angles",
+    "pdih",
+    "ring3"
+   ],
+   "constraint_groups": [
+    "3b/3e"
+   ],
+   "rule": "usual limits",
+   "verdict": "PASS",
+   "electrostatics_v76_1b": "PME, mesh"
+  },
+  "SURF1491_10fs": {
+   "section": "addendum_sm89",
+   "molecule": "SURF1491",
+   "beads": 68105,
+   "dt_fs": 10.0,
+   "electrostatics": "neutral, RF",
+   "coupling_T_P": "10/10",
+   "tau_p": 4.0,
+   "pcoupltype": "Isotropic",
+   "lincs": "8/2/90",
+   "features": [
+    "bonds_angles",
+    "constr_other"
+   ],
+   "constraint_groups": [
+    "5b/5e"
+   ],
+   "rule": "usual limits",
+   "verdict": "PASS",
+   "electrostatics_v76_1b": "neutral, RF"
+  },
+  "SURF292_10fs": {
+   "section": "addendum_sm89",
+   "molecule": "SURF292",
+   "beads": 68196,
+   "dt_fs": 10.0,
+   "electrostatics": "PME, direct sum",
+   "coupling_T_P": "10/10",
+   "tau_p": 4.0,
+   "pcoupltype": "Isotropic",
+   "lincs": "8/2/90",
+   "features": [
+    "bonds_angles",
+    "excl",
+    "impr",
+    "ring3",
+    "vsitesn"
+   ],
+   "constraint_groups": [
+    "3b/3e"
+   ],
+   "rule": "usual limits",
+   "verdict": "PASS",
+   "electrostatics_v76_1b": "PME, direct sum"
+  },
+  "SURF484_10fs": {
+   "section": "addendum_sm89",
+   "molecule": "SURF484",
+   "beads": 67853,
+   "dt_fs": 10.0,
+   "electrostatics": "PME, direct sum",
+   "coupling_T_P": "10/10",
+   "tau_p": 4.0,
+   "pcoupltype": "Isotropic",
+   "lincs": "8/2/90",
+   "features": [
+    "bonds_angles",
+    "constr_other",
+    "excl",
+    "impr",
+    "vsites2"
+   ],
+   "constraint_groups": [
+    "4b/5e"
+   ],
+   "rule": "usual limits",
+   "verdict": "PASS",
+   "electrostatics_v76_1b": "PME, direct sum"
+  }
+ },
+ "table": [
+  {
+   "feature": "bonds_angles",
+   "dt_fs": 5.0,
+   "electrostatics": "PME",
+   "certifying_rows": [
+    "SURF1021_5fs",
+    "SURF303_5fs",
+    "SURF269_5fs"
+   ],
+   "pending_rows": [],
+   "failed_rows": []
+  },
+  {
+   "feature": "bonds_angles",
+   "dt_fs": 10.0,
+   "electrostatics": "PME",
+   "certifying_rows": [
+    "SURF1033_10fs",
+    "SURF1021_10fs",
+    "SURF303_10fs",
+    "SURF927_10fs",
+    "SURF1033x2_10fs",
+    "SURF561_10fs",
+    "SURF1033x2_10fs_spme",
+    "SURF292_10fs",
+    "SURF484_10fs"
+   ],
+   "pending_rows": [],
+   "failed_rows": []
+  },
+  {
+   "feature": "bonds_angles",
+   "dt_fs": 10.0,
+   "electrostatics": "neutral",
+   "certifying_rows": [
+    "SURF1472_10fs",
+    "SURF1491_10fs"
+   ],
+   "pending_rows": [],
+   "failed_rows": []
+  },
+  {
+   "feature": "bonds_angles",
+   "dt_fs": 15.0,
+   "electrostatics": "PME",
+   "certifying_rows": [
+    "SURF1033_15fs",
+    "SURF561_15fs",
+    "SURF269_15fs",
+    "SURF1027_15fs"
+   ],
+   "pending_rows": [],
+   "failed_rows": []
+  },
+  {
+   "feature": "bonds_angles",
+   "dt_fs": 15.0,
+   "electrostatics": "neutral",
+   "certifying_rows": [
+    "SURF1472_15fs"
+   ],
+   "pending_rows": [],
+   "failed_rows": []
+  },
+  {
+   "feature": "bonds_angles",
+   "dt_fs": 20.0,
+   "electrostatics": "PME",
+   "certifying_rows": [
+    "SURF477_20fs",
+    "SURF484_20fs",
+    "SURF292_20fs",
+    "SURF674_pme",
+    "SURF103_pme",
+    "SURF102_pme",
+    "SURF102_spme",
+    "DOPE_pme",
+    "DOPE71k_pme",
+    "POPG_pme"
+   ],
+   "pending_rows": [],
+   "failed_rows": []
+  },
+  {
+   "feature": "bonds_angles",
+   "dt_fs": 20.0,
+   "electrostatics": "charged, RF",
+   "certifying_rows": [
+    "SURF674_rf",
+    "SURF103_rf",
+    "SURF102_rf",
+    "DOPE_rf",
+    "DOPE71k_rf",
+    "POPG_rf"
+   ],
+   "pending_rows": [],
+   "failed_rows": []
+  },
+  {
+   "feature": "bonds_angles",
+   "dt_fs": 20.0,
+   "electrostatics": "neutral",
+   "certifying_rows": [
+    "SURF1491_20fs",
+    "B_rf",
+    "SURF1149_rf",
+    "SC13",
+    "SURF1482_20fs"
+   ],
+   "pending_rows": [],
+   "failed_rows": []
+  },
+  {
+   "feature": "pdih",
+   "dt_fs": 5.0,
+   "electrostatics": "PME",
+   "certifying_rows": [
+    "SURF1021_5fs",
+    "SURF303_5fs",
+    "SURF269_5fs"
+   ],
+   "pending_rows": [],
+   "failed_rows": []
+  },
+  {
+   "feature": "pdih",
+   "dt_fs": 10.0,
+   "electrostatics": "PME",
+   "certifying_rows": [
+    "SURF1033_10fs",
+    "SURF1021_10fs",
+    "SURF303_10fs",
+    "SURF927_10fs",
+    "SURF1033x2_10fs",
+    "SURF561_10fs",
+    "SURF1033x2_10fs_spme"
+   ],
+   "pending_rows": [],
+   "failed_rows": []
+  },
+  {
+   "feature": "pdih",
+   "dt_fs": 10.0,
+   "electrostatics": "neutral",
+   "certifying_rows": [
+    "SURF1472_10fs"
+   ],
+   "pending_rows": [],
+   "failed_rows": []
+  },
+  {
+   "feature": "pdih",
+   "dt_fs": 15.0,
+   "electrostatics": "PME",
+   "certifying_rows": [
+    "SURF1033_15fs",
+    "SURF561_15fs",
+    "SURF269_15fs",
+    "SURF1027_15fs"
+   ],
+   "pending_rows": [],
+   "failed_rows": []
+  },
+  {
+   "feature": "pdih",
+   "dt_fs": 15.0,
+   "electrostatics": "neutral",
+   "certifying_rows": [
+    "SURF1472_15fs"
+   ],
+   "pending_rows": [],
+   "failed_rows": []
+  },
+  {
+   "feature": "pdih",
+   "dt_fs": 20.0,
+   "electrostatics": "PME",
+   "certifying_rows": [
+    "SURF674_pme"
+   ],
+   "pending_rows": [],
+   "failed_rows": []
+  },
+  {
+   "feature": "pdih",
+   "dt_fs": 20.0,
+   "electrostatics": "charged, RF",
+   "certifying_rows": [
+    "SURF674_rf"
+   ],
+   "pending_rows": [],
+   "failed_rows": []
+  },
+  {
+   "feature": "impr",
+   "dt_fs": 5.0,
+   "electrostatics": "PME",
+   "certifying_rows": [
+    "SURF269_5fs"
+   ],
+   "pending_rows": [],
+   "failed_rows": []
+  },
+  {
+   "feature": "impr",
+   "dt_fs": 10.0,
+   "electrostatics": "PME",
+   "certifying_rows": [
+    "SURF292_10fs",
+    "SURF484_10fs"
+   ],
+   "pending_rows": [],
+   "failed_rows": []
+  },
+  {
+   "feature": "impr",
+   "dt_fs": 10.0,
+   "electrostatics": "neutral",
+   "certifying_rows": [
+    "SURF1472_10fs"
+   ],
+   "pending_rows": [],
+   "failed_rows": []
+  },
+  {
+   "feature": "impr",
+   "dt_fs": 15.0,
+   "electrostatics": "PME",
+   "certifying_rows": [
+    "SURF269_15fs"
+   ],
+   "pending_rows": [],
+   "failed_rows": []
+  },
+  {
+   "feature": "impr",
+   "dt_fs": 15.0,
+   "electrostatics": "neutral",
+   "certifying_rows": [
+    "SURF1472_15fs"
+   ],
+   "pending_rows": [],
+   "failed_rows": []
+  },
+  {
+   "feature": "impr",
+   "dt_fs": 20.0,
+   "electrostatics": "PME",
+   "certifying_rows": [
+    "SURF477_20fs",
+    "SURF484_20fs",
+    "SURF292_20fs",
+    "POPG_pme"
+   ],
+   "pending_rows": [],
+   "failed_rows": []
+  },
+  {
+   "feature": "impr",
+   "dt_fs": 20.0,
+   "electrostatics": "charged, RF",
+   "certifying_rows": [
+    "POPG_rf"
+   ],
+   "pending_rows": [],
+   "failed_rows": []
+  },
+  {
+   "feature": "impr",
+   "dt_fs": 20.0,
+   "electrostatics": "neutral",
+   "certifying_rows": [
+    "SC13",
+    "SURF1482_20fs"
+   ],
+   "pending_rows": [],
+   "failed_rows": []
+  },
+  {
+   "feature": "cbt",
+   "dt_fs": 20.0,
+   "electrostatics": "PME",
+   "certifying_rows": [
+    "SURF477_20fs"
+   ],
+   "pending_rows": [],
+   "failed_rows": []
+  },
+  {
+   "feature": "ring3",
+   "dt_fs": 5.0,
+   "electrostatics": "PME",
+   "certifying_rows": [
+    "SURF269_5fs"
+   ],
+   "pending_rows": [],
+   "failed_rows": []
+  },
+  {
+   "feature": "ring3",
+   "dt_fs": 10.0,
+   "electrostatics": "PME",
+   "certifying_rows": [
+    "SURF1033_10fs",
+    "SURF927_10fs",
+    "SURF1033x2_10fs",
+    "SURF1033x2_10fs_spme",
+    "SURF292_10fs"
+   ],
+   "pending_rows": [],
+   "failed_rows": []
+  },
+  {
+   "feature": "ring3",
+   "dt_fs": 10.0,
+   "electrostatics": "neutral",
+   "certifying_rows": [
+    "SURF1472_10fs"
+   ],
+   "pending_rows": [],
+   "failed_rows": []
+  },
+  {
+   "feature": "ring3",
+   "dt_fs": 15.0,
+   "electrostatics": "PME",
+   "certifying_rows": [
+    "SURF1033_15fs",
+    "SURF269_15fs",
+    "SURF1027_15fs"
+   ],
+   "pending_rows": [],
+   "failed_rows": []
+  },
+  {
+   "feature": "ring3",
+   "dt_fs": 15.0,
+   "electrostatics": "neutral",
+   "certifying_rows": [
+    "SURF1472_15fs"
+   ],
+   "pending_rows": [],
+   "failed_rows": []
+  },
+  {
+   "feature": "ring3",
+   "dt_fs": 20.0,
+   "electrostatics": "PME",
+   "certifying_rows": [
+    "SURF477_20fs",
+    "SURF292_20fs",
+    "SURF674_pme",
+    "SURF102_pme",
+    "SURF102_spme",
+    "POPG_pme"
+   ],
+   "pending_rows": [],
+   "failed_rows": []
+  },
+  {
+   "feature": "ring3",
+   "dt_fs": 20.0,
+   "electrostatics": "charged, RF",
+   "certifying_rows": [
+    "SURF674_rf",
+    "SURF102_rf",
+    "POPG_rf"
+   ],
+   "pending_rows": [],
+   "failed_rows": []
+  },
+  {
+   "feature": "ring3",
+   "dt_fs": 20.0,
+   "electrostatics": "neutral",
+   "certifying_rows": [
+    "SURF1149_rf",
+    "SC13",
+    "SURF1482_20fs"
+   ],
+   "pending_rows": [],
+   "failed_rows": []
+  },
+  {
+   "feature": "constr_other",
+   "dt_fs": 5.0,
+   "electrostatics": "PME",
+   "certifying_rows": [
+    "SURF303_5fs"
+   ],
+   "pending_rows": [],
+   "failed_rows": []
+  },
+  {
+   "feature": "constr_other",
+   "dt_fs": 10.0,
+   "electrostatics": "PME",
+   "certifying_rows": [
+    "SURF303_10fs",
+    "SURF484_10fs"
+   ],
+   "pending_rows": [],
+   "failed_rows": []
+  },
+  {
+   "feature": "constr_other",
+   "dt_fs": 10.0,
+   "electrostatics": "neutral",
+   "certifying_rows": [
+    "SURF1491_10fs"
+   ],
+   "pending_rows": [],
+   "failed_rows": []
+  },
+  {
+   "feature": "constr_other",
+   "dt_fs": 15.0,
+   "electrostatics": "PME",
+   "certifying_rows": [
+    "SURF1027_15fs"
+   ],
+   "pending_rows": [],
+   "failed_rows": []
+  },
+  {
+   "feature": "constr_other",
+   "dt_fs": 20.0,
+   "electrostatics": "PME",
+   "certifying_rows": [
+    "SURF477_20fs",
+    "SURF484_20fs"
+   ],
+   "pending_rows": [],
+   "failed_rows": []
+  },
+  {
+   "feature": "constr_other",
+   "dt_fs": 20.0,
+   "electrostatics": "neutral",
+   "certifying_rows": [
+    "SURF1491_20fs"
+   ],
+   "pending_rows": [],
+   "failed_rows": []
+  },
+  {
+   "feature": "vsitesn",
+   "dt_fs": 5.0,
+   "electrostatics": "PME",
+   "certifying_rows": [
+    "SURF269_5fs"
+   ],
+   "pending_rows": [],
+   "failed_rows": []
+  },
+  {
+   "feature": "vsitesn",
+   "dt_fs": 10.0,
+   "electrostatics": "PME",
+   "certifying_rows": [
+    "SURF292_10fs"
+   ],
+   "pending_rows": [],
+   "failed_rows": []
+  },
+  {
+   "feature": "vsitesn",
+   "dt_fs": 10.0,
+   "electrostatics": "neutral",
+   "certifying_rows": [
+    "SURF1472_10fs"
+   ],
+   "pending_rows": [],
+   "failed_rows": []
+  },
+  {
+   "feature": "vsitesn",
+   "dt_fs": 15.0,
+   "electrostatics": "PME",
+   "certifying_rows": [
+    "SURF269_15fs"
+   ],
+   "pending_rows": [],
+   "failed_rows": []
+  },
+  {
+   "feature": "vsitesn",
+   "dt_fs": 15.0,
+   "electrostatics": "neutral",
+   "certifying_rows": [
+    "SURF1472_15fs"
+   ],
+   "pending_rows": [],
+   "failed_rows": []
+  },
+  {
+   "feature": "vsitesn",
+   "dt_fs": 20.0,
+   "electrostatics": "PME",
+   "certifying_rows": [
+    "SURF292_20fs"
+   ],
+   "pending_rows": [],
+   "failed_rows": []
+  },
+  {
+   "feature": "vsitesn",
+   "dt_fs": 20.0,
+   "electrostatics": "neutral",
+   "certifying_rows": [
+    "SURF1482_20fs"
+   ],
+   "pending_rows": [],
+   "failed_rows": []
+  },
+  {
+   "feature": "vsites2",
+   "dt_fs": 10.0,
+   "electrostatics": "PME",
+   "certifying_rows": [
+    "SURF484_10fs"
+   ],
+   "pending_rows": [],
+   "failed_rows": []
+  },
+  {
+   "feature": "vsites2",
+   "dt_fs": 20.0,
+   "electrostatics": "PME",
+   "certifying_rows": [
+    "SURF484_20fs"
+   ],
+   "pending_rows": [],
+   "failed_rows": []
+  },
+  {
+   "feature": "vsites3",
+   "dt_fs": 20.0,
+   "electrostatics": "PME",
+   "certifying_rows": [
+    "POPG_pme"
+   ],
+   "pending_rows": [],
+   "failed_rows": []
+  },
+  {
+   "feature": "vsites3",
+   "dt_fs": 20.0,
+   "electrostatics": "charged, RF",
+   "certifying_rows": [
+    "POPG_rf"
+   ],
+   "pending_rows": [],
+   "failed_rows": []
+  },
+  {
+   "feature": "vsites3",
+   "dt_fs": 20.0,
+   "electrostatics": "neutral",
+   "certifying_rows": [
+    "SC13"
+   ],
+   "pending_rows": [],
+   "failed_rows": []
+  },
+  {
+   "feature": "excl",
+   "dt_fs": 5.0,
+   "electrostatics": "PME",
+   "certifying_rows": [
+    "SURF269_5fs"
+   ],
+   "pending_rows": [],
+   "failed_rows": []
+  },
+  {
+   "feature": "excl",
+   "dt_fs": 10.0,
+   "electrostatics": "PME",
+   "certifying_rows": [
+    "SURF292_10fs",
+    "SURF484_10fs"
+   ],
+   "pending_rows": [],
+   "failed_rows": []
+  },
+  {
+   "feature": "excl",
+   "dt_fs": 10.0,
+   "electrostatics": "neutral",
+   "certifying_rows": [
+    "SURF1472_10fs"
+   ],
+   "pending_rows": [],
+   "failed_rows": []
+  },
+  {
+   "feature": "excl",
+   "dt_fs": 15.0,
+   "electrostatics": "PME",
+   "certifying_rows": [
+    "SURF269_15fs"
+   ],
+   "pending_rows": [],
+   "failed_rows": []
+  },
+  {
+   "feature": "excl",
+   "dt_fs": 15.0,
+   "electrostatics": "neutral",
+   "certifying_rows": [
+    "SURF1472_15fs"
+   ],
+   "pending_rows": [],
+   "failed_rows": []
+  },
+  {
+   "feature": "excl",
+   "dt_fs": 20.0,
+   "electrostatics": "PME",
+   "certifying_rows": [
+    "SURF477_20fs",
+    "SURF484_20fs",
+    "SURF292_20fs",
+    "POPG_pme"
+   ],
+   "pending_rows": [],
+   "failed_rows": []
+  },
+  {
+   "feature": "excl",
+   "dt_fs": 20.0,
+   "electrostatics": "charged, RF",
+   "certifying_rows": [
+    "POPG_rf"
+   ],
+   "pending_rows": [],
+   "failed_rows": []
+  },
+  {
+   "feature": "excl",
+   "dt_fs": 20.0,
+   "electrostatics": "neutral",
+   "certifying_rows": [
+    "SC13",
+    "SURF1482_20fs"
+   ],
+   "pending_rows": [],
+   "failed_rows": []
+  }
+ ],
+ "by_argument_only": [],
+ "coupling": [
+  {
+   "dt_fs": 5.0,
+   "steps_T_P": "40/40",
+   "tau_p_ps": 12.0,
+   "electrostatics": "PME",
+   "certifying_rows": [
+    "SURF1021_5fs",
+    "SURF303_5fs",
+    "SURF269_5fs"
+   ],
+   "pending_rows": [],
+   "failed_rows": []
+  },
+  {
+   "dt_fs": 10.0,
+   "steps_T_P": "10/10",
+   "tau_p_ps": 4.0,
+   "electrostatics": "PME",
+   "certifying_rows": [
+    "SURF1033_10fs",
+    "SURF1033x2_10fs",
+    "SURF561_10fs",
+    "SURF1033x2_10fs_spme",
+    "SURF292_10fs",
+    "SURF484_10fs"
+   ],
+   "pending_rows": [],
+   "failed_rows": []
+  },
+  {
+   "dt_fs": 10.0,
+   "steps_T_P": "10/10",
+   "tau_p_ps": 4.0,
+   "electrostatics": "neutral",
+   "certifying_rows": [
+    "SURF1472_10fs",
+    "SURF1491_10fs"
+   ],
+   "pending_rows": [],
+   "failed_rows": []
+  },
+  {
+   "dt_fs": 10.0,
+   "steps_T_P": "10/10",
+   "tau_p_ps": 12.0,
+   "electrostatics": "PME",
+   "certifying_rows": [
+    "SURF303_10fs",
+    "SURF927_10fs"
+   ],
+   "pending_rows": [],
+   "failed_rows": []
+  },
+  {
+   "dt_fs": 10.0,
+   "steps_T_P": "20/25",
+   "tau_p_ps": 12.0,
+   "electrostatics": "PME",
+   "certifying_rows": [
+    "SURF1021_10fs"
+   ],
+   "pending_rows": [],
+   "failed_rows": []
+  },
+  {
+   "dt_fs": 15.0,
+   "steps_T_P": "10/10",
+   "tau_p_ps": 4.0,
+   "electrostatics": "PME",
+   "certifying_rows": [
+    "SURF1033_15fs",
+    "SURF561_15fs",
+    "SURF269_15fs",
+    "SURF1027_15fs"
+   ],
+   "pending_rows": [],
+   "failed_rows": []
+  },
+  {
+   "dt_fs": 15.0,
+   "steps_T_P": "10/10",
+   "tau_p_ps": 4.0,
+   "electrostatics": "neutral",
+   "certifying_rows": [
+    "SURF1472_15fs"
+   ],
+   "pending_rows": [],
+   "failed_rows": []
+  },
+  {
+   "dt_fs": 20.0,
+   "steps_T_P": "10/5",
+   "tau_p_ps": 4.0,
+   "electrostatics": "PME",
+   "certifying_rows": [
+    "SURF477_20fs",
+    "SURF484_20fs",
+    "SURF292_20fs",
+    "DOPE_pme",
+    "DOPE71k_pme",
+    "POPG_pme"
+   ],
+   "pending_rows": [],
+   "failed_rows": []
+  },
+  {
+   "dt_fs": 20.0,
+   "steps_T_P": "10/5",
+   "tau_p_ps": 4.0,
+   "electrostatics": "charged, RF",
+   "certifying_rows": [
+    "DOPE_rf",
+    "DOPE71k_rf",
+    "POPG_rf"
+   ],
+   "pending_rows": [],
+   "failed_rows": []
+  },
+  {
+   "dt_fs": 20.0,
+   "steps_T_P": "10/5",
+   "tau_p_ps": 4.0,
+   "electrostatics": "neutral",
+   "certifying_rows": [
+    "SURF1491_20fs",
+    "B_rf",
+    "SC13",
+    "SURF1482_20fs"
+   ],
+   "pending_rows": [],
+   "failed_rows": []
+  },
+  {
+   "dt_fs": 20.0,
+   "steps_T_P": "10/5",
+   "tau_p_ps": 12.0,
+   "electrostatics": "PME",
+   "certifying_rows": [
+    "SURF674_pme",
+    "SURF103_pme",
+    "SURF102_pme",
+    "SURF102_spme"
+   ],
+   "pending_rows": [],
+   "failed_rows": []
+  },
+  {
+   "dt_fs": 20.0,
+   "steps_T_P": "10/5",
+   "tau_p_ps": 12.0,
+   "electrostatics": "charged, RF",
+   "certifying_rows": [
+    "SURF674_rf",
+    "SURF103_rf",
+    "SURF102_rf"
+   ],
+   "pending_rows": [],
+   "failed_rows": []
+  },
+  {
+   "dt_fs": 20.0,
+   "steps_T_P": "10/5",
+   "tau_p_ps": 12.0,
+   "electrostatics": "neutral",
+   "certifying_rows": [
+    "SURF1149_rf"
+   ],
+   "pending_rows": [],
+   "failed_rows": []
+  }
+ ],
+ "rows_on_the_V100": {
+  "DOPE_rf": "PASS",
+  "DOPE_pme": "PASS",
+  "DOPE71k_rf": "PASS",
+  "DOPE71k_pme": "PASS",
+  "POPG_rf": "PASS",
+  "POPG_pme": "PASS",
+  "SC13": "PASS"
+ },
+ "additional_rows": {
+  "DOPE142k_pme": "PASS",
+  "CHOL139k_pme": "PASS",
+  "SC23k": "PASS",
+  "B_rf_p01": "PASS"
+ }
+}
