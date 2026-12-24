@@ -1,0 +1,279 @@
+// The PME kernels of AA-v3 on a system of random waters and ions, or on one from a file. The same program runs on a GPU and on the CPU
+// (tests/cuda_on_cpu/build.sh). aa_v3_pme_test.sh runs all cases, aa_v3_pme_ref.cpp compares the results with FP64.
+//
+//   aa_v3_pme_test OUT sites waters solute bx by bz nx ny nz way seed      way: 0 planes, 1 beams, 2 cuFFT, 3 automatic
+//
+// Environment: SYSTEM=FILE positions and charges from aa_v3_pme_system.py | SHARED=BYTES shared memory per block | OTHER_BOX=1 a step in another
+// box comes first | OVERFLOW=1 only the tests that must stop a run | STEPS=N time N steps on a GPU | SORTED=1 waters in spatial order, as in a run
+#include "aa_v3_pme_scalable.cuh"
+
+#include <chrono>
+#include <cstdlib>
+#include <cstring>
+#include <random>
+
+using namespace gmx5x::aa;
+using namespace gmx5x::aa::v3;
+
+static void check(cudaError_t e, int line)
+{
+    if (e == cudaSuccess) return;
+    std::fprintf(stderr, "CUDA error %d in line %d\n", int(e), line);
+    std::exit(3);
+}
+#define CHECK(x) check(x, __LINE__)
+
+template<class T>
+T* up(const std::vector<T>& v)
+{
+    T* d = nullptr;
+    CHECK(cudaMalloc(&d, std::max<size_t>(1, v.size()) * sizeof(T)));
+    CHECK(cudaMemcpy(d, v.data(), v.size() * sizeof(T), cudaMemcpyHostToDevice));
+    return d;
+}
+template<class T>
+std::vector<T> down(const T* d, size_t n)
+{
+    std::vector<T> v(n);
+    CHECK(cudaMemcpy(v.data(), d, n * sizeof(T), cudaMemcpyDeviceToHost));
+    return v;
+}
+
+int main(int argc, char** argv)
+{
+    if (argc < 13) return 2;
+    const int   sites = std::atoi(argv[2]), nw = std::atoi(argv[3]), ns = std::atoi(argv[4]), nx = std::atoi(argv[8]), ny = std::atoi(argv[9]), nz = std::atoi(argv[10]);
+    const float bx = float(std::atof(argv[5])), by = float(std::atof(argv[6])), bz = float(std::atof(argv[7]));
+    const AaMeshMode wish = AaMeshMode(std::atoi(argv[11]));
+    std::mt19937     rng(unsigned(std::atoi(argv[12])));
+    std::uniform_real_distribution<double> u(0.0, 1.0);
+    std::normal_distribution<double>       n01;
+
+    // ------------------------------------------------------------------------------------------------------------- system
+    AaSystem sys;
+    sys.nWaters = nw, sys.nSolute = ns;
+    sys.params       = makeDefaultDdaoParams(nw);
+    sys.params.pmeNx = nx, sys.params.pmeNy = ny, sys.params.pmeNz = nz;
+    sys.box          = makeAaBoxState(bx, by, bz);
+    sys.water.sites  = sites;
+    sys.water.a      = sites == 4 ? 0.1477224f : 0.0f; // OPC or TIP3P
+    sys.water.qH     = sites == 4 ? 0.679142f : 0.417f;
+    sys.water.q0     = -2.0f * sys.water.qH;
+    if (const char* name = std::getenv("SYSTEM"))
+    {
+        FILE* in = std::fopen(name, "rb");
+        float head[5]; // beta, a, q0, qH, fc; then O, H1, H2 and the other atoms as float4
+        if (!in || std::fread(head, 4, 5, in) != 5) return 2;
+        sys.params.ewaldBeta = head[0], sys.water.a = head[1], sys.water.q0 = head[2], sys.water.qH = head[3], sys.params.fc = head[4];
+        sys.wO.resize(size_t(nw)), sys.wH1.resize(size_t(nw)), sys.wH2.resize(size_t(nw)), sys.solXQ.resize(size_t(ns));
+        for (auto* v : { &sys.wO, &sys.wH1, &sys.wH2, &sys.solXQ })
+        {
+            if (std::fread(v->data(), 16, v->size(), in) != v->size()) return 2;
+        }
+        std::fclose(in);
+    }
+    else
+    {
+        const double dOH = sites == 4 ? 0.08724 : 0.09572, half = (sites == 4 ? 103.6 : 104.52) * kPi / 360;
+        struct Water
+        {
+            float4 at[3];
+            long   cell;
+        };
+        std::vector<Water> waters((size_t(nw)));
+        for (Water& w : waters)
+        {
+            // any place, so some stick out of the box, and any direction: two unit vectors a and b at right angles
+            const double o[3] = { u(rng) * bx, u(rng) * by, u(rng) * bz };
+            double       a[3] = { n01(rng), n01(rng), n01(rng) }, b[3] = { n01(rng), n01(rng), n01(rng) };
+            const auto   unit = [](double (&v)[3]) {
+                const double l = std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+                for (double& c : v) c /= l;
+            };
+            unit(a);
+            const double ab = a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+            for (int d = 0; d < 3; ++d) b[d] -= ab * a[d];
+            unit(b);
+            float h[2][3];
+            for (int d = 0; d < 3; ++d)
+            {
+                h[0][d] = float(o[d] + dOH * (std::cos(half) * a[d] + std::sin(half) * b[d]));
+                h[1][d] = float(o[d] + dOH * (std::cos(half) * a[d] - std::sin(half) * b[d]));
+            }
+            w.at[0] = make_float4(float(o[0]), float(o[1]), float(o[2]), 0);
+            w.at[1] = make_float4(h[0][0], h[0][1], h[0][2], 0);
+            w.at[2] = make_float4(h[1][0], h[1][1], h[1][2], 0);
+            w.cell  = (long(o[0] / 0.8) << 20 | long(o[1] / 0.8)) << 20 | long(o[2] / 0.8);
+        }
+        if (std::getenv("SORTED"))
+        {
+            std::stable_sort(waters.begin(), waters.end(), [](const Water& a, const Water& b) { return a.cell < b.cell; });
+        }
+        for (const Water& w : waters)
+        {
+            sys.wO.push_back(w.at[0]), sys.wH1.push_back(w.at[1]), sys.wH2.push_back(w.at[2]);
+        }
+        const float edge[] = { 0.0f, 0.99999994f, 1.0f, -1e-9f, 0.5f, 1e-7f };
+        for (int i = 0; i < ns; ++i)
+        {
+            double x[3] = { u(rng), u(rng), u(rng) };
+            if (i % 5 == 1) // other periodic images
+            {
+                for (double& v : x) v += double(int(u(rng) * 5) - 2);
+            }
+            if (i < 36) x[0] = edge[i % 6], x[1] = edge[i / 6], x[2] = edge[(i + i / 6) % 6];
+            const float q = i % 7 == 3 ? 0.0f : i % 11 == 0 ? 1.0f : float(u(rng) * 1.6 - 0.8);
+            sys.solXQ.push_back(make_float4(float(x[0] * bx), float(x[1] * by), float(x[2] * bz), q));
+        }
+    }
+
+    // ------------------------------------------------------------------------------------------------------------- device
+    cudaStream_t stream;
+    CHECK(cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking));
+    AaCard                card;
+    cudaDeviceProp        prop;
+    CHECK(cudaGetDeviceProperties(&prop, 0));
+    card.sharedBytes = std::getenv("SHARED") ? size_t(std::atol(std::getenv("SHARED"))) : size_t(prop.sharedMemPerBlockOptin);
+    AaMesh mesh;
+    try
+    {
+        mesh.allocate(sys, card, wish);
+    }
+    catch (const std::exception& e)
+    {
+        std::fprintf(stderr, "%s\n", e.what());
+        return 4;
+    }
+    AaWaterArrays  W{};
+    AaSoluteArrays S{};
+    W.nWaters = nw, S.nSolute = ns;
+    W.wO = up(sys.wO), W.wH1 = up(sys.wH1), W.wH2 = up(sys.wH2), S.xq = up(sys.solXQ);
+    const std::vector<float4> none(size_t(std::max(nw, ns)), make_float4(1e30f, 1e30f, 1e30f, 1e30f));
+    W.fPmeO = up(none), W.fPmeH1 = up(none), W.fPmeH2 = up(none), S.fPme = up(none);
+    AaBoxState*       d_box = up(std::vector<AaBoxState>{ sys.box });
+    AaAccumulatorsV3* d_acc = up(std::vector<AaAccumulatorsV3>(1));
+    const AaPmeSizes& size  = mesh.sizes();
+    const AaPmeDev&   dev   = mesh.device();
+    const auto        locate = [&](const AaPmeLocate& guest) { aaPmeLocateKernel<<<guest.blocks(), kMeshGuestBlock, 0, stream>>>(guest); };
+    const auto        step   = [&](bool energies) {
+        AaStepV3 k;
+        k.energies = energies;
+        locate(mesh.locate(W, S, d_box));
+        mesh.enqueue(k, W, S, d_box, d_acc, stream);
+        if (!energies) aaPmeStoreKernel<<<(nw + ns + 127) / 128, 128, 0, stream>>>(mesh.forces(), W, S);
+    };
+    const auto clear = [&] {
+        CHECK(cudaStreamSynchronize(stream));
+        CHECK(cudaMemset(d_acc, 0, sizeof(AaAccumulatorsV3)));
+    };
+
+    // ------------------------------------------------------------------------------------------------ what must stop a run
+    if (std::getenv("OVERFLOW"))
+    {
+        AaPmeLocate small = mesh.locate(W, S, d_box);
+        small.p.capacity  = (size.capacity - 256) * 3 / 8; // half of what the fullest list needs, see aaPmeCapacity
+        locate(small);
+        AaStepV3 k;
+        k.energies = true;
+        mesh.enqueue(k, W, S, d_box, d_acc, stream);
+        CHECK(cudaStreamSynchronize(stream));
+        const int full = down(d_acc, 1)[0].base.overflowFlags;
+        std::printf("%s a full list raises flags %d\n", full == kFlagListOverflow ? "ok  " : "FAIL", full);
+        clear();
+        CHECK(cudaMemset(dev.d_flags, 0, 4));
+        const float4 wrong = make_float4(1.0f, NAN, 1.0f, 0.5f);
+        CHECK(cudaMemcpy(S.xq, &wrong, 16, cudaMemcpyHostToDevice));
+        step(true);
+        CHECK(cudaStreamSynchronize(stream));
+        const int nan = down(d_acc, 1)[0].base.overflowFlags;
+        std::printf("%s a position that is no number raises flags %d\n", nan == kFlagNonFinite ? "ok  " : "FAIL", nan);
+        return full != kFlagListOverflow || nan != kFlagNonFinite;
+    }
+
+    // ------------------------------------------------------------------------------------- three evaluations and the result
+    if (std::getenv("OTHER_BOX")) // the tables of the frequencies must follow the box
+    {
+        const AaBoxState other = makeAaBoxState(bx * 1.03f, by * 0.98f, bz * 1.01f);
+        CHECK(cudaMemcpy(d_box, &other, sizeof(other), cudaMemcpyHostToDevice));
+        step(false);
+        CHECK(cudaStreamSynchronize(stream));
+        CHECK(cudaMemcpy(d_box, &sys.box, sizeof(other), cudaMemcpyHostToDevice));
+    }
+    int                 bad = 0;
+    std::vector<float4> f[4], before[4];
+    AaAccumulators      acc{};
+    for (int turn = 0; turn < 3; ++turn)
+    {
+        clear();
+        step(turn != 1); // with energies, without, with
+        CHECK(cudaStreamSynchronize(stream));
+        acc  = down(d_acc, 1)[0].base;
+        f[0] = down(W.fPmeO, size_t(nw)), f[1] = down(W.fPmeH1, size_t(nw)), f[2] = down(W.fPmeH2, size_t(nw)), f[3] = down(S.fPme, size_t(ns));
+        if (acc.overflowFlags)
+        {
+            std::fprintf(stderr, "flags %d\n", acc.overflowFlags);
+            return 6;
+        }
+        bool same = true;
+        for (int k = 0; k < 4; ++k)
+        {
+            same      = same && (turn == 0 || std::memcmp(before[k].data(), f[k].data(), f[k].size() * sizeof(float4)) == 0);
+            before[k] = f[k];
+        }
+        if (!same && size.mode != AaMeshMode::CuFft) // sums in FP32 on the mesh of cuFFT depend on the order of the threads
+        {
+            std::printf("FAIL evaluation %d: the forces differ from the one before\n", turn);
+            bad = 1;
+        }
+    }
+    // the energy from the potential at the charges: a second way to the same number
+    const auto part = down(dev.d_part, 4 * size.charges());
+    const auto bits = dev.d_touched ? down(dev.d_touched, size.charges()) : std::vector<uint8_t>(size.charges(), 15);
+    double     sum  = 0;
+    for (size_t i = 0; i < part.size(); ++i)
+    {
+        if (bits[i / 4] >> (i % 4) & 1) sum += part[i].w;
+    }
+    const double energy = acc.energy[kEnerPmeRecip];
+    if (std::fabs(sum / energy - 1) > 2e-6)
+    {
+        std::printf("FAIL energy %.6f from the spectrum, %.6f from the charges\n", energy, sum);
+        bad = 1;
+    }
+    for (const int c : down(dev.d_count, size_t(size.lists) * kMeshCounterStep))
+    {
+        if (c != 0 && size.mode != AaMeshMode::CuFft) bad = 1, std::printf("FAIL a list is not empty after the step\n");
+    }
+    static const char* names[] = { "planes", "beams", "cuFFT" };
+    std::printf("%s, mesh %d x %d x %d, %d lists of %d, %.1f MB, energy %.4f\n", names[int(size.mode)], nx, ny, nz, size.lists, size.capacity, double(mesh.deviceBytes()) / 1048576, energy);
+    if (FILE* out = std::fopen(argv[1], "wb"))
+    {
+        const int   head[6] = { sites, nw, ns, nx, ny, nz };
+        const float real[8] = { bx, by, bz, sys.water.a, sys.water.q0, sys.water.qH, sys.params.ewaldBeta, sys.params.fc };
+        std::fwrite(head, 4, 6, out), std::fwrite(real, 4, 8, out);
+        std::fwrite(&energy, 8, 1, out), std::fwrite(acc.virialPme, 8, 6, out);
+        for (const auto* v : { &sys.wO, &sys.wH1, &sys.wH2, &sys.solXQ, &f[0], &f[1], &f[2], &f[3] }) std::fwrite(v->data(), 16, v->size(), out);
+        std::fclose(out);
+    }
+
+    // ------------------------------------------------------------------------------------------------------------- timing
+    if (const char* n = std::getenv("STEPS"))
+    {
+        const int  steps = std::max(1, std::atoi(n));
+        const auto time  = [&](auto&& work) {
+            for (int i = 0; i < steps / 4; ++i) work();
+            CHECK(cudaStreamSynchronize(stream));
+            const auto start = std::chrono::steady_clock::now();
+            for (int i = 0; i < steps; ++i) work();
+            CHECK(cudaStreamSynchronize(stream));
+            return std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - start).count() / steps;
+        };
+        AaStepV3     k;
+        const auto   guest = mesh.locate(W, S, d_box);
+        const double both  = time([&] { locate(guest), mesh.enqueue(k, W, S, d_box, d_acc, stream); });
+        const double all   = time([&] { step(false); });
+        const double full  = time([&] { step(true); });
+        std::printf("%d steps on %s: lists and mesh %.2f us, with the forces per atom %.2f us, with energies %.2f us\n", steps, prop.name, both, all, full);
+    }
+    return bad;
+}
