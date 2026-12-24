@@ -661,6 +661,18 @@ inline void readRun(Bytes& b, int version, const Groups& g, RawRun& r)
     need(r.groups.nCom <= kMaxComGroups, std::to_string(nCom) + " groups in comm-grps, at most " + std::to_string(kMaxComGroups) + " are possible");
     for (uint8_t& c : r.com)
         if (c >= std::max(1, nCom)) c = 255; // the rest group, whose motion isn't removed
+
+    // names for the output, and kind 7: atoms with number 0 go to the .xtc
+    for (int k = 0; k < r.groups.nTc; ++k)
+    {
+        const int n = size_t(k) < g.members[0].size() ? g.members[0][size_t(k)] : -1;
+        need(n < int(g.names.size()), "a temperature group without a name");
+        r.tcNames.push_back(n < 0 ? "System" : g.names[size_t(n)]);
+    }
+    const auto& out = g.number[7];
+    if (std::any_of(out.begin(), out.end(), [](uint8_t c) { return c != 0; }))
+        for (size_t a = 0; a < out.size(); ++a)
+            if (out[a] == 0) r.xtcAtoms.push_back(int32_t(a));
 }
 
 inline RawSystem read(const std::string& path)

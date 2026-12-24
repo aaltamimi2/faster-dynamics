@@ -90,6 +90,8 @@ struct RawRun
     bool     vRescale     = false;
     AaGroups groups{};                     // waterTc and waterCom are found later
     std::vector<uint8_t> tc, com;          // [atoms of the input], empty: all in group 0; com 255: in no group
+    std::vector<std::string> tcNames;      // [groups.nTc]
+    std::vector<int32_t> xtcAtoms;         // atoms of the input that compressed-x-grps names, rising; empty: all
     bool     removeCom = true;
     int      posresReference = 0;          // refcoord-scaling: 0 no, 1 all, 2 com
 };

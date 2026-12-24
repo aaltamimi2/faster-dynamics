@@ -7,6 +7,17 @@ template<typename T> inline T __shfl_xor_sync(unsigned m, T v, int o, int width)
 template<typename T> inline T __shfl_down_sync(unsigned m, T v, int o, int width) { const int l = cuda_on_cpu::machine().current & 31, s = l + o; return cuda_on_cpu::shuffle(m, v, s / width == l / width ? s : -1); }
 template<typename T> inline T __shfl_up_sync(unsigned m, T v, int o, int width) { const int l = cuda_on_cpu::machine().current & 31, s = l - o; return cuda_on_cpu::shuffle(m, v, s >= 0 && s / width == l / width ? s : -1); }
 template<typename T> inline T __shfl_sync(unsigned m, T v, int lane, int width) { const int l = cuda_on_cpu::machine().current & 31; return cuda_on_cpu::shuffle(m, v, l / width * width + lane % width); }
+template<typename T> inline unsigned __match_any_sync(unsigned m, T v) // the lanes with the same value
+{
+    unsigned same = 0;
+    for (int l = 0; l < 32; ++l)
+    {
+        if (!(m >> l & 1)) continue;
+        const T other = cuda_on_cpu::shuffle(m, v, l);
+        if (std::memcmp(&other, &v, sizeof(T)) == 0) same |= 1u << l;
+    }
+    return same;
+}
 #ifndef __noinline__
 #define __noinline__
 #endif

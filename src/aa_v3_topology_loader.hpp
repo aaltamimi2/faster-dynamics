@@ -103,6 +103,42 @@ inline AaDispCorr aaDispersionCorrection(const RawSystem& s)
 }
 
 // --------------------------------------------------------------------------------------------------------------- waters
+// Some topologies write the rigid triangle of a water as three constraints, often together with an angle or Urey-Bradley term that is at rest in it.
+// Such a molecule becomes one with SETTLE and without that term: the motion is the same. False (and nothing changed) for all other molecules.
+inline bool aaSettleFromConstraints(RawMolecule& m)
+{
+    const size_t n = m.atoms.size();
+    if ((n != 3 && n != 4) || !m[Term::Settle].empty() || m[Term::Constraint].size() + m[Term::ConstraintNc].size() != 3) return false;
+    double mass = 0.0, d[4] = { 0.0, 0.0, 0.0, 0.0 }; // d[i + j]: length between atoms i and j of O 0, H 1, H 2
+    for (const RawAtom& a : m.atoms) mass += a.mass;
+    if (std::abs(mass - 18.0153) > 0.05 || m.atoms[0].mass < 2.0 * m.atoms[1].mass) return false;
+    for (Term t : { Term::Constraint, Term::ConstraintNc })
+        for (const RawTerm& c : m[t])
+        {
+            if (c.atom[0] == c.atom[1] || c.atom[0] > 2 || c.atom[1] > 2 || d[c.atom[0] + c.atom[1]] != 0.0) return false;
+            d[c.atom[0] + c.atom[1]] = c.p[0];
+        }
+    if (d[1] != d[2] || !(d[1] > 0.0) || !(d[3] > 0.0) || !(d[3] < 2.0 * d[1])) return false;
+    for (const auto& e : m.excluded)
+        if (e.size() != n - 1) return false;
+    const double angle = 2.0 * std::asin(d[3] / (2.0 * d[1]));
+    double       energy = 0.0; // kJ/mol of one molecule, constant
+    for (Term t : { Term::Angle, Term::UreyBradley })
+        for (const RawTerm& a : m[t])
+        {
+            if (a.atom[1] != 0 || a.atom[0] + a.atom[2] != 3) return false;
+            const double off = angle - a.p[0] * 3.14159265358979323846 / 180.0;
+            energy += 0.5 * a.p[1] * off * off;
+            if (t == Term::UreyBradley) energy += 0.5 * a.p[3] * (d[3] - a.p[2]) * (d[3] - a.p[2]);
+        }
+    if (energy > 1e-5) return false; // it would be missing in the total energy
+    for (Term t : { Term::Constraint, Term::ConstraintNc, Term::Angle, Term::UreyBradley }) m.terms[int(t)].clear();
+    RawTerm settle{};
+    settle.atom[0] = 0, settle.atom[1] = 1, settle.atom[2] = 2, settle.p[0] = d[1], settle.p[1] = d[3];
+    m.terms[int(Term::Settle)].push_back(settle);
+    return true;
+}
+
 inline bool aaIsWater(const RawMolecule& m)
 {
     if (m[Term::Settle].empty()) return false;
@@ -193,11 +229,19 @@ inline AaSystem aaBuildSystem(const RawSystem& raw)
     s.box    = makeAaBoxState(float(raw.box[0]), float(raw.box[1]), float(raw.box[2]));
 
     // ---- which molecules are waters, and is it one model
-    std::vector<char>  isWater(raw.molecules.size(), 0);
+    std::vector<char>        isWater(raw.molecules.size(), 0);
+    std::vector<RawMolecule> settled(raw.molecules.size()); // waters with three constraints, as SETTLE
+    for (size_t k = 0; k < settled.size(); ++k)
+    {
+        if (raw.molecules[k].atoms.size() > 4) continue;
+        settled[k] = raw.molecules[k];
+        if (!aaSettleFromConstraints(settled[k])) settled[k].atoms.clear();
+    }
+    const auto molecule = [&](size_t k) -> const RawMolecule& { return settled[k].atoms.empty() ? raw.molecules[k] : settled[k]; };
     const RawMolecule* water = nullptr;
     for (const RawBlock& b : raw.blocks)
     {
-        const RawMolecule& m = raw.molecules[b.molecule];
+        const RawMolecule& m = molecule(b.molecule);
         if (b.count == 0 || !(isWater[b.molecule] = aaIsWater(m))) continue;
         if (water)
         {
@@ -323,7 +367,7 @@ inline AaSystem aaBuildSystem(const RawSystem& raw)
     bool       anyWater = false;
     for (const RawBlock& block : raw.blocks)
     {
-        const RawMolecule& m = raw.molecules[block.molecule];
+        const RawMolecule& m = molecule(block.molecule);
         const size_t       n = m.atoms.size();
         if (block.count == 0) continue;
         double q = 0.0, q2 = 0.0;
@@ -425,6 +469,14 @@ inline AaSystem aaBuildSystem(const RawSystem& raw)
     s.params.fudgeQQ     = float(raw.fudgeQQ);
     s.dispCorr           = aaDispersionCorrection(raw);
     s.run.constraintKind = aaConstraintKind(s);
+    // GROMACS's default 4/1 is too coarse for 4 fs: the energy it loses heats the molecules
+    if (s.run.dt > 0.003001 && !s.constraints.empty() && (s.run.lincsOrder < 6 || s.run.lincsIter < 2))
+    {
+        const auto text = [&]() { return "lincs-order " + std::to_string(s.run.lincsOrder) + ", lincs-iter " + std::to_string(s.run.lincsIter); };
+        const std::string given = text();
+        s.run.lincsOrder = std::max(s.run.lincsOrder, 6), s.run.lincsIter = std::max(s.run.lincsIter, 2);
+        s.notes.push_back(text() + " are used instead of " + given + ", because the time step is longer than 3 fs");
+    }
     return s;
 }
 

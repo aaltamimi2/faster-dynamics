@@ -158,76 +158,67 @@ AA_D void aaNbFromSite(float a, float (&f)[9])
     }
 }
 
-// Pairs of one water i (positions x, forces f in integer units) with water j. The forces on j come back in g with the opposite sign. Returns whether
-// the oxygens are nearer than kShdNear.
-// Four sites: x and y hold M in the place of O (aaNbToSite), xo and yo the oxygens; the forces on the oxygens come back in fo and go.
-template<bool EV, int Model>
-AA_D bool aaNbWaterPair(const AaNbWater& c, const float (&x)[9], const float (&y)[9], const float (&xo)[3], const float (&yo)[3], float (&f)[9], float (&g)[9], float (&fo)[3], float (&go)[3], float& eLj, float& eCoul)
+// Pairs of one water i (positions x, forces f in integer units) with water j. `site(b)` returns the position of O, H1 or H2 of water j, `give(b, near, gx,
+// gy, gz)` takes the force of i on it with the opposite sign; near: the oxygens are nearer than kShdNear. One site of j after the other: with all of them
+// at once a thread needs more than the 64 registers that it has when two blocks of 512 threads share a multiprocessor.
+// Four sites: x holds M in the place of O (aaNbToSite) and f the force on it, xo and fo are those of the oxygen.
+template<bool EV, int Model, int Kind, class Site, class Give>
+AA_D void aaNbWaterPair(const AaNbWater& c, const float (&x)[9], const float (&xo)[3], float (&f)[9], float (&fo)[3], float (&e)[3], Site&& site, Give&& give)
 {
-    bool near = false;
-#pragma unroll
-    for (int a = 0; a < 3; ++a)
+    constexpr bool Smooth = Kind != kNbNear && !EV, Four = Model == kNbFour;
+    constexpr int  from = Smooth && Kind == kNbFar ? 1 : 0; // far: only the hydrogens can be within the cutoff
+    bool           near = false;
+    float3         m = make_float3(0.0f, 0.0f, 0.0f), o = m, h = m; // position of M; forces on O and on each H from the one on M
+    if (Four && from == 0)
     {
-#pragma unroll
-        for (int b = 0; b < 3; ++b)
+        const float3 y0 = site(0), y1 = site(1), y2 = site(2);
+        const float  dx = xo[0] - y0.x, dy = xo[1] - y0.y, dz = xo[2] - y0.z;
+        float        s;
+        if constexpr (Smooth) s = aaShdSmoothForce(c.smooth.oo, dx, dy, dz);
+        else
         {
-            const float dx = x[3 * a] - y[3 * b], dy = x[3 * a + 1] - y[3 * b + 1], dz = x[3 * a + 2] - y[3 * b + 2];
             const float r2 = fmaf(dz, dz, fmaf(dy, dy, dx * dx));
-            const float ri = aaShdRsqrt(r2);
-            const float t  = fmaf(r2, c.fit.scale, -1.0f);
-            const float q  = a + b == 0 ? c.qFF : (a == 0 || b == 0) ? c.qFH : c.qHH;
             const bool  in = r2 < c.rc2;
-            float       s  = q * fmaf(ri, ri * ri, -aaShdPolynomial(c.fit.force, t));
-            if (Model != kNbFour && a + b == 0) near = r2 < kShdNear * kShdNear;
-            if ((Model != kNbFour && a + b == 0) || Model == kNbThreeLj) s += aaNbLjPair<EV>(a + b == 0 ? c.oo : (a == 0 || b == 0) ? c.oh : c.hh, c.rSwitch, r2, ri, in, eLj);
-            s = in ? s : 0.0f;
-            f[3 * a]     = fmaf(s, dx, f[3 * a]);
-            f[3 * a + 1] = fmaf(s, dy, f[3 * a + 1]);
-            f[3 * a + 2] = fmaf(s, dz, f[3 * a + 2]);
-            g[3 * b]     = fmaf(s, dx, g[3 * b]);
-            g[3 * b + 1] = fmaf(s, dy, g[3 * b + 1]);
-            g[3 * b + 2] = fmaf(s, dz, g[3 * b + 2]);
-            if (EV) eCoul = fmaf(q * kShdForceUnit, in ? ri - aaShdPolynomial(c.fit.energy, t) - c.shift : 0.0f, eCoul);
+            s = aaNbLjPair<EV>(c.oo, c.rSwitch, r2, aaShdRsqrt(r2), in, e[0]);
+            s = in ? s : 0.0f, near = r2 < kShdNear * kShdNear;
         }
-    }
-    if (Model == kNbFour)
-    {
-        const float dx = xo[0] - yo[0], dy = xo[1] - yo[1], dz = xo[2] - yo[2], r2 = fmaf(dz, dz, fmaf(dy, dy, dx * dx)), ri = aaShdRsqrt(r2);
-        const bool  in = r2 < c.rc2;
-        const float s  = aaNbLjPair<EV>(c.oo, c.rSwitch, r2, ri, in, eLj), k = in ? s : 0.0f;
-        near = r2 < kShdNear * kShdNear;
-        fo[0] = fmaf(k, dx, fo[0]), fo[1] = fmaf(k, dy, fo[1]), fo[2] = fmaf(k, dz, fo[2]);
-        go[0] = fmaf(k, dx, go[0]), go[1] = fmaf(k, dy, go[1]), go[2] = fmaf(k, dz, go[2]);
-    }
-    return near;
-}
-
-// The same for middle and far pairs.
-template<int Kind, int Model>
-AA_D void aaNbSmoothPair(const AaNbWaterFit& c, const float (&x)[9], const float (&y)[9], const float (&xo)[3], const float (&yo)[3], float (&f)[9], float (&g)[9], float (&fo)[3], float (&go)[3])
-{
-    constexpr int from = Kind == kNbFar ? 1 : 0;
-#pragma unroll
-    for (int a = from; a < 3; ++a)
-    {
-#pragma unroll
-        for (int b = from; b < 3; ++b)
-        {
-            const float dx = x[3 * a] - y[3 * b], dy = x[3 * a + 1] - y[3 * b + 1], dz = x[3 * a + 2] - y[3 * b + 2];
-            const float s  = Kind == kNbFar ? aaShdSmoothForce(c.far, dx, dy, dz) : a + b == 0 ? aaShdSmoothForce(c.ff, dx, dy, dz) : (a == 0 || b == 0) ? aaShdSmoothForce(c.fh, dx, dy, dz) : aaShdSmoothForce(c.hh, dx, dy, dz);
-            f[3 * a]     = fmaf(s, dx, f[3 * a]);
-            f[3 * a + 1] = fmaf(s, dy, f[3 * a + 1]);
-            f[3 * a + 2] = fmaf(s, dz, f[3 * a + 2]);
-            g[3 * b]     = fmaf(s, dx, g[3 * b]);
-            g[3 * b + 1] = fmaf(s, dy, g[3 * b + 1]);
-            g[3 * b + 2] = fmaf(s, dz, g[3 * b + 2]);
-        }
-    }
-    if (Model == kNbFour && Kind != kNbFar)
-    {
-        const float dx = xo[0] - yo[0], dy = xo[1] - yo[1], dz = xo[2] - yo[2], s = aaShdSmoothForce(c.oo, dx, dy, dz);
         fo[0] = fmaf(s, dx, fo[0]), fo[1] = fmaf(s, dy, fo[1]), fo[2] = fmaf(s, dz, fo[2]);
-        go[0] = fmaf(s, dx, go[0]), go[1] = fmaf(s, dy, go[1]), go[2] = fmaf(s, dz, go[2]);
+        o = make_float3(s * dx, s * dy, s * dz);
+        m = make_float3(fmaf(c.a, (y1.x - y0.x) + (y2.x - y0.x), y0.x), fmaf(c.a, (y1.y - y0.y) + (y2.y - y0.y), y0.y), fmaf(c.a, (y1.z - y0.z) + (y2.z - y0.z), y0.z));
+    }
+#pragma unroll
+    for (int b = from; b < 3; ++b)
+    {
+        const float3 y = Four && b == 0 ? m : site(b);
+        float        gx = 0.0f, gy = 0.0f, gz = 0.0f;
+#pragma unroll
+        for (int a = from; a < 3; ++a)
+        {
+            const float dx = x[3 * a] - y.x, dy = x[3 * a + 1] - y.y, dz = x[3 * a + 2] - y.z;
+            float       s;
+            if constexpr (Smooth) s = Kind == kNbFar ? aaShdSmoothForce(c.smooth.far, dx, dy, dz) : a + b == 0 ? aaShdSmoothForce(c.smooth.ff, dx, dy, dz) : (a == 0 || b == 0) ? aaShdSmoothForce(c.smooth.fh, dx, dy, dz) : aaShdSmoothForce(c.smooth.hh, dx, dy, dz);
+            else
+            {
+                const float r2 = fmaf(dz, dz, fmaf(dy, dy, dx * dx));
+                const float ri = aaShdRsqrt(r2);
+                const float t  = fmaf(r2, c.fit.scale, -1.0f);
+                const float q  = a + b == 0 ? c.qFF : (a == 0 || b == 0) ? c.qFH : c.qHH;
+                const bool  in = r2 < c.rc2;
+                s = q * fmaf(ri, ri * ri, -aaShdPolynomial(c.fit.force, t));
+                if (!Four && a + b == 0) near = r2 < kShdNear * kShdNear;
+                if ((!Four && a + b == 0) || Model == kNbThreeLj) s += aaNbLjPair<EV>(a + b == 0 ? c.oo : (a == 0 || b == 0) ? c.oh : c.hh, c.rSwitch, r2, ri, in, e[0]);
+                s = in ? s : 0.0f;
+                if (EV) e[1] = fmaf(q * kShdForceUnit, in ? ri - aaShdPolynomial(c.fit.energy, t) - c.shift : 0.0f, e[1]);
+            }
+            f[3 * a] = fmaf(s, dx, f[3 * a]), f[3 * a + 1] = fmaf(s, dy, f[3 * a + 1]), f[3 * a + 2] = fmaf(s, dz, f[3 * a + 2]);
+            gx = fmaf(s, dx, gx), gy = fmaf(s, dy, gy), gz = fmaf(s, dz, gz);
+        }
+        if (Four && from == 0)
+        {
+            if (b == 0) h = make_float3(c.a * gx, c.a * gy, c.a * gz), gx += o.x - 2.0f * h.x, gy += o.y - 2.0f * h.y, gz += o.z - 2.0f * h.z;
+            else gx += h.x, gy += h.y, gz += h.z;
+        }
+        give(b, near, gx, gy, gz);
     }
 }
 

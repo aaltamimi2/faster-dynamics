@@ -194,6 +194,8 @@ struct AaSystem
 
     int32_t nSolute = 0, nWaters = 0;
 
+    std::vector<std::string> notes; // what the loader changed or chose, one line each; the program prints them
+
     // all atoms that are not water, salt included
     std::vector<float4>  solXQ, solVM;     // [nSolute] x y z charge | vx vy vz 1/mass
     std::vector<float>   solMass;          // [nSolute]

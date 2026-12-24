@@ -2,10 +2,12 @@
 // (tests/cuda_on_cpu/build.sh). aa_v3_pme_test.sh runs all cases, aa_v3_pme_ref.cpp compares the results with FP64.
 //
 //   aa_v3_pme_test OUT sites waters solute bx by bz nx ny nz way seed      way: 0 planes, 1 beams, 2 cuFFT, 3 automatic
+//   aa_v3_pme_test OUT FILE.tpr way                                        a real system with its own mesh
 //
 // Environment: SYSTEM=FILE positions and charges from aa_v3_pme_system.py | SHARED=BYTES shared memory per block | OTHER_BOX=1 a step in another
 // box comes first | OVERFLOW=1 only the tests that must stop a run | STEPS=N time N steps on a GPU | SORTED=1 waters in spatial order, as in a run
 #include "aa_v3_pme_scalable.cuh"
+#include "aa_v3_topology_loader.hpp"
 
 #include <chrono>
 #include <cstdlib>
@@ -89,25 +91,32 @@ struct BehindTheBlock // a GPU stops by itself
 
 int main(int argc, char** argv)
 {
-    if (argc < 13) return 2;
-    const int   sites = std::atoi(argv[2]), nw = std::atoi(argv[3]), ns = std::atoi(argv[4]), nx = std::atoi(argv[8]), ny = std::atoi(argv[9]), nz = std::atoi(argv[10]);
-    const float bx = float(std::atof(argv[5])), by = float(std::atof(argv[6])), bz = float(std::atof(argv[7]));
-    const AaMeshMode wish = AaMeshMode(std::atoi(argv[11]));
-    std::mt19937     rng(unsigned(std::atoi(argv[12])));
+    const bool real = argc == 4; // a run input file
+    if (!real && argc < 13) return 2;
+    AaSystem sys;
+    if (real) sys = aaLoadTpr(argv[2]);
+    const int sites = real ? sys.water.sites : std::atoi(argv[2]), nw = real ? sys.nWaters : std::atoi(argv[3]), ns = real ? sys.nSolute : std::atoi(argv[4]);
+    const int nx = real ? sys.params.pmeNx : std::atoi(argv[8]), ny = real ? sys.params.pmeNy : std::atoi(argv[9]), nz = real ? sys.params.pmeNz : std::atoi(argv[10]);
+    const float bx = real ? sys.box.box.x : float(std::atof(argv[5])), by = real ? sys.box.box.y : float(std::atof(argv[6])), bz = real ? sys.box.box.z : float(std::atof(argv[7]));
+    const AaMeshMode wish = AaMeshMode(std::atoi(argv[real ? 3 : 11]));
+    std::mt19937     rng(unsigned(real ? 1 : std::atoi(argv[12])));
     std::uniform_real_distribution<double> u(0.0, 1.0);
     std::normal_distribution<double>       n01;
 
     // ------------------------------------------------------------------------------------------------------------- system
-    AaSystem sys;
-    sys.nWaters = nw, sys.nSolute = ns;
-    sys.params       = makeDefaultDdaoParams(nw);
-    sys.params.pmeNx = nx, sys.params.pmeNy = ny, sys.params.pmeNz = nz;
-    sys.box          = makeAaBoxState(bx, by, bz);
-    sys.water.sites  = sites;
-    sys.water.a      = sites == 4 ? 0.1477224f : 0.0f; // OPC or TIP3P
-    sys.water.qH     = sites == 4 ? 0.679142f : 0.417f;
-    sys.water.q0     = -2.0f * sys.water.qH;
-    if (const char* name = std::getenv("SYSTEM"))
+    if (!real)
+    {
+        sys.nWaters = nw, sys.nSolute = ns;
+        sys.params       = makeDefaultDdaoParams(nw);
+        sys.params.pmeNx = nx, sys.params.pmeNy = ny, sys.params.pmeNz = nz;
+        sys.box          = makeAaBoxState(bx, by, bz);
+        sys.water.sites  = sites;
+        sys.water.a      = sites == 4 ? 0.1477224f : 0.0f; // OPC or TIP3P
+        sys.water.qH     = sites == 4 ? 0.679142f : 0.417f;
+        sys.water.q0     = -2.0f * sys.water.qH;
+    }
+    if (real) {}
+    else if (const char* name = std::getenv("SYSTEM"))
     {
         FILE* in = std::fopen(name, "rb");
         float head[5]; // beta, a, q0, qH, fc; then O, H1, H2 and the other atoms as float4
@@ -126,7 +135,6 @@ int main(int argc, char** argv)
         struct Water
         {
             float4 at[3];
-            long   cell;
         };
         std::vector<Water> waters((size_t(nw)));
         for (Water& w : waters)
@@ -151,11 +159,6 @@ int main(int argc, char** argv)
             w.at[0] = make_float4(float(o[0]), float(o[1]), float(o[2]), 0);
             w.at[1] = make_float4(h[0][0], h[0][1], h[0][2], 0);
             w.at[2] = make_float4(h[1][0], h[1][1], h[1][2], 0);
-            w.cell  = (long(o[0] / 0.8) << 20 | long(o[1] / 0.8)) << 20 | long(o[2] / 0.8);
-        }
-        if (std::getenv("SORTED"))
-        {
-            std::stable_sort(waters.begin(), waters.end(), [](const Water& a, const Water& b) { return a.cell < b.cell; });
         }
         for (const Water& w : waters)
         {
@@ -172,6 +175,22 @@ int main(int argc, char** argv)
             if (i < 36) x[0] = edge[i % 6], x[1] = edge[i / 6], x[2] = edge[(i + i / 6) % 6];
             const float q = i % 7 == 3 ? 0.0f : i % 11 == 0 ? 1.0f : float(u(rng) * 1.6 - 0.8);
             sys.solXQ.push_back(make_float4(float(x[0] * bx), float(x[1] * by), float(x[2] * bz), q));
+        }
+    }
+
+    if (std::getenv("SORTED"))
+    {
+        std::vector<std::pair<long, size_t>> order;
+        for (const float4& o : sys.wO)
+        {
+            const auto cell = [](float x) { return long(std::floor(x / 0.8f)) + 1000; };
+            order.push_back({ (cell(o.x) << 20 | cell(o.y)) << 20 | cell(o.z), order.size() });
+        }
+        std::sort(order.begin(), order.end());
+        for (auto* v : { &sys.wO, &sys.wH1, &sys.wH2 })
+        {
+            const std::vector<float4> was = *v;
+            for (size_t w = 0; w < order.size(); ++w) (*v)[w] = was[order[w].second];
         }
     }
 

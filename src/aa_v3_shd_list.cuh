@@ -343,7 +343,10 @@ enum AaNbKind : int
     kNbKinds       = 7,
 };
 // What eight partners of a column cost in the force kernel, for the planes.
-constexpr uint32_t kNbCost[kNbKinds] = {26u, 18u, 17u, 11u, 10u, 6u, 4u};
+AA_HD constexpr uint32_t aaNbCost(int kind)
+{
+    return kind == kNbUnitNear ? 26u : kind == kNbUnitMiddle ? 18u : kind == kNbWaterNear ? 17u : kind == kNbWaterMiddle ? 11u : kind == kNbNear ? 10u : kind == kNbMiddle ? 6u : 4u;
+}
 
 struct AaNbView // what the kernels get
 {
@@ -1238,7 +1241,7 @@ __global__ void __launch_bounds__(512) aaNbPruneKernel(AaWaterArrays W, AaSolute
         for (int k = 0; k < kNbKinds; ++k)
         {
             part[k] = fits ? (s_many[k] + 31u) / 32u | (s_long[k] + 31u) / 32u << 16 : 0u;
-            cost += kNbCost[k] * ((s_many[k] + 31u) / 32u + (s_long[k] + 31u) / 32u);
+            cost += aaNbCost(k) * ((s_many[k] + 31u) / 32u + (s_long[k] + 31u) / 32u);
         }
         part[7]          = fits ? nPick : 0u;
         v.inner[brick]   = fits ? make_int4(int(nActU), int(nActW), home.y, home.w) : make_int4(0, 0, 0, 0);
