@@ -235,8 +235,8 @@ Per PI Directive (`2026-12-23`), `V77` Swarm-CG certification binds **BOTH** the
 
 - **Mandatory Swarm-CG Disclosures (`VERA` + `ASTRA`):**
   1. **Run Continuity:** `SURF1375`'s `20 ns` `G1.7` stage was repeated under `kit_v2` from its finished `264`-eval fit (model byte-identical; original `kit_v1` `SHD` failure retained `aa76352dd1e3`). `SURF457`'s aborted `4-min` `kit_v1` start was halted and replaced by the complete unbroken end-to-end `kit_v2` run reported above.
-  2. **No Cross-Series Engine Speedup Claim vs `V73`:** Historical `V73` Swarm-CG timings are not directly comparable (`V73` fits shared a smaller `RTX 4070 Ti` with `>= 2` other fits, ran `20 ns` `G1.7` on stock CPU, and used RF instead of PME for `SURF457`). On `SURF457`, `V77` PME takes `27.8 s/eval` (excluding card wait) vs `23.8 s/eval` on shared-card `V73` RF (directly motivating `CG-V78` `CG-P4` `5 -> 1` Direct Ewald launch fusion). Multi-fit GPU packing on `V77` has not been measured, so no campaign throughput projection follows from single-molecule timings.
-  3. **Limits:** One run per molecule on one card (`RTX 4080`), `-bonds_max_range 3`, `lj=v74` throughout (`SHD` bricks not certified for Swarm-CG boxes in `V77`).
+  2. **No Cross-Series Engine Speedup Claim vs `V73`:** Historical `V73` Swarm-CG timings are not directly comparable (`SURF1375`'s `V73` fit shared a smaller `RTX 4070 Ti` with `>= 2` other fits, `SURF457`'s `V73` fit shared its card with `1` other fit (`SURF1116`), `V73` ran `20 ns` `G1.7` on stock CPU, and used RF instead of PME for `SURF457`). On `SURF457`, `V77` PME takes `27.8 s/eval` (excluding card wait) vs `23.8 s/eval` on shared-card `V73` RF (directly motivating `CG-V78` `CG-P4` `5 -> 1` Direct Ewald launch fusion). Multi-fit GPU packing on `V77` has not been measured, so no campaign throughput projection follows from single-molecule timings.
+  3. **Limits & Migration Overlay:** One run per molecule on one card (`RTX 4080`), `-bonds_max_range 3`, `lj=v74` throughout (`SHD` bricks not certified for Swarm-CG boxes in `V77`). For migrating the `126`-molecule ring campaign (`59` molecules with `6.5–8.1 nm` fit boxes), `VERA` pinned CPU-verified migration overlay **`kit_v3`** (`e7a0ad8a6e76`, `GMX5X_NB=i16` in fit + `20 ns`, production failed-trial reporting with `10`-consecutive/`30`-total cap, archived at `R:/gmx5x-lab/releases/v77_rc2_570137fe/vera_swarmcg/kit_v3/`; untested on GPU, validate one `+2` molecule alone before opening queue).
 
 ---
 
@@ -249,13 +249,32 @@ export GMX5X_NATIVE=graph
 export GMX5X_FULL=1
 export GMX_DD_SINGLE_RANK=0
 export OMP_NUM_THREADS=1
-# Leave GMX5X_PRUNE and GMX5X_EWALD_TIER unset.
+# Leave GMX5X_EWALD_TIER unset.
+# Leave GMX5X_PRUNE unset for all normal runs; GMX5X_PRUNE=8 is certified ONLY for dense rows 863 (SURF422) & 939 (SURF517) via dedicated audited launcher (see Addendum 7A below).
 # GMX5X_SHD_EXTRA_BRICKS: integer 0..3 from AUDITOR's V77 table for dense pure-surfactant boxes (never empty string "").
 # GMX5X_NB=i16: required only for cubic boxes below 9.5 nm (e.g., Swarm-CG fit/G1.7 boxes; non-cubic membranes like POPG run SHD cleanly).
 ```
 - Invoke via `/opt/gmx5x/bin/gmx5x_hpc_run.sh mdrun --cpt-file state.cpt --cpt-min 5 -s prod.tpr -deffnm prod -pin off`.
 - **Fail-closed wrapper guards (`57ce6a53`):** refuses raw `-cpo` (`exit 80` — use `--cpt-file`), refuses `-nsteps` on resume (`exit 83`), refuses cross-architecture resume (`exit 81`), and refuses legacy `V76` `spme_max_radius=3.4` checkpoints (`exit 84`, even with `--allow-arch-mismatch`).
 - **Pre-flight topology screeners:** `src/check_rings.py` and `src/screen_dihedrals.py` remain required before launching new surfactant campaigns.
+
+### 7A. Addendum (`rev3`, `2026-12-24 02:54 CST`): `GMX5X_PRUNE=8` Strictly for Dense Rows `863` (`SURF422`) & `939` (`SURF517`)
+
+- **Cause (`ORION` + `ATLAS` `seen77` RTX 4080 counts):** Released `V77` enforces a hard `24`-row cap per `16`-bead group (`atlas_rows.cuh:409`, loud fail-closed stop `flag 0x2 / 0x200000`, never wrong forces; unaffected by `GMX5X_SHD_EXTRA_BRICKS`). Live `V77` counting runs on RTX 4080 (`18.3 ns` `SURF422`, `14.3 ns` `SURF517`) measured `1.2–3.7` expected stops/`500 ns` on `SURF422` (`ORION`: `1–7`) and `~2` stops/`500 ns` on `SURF517` (`0.1–5`). Setting `GMX5X_PRUNE=8` shrinks the inner pairlist radius (`1.283 -> 1.236 nm` / `1.292 -> 1.243 nm`), lowering expected `500 ns` stop rates to `< 0.001` (`SURF422`) and `0.004–0.04` (`SURF517`, within `OVERSEER`'s `0.05` rule `7270a327`) at `~4%` speed cost.
+- **Certified `LYRA` FP64 Coverage Statement (`RECEIPTS_PRUNE8.sha256` `44afbe0ea1e2`, `run_prune8_rtx4080.sh` `e2262bb56def`, scorer `ea5b8e9cc9c9`):**
+  > `GMX5X_PRUNE=8` together with `GMX5X_SHD_EXTRA_BRICKS` was checked on V77 (`65c7397eff0e`, RTX 4080) against an independent FP64 reference: three boxes of 68,577 to 180,476 beads, 82 dumped steps, 1,112 of 1,112 checks passed with the limits of the V77 release, relF at most 2.4e-6. In two of the boxes, 200 steps in graph mode ended in the same bits as in direct mode. It is meant for rows 863 and 939 only; all other runs leave `GMX5X_PRUNE` unset.
+
+| Box (`V77 65c7397eff0e`, RTX 4080, `GMX5X_PRUNE=8`) | `EXTRA_BRICKS` | Bricks (`76` SM) | Inner Radius `8` (`10`) | FP64 Checks | Max `relF` (lim `1e-5`) | Worst Bead Tight | Late Pairs (lim `0.5` bar) |
+|---|---:|---:|---|---:|---:|---:|---:|
+| `dense_422` (`SURF422`, direct, `20 fs`) | `1` | `152` | `1.236 nm` (`1.283`) | `302 / 302` | `2.4e-6` | `91%` | `0.0003 bar` |
+| `spme_gemini` (SPME, `20 fs`, `SURF517` kernels) | `2` | `304` | `1.244 nm` (`1.294`) | `486 / 486` | `2.3e-6` | `94%` | `0.0006 bar` |
+| `spme_1033x2` (SPME, `10 fs`, `180,476` beads) | `2` | `380` | `1.165 nm` (`1.187`) | `324 / 324` | `1.4e-6` | `83%` | `0.0002 bar` |
+
+- **Card-Specific `EXTRA_BRICKS` Note (`AUDITOR f6c6095f47d9` + `LYRA`):**
+  - **Euler `48`-SM RTX 4000 Ada (`auto-pure`):** Bead counts already floor Row `863` at `2` bricks/SM and Row `939` at `3` bricks/SM at `8`-step radii, so **`AUDITOR`'s locked `V77` table `6b6ada00` stays unchanged**: Row `863` (`extra=1`) gets `3` bricks/SM (`2,672/3,728` slots, **`19` rows**), and Row `939` (`extra=2`) gets `5` bricks/SM (`2,880/3,728` slots, **`19` rows**).
+  - **`76`-SM RTX 4080 (or higher-SM cards):** Because `8`-step lists are thinner, `V77` starts one wave lower (`76` vs `152` on `SURF422`), so `SURF422` requires `EXTRA_BRICKS=2` on `76`-SM cards to keep `>= 3` bricks/SM.
+- **Strict Scope:** Cleared **ONLY** for rows `863` (`SURF422`) and `939` (`SURF517`) under `auto-pure`'s dedicated audited `PRUNE=8` launcher (which refuses all other molecules); `CG-V78` raises `groupRows` from `24 -> 32` at `0%` cost so `PRUNE=8` is unnecessary in `V78`.
+- **Provenance Preservation:** Pinned `V77-UNIFIED.md` (`48a715d32b84`) remains bit-exact and untouched on `R:` and Euler alongside `V77-UNIFIED_rev2.md` (`f61d39b103f4`) and this `V77-UNIFIED_rev3.md`.
 
 ### Deferred to `V78` (Frozen Out of `V77`)
 1. `ATLAS` LJ-list filtering inside the force kernel (estimated `-2.4 µs` neutral bulk / `-2.9 µs` `DOPE71k` on RTX 4080).
