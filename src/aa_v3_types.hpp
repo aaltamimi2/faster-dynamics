@@ -120,7 +120,7 @@ struct AaAccumulatorsV3
 {
     double         extra[kExtraCount];
     AaAccumulators base;
-    double         com[kMaxComGroups][4]; // momentum of the groups (x y z, 0): the update adds, the removal of COM motion uses and clears it
+    double         com[kMaxComGroups][4]; // momentum x y z and mass of the groups: the update adds them on steps with stopCom, aaCoupleStep uses and clears them
 };
 constexpr size_t kAccClearBytes = offsetof(AaAccumulatorsV3, base) + offsetof(AaAccumulators, overflowFlags);
 
@@ -237,15 +237,50 @@ struct AaSystem
 // everybody else adds to it, so force kernels may run in any order or share a launch.
 struct AaGroupsDev
 {
-    const uint8_t* d_tc  = nullptr;    // [nSolute]; null: everything in group 0
+    const uint8_t* d_tc  = nullptr;    // [nSolute]; null: the whole solute is in group 0
     const uint8_t* d_com = nullptr;
+    int32_t        waterTc = 0, waterCom = 0;
 };
-// Mesh force for the update, called by single threads: SOLIS's type has these two members, already multiplied by the weight of the step.
-// The forces are those on O, H1 and H2; the part of an M site is in them. AaNoMesh is for steps without PME.
+// Mesh force for the update, called by single threads: SOLIS's type has these two members. They give the plain force; the update multiplies it
+// by AaStepV3::meshWeight in the kick and takes it as it is for the constraint virial. The forces are those on O, H1 and H2; the part of an
+// M site is in them. AaNoMesh is for steps without PME.
 struct AaNoMesh
 {
     AA_HD void   water(int, float3 (&f)[3]) const { f[0] = f[1] = f[2] = make_float3(0.0f, 0.0f, 0.0f); }
     AA_HD float3 solute(int) const { return make_float3(0.0f, 0.0f, 0.0f); }
+};
+
+// The card, for sizes chosen in allocate().
+struct AaCard
+{
+    int    sms         = 0;
+    size_t sharedBytes = 0; // shared memory a block may take
+    int    arch        = 0; // 70, 75, 80, 86, 89, 90
+};
+
+// ------------------------------------------------------------------------------------------------- what a step has to do
+// The host knows this when it enqueues a step, and a captured graph is replayed only for steps with the same values. So launches take it as an
+// argument and read no table of flags on the device. Names and order of the calls: .work/aa_v3/shared/engine_hooks.md.
+struct AaStepV3
+{
+    bool  check      = false; // skin check in front of the forces
+    bool  rebuild    = false; // and the kernels that rebuild the list if the check asked for it
+    bool  energies   = false; // energies and virials are needed, constraint virial included
+    bool  mesh       = true;  // the PME launches run
+    float meshWeight = 1.0f;  // weight of the mesh force in this kick: 1, or nPme and 0 in turn
+    bool  scaleV     = false; // V-rescale: the update multiplies old velocities by CouplingState::lambda[group]
+    bool  kinetic    = false; // the update adds the kinetic energy of its new velocities to CouplingState::ekinAccum[group]
+    bool  stopCom    = false; // the update adds momenta and masses to AaAccumulatorsV3::com[group]
+    bool  pressure   = false; // barostat after the update
+    bool  record     = false; // energy record for the host
+    // A launch of one thread follows the update: coupling, record, step counter. Without it the update adds 1 to CouplingState::currentStep.
+    AA_HD bool tail() const { return energies || kinetic || stopCom || pressure || record; }
+};
+// What coupling has decided for all atoms: v = (v - vcm[group]) invMu, x = x mu.
+struct AaMove
+{
+    float3 mu, invMu;
+    float3 vcm[kMaxComGroups];
 };
 
 // ------------------------------------------------------------------------------------------ launches of a step, one chain
