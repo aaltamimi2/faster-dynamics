@@ -1,0 +1,31 @@
+COUNTING RULES for the V77/V78 roofline scorecard (KIRA, 2026-12-23)
+
+Goal: a lower limit for the time of one MD step. So count only what the physics needs with the method V77 uses
+in that box (its cutoffs, its mesh). Everything is an average PER MD STEP over the real schedule of the .tpr
+(for example virial only on the pressure steps).
+
+FLOPs_useful
+  add, sub, mul = 1;  fused multiply-add = 2;  rcp, rsqrt, sqrt, div, exp, sin, cos = 1;  compare, min, max, integer = 0
+  Pairs: each pair ONCE (not from both sides), only pairs inside the cutoff, no exclusions, no padding. Force added to both beads.
+  Not counted: building, renewing and pruning lists; sorting; packing.
+Bytes_min
+  What must be read or written at least once per step because it lives longer than one kernel: positions, velocities, mesh.
+  Each value once per read and once per write. No lists, no repeated reads by several blocks.
+Dependent stages
+  The smallest number of kernels that must run one after another, because each needs the complete result of the one before.
+  LJ, charge pairs and mesh can run side by side: for a box the longest chain counts, not the sum (LJ 1, direct sum 2, mesh 3).
+
+One line per box and item in a CSV, items may be given for the 12 benchmark boxes of nova/v77_prep/v77_benchmark_manifest.json:
+  system,item,units_per_step,flops_per_unit,bytes_per_step,stages,note
+Example (made-up numbers):
+  W1_B_rf,lj_rf_pairs,1500000,30,0,1,"start frame, r < 1.1 nm; 6 more FLOPs on 1 of 5 steps"
+
+WHO COUNTS WHAT
+  ATLAS  lj_rf_pairs        pairs inside the LJ cutoff, FLOPs per pair from your kernel
+         charge_pairs       pairs inside rcElec of the tier V77 picks
+         Extra, not part of the limit: pairs evaluated / useful pairs, and the size of all lists and arrays in MB (does it fit into L2?)
+  SOLIS  mesh               spread, transforms, solve, gather with the mesh V77 picks; bytes of the mesh between kernels; stages
+         direct_ewald       structure factors and forces for the boxes with the direct sum
+  KIRA   bonded, constraints, sites, update, kinetic energy, coupling; positions and velocities (bytes)
+
+Put the file into your own folder and tell me the path. Mine will be inputs/work_kira.csv.

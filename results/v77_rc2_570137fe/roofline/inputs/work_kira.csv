@@ -1,0 +1,115 @@
+system,item,units_per_step,flops_per_unit,bytes_per_step,stages,note
+W1_B_rf,lj_rf_pairs,1621017,33,0,1,"r < 1.1 nm, 2170 exclusions left out"
+W1_B_rf,bonded: Angle,1953.0,168,0,0,
+W1_B_rf,bonded: Bond,2170.0,59,0,0,
+W1_B_rf,update,67566,31,3513432,0,"positions and velocities 12 B each, read and written, 4 B type and charge read"
+W1_B_rf,"virial, kinetic energy, coupling",67566,10.3,0,0,"virial on 1 of 5 steps, kinetic energy on 1 of 5"
+W1_SURF1149_rf,lj_rf_pairs,1633664,33,0,1,"r < 1.1 nm, 1953 exclusions left out"
+W1_SURF1149_rf,bonded: Angle,1736.0,168,0,0,
+W1_SURF1149_rf,bonded: Bond,1302.0,59,0,0,
+W1_SURF1149_rf,constraints,651.0,372,0,0,"LINCS order 8, 2 iterations"
+W1_SURF1149_rf,update,67704,31,3520608,0,"positions and velocities 12 B each, read and written, 4 B type and charge read"
+W1_SURF1149_rf,"virial, kinetic energy, coupling",67704,10.3,0,0,"virial on 1 of 5 steps, kinetic energy on 1 of 5"
+W2_SURF102_pme,lj_rf_pairs,1628189,33,0,1,"r < 1.1 nm, 1736 exclusions left out"
+W2_SURF102_pme,charge_pairs,42821,61,0,0,"r < 9.02583 nm, 434 charges"
+W2_SURF102_pme,direct_ewald,564200,22,20800,2,"434 charges x 1300 waves: phase recurrence, sum, force"
+W2_SURF102_pme,bonded: Angle,1519.0,168,0,0,
+W2_SURF102_pme,bonded: Bond,1085.0,59,0,0,
+W2_SURF102_pme,constraints,651.0,372,0,0,"LINCS order 8, 2 iterations"
+W2_SURF102_pme,update,67683,31,3519516,0,"positions and velocities 12 B each, read and written, 4 B type and charge read"
+W2_SURF102_pme,"virial, kinetic energy, coupling",67683,10.3,0,0,"virial on 1 of 5 steps, kinetic energy on 1 of 5"
+W2_SURF674_pme,lj_rf_pairs,2273936,33,0,1,"r < 1.1 nm, 6647 exclusions left out"
+W2_SURF674_pme,charge_pairs,179378,61,0,0,"r < 6.8 nm, 1156 charges"
+W2_SURF674_pme,mesh_charges,1156,1944.0,0,0,order 6
+W2_SURF674_pme,mesh_transforms,1,5109050.971,1075200,3,"mesh 40x40x40, 2.5 N log2 N each way; half mesh written and read twice"
+W2_SURF674_pme,mesh_solve,33600,4,0,0,complex times stored real factor; virial part left out
+W2_SURF674_pme,bonded: Angle,6358.0,168,0,0,
+W2_SURF674_pme,bonded: Bond,4913.0,59,0,0,
+W2_SURF674_pme,constraints,1734.0,372,0,0,"LINCS order 8, 2 iterations"
+W2_SURF674_pme,bonded: Proper Dih.,578.0,229,0,0,
+W2_SURF674_pme,update,91300,31,4747600,0,"positions and velocities 12 B each, read and written, 4 B type and charge read"
+W2_SURF674_pme,"virial, kinetic energy, coupling",91300,10.3,0,0,"virial on 1 of 5 steps, kinetic energy on 1 of 5"
+W3_SC_SURF1319_23k,lj_rf_pairs,650384,33,0,1,"r < 1.1 nm, 19840 exclusions left out"
+W3_SC_SURF1319_23k,bonded: Angle,7808.0,168,0,0,
+W3_SC_SURF1319_23k,bonded: Bond,9088.0,59,0,0,
+W3_SC_SURF1319_23k,constraints,1152.0,372,0,0,"LINCS order 8, 2 iterations"
+W3_SC_SURF1319_23k,bonded: Improper Dih.,384.0,208,0,0,
+W3_SC_SURF1319_23k,bonded: Vir. site 3out,1920.0,87,0,0,
+W3_SC_SURF1319_23k,update,23210,31,1206920,0,"positions and velocities 12 B each, read and written, 4 B type and charge read"
+W3_SC_SURF1319_23k,"virial, kinetic energy, coupling",23210,10.3,0,0,"virial on 1 of 5 steps, kinetic energy on 1 of 5"
+W3_DOPE_pme,lj_rf_pairs,440210,33,0,1,"r < 1.1 nm, 6144 exclusions left out"
+W3_DOPE_pme,charge_pairs,106253,61,0,0,"r < 3.9 nm, 1276 charges"
+W3_DOPE_pme,mesh_charges,1276,1944.0,0,0,order 6
+W3_DOPE_pme,mesh_transforms,1,5388154.334,1126400,3,"mesh 40x40x42, 2.5 N log2 N each way; half mesh written and read twice"
+W3_DOPE_pme,mesh_solve,35200,4,0,0,complex times stored real factor; virial part left out
+W3_DOPE_pme,bonded: Angle,5120.0,168,0,0,
+W3_DOPE_pme,bonded: Bond,6144.0,59,0,0,
+W3_DOPE_pme,update,17798,31,925496,0,"positions and velocities 12 B each, read and written, 4 B type and charge read"
+W3_DOPE_pme,"virial, kinetic energy, coupling",17798,10.3,0,0,"virial on 1 of 5 steps, kinetic energy on 1 of 5"
+W3_POPG_pme,lj_rf_pairs,248680,33,0,1,"r < 1.1 nm, 5698 exclusions left out"
+W3_POPG_pme,charge_pairs,34279,61,0,0,"r < 3.4 nm, 640 charges"
+W3_POPG_pme,mesh_charges,640,1944.0,0,0,order 6
+W3_POPG_pme,mesh_transforms,1,4886596.791,1032192,3,"mesh 48x32x40, 2.5 N log2 N each way; half mesh written and read twice"
+W3_POPG_pme,mesh_solve,32256,4,0,0,complex times stored real factor; virial part left out
+W3_POPG_pme,bonded: Angle,72.0,168,0,0,
+W3_POPG_pme,bonded: Bond,3474.0,59,0,0,
+W3_POPG_pme,constraints,216.0,372,0,0,"LINCS order 8, 2 iterations"
+W3_POPG_pme,bonded: G96Angle,2512.0,150,0,0,
+W3_POPG_pme,bonded: Improper Dih.,72.0,208,0,0,
+W3_POPG_pme,bonded: Vir. site 3out,360.0,87,0,0,
+W3_POPG_pme,update,9839,31,511628,0,"positions and velocities 12 B each, read and written, 4 B type and charge read"
+W3_POPG_pme,"virial, kinetic energy, coupling",9839,10.3,0,0,"virial on 1 of 5 steps, kinetic energy on 1 of 5"
+W2_SURF1033x2_180k,lj_rf_pairs,4428094,33,0,1,"r < 1.1 nm, 8092 exclusions left out"
+W2_SURF1033x2_180k,charge_pairs,732666,61,0,0,"r < 6.8 nm, 2312 charges"
+W2_SURF1033x2_180k,mesh_charges,2312,1944.0,0,0,order 6
+W2_SURF1033x2_180k,mesh_transforms,1,10858101.942,2099200,3,"mesh 40x40x80, 2.5 N log2 N each way; half mesh written and read twice"
+W2_SURF1033x2_180k,mesh_solve,65600,4,0,0,complex times stored real factor; virial part left out
+W2_SURF1033x2_180k,bonded: Angle,7514.0,168,0,0,
+W2_SURF1033x2_180k,bonded: Bond,4624.0,59,0,0,
+W2_SURF1033x2_180k,constraints,3468.0,372,0,0,"LINCS order 8, 2 iterations"
+W2_SURF1033x2_180k,bonded: Proper Dih.,2312.0,229,0,0,
+W2_SURF1033x2_180k,update,180476,31,9384752,0,"positions and velocities 12 B each, read and written, 4 B type and charge read"
+W2_SURF1033x2_180k,"virial, kinetic energy, coupling",180476,5.2,0,0,"virial on 1 of 10 steps, kinetic energy on 1 of 10"
+W4_DOPE71k_pme,lj_rf_pairs,1760815,33,0,1,"r < 1.1 nm, 24576 exclusions left out"
+W4_DOPE71k_pme,charge_pairs,425002,61,0,0,"r < 3.9 nm, 5104 charges"
+W4_DOPE71k_pme,mesh_charges,5104,1944.0,0,0,order 6
+W4_DOPE71k_pme,mesh_transforms,1,24240617.335,4505600,3,"mesh 80x80x42, 2.5 N log2 N each way; half mesh written and read twice"
+W4_DOPE71k_pme,mesh_solve,140800,4,0,0,complex times stored real factor; virial part left out
+W4_DOPE71k_pme,bonded: Angle,20480.0,168,0,0,
+W4_DOPE71k_pme,bonded: Bond,24576.0,59,0,0,
+W4_DOPE71k_pme,update,71192,31,3701984,0,"positions and velocities 12 B each, read and written, 4 B type and charge read"
+W4_DOPE71k_pme,"virial, kinetic energy, coupling",71192,10.3,0,0,"virial on 1 of 5 steps, kinetic energy on 1 of 5"
+W4_POPG71k_L_pme,lj_rf_pairs,1538762,33,0,1,"r < 1.1 nm, 40096 exclusions left out"
+W4_POPG71k_L_pme,charge_pairs,362678,61,0,0,"r < 4.5 nm, 4352 charges"
+W4_POPG71k_L_pme,mesh_charges,4352,1944.0,0,0,order 6
+W4_POPG71k_L_pme,mesh_transforms,1,17286721.537,3342336,3,"mesh 96x64x32, 2.5 N log2 N each way; half mesh written and read twice"
+W4_POPG71k_L_pme,mesh_solve,104448,4,0,0,complex times stored real factor; virial part left out
+W4_POPG71k_L_pme,bonded: Angle,512.0,168,0,0,
+W4_POPG71k_L_pme,bonded: Bond,24480.0,59,0,0,
+W4_POPG71k_L_pme,constraints,1536.0,372,0,0,"LINCS order 8, 2 iterations"
+W4_POPG71k_L_pme,bonded: G96Angle,17664.0,150,0,0,
+W4_POPG71k_L_pme,bonded: Improper Dih.,512.0,208,0,0,
+W4_POPG71k_L_pme,bonded: Vir. site 3out,2560.0,87,0,0,
+W4_POPG71k_L_pme,update,71224,31,3703648,0,"positions and velocities 12 B each, read and written, 4 B type and charge read"
+W4_POPG71k_L_pme,"virial, kinetic energy, coupling",71224,10.3,0,0,"virial on 1 of 5 steps, kinetic energy on 1 of 5"
+W4_POPC_DOPE_142k_pme,lj_rf_pairs,3529155,33,0,1,"r < 1.1 nm, 49152 exclusions left out"
+W4_POPC_DOPE_142k_pme,charge_pairs,856374,61,0,0,"r < 3.9 nm, 10208 charges"
+W4_POPC_DOPE_142k_pme,mesh_charges,10208,1944.0,0,0,order 6
+W4_POPC_DOPE_142k_pme,mesh_transforms,1,51169234.671,9011200,3,"mesh 160x80x42, 2.5 N log2 N each way; half mesh written and read twice"
+W4_POPC_DOPE_142k_pme,mesh_solve,281600,4,0,0,complex times stored real factor; virial part left out
+W4_POPC_DOPE_142k_pme,bonded: Angle,40960.0,168,0,0,
+W4_POPC_DOPE_142k_pme,bonded: Bond,49152.0,59,0,0,
+W4_POPC_DOPE_142k_pme,update,142384,31,7403968,0,"positions and velocities 12 B each, read and written, 4 B type and charge read"
+W4_POPC_DOPE_142k_pme,"virial, kinetic energy, coupling",142384,10.3,0,0,"virial on 1 of 5 steps, kinetic energy on 1 of 5"
+W4_POPC_CHOL_139k_pme,lj_rf_pairs,3540699,33,0,1,"r < 1.1 nm, 63024 exclusions left out"
+W4_POPC_CHOL_139k_pme,charge_pairs,704181,61,0,0,"r < 4 nm, 8560 charges"
+W4_POPC_CHOL_139k_pme,mesh_charges,8560,1944.0,0,0,order 6
+W4_POPC_CHOL_139k_pme,mesh_transforms,1,47090989.449,8294400,3,"mesh 144x72x48, 2.5 N log2 N each way; half mesh written and read twice"
+W4_POPC_CHOL_139k_pme,mesh_solve,259200,4,0,0,complex times stored real factor; virial part left out
+W4_POPC_CHOL_139k_pme,bonded: Angle,33616.0,168,0,0,
+W4_POPC_CHOL_139k_pme,bonded: Bond,40176.0,59,0,0,
+W4_POPC_CHOL_139k_pme,constraints,2448.0,372,0,0,"LINCS order 8, 2 iterations"
+W4_POPC_CHOL_139k_pme,bonded: Improper Dih.,816.0,208,0,0,
+W4_POPC_CHOL_139k_pme,bonded: Vir. site 3out,4080.0,87,0,0,
+W4_POPC_CHOL_139k_pme,update,139544,31,7256288,0,"positions and velocities 12 B each, read and written, 4 B type and charge read"
+W4_POPC_CHOL_139k_pme,"virial, kinetic energy, coupling",139544,10.3,0,0,"virial on 1 of 5 steps, kinetic energy on 1 of 5"
