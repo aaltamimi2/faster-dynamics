@@ -31,7 +31,7 @@
 ### Unified `V77` Engineering Stack (`Stack 16`, Strict IEEE `FAST_MATH=OFF`, `100%` Stock Physics)
 
 - **Universal One-Chain CUDA-Graph Execution (`ORION`):** Topological `requireOneChain()` verification enforces single-chain execution across all GPU architectures (`0` Xid 31 on Driver `580` across multi-lane Euler Ada and A4500), proved live on RTX 4080 (`5/5` planted-branch tests: all `3/3` planted concurrent forks stopped with `0` replays before capture; both clean graphs ran `1,001` steps with `19` replays, `0x0`).
-- **Auto-Stride List Renewal & SPME Charge-Brick Pipeline (`ATLAS` `01–08`, `10–12` + `ASTRA` Dispatch):** Automatic `stride=10` pair-list cadence (`0.5 bar` pressure-loss bound), dedicated SPME `charge_bricks` (`kNear=2560`), equal-weights 2-wave Ada LJ load balancing, longest-first LJ (`08`), **`0.70 nm` charge-brick renewal buffer (`10`)**, cheaper charge-brick renewal (`11`), and box-fitted space-filling curve (`12`) — cutting `W4_DOPE142k` charge renewals from `8.0 -> 2.0` per 50 steps (`254 -> 78 µs` per renewal, `141 -> 106 µs/step`, `-25%` kernel time on RTX 4080 per `KIRA` CUPTI trace) with zero `GMX5X_SHD_EXTRA_BRICKS`.
+- **Auto-Stride List Renewal & SPME Charge-Brick Pipeline (`ATLAS` `01–08`, `10–12` + `ASTRA` Dispatch):** Automatic `stride=10` pair-list cadence (`0.5 bar` pressure-loss bound), dedicated SPME `charge_bricks` (`kNear=2048`), equal-weights 2-wave Ada LJ load balancing, longest-first LJ (`08`), **`0.70 nm` charge-brick renewal buffer (`10`)**, cheaper charge-brick renewal (`11`), and box-fitted space-filling curve (`12`) — cutting `W4_DOPE142k` charge renewals from `8.0 -> 2.0` per 50 steps (`254 -> 78 µs` per renewal, `141 -> 106 µs/step`, `-25%` kernel time on RTX 4080 in a 400-step `KIRA` CUPTI trace) with zero `GMX5X_SHD_EXTRA_BRICKS`.
 - **Custom 3-Kernel SPME FFT & Fused Mesh Path (`SOLIS` Drops `1–7`):** Custom 3-kernel FFT+solve replacing cuFFT overhead, fused `spread+FFT1` and `FFT3+gather`, 3-card-tuned direct-vs-SPME cutoffs, FP32-pair reciprocal energies, `36 B` `locate`, Drop `6` larger butterflies, and Drop `7` `solveLines` full-tensor virial (`64` registers vs `79–80`).
 - **Bonded, Coupling, Update & Constraint Acceleration (`KIRA` `P1–P10`; `P11` excluded):** Fast double-float `E_kin`, whole-molecule joined bonded kernels (`joined_molecules`), `pack_in_update`, parallel RNG, constraint virials, neutral-bulk fused update, and `joinPlanes` fused into update & constraints (`P10`). (`KIRA P11` regressed `2×2` membranes by `+1.6 µs/step` on RTX 4080 and was cleanly excluded prior to freeze.)
 
@@ -64,14 +64,14 @@
 | **Host Driver** | `617.24` (WSL2) | `580.159.04` (`euler10`) | `580.159.04` (`euler06`) | `580.178.04` (`exp-7-59/60`) |
 | **Checks B, C, D: boxes vs FP64** | **22 / 22** | **22 / 22** | **22 / 22** | **22 / 22** |
 | **Checks B, C, D: single checks** | **6,641 / 6,641** | **6,641 / 6,641** | **6,641 / 6,641** | **6,641 / 6,641** |
-| **Worst whole-box `relF` (limit `1e-5`)** | `2.6e-6` | `2.7e-6` | `2.6e-6` | `2.9e-6` |
+| **Worst whole-box `relF` (limit `1e-5`)** | `2.6e-6` | `2.7e-6` | `2.6e-6` | `2.95e-6` |
 | **Check A: Old Bar (`W1 25, W2 24, SCHED 38, N31 4`)** | **91 / 91** | **91 / 91** | **91 / 91** | **91 / 91** |
 | **Check A: Extra kit (`A2` rule, `5 fs`/limiter/`CBTDIHS`)** | **6 / 6** | **6 / 6** | **6 / 6** | **6 / 6** |
 | **Check A: Graph replay vs `4` direct runs (`6` boxes, `200` steps)** | **bit-identical** | **bit-identical** | **bit-identical** | **bit-identical** |
 | **Live `SIGTERM` (`99`) -> V76 `3.4` (`84`) -> Auto-Resume (`0x0`)** | **PASS (`0x0`)** | **PASS (`0x0`, `0` Xid)** | **PASS (`0x0`, `0` Xid)** | **PASS (`0x0`, `0` ECC)** |
 | **Forced Overflow Stops (`sm_89` Guard Build `448f8609`)** | **PASS (direct + graph `4/4`)** | *(1 card sufficient)* | *(1 card sufficient)* | *(1 card sufficient)* |
 
-- **Total FP64 Checks:** **`26,564 / 26,564` PASS** across the 4 cards (`relF <= 2.9e-6`, pressure component `<= 0.024 bar` vs `0.05 bar` limit, auto-stride pair-entry pressure `<= 0.0006 bar` vs `0.5 bar` limit, all `6` motion-caused `0.70 nm` charge-brick renewals + step `110` on both `142k` membranes verified).
+- **Total FP64 Checks:** **`26,564 / 26,564` PASS** across the 4 cards (`relF <= 3.0e-6`, pressure component `<= 0.024 bar` vs `0.05 bar` limit, auto-stride pair-entry pressure `<= 0.0006 bar` vs `0.5 bar` limit, all `6` motion-caused `0.70 nm` charge-brick renewals + step `110` on both `142k` membranes verified).
 - **Direct & Graph-Mode Forced Overflow Stops (RTX 4080 `sm_89` Guard Build):**
   - Direct mode: LJ brick overflow (`mem18_dope`, limit `1,531` -> stopped in motion at step `30`, `flags=0x100000`, `361/361` pre-stop checks exact; `1,700` finished `674/674`); Charge brick overflow (`spme_gemini`, limit `1,575` -> stopped in motion at step `48`, `flags=0x80000`, `240/240` pre-stop checks exact; `1,631` finished `338/338`).
   - Graph mode (`run_forced_graph.sh`): **`4 / 4` PASS** (both stops halted cleanly in graph mode with no final files written).
@@ -123,27 +123,28 @@ Sealed receipt: `results/v77_rc2_570137fe/opus_drift_sm70_summary.json` (`8a9f79
 
 ## 5. Official Zero-Env-Var Paired ABBA Cross-Architecture Performance (`48 / 48` `OK(4/4 0x0)`)
 
-All `48` rows (`12` W1–W4 Martini 3 workloads × `4` GPUs) ran interleaved two-point slope ABBA (`rounds=2`, `short_steps >= 200`, zero `GMX5X_SHD_EXTRA_BRICKS`, strict `V77` vs `V76.1b f1f3af34` vs `Stock 2026.4` on the exact same GPU). Machine-readable JSONs archived in `results/v77_rc2_570137fe/bench_*.json`.
+All `48` rows (`12` W1–W4 Martini 3 workloads × `4` GPUs) ran interleaved two-point slope ABBA (`rounds=2`, `short_steps >= 200`, zero `GMX5X_SHD_EXTRA_BRICKS`, strict `V77` vs `V76.1b f1f3af34` vs `Stock 2026.4` on the exact same GPU). Machine-readable JSONs archived in `results/v77_rc2_570137fe/bench_*.json` and RTX 4080 in-engine step-only table in `results/v77_rc2_570137fe/bench_local_4080_steps.txt`.
 
-| System (~Beads) | **#1 Euler `vanlehn`** 4000 SFF Ada (`sm_89`, `70 W`) — `V77 µs/step (ns/d)` \| `V77/V76.1b` \| `V77/Stock` | **#2 Euler `research`** RTX A4500 (`sm_86`, `200 W`) — `V77 µs/step (ns/d)` \| `V77/V76.1b` \| `V77/Stock` | **#3 SDSC Expanse** Tesla V100 (`sm_70`, `300 W`) — `V77 µs/step (ns/d)` \| `V77/V76.1b` \| `V77/Stock` | **#4 Local** RTX 4080 (`sm_89`, `320 W`) — `V77 µs/step (ns/d)` \| `V77/V76.1b` \| `V77/Stock` |
+| System (~Beads) | **#1 Euler `vanlehn`** 4000 SFF Ada (`sm_89`, `70 W`) — `V77 µs/step (ns/d)` \| `V77/V76.1b` \| `V77/Stock` | **#2 Euler `research`** RTX A4500 (`sm_86`, `200 W`) — `V77 µs/step (ns/d)` \| `V77/V76.1b` \| `V77/Stock` | **#3 SDSC Expanse** Tesla V100 (`sm_70`, `300 W`) — `V77 µs/step (ns/d)` \| `V77/V76.1b` \| `V77/Stock` | **#4 Local** RTX 4080 (`sm_89`, `320 W`, step-only³) — `V77 µs/step (ns/d)` \| `V77/V76.1b` \| `V77/Stock` |
 |---|---|---|---|---|
-| `W1_B_rf` (`64k`) | **49.50** (34,909) \| **1.24×** \| *n/a¹* | **55.77** (30,982) \| **1.21×** \| **4.05×** | **55.67** (31,037) \| **1.23×** \| **6.57×** | **23.10** (74,805) \| **1.18×** \| **28.39×** |
-| `W1_SURF1149_rf` (`64k`) | **55.72** (31,009) \| **1.22×** \| **8.18×** | **65.57** (26,352) \| **1.18×** \| **8.27×** | **71.45** (24,185) \| **1.15×** \| **6.72×** | **26.55** (65,085) \| **1.23×** \| **21.19×** |
-| `W2_SURF102_pme` (`68k`) | **71.37** (24,213) \| **1.25×** \| **7.97×** | **85.00** (20,329) \| **1.20×** \| **17.04×** | **100.57** (17,183) \| **1.17×** \| **22.41×** | **39.20** (44,082) \| **1.20×** \| **24.14×** |
-| `W2_SURF674_pme` (`90k`) | **106.04** (16,296) \| **1.34×** \| **28.54×** | **117.58** (14,696) \| **1.22×** \| **17.96×** | **161.46** (10,702) \| `0.94×`² \| **15.86×** | **42.12** (41,021) \| **1.47×** \| **28.96×** |
-| `W2_SURF1033x2_180k` (`180k`, `10 fs`) | **224.38** (3,851) \| **1.39×** \| **41.00×** | **198.88** (4,344) \| **1.46×** \| **24.99×** | **218.44** (3,955) \| **1.20×** \| **23.36×** | **89.19** (9,688) \| **1.06×** \| **44.47×** |
-| `W3_SC_SURF1319_23k` (`23k`) | **33.45** (51,659) \| **2.13×** \| **13.63×** | **37.58** (45,988) \| **1.88×** \| **12.94×** | **59.15** (29,214) \| **1.28×** \| **6.41×** | **21.02** (82,188) \| **1.52×** \| **18.61×** |
-| `W3_DOPE_pme` (`18k`) | **48.30** (35,776) \| **1.96×** \| **3.70×** | **62.70** (27,560) \| **1.51×** \| **4.46×** | **102.82** (16,805) \| `1.00×` \| **3.95×** | **33.67** (51,314) \| **1.16×** \| **13.72×** |
-| `W3_POPG_pme` (`10.5k`) | **41.42** (41,714) \| **1.72×** \| **8.74×** | **55.12** (31,347) \| **1.37×** \| **4.78×** | **94.42** (18,300) \| `0.88×`² \| **3.66×** | **34.50** (50,087) \| **1.05×** \| **11.98×** |
-| `W4_DOPE71k_pme` (`71k`) | **119.85** (14,418) \| **1.82×** \| **7.95×** | **129.55** (13,338) \| **1.59×** \| **11.31×** | **168.25** (10,270) \| **1.27×** \| **10.35×** | **62.75** (27,538) \| **1.77×** \| **12.63×** |
-| `W4_POPG71k_L_pme` (`71k`) | **124.10** (13,924) \| **1.81×** \| **12.61×** | **133.20** (12,973) \| **1.69×** \| **17.73×** | **169.20** (10,213) \| **1.46×** \| **14.99×** | **71.10** (24,304) \| **1.68×** \| **16.36×** |
-| `W4_POPC_DOPE_142k_pme` (`142k`) | **293.85** (5,881) \| **1.63×** \| **13.36×** | **230.77** (7,488) \| **1.71×** \| **16.26×** | **258.46** (6,686) \| **1.36×** \| **14.75×** | **93.46** (18,489) \| **2.03×** \| **24.73×** |
-| `W4_POPC_CHOL_139k_pme` (`139k`) | **284.23** (6,080) \| **1.58×** \| **16.40×** | **225.77** (7,654) \| **1.81×** \| **15.26×** | **247.46** (6,983) \| **1.70×** \| **15.77×** | **94.85** (18,219) \| **2.19×** \| **27.52×** |
+| `W1_B_rf` (`64k`) | **49.50** (34,909) \| **1.24×** \| *n/a¹* | **55.77** (30,982) \| **1.21×** \| *n/a¹* | **55.67** (31,037) \| **1.23×** \| **6.57×** | **22.7** (76,291) \| **1.20×** \| **28.9×** |
+| `W1_SURF1149_rf` (`64k`) | **55.72** (31,009) \| **1.22×** \| *n/a¹* | **65.57** (26,352) \| **1.18×** \| *n/a¹* | **71.45** (24,185) \| **1.15×** \| **6.72×** | **26.1** (66,144) \| **1.25×** \| **21.5×** |
+| `W2_SURF102_pme` (`68k`) | **71.37** (24,213) \| **1.25×** \| *n/a¹* | **85.00** (20,329) \| **1.20×** \| **17.04×** | **100.57** (17,183) \| **1.17×** \| **22.41×** | **40.1** (43,092) \| **1.23×** \| **23.6×** |
+| `W2_SURF674_pme` (`90k`) | **106.04** (16,296) \| **1.34×** \| *n/a¹* | **117.58** (14,696) \| **1.22×** \| **17.96×** | **161.46** (10,702) \| `0.94×`² \| **15.86×** | **53.1** (32,527) \| **1.16×** \| *n/a¹* |
+| `W2_SURF1033x2_180k` (`180k`, `10 fs`) | **224.38** (3,851) \| **1.39×** \| **41.00×** | **198.88** (4,344) \| **1.46×** \| **24.99×** | **218.44** (3,955) \| **1.20×** \| **23.36×** | **76.7** (11,267) \| **1.39×** \| **51.7×** |
+| `W3_SC_SURF1319_23k` (`23k`) | **33.45** (51,659) \| **2.13×** \| **13.63×** | **37.58** (45,988) \| **1.88×** \| **12.94×** | **59.15** (29,214) \| **1.28×** \| **6.41×** | **20.7** (83,478) \| **1.55×** \| **18.9×** |
+| `W3_DOPE_pme` (`18k`) | **48.30** (35,776) \| **1.96×** \| *n/a¹* | **62.70** (27,560) \| **1.51×** \| **4.46×** | **102.82** (16,805) \| `1.00×` \| **3.95×** | **33.8** (51,049) \| **1.15×** \| **13.6×** |
+| `W3_POPG_pme` (`10.5k`) | **41.42** (41,714) \| **1.72×** \| *n/a¹* | **55.12** (31,347) \| **1.37×** \| **4.78×** | **94.42** (18,300) \| `0.88×`² \| **3.66×** | **34.2** (50,563) \| **1.06×** \| **12.1×** |
+| `W4_DOPE71k_pme` (`71k`) | **119.85** (14,418) \| **1.82×** \| *n/a¹* | **129.55** (13,338) \| **1.59×** \| **11.31×** | **168.25** (10,270) \| **1.27×** \| **10.35×** | **62.0** (27,871) \| **1.81×** \| **12.8×** |
+| `W4_POPG71k_L_pme` (`71k`) | **124.10** (13,924) \| **1.81×** \| *n/a¹* | **133.20** (12,973) \| **1.69×** \| **17.73×** | **169.20** (10,213) \| **1.46×** \| **14.99×** | **64.5** (26,811) \| **1.86×** \| **18.0×** |
+| `W4_POPC_DOPE_142k_pme` (`142k`) | **293.85** (5,881) \| **1.63×** \| *n/a¹* | **230.77** (7,488) \| **1.71×** \| *n/a¹* | **258.46** (6,686) \| **1.36×** \| **14.75×** | **97.8** (17,674) \| **1.96×** \| **23.6×** |
+| `W4_POPC_CHOL_139k_pme` (`139k`) | **284.23** (6,080) \| **1.58×** \| *n/a¹* | **225.77** (7,654) \| **1.81×** \| **15.26×** | **247.46** (6,983) \| **1.70×** \| **15.77×** | **94.3** (18,323) \| **2.13×** \| **27.7×** |
 
 - **Notes & Transparent Disclosures:**
-  1. ¹ On `euler10`, `W1_B_rf` Stock (`OMP_NUM_THREADS=4`) experienced shared-node CPU contention on its short `1,000`-step leg (negative 2-point slope); all `24/24` `V77` and `V76.1b` legs on `euler10` had `< 1–3%` round-to-round spread.
+  1. ¹ The two Stock rounds (`OMP_NUM_THREADS=4`) differ by more than `10%` or give a negative slope (10 of 12 rows on `euler10` `vanlehn`, 3 of 12 on `euler06` `A4500`, and `W2_SURF674_pme` on `local_4080`), probably because other jobs used the CPU of the shared node (`Expanse V100` is clean in all `12/12` Stock rows). Across `V77` and `V76.1b`, all 3 cluster cards have `< 1–6.5%` round spread (largest `6.5%` on `euler10` `W4_POPG71k_L_pme` `V76.1b`; `<= 4.0%` on all `V77` cluster legs).
   2. ² **Expanse `V100` Disclosure (verbatim `SOLIS` + `ATLAS` consensus):** *"V100: slower than V76.1b in POPG W3 (0.88x) and SURF674 (0.94x). V76.1b still ran kernels side by side on the V100, V77 runs one chain on every card; the mesh adds a few µs. Not yet tested directly."*
-  3. **Optional `V78` Diagnostic Probe (`GMX5X_PRUNE=9` — NOT the default):** Tested post-ABBA on Expanse `V100` only (`OK 2/2 0x0`): `W4_DOPE71k_pme` `168.25 -> 158.80 µs/step` (`-9.45 µs`), `W4_POPC_DOPE_142k_pme` `258.46 -> 247.69 µs/step` (`-10.77 µs`). Single value per box on `V100` only; does not help Euler and is deferred to `V78` (`LYRA` would require fresh dump steps if ever made default).
+  3. ³ **RTX 4080 Step-Only Timing (`MD Graph` line from the same benchmark logs, `KIRA` audit):** On the fast RTX 4080, whole-run wall-time slopes over `0.4–0.75 s` of steps were affected by `~50–150 ms` container/setup scatter (notably biasing raw wall-time `V77/V76.1b` on `W2_SURF674_pme` `1.47×` vs `1.16×` and `W2_SURF1033x2_180k` `1.06×` vs `1.39×`). Using the in-engine `MD Graph` step-only time from the exact same `prod.log` files removes setup scatter (`< 3%` round spread across all 12 rows; time outside `MD Graph`, long minus short, is `+3 ± 13 ms` for `V77` and `-9 ± 8 ms` for `V76.1b`, confirming zero missing step time).
+  4. **Optional `V78` Diagnostic Probe (`GMX5X_PRUNE=9` — NOT the default):** Tested post-ABBA on Expanse `V100` only (`OK 2/2 0x0`): `W4_DOPE71k_pme` `168.25 -> 158.80 µs/step` (`-9.45 µs`), `W4_POPC_DOPE_142k_pme` `258.46 -> 247.69 µs/step` (`-10.77 µs`). Single value per box on `V100` only; does not help Euler and is deferred to `V78` (`LYRA` would require fresh dump steps if ever made default).
 
 ---
 
@@ -187,5 +188,5 @@ export OMP_NUM_THREADS=1
 
 ### Deferred to `V78` (Frozen Out of `V77`)
 1. `ATLAS` LJ-list filtering inside the force kernel (estimated `-2.4 µs` neutral bulk / `-2.9 µs` `DOPE71k` on RTX 4080).
-2. Expanse `V100` `GMX5X_SHD_FORK=0` direct comparison on `V76.1b` + `V100`-only `GMX5X_PRUNE=9` evaluation for large DOPE membranes (would require fresh `LYRA` dump steps if ever made default).
+2. Expanse `V100` diagnostics: `V76.1b` with `GMX5X_SHD_FORK=0` AND `V77` with `GMX5X_EWALD_TIER=direct` (`POPG`, `SURF674`, `DOPE18k`) + `V100`-only `GMX5X_PRUNE=9` evaluation for large DOPE membranes (would require fresh `LYRA` dump steps if ever made default).
 3. Native `C-rescale` Swarm-CG wrapper integration directly inside the container `.sif` (currently supplied by audited companion kit `711a6321dc97`).
