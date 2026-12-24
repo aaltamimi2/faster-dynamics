@@ -653,7 +653,7 @@ AA_D void aaBondedV3Block(const int                      block,
         else if (kind <= kKindUreyBradley)
         {
             const AaAngleRow r = B.d_angles[aaAnglePlace(B.rows, kind, safe)];
-            const float4     t = B.d_angleTypes[r.type];
+            [[maybe_unused]] const float4 t = B.d_angleTypes[r.type]; // nvcc 12.2 misses the use inside braces
             i = r.i, j = r.j, k = r.k;
             if (used)
             {

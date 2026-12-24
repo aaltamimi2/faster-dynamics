@@ -635,7 +635,7 @@ inline void readRun(Bytes& b, int version, const Groups& g, RawRun& r)
         need(!(slash != std::string::npos && key.substr(slash + 1) == "active" && isOn), "module " + key.substr(0, slash) + " is switched on");
     }
     for (const char d : { 'x', 'y', 'z' })
-        for (const std::string root : { std::string("applied-forces/electric-field/"), std::string("electric-field/") })
+        for (const std::string& root : { std::string("applied-forces/electric-field/"), std::string("electric-field/") })
             need(number(root + d + "/E0", 0.0) == 0.0, "electric field");
     if (version >= 139)
     {
