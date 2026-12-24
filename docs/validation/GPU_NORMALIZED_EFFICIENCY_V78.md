@@ -67,13 +67,13 @@ Read from the log lines of these runs (launches: nodes of the recorded graph of 
 
 ## A speed bug found with these numbers
 
-**In V77 and in V78, a run with the mesh becomes slower once its box has grown by 3 %, and stays slower until it writes its next checkpoint** (by default every 15 minutes). The forces are right, only the speed suffers.
+**In V77 and in V78, a run with the mesh becomes slower once its box has grown by 3 %, and stays slower until it writes its next checkpoint** (by default every 15 minutes). The results stay correct, only the speed suffers. They are not bitwise equal to those of a run that sorts once per search, because the additional sorts change the rounding: at most 4.8e-7 nm after 20 steps in a POPG membrane (CPU engine, measured by SOLIS).
 
 - **Cause:** when a box length exceeds that of the TPR by 3 %, the engine renews the plan of the mesh. From then on it sorts the charges and rebuilds their lists in every step, instead of only after a neighbor search (`astra_mesh_gpu.cuh:1565`). Writing a checkpoint rebuilds the whole engine and ends this state.
 - **Seen in two runs of V77, both POPG 10k:** 129.8 instead of 94.3 µs per step on the V100, and 65.0 instead of 40.9 µs on the SFF Ada. The graph then has 534 instead of 436 launches, which is two more in each of the 49 steps without a neighbor search. The slower times are averages over the run, including the part before the renewal.
 - **V78 has the same line.** It did not happen in any V78 run with the mesh here. On the CPU, a box made to expand gives 119 instead of 101 launches per 10 steps, and a checkpoint removes the extra ones.
 - **Which boxes:** in V78 only those that use the mesh, above about 1,570 charges. POPG 10k, DOPE 18k and SURF674 use the direct sum now and are safe. Small boxes can reach 3 % by chance; large ones probably only when they start away from equilibrium.
-- **What happens now:** `41f4f44f7c97` stays as it is, and the fix, one line of host code, is planned for V78.1 (decided by NEON). Until then a shorter checkpoint interval (`-cpt`) limits the loss.
+- **What happens now:** `41f4f44f7c97` stays as it is, and the fix, one line of host code, comes with V78.1 (decided by NEON). It is ready (SOLIS, `03f3a9df45fb`): on the CPU, a run of 110 steps with a renewal sorts 11 times instead of 56. Until then a shorter checkpoint interval (`-cpt`) limits the loss.
 - **In this scorecard** the faster round counts for these two runs (mark ³). The speedup of POPG 10k is therefore given against V77 at full speed. The tables of the benchmark script use the average of both rounds and therefore show 2.37 instead of 1.99 on the V100, and 1.67 instead of 1.29 on the SFF Ada.
 
 ## What is not settled yet
