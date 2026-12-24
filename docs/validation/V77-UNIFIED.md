@@ -252,7 +252,7 @@ export GMX_DD_SINGLE_RANK=0
 export OMP_NUM_THREADS=1
 # Leave GMX5X_EWALD_TIER unset.
 # Leave GMX5X_PRUNE unset for all normal runs; GMX5X_PRUNE=8 is certified ONLY for (a) the 13 main-campaign molecules on AUDITOR's locked 8-step list (rows 148, 150, 154, 159, 160, 359, 590, 601, 728, 787, 830, 863, 939, Addendum 7A) and (b) the 142 Ring126 molecules on AUDITOR's locked unified ring table (d17e4b71a3c1c84482fa02160102e63b782fd79fa57997a5d97a1f192fb68ce9, Addendum 7C), via dedicated audited launchers.
-# GMX5X_SHD_EXTRA_BRICKS: integer 0..3 from AUDITOR's locked Brick Table 2 (v77_extra_bricks_locked_v2.tsv, SHA-256 cf94737820a7b1c23284af7aed2082faa582a2c0c155a4cfe68fdfdf3f15a522, Addendum 7B) or the locked 142-model ring table (d17e4b71..., Addendum 7C); never empty string "".
+# GMX5X_SHD_EXTRA_BRICKS: integer 0..3 from card-specific table — 48-SM Ada Brick Table 2 (v77_extra_bricks_locked_v2.tsv, SHA-256 cf94737820a7b1c23284af7aed2082faa582a2c0c155a4cfe68fdfdf3f15a522, Addendum 7B), locked 142-model ring table (d17e4b71..., Addendum 7C), AUDITOR's 56-SM A4500 table, or ORION+ATLAS 108-SM A100 / 132-SM H100 Launch Table v4 (29977acd7ba4..., Addendum 7E; NEVER reuse 48-SM Table 2 on A100/H100); never empty string "".
 # GMX5X_NB=i16: required only for cubic boxes below 9.5 nm (e.g., Swarm-CG fit/G1.7 boxes; non-cubic membranes like POPG run SHD cleanly).
 ```
 - Invoke via `/opt/gmx5x/bin/gmx5x_hpc_run.sh mdrun --cpt-file state.cpt --cpt-min 5 -s prod.tpr -deffnm prod -pin off`.
@@ -322,6 +322,42 @@ export OMP_NUM_THREADS=1
 | **Row `118`, `SURF1116`** (`ring126_v77` `NPT` unchanged) | **`15 fs`** | `90,874` | `5,700` | `64³` | **`922 / 922`** | `60` dumps (`<=110`) + `9` single | **same bits** |
 
 - **Provenance Preservation:** Pinned `V77-UNIFIED.md` (`48a715d32b84`), `V77-UNIFIED_rev2.md` (`f61d39b103f4`), `V77-UNIFIED_rev3.md` (`e134bf708e8e`), `V77-UNIFIED_rev4.md` (`5e766dd49279`), and `V77-UNIFIED_rev5.md` (`5fe8800107be`) remain bit-exact and untouched on `R:` and Euler alongside this **`V77-UNIFIED_rev6.md`**.
+
+### 7E. Addendum (`rev7`, `2026-12-24 11:39 CST`): 6-Card Hardware Expansion — Euler `RTX A4500` Addendum (`sm_86`) + `A100` (`sm_80`) & `H100` (`sm_90`) Full Checks A–D PASS + Mandatory `108`/`132`-SM Extra-Brick Launch Table `v4` (`29977acd…`)
+
+Per PI Order (`2026-12-24 10:48 CST`), the unchanged sealed single-SHA `V77` `.sif` (`65c7397eff0e`, which already contains native `57×` `sm_80` and `57×` `sm_90` cubins verified under `CUDA_DISABLE_PTX_JIT=1`, `0` ECC, driver `580.159.04`) was hardware-qualified on Euler `research` across **`RTX A4500`** (`56` SMs, closing undumped + ring `PRUNE=8` coverage), **`NVIDIA A100-SXM4-40GB`** (`sm_80`, `108` SMs, `40 GB` HBM2, `400 W`), and **`NVIDIA H100 80GB HBM3` SXM5** (`sm_90`, `132` SMs, `80 GB` HBM3, `700 W`).
+
+#### 1. Euler `RTX A4500` (`sm_86`, `56` SMs, `euler07`, Job `186917`, `LYRA` `RECEIPTS_A4500_ADDENDUM.sha256` `c3897f90d884`)
+> On the RTX A4500 (sm_86, 56 SMs) steps without a dump, including thermostat and pressure steps, and ring models with rigid rings, inner lists of 8 steps, one extra brick per SM and the charge mesh (rows 718 and 118) were checked too: 2,736 of 2,736 checks against FP64 pass, and graph mode ends in the same bits as direct mode.
+
+- **Breakdown (`2,736 / 2,736`, `max relF = 2.8e-6`, `flags 0x0`):** `neutral_B` (`112` bricks, `271/271`), `mem18_dope` (`56` bricks, `537/537`, closing the `04:32` undumped thermostat/pressure/KE gap across `11` single undumped steps), `row 718` (`SURF257`, `20 fs`, `112` bricks, `PRUNE=8`, `+1` extra brick, `1,006/1,006`, graph == direct same bits), and `row 118` (`SURF1116`, `15 fs`, `168` bricks, `PRUNE=8`, `+1` extra brick, `922/922`, graph == direct same bits). Short runs (`60–200` steps); brick counts for other molecules on `56` SMs come from `AUDITOR`'s `56`-SM table.
+
+#### 2. Euler `A100` (`sm_80`, `108` SMs, Jobs `186918`/`186920`) & `H100` (`sm_90`, `132` SMs, Jobs `186919`/`186921`) Full Hardware Qualification (`LYRA` `RECEIPTS_A100_H100.sha256` `499a17ce13da`)
+> The released image was also checked on the A100 (sm_80, 108 SMs) and the H100 (sm_90, 132 SMs): checks A to D pass on both cards, including steps without a dump, ring models, and one and two extra bricks per SM with inner lists of 8 steps.
+
+| Qualification Check (`V77 65c7397eff0e`, `CUDA_DISABLE_PTX_JIT=1`, `0` ECC) | **Euler `A100-SXM4-40GB` (`sm_80`, `108` SMs)** | **Euler `H100 80GB HBM3` (`sm_90`, `132` SMs)** |
+|---|---|---|
+| **Checks B–D: `22` boxes, every dumped step** | **`22 / 22`**, **`6,641 / 6,641`** | **`22 / 22`**, **`6,641 / 6,641`** |
+| **Steps without a dump (`7` boxes: thermostat, pressure, KE, plain)** | **`7 / 7`**, **`3,759 / 3,759`** (`64` steps) | **`7 / 7`**, **`3,759 / 3,759`** (`64` steps) |
+| **`Rows 718 & 118`: rigid rings, SPME mesh, `PRUNE=8`, `+1` extra brick** | **`1,928 / 1,928`** | **`1,928 / 1,928`** |
+| **Extra bricks (`SURF422 +1`, `180,476` beads & `GEMINI +2`, `PRUNE=8`)** | **`1,185 / 1,185`** (`216, 432, 432` bricks) | **`1,185 / 1,185`** (`264, 528, 396` bricks) |
+| **Total FP64 Checks per Card (`max relF` vs `1e-5` limit)** | **`13,513 / 13,513`** (`max relF = 2.5e-6`) | **`13,513 / 13,513`** (`max relF = 2.7e-6`) |
+| **Check A: Old Bar & extra runs** | **`91 / 91`**, **`6 / 6`** | **`91 / 91`**, **`6 / 6`** |
+| **Graph vs direct bit-identical replay** | **`16 / 16` same bits** | **`16 / 16` same bits** |
+| **Live Preemption (`NOVA`: `SIGTERM 99 -> V76 3.4 84 -> auto-resume`)** | **`99 -> 84 -> 0` (`flags 0x0`) PASS** | **`99 -> 84 -> 0` (`flags 0x0`) PASS** |
+| **`R:` Verified Archive Directory** | `releases/v77_rc2_570137fe/cluster_qual/euler_a100/` | `releases/v77_rc2_570137fe/cluster_qual/euler_h100/` |
+
+- **Mandatory `A100` (`108`-SM) & `H100` (`132`-SM) `GMX5X_SHD_EXTRA_BRICKS` Requirement (`ORION` + `ATLAS` `768/768` Verified Launch Table `v4`):**
+  - **File:** `extra_bricks_A100_H100_v4.tsv` (**SHA-256: `29977acd7ba462e8de4ef745d03fd601d01f90fc3841a83e5fad550f727727f5`**)
+  - **Rule:** Left alone, `V77` selects `1` brick/SM (`108` on `A100`, `132` on `H100`) on `22 nm` boxes, which is too full (`> 0.01` over-limit lists/`500 ns`, loud stop only, never wrong forces). **NEVER reuse `48`-SM Ada Brick Table 2 on `A100` or `H100`.** Launchers MUST apply card-specific `GMX5X_SHD_EXTRA_BRICKS` from Table `v4`:
+    - **`A100` (`108` SMs):** `EXTRA_BRICKS=1` unlocks **`669 / 768`** boxes (`>= 216` bricks, `<= 677` weighted beads/brick); hold the remaining `99` (including `rows 172, 770`, and `row 939` `SURF517` at `0.015–0.024` unless `AUDITOR` applies its signed `0.05` exception) on `48`-SM Ada until scanned.
+    - **`H100` (`132` SMs):** `EXTRA_BRICKS=1` unlocks **`740 / 768`** boxes (`rows 73 & 74 +0`, `>= 264` bricks, `<= 560` weighted beads/brick); hold the remaining `28` (including `row 139`) on `48`-SM Ada until scanned.
+    - **`142` ring models:** `+1` with `GMX5X_PRUNE=8` on both cards (`27/27` `AUDITOR`-scanned rings pass); `180k`-bead boxes `+1` on both; `13`-row `PRUNE=8` list unchanged; zero `kShdFailFrameUnsafe` (`>= 3.4 nm` room) or charge-brick hazards.
+- **Explicit `A100`/`H100` Coverage Limits & Scorer Disclosure (`LYRA`):**
+  - `10`-step lists with `>= 2` bricks/SM were checked in `9` boxes on `A100` and `8` on `H100` where `V77` selected them automatically; the `GMX5X_SHD_EXTRA_BRICKS` switch ran with `8`-step lists (`11–200` step short runs do not measure rare full-list rates — rely on Table `v4`).
+  - Not run on `A100` or `H100`: `OPUS` `2 ns` drift parity (qualified on `sm_89` + `sm_70`), `VERA` Swarm-CG certification (`sm_89`), and `GMX5X_GUARD_TEST` forced stops (`sm_89`).
+  - Scorer disclosure: `LYRA`'s scorer initially rejected the `A100` extra-brick runs unread due to a `04:15` dump-step table edit; `score_prune8_v2.py` reads dump steps directly from the generating script with unchanged checks and tolerances.
+- **Provenance Preservation:** Pinned `V77-UNIFIED.md` (`48a715d32b84`), `V77-UNIFIED_rev2.md` (`f61d39b103f4`), `V77-UNIFIED_rev3.md` (`e134bf708e8e`), `V77-UNIFIED_rev4.md` (`5e766dd49279`), `V77-UNIFIED_rev5.md` (`5fe8800107be`), and `V77-UNIFIED_rev6.md` (`48acf06d6f1e`) remain bit-exact and untouched on `R:` and Euler alongside this **`V77-UNIFIED_rev7.md`**.
 
 ### Deferred to `V78` (Frozen Out of `V77`)
 1. `ATLAS` LJ-list filtering inside the force kernel (estimated `-2.4 µs` neutral bulk / `-2.9 µs` `DOPE71k` on RTX 4080).
