@@ -310,6 +310,19 @@ export OMP_NUM_THREADS=1
   - **Not tested together in one run:** rigid rings, `8`-step lists, and the mesh (`V77` uses the mesh above `950` charges). Mesh boxes without rings passed with `8`-step lists (Addendum `7A`), and ring boxes with the mesh passed with `10`-step lists.
 - **Provenance Preservation:** Pinned `V77-UNIFIED.md` (`48a715d32b84`), `V77-UNIFIED_rev2.md` (`f61d39b103f4`), `V77-UNIFIED_rev3.md` (`e134bf708e8e`), and `V77-UNIFIED_rev4.md` (`5e766dd49279`) remain bit-exact and untouched on `R:` and Euler alongside this **`V77-UNIFIED_rev5.md`**.
 
+### 7D. Addendum (`rev6`, `2026-12-24 10:15 CST`): `Ring126` `GMX5X_PRUNE=8` + Rigid Rings + Charge Mesh Closure (`rows 718 & 118`, `LYRA` `1,928/1,928` PASS)
+
+- **Scope:** Closes the explicit `rev5` coverage gap requested by `AUDITOR` (`2026-12-24 09:53 CST`, `15ad48d43378…`) for `W18` and the `10` new `+2` charged ring models, where rigid rings, `GMX5X_PRUNE=8`, `+1` extra brick per SM, and the SPME charge mesh (`> 950` charges) run together in one simulation.
+- **Certified `LYRA` Combined Rigid-Ring + `8`-Step + Charge-Mesh Statement (`RECEIPTS_RING_PRUNE8_MESH.sha256` `0ead7e1b6633`, RTX 4080, released `V77` `65c7397eff0e`):**
+  > Rigid rings, inner lists of 8 steps (`GMX5X_PRUNE=8`, one extra brick per SM) and the charge mesh were also checked together at constant pressure on the RTX 4080: row 718 (20 fs, 1,826 charges) and row 118 (15 fs, 5,700 charges). 1,928 of 1,928 checks against FP64 pass, and graph mode ends in the same bits as direct mode.
+
+| Row / Model (`V77 65c7397eff0e`, `GMX5X_PRUNE=8`, `+1` Extra Brick) | Time Step | Beads | Charges | Mesh | FP64 Checks (`max relF <= 2.0e-6`) | Steps Judged | Graph vs Direct (`200` Steps) |
+|---|---|---:|---:|---|---:|---|---|
+| **Row `718`, `SURF257`** (`ring126_b7` start/top + `NPT`) | **`20 fs`** | `50,719` | `1,826` | `42³` | **`1,006 / 1,006`** | `60` dumps (`<=110`) + `11` single | **same bits** |
+| **Row `118`, `SURF1116`** (`ring126_v77` `NPT` unchanged) | **`15 fs`** | `90,874` | `5,700` | `64³` | **`922 / 922`** | `60` dumps (`<=110`) + `9` single | **same bits** |
+
+- **Provenance Preservation:** Pinned `V77-UNIFIED.md` (`48a715d32b84`), `V77-UNIFIED_rev2.md` (`f61d39b103f4`), `V77-UNIFIED_rev3.md` (`e134bf708e8e`), `V77-UNIFIED_rev4.md` (`5e766dd49279`), and `V77-UNIFIED_rev5.md` (`5fe8800107be`) remain bit-exact and untouched on `R:` and Euler alongside this **`V77-UNIFIED_rev6.md`**.
+
 ### Deferred to `V78` (Frozen Out of `V77`)
 1. `ATLAS` LJ-list filtering inside the force kernel (estimated `-2.4 µs` neutral bulk / `-2.9 µs` `DOPE71k` on RTX 4080).
 2. Expanse `V100`-only `GMX5X_PRUNE=9` evaluation for large DOPE membranes (would require fresh `LYRA` dump steps if ever made default). *(The two earlier `V100` mesh-vs-direct diagnostic runs were answered by Job `56697452` and dropped per `SOLIS` + `ATLAS` joint memo `2026-12-24`.)*
