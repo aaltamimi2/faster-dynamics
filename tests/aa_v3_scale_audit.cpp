@@ -1,6 +1,6 @@
 // AA-v3 safety audit on the CPU (ORION): schedule, order of launches, and later index sizes up to 2^21 atoms. No GPU, no nvcc.
 //   g++ -std=c++17 -O2 -Wall -Wextra -fsanitize=undefined -fno-sanitize-recover=all -Isrc tests/aa_v3_scale_audit.cpp -o audit && ./audit
-#include "aa_v3_engine.cuh"
+#include "aa_v3_parts.cuh"
 
 #include "neon_epoch_scheduler.hpp"
 
@@ -126,26 +126,18 @@ static void auditSchedule()
 }
 
 // ------------------------------------------------------------------------------------------------ 2. order of launches, one chain
-// The tables of the lanes. Until a lane's file is there, the table of its needs file stands in for it.
-#if __has_include("aa_v3_bonded_ff.cuh")
-#    include "aa_v3_bonded_ff.cuh"
-#    define HAVE_BONDED 1
-#endif
-static const AaLaunchInfo kCheck   = { "skin check", kBufSolX | kBufWatX | kBufSolV | kBufWatV | kBufBox | kBufLists, 0, kBufSkin | kBufLists, kCheckSteps };
-static const AaLaunchInfo kRebuildL = { "rebuild", kBufSkin | kBufSolX | kBufWatX | kBufWatV | kBufBox, 0, kBufLists | kBufSolX | kBufWatX | kBufWatV | kBufSkin, kRebuild };
-static const AaLaunchInfo kPairs   = { "pair forces", kBufSolX | kBufWatX | kBufBox | kBufLists, kBufSolFNb | kBufWatFNb | kBufAcc, 0, kEveryStep };
-#ifndef HAVE_BONDED
-static const AaLaunchInfo kBondedLaunches[] = { { "bonded", kBufSolX | kBufBox, kBufSolFNb | kBufAcc, 0, kEveryStep } };
-#endif
-static const AaLaunchInfo kLocate    = { "locate", kBufSolX | kBufWatX | kBufBox, 0, kBufCharge, kPmeSteps };
-static const AaLaunchInfo kMeshL[]   = { { "forward", kBufSolX | kBufWatX | kBufCharge | kBufBox, 0, kBufSpec, kPmeSteps },
-                                         { "lines", kBufSpec | kBufBox, kBufAcc, kBufSpec, kPmeSteps },
-                                         { "backward", kBufSpec | kBufCharge | kBufSolX | kBufWatX | kBufBox, 0, kBufPot, kPmeSteps } };
-static const AaLaunchInfo kMeshOut   = { "mesh forces", kBufPot | kBufSolX | kBufWatX | kBufBox, 0, kBufSolFPme | kBufWatFPme, kEnergySteps };
-static const AaLaunchInfo kUpdate    = { "update", kBufSolX | kBufWatX | kBufSolV | kBufWatV | kBufSolFNb | kBufWatFNb | kBufPot | kBufBox | kBufCouple, kBufAcc | kBufCouple,
-                                         kBufSolX | kBufWatX | kBufSolV | kBufWatV | kBufSolFNb | kBufWatFNb, kEveryStep };
-static const AaLaunchInfo kTail      = { "tail", kBufAcc | kBufBox | kBufCouple, 0, kBufAcc | kBufBox | kBufCouple | kBufRecord, kCouplingSteps };
-static const AaLaunchInfo kMove      = { "move", kBufSolX | kBufWatX | kBufSolV | kBufWatV | kBufCouple, 0, kBufSolX | kBufWatX | kBufSolV | kBufWatV, kCouplingSteps };
+// The tables of the lanes by name
+static const AaLaunchInfo* launch(const char* name)
+{
+    const auto in = [&](const auto& table) -> const AaLaunchInfo* {
+        for (const AaLaunchInfo& l : table)
+            if (std::string(l.name) == name) return &l;
+        return nullptr;
+    };
+    for (const AaLaunchInfo* l : { in(kAaNbLaunches), in(kBondedLaunches), in(kPmeLaunches), in(kUpdateLaunches), in(kStepLaunches), in(kCouplingLaunches) })
+        if (l) return l;
+    throw std::runtime_error(std::string("no lane has a launch ") + name);
+}
 
 // May a and b run at the same time?
 static bool independent(const AaLaunchInfo& a, const AaLaunchInfo& b)
@@ -162,23 +154,38 @@ struct Recorder
         bool                             energies;
     };
     std::vector<Launch> chain;
-    void add(const AaStepV3& k, std::initializer_list<const AaLaunchInfo*> p) { chain.push_back({ p, k.energies }); }
-    void launchCheck(const AaStepV3& k) { add(k, { &kCheck }); }
-    void launchRebuild(const AaStepV3& k) { add(k, { &kRebuildL }); }
-    void launchPairs(const AaStepV3& k) { add(k, { &kPairs }); }
+    bool                coupled = false; // constraints outside of stars
+    void add(const AaStepV3& k, std::initializer_list<const char*> names)
+    {
+        Launch l{ {}, k.energies };
+        for (const char* n : names) l.parts.push_back(launch(n));
+        chain.push_back(l);
+    }
+    // as in the lanes' enqueue functions
+    void launchLists(const AaStepV3& k)
+    {
+        if (k.check) add(k, { "nb skin" });
+        if (k.rebuild) add(k, { "nb plan" }), add(k, { "nb sort" }), add(k, { "nb search" });
+        add(k, { "nb prune" });
+    }
+    void launchPairs(const AaStepV3& k) { add(k, { "nb forces" }); }
     void launchBonded(const AaStepV3& k)
     {
-        if (k.mesh) add(k, { &kBondedLaunches[0], &kLocate });
-        else add(k, { &kBondedLaunches[0] });
+        if (k.mesh) add(k, { "bonded", "pme locate (guest)" });
+        else add(k, { "bonded" });
     }
     void launchMesh(const AaStepV3& k)
     {
-        for (const AaLaunchInfo& m : kMeshL) add(k, { &m });
-        if (k.energies) add(k, { &kMeshOut });
+        add(k, { "pme forward" }), add(k, { "pme lines" }), add(k, { "pme backward" });
+        if (k.energies) add(k, { "pme store" });
     }
-    void launchUpdate(const AaStepV3& k) { add(k, { &kUpdate }); }
-    void launchTail(const AaStepV3& k, bool) { add(k, { &kTail }); }
-    void launchMove(const AaStepV3& k) { add(k, { &kMove }); }
+    void launchUpdate(const AaStepV3& k)
+    {
+        if (coupled) add(k, { "coupled constraints" });
+        add(k, { "update" });
+    }
+    void launchTail(const AaStepV3& k, bool) { add(k, { "tail" }); }
+    void launchMove(const AaStepV3& k) { add(k, { "move" }); }
 };
 
 static void auditOrder()
@@ -188,9 +195,9 @@ static void auditOrder()
     AaGroups g;
     g.nrdf[0] = 1e5, g.tauT[0] = 1.0;
     int most = 0;
-    for (int nPme : { 1, 2 })
+    for (int variant = 0; variant < 4; ++variant)
     {
-        r.nPme = nPme;
+        r.nPme = 1 + variant % 2;
         const AaSchedule plan(r, g, 5, 10, {});
         // written before the first launch: state and first list by start(), sums zeroed at allocation
         uint32_t have = kBufSolX | kBufWatX | kBufSolV | kBufWatV | kBufSolFNb | kBufWatFNb | kBufLists | kBufBox | kBufCouple | kBufAcc | kBufSkin;
@@ -198,6 +205,7 @@ static void auditOrder()
         {
             const AaStepV3 k = plan.at(s);
             Recorder       c;
+            c.coupled = variant > 1;
             aaRunStep(k, plan.scalesV(s + 1), c);
             uint32_t fresh = 0; // written in this step
             for (const auto& l : c.chain)
@@ -210,7 +218,7 @@ static void auditOrder()
                 for (const AaLaunchInfo* p : l.parts)
                 {
                     uint32_t reads = p->reads;
-                    if (p == &kUpdate && !k.mesh) reads &= ~uint32_t(kBufPot); // AaNoMesh
+                    if (!k.mesh && (p == launch("update") || p == launch("coupled constraints"))) reads &= ~uint32_t(kBufPot); // AaNoMesh
                     EXPECT((reads & ~have) == 0, "%s reads what nobody has written (%x) at step %ld", p->name, reads & ~have, long(s));
                     // PME data must come from this step
                     const uint32_t mesh = kBufCharge | kBufSpec | kBufPot;
@@ -218,14 +226,14 @@ static void auditOrder()
                 }
                 for (const AaLaunchInfo* p : l.parts) have |= p->writes | p->adds, fresh |= p->writes;
             }
-            if (!k.check && !k.tail() && k.mesh) EXPECT(c.chain.size() == 6, "%zu launches in a plain PME step", c.chain.size());
+            if (!k.check && !k.tail() && k.mesh) EXPECT(c.chain.size() == size_t(6 + c.coupled), "%zu launches in a plain PME step", c.chain.size());
             most = std::max(most, int(c.chain.size()));
         }
     }
     // The two mistakes that this test has to find
-    EXPECT(!independent(kLocate, kUpdate), "the test is blind: locate beside the update");
-    EXPECT(!independent(kTail, kPairs), "the test is blind: tail beside pair forces");
-    EXPECT(independent(kPairs, kBondedLaunches[0]), "pair forces and bonded terms may share a launch");
+    EXPECT(!independent(*launch("pme locate (guest)"), *launch("update")), "the test is blind: locate beside the update");
+    EXPECT(!independent(*launch("tail"), *launch("nb forces")), "the test is blind: tail beside pair forces");
+    EXPECT(independent(*launch("nb forces"), *launch("bonded")), "pair forces and bonded terms may share a launch");
     std::printf("  order: 6 launches in a plain PME step, at most %d; every buffer is written before it is read; guests are independent\n", most);
 }
 

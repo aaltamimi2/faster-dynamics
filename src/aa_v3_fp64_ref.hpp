@@ -427,11 +427,17 @@ public:
     struct Step
     {
         std::vector<V3> x, v;
-        double          virialConstraint[6] = {}, ekinBefore[6] = {}, ekinAfter[6] = {};
-        double          worstLength = 0.0; // |r^2 - d^2| / d^2
+        double          virialConstraint[6] = {};
+        double          ekin[kMaxTcGroups][6] = {};      // of the new velocities, per temperature group
+        double          com[kMaxComGroups][4] = {};      // momentum and mass of the new velocities, per group
+        double          worstLength = 0.0;               // |r^2 - d^2| / d^2
     };
-    // Leap-frog, then all constraints exactly: each pushes along its direction in x(t), which is what SETTLE solves and LINCS approaches.
-    Step step(const std::vector<V3>& x, const std::vector<V3>& v, const std::vector<V3>& f, double dt, double scaleV = 1.0) const
+    int tcGroup(size_t atom) const { return atom >= size_t(s_.nSolute) ? s_.groups.waterTc : s_.solTc.empty() ? 0 : s_.solTc[atom]; }
+    int comGroup(size_t atom) const { return atom >= size_t(s_.nSolute) ? s_.groups.waterCom : s_.solCom.empty() ? 0 : s_.solCom[atom]; }
+
+    // Leap-frog with the V-rescale factors `lambda` (one per temperature group, or null), then all constraints exactly: each pushes along its
+    // direction in x(t), which is what SETTLE solves and LINCS approaches.
+    Step step(const std::vector<V3>& x, const std::vector<V3>& v, const std::vector<V3>& f, double dt, const double* lambda = nullptr) const
     {
         struct Con
         {
@@ -439,6 +445,7 @@ public:
             double d;
         };
         std::vector<Con> cons;
+        cons.reserve(s_.constraints.size() + 3 * size_t(s_.nWaters));
         for (const auto& c : s_.constraints) cons.push_back({ size_t(c.i), size_t(c.j), double(c.r0) });
         const size_t solute = cons.size();
         for (size_t w = 0; w < size_t(s_.nWaters); ++w)
@@ -448,9 +455,13 @@ public:
         }
         Step out;
         out.x = x, out.v = v;
-        for (size_t i = 0; i < n_; ++i) out.v[i] = scaleV * v[i] + (dt / mass_[i]) * f[i], out.x[i] = x[i] + dt * out.v[i];
+        for (size_t i = 0; i < n_; ++i)
+        {
+            out.v[i] = (lambda ? lambda[tcGroup(i)] : 1.0) * v[i] + (dt / mass_[i]) * f[i];
+            out.x[i] = x[i] + dt * out.v[i];
+        }
         const std::vector<V3> free = out.x;
-        std::vector<double>   lambda(cons.size(), 0.0);
+        std::vector<double>   push(cons.size(), 0.0);
         const auto            sweep = [&](size_t from, size_t to) {
             double worst = 0.0;
             for (size_t c = from; c < to; ++c)
@@ -459,7 +470,7 @@ public:
                 const double d2 = cons[c].d * cons[c].d, off = dot(r, r) - d2, mi = 1.0 / mass_[cons[c].i], mj = 1.0 / mass_[cons[c].j];
                 worst           = std::max(worst, std::abs(off) / d2);
                 const double g  = -off / (2.0 * dot(r, e) * (mi + mj));
-                lambda[c] += g;
+                push[c] += g;
                 out.x[cons[c].i] += (g * mi) * e, out.x[cons[c].j] -= (g * mj) * e;
             }
             return worst;
@@ -473,13 +484,14 @@ public:
         {
             const V3 r = image(out.x[cons[c].i] - out.x[cons[c].j]), e = image(x[cons[c].i] - x[cons[c].j]);
             out.worstLength = std::max(out.worstLength, std::abs(dot(r, r) / (cons[c].d * cons[c].d) - 1.0));
-            virial(out.virialConstraint, e, (lambda[c] / (dt * dt)) * e);
+            virial(out.virialConstraint, e, (push[c] / (dt * dt)) * e);
         }
         for (size_t i = 0; i < n_; ++i)
         {
             out.v[i] += (1.0 / dt) * (out.x[i] - free[i]);
-            kinetic(out.ekinBefore, mass_[i], v[i]);
-            kinetic(out.ekinAfter, mass_[i], out.v[i]);
+            kinetic(out.ekin[tcGroup(i)], mass_[i], out.v[i]);
+            double* c = out.com[comGroup(i)];
+            c[0] += mass_[i] * out.v[i].x, c[1] += mass_[i] * out.v[i].y, c[2] += mass_[i] * out.v[i].z, c[3] += mass_[i];
         }
         return out;
     }

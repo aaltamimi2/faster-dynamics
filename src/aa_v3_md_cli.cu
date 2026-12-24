@@ -1,0 +1,345 @@
+// AA-v3: the program (ORION). Runs a GROMACS run input file on one GPU. Options and files are those of gmx mdrun where both have them.
+#include "aa_trr_io.hpp"
+#include "aa_v3_files.hpp"
+#include "aa_v3_parts.cuh"
+#include "aa_v3_topology_loader.hpp"
+#include "aa_xtc_io.hpp"
+
+#include <chrono>
+#include <csignal>
+#include <cstdarg>
+#include <future>
+#include <memory>
+
+using namespace gmx5x::aa;
+using namespace gmx5x::aa::v3;
+
+static const char* const kUsage =
+    "AA-v3: all-atom molecular dynamics on one GPU\n"
+    "\n"
+    "  aa_v3_md -s topol.tpr -deffnm md [-cpi] [-maxh 24]\n"
+    "\n"
+    "  -s FILE        run input file from gmx grompp, GROMACS 2020 to 2026 [topol.tpr]\n"
+    "  -deffnm NAME   name of the files: NAME.xtc .trr .edr .log .gro .aacpt [md]\n"
+    "  -cpi [FILE]    go on from this checkpoint if it is there, and append to the files [NAME.aacpt]\n"
+    "  -cpt MINUTES   time between two checkpoints [15]\n"
+    "  -maxh HOURS    write a checkpoint and stop after 0.99 of this time\n"
+    "  -nsteps N      number of steps, instead of the one in the run input file\n"
+    "  -npme N        PME every N steps, 1 or 2 [as in the run input file]\n"
+    "  -resethway     time only the second half of the run\n"
+    "  -nograph       launch every kernel on its own, without CUDA graphs\n"
+    "\n"
+    "Exit code 0: the run is complete. 99: it stopped at a checkpoint because of a signal or -maxh and goes on with -cpi. 1: error.\n";
+
+struct Options
+{
+    std::string tpr = "topol.tpr", name = "md", cpi;
+    double      cptMinutes = 15.0, maxHours = 0.0;
+    int64_t     nsteps = -1;
+    int         nPme = 0;
+    bool        resetHalfway = false, graphs = true;
+};
+
+static Options parse(int argc, char** argv)
+{
+    Options    o;
+    bool       goOn = false;
+    const auto number = [](const std::string& key, const std::string& text) {
+        size_t       used = 0;
+        const double v    = std::stod(text, &used);
+        if (used != text.size() || !(v >= 0.0)) throw std::runtime_error(key + " needs a number that isn't negative, not " + text);
+        return v;
+    };
+    for (int k = 1; k < argc; ++k)
+    {
+        const std::string key  = argv[k];
+        const bool        more = k + 1 < argc && argv[k + 1][0] != '-';
+        const auto        next = [&]() -> std::string {
+            if (!more) throw std::runtime_error(key + " needs a value");
+            return argv[++k];
+        };
+        if (key == "-s") o.tpr = next();
+        else if (key == "-deffnm") o.name = next();
+        else if (key == "-cpi") goOn = true, o.cpi = more ? next() : "";
+        else if (key == "-cpt") o.cptMinutes = number(key, next());
+        else if (key == "-maxh") o.maxHours = number(key, next());
+        else if (key == "-nsteps") o.nsteps = int64_t(number(key, next()));
+        else if (key == "-npme") o.nPme = int(number(key, next()));
+        else if (key == "-resethway") o.resetHalfway = true;
+        else if (key == "-nograph") o.graphs = false;
+        else throw std::runtime_error("unknown option " + key + "; -h lists them all");
+    }
+    if (goOn && o.cpi.empty()) o.cpi = o.name + ".aacpt";
+    return o;
+}
+
+static volatile std::sig_atomic_t g_stop = 0;
+
+using Clock = std::chrono::steady_clock;
+static double secondsSince(Clock::time_point t) { return std::chrono::duration<double>(Clock::now() - t).count(); }
+
+class Log // to the screen and to NAME.log
+{
+public:
+    Log(const std::string& path, bool append) : file_(std::fopen(path.c_str(), append ? "a" : "w"))
+    {
+        if (!file_) throw std::runtime_error("can't open " + path);
+    }
+    Log(const Log&) = delete;
+    Log& operator=(const Log&) = delete;
+    ~Log() { std::fclose(file_); }
+    void operator()(const char* format, ...)
+    {
+        for (std::FILE* f : { stdout, file_ })
+        {
+            va_list a;
+            va_start(a, format);
+            std::vfprintf(f, format, a);
+            va_end(a);
+            std::fflush(f);
+        }
+    }
+
+private:
+    std::FILE* file_;
+};
+
+// The two trajectories. A frame is compressed and written in the background while the card goes on.
+class Trajectories
+{
+public:
+    // `picked`: the atoms that the .xtc holds, empty for all
+    Trajectories(AaMd& md, const AaSystem& s, const std::vector<int32_t>& picked, const std::string& name, bool append) :
+        md_(md), s_(s), picked_(picked), xtcPath_(name + ".xtc"), trrPath_(name + ".trr"), atoms_(int(s.inputAtom.size()))
+    {
+        if (s.run.nstxoutCompressed > 0)
+            xtc_ = std::make_unique<AaXtcWriter>(xtcPath_, picked_.empty() ? atoms_ : int(picked_.size()), s.run.xtcPrecision, append && aaLength(xtcPath_) >= 0);
+        trr_ = std::make_unique<TrrWriter>(trrPath_, append, true);
+    }
+    static std::vector<int> periods(const AaRun& r) { return { r.nstxoutCompressed, r.nstxout, r.nstvout, r.nstfout }; }
+
+    // The configuration in front of `step`, if something is due. True: the forces of the step were calculated for it, md.finishStep(step) has to follow.
+    bool write(int64_t step, bool last)
+    {
+        const auto due = [&](int every) { return AaSchedule::due(step, every); };
+        const bool c = due(s_.run.nstxoutCompressed), x = due(s_.run.nstxout) || last, v = due(s_.run.nstvout) || last, f = due(s_.run.nstfout);
+        if (!(c || x || v || f)) return false;
+        if (f) md_.forcesOnly(step);
+        const int slot = slot_;
+        slot_          = (slot_ + 1) % AaMd::kSlots;
+        md_.copyState(slot, step, v, f);
+        wait(); // for the frame before this one
+        job_ = std::async(std::launch::async, [=] {
+            const AaFrame a = md_.frame(slot);
+            const double  t = s_.run.initTime + double(step) * s_.run.dt;
+            if (c)
+            {
+                std::vector<float> some;
+                some.reserve(3 * picked_.size());
+                for (int32_t k : picked_) some.insert(some.end(), a.x.begin() + 3 * ptrdiff_t(k), a.x.begin() + 3 * ptrdiff_t(k) + 3);
+                xtc_->writeFrame(step, float(t), a.box[0], a.box[1], a.box[2], picked_.empty() ? a.x.data() : some.data());
+            }
+            if (x || v || f) trr_->writeFrameRect(step, t, a.box, atoms_, x ? a.x.data() : nullptr, v ? a.v.data() : nullptr, f ? a.f.data() : nullptr);
+        });
+        return f;
+    }
+    void wait()
+    {
+        if (job_.valid()) job_.get();
+    }
+    void flush()
+    {
+        wait();
+        if (xtc_) xtc_->flush();
+        trr_->flush();
+    }
+    int                freeSlot() const { return slot_; }
+    const std::string& xtcPath() const { return xtcPath_; }
+    const std::string& trrPath() const { return trrPath_; }
+
+private:
+    AaMd&                        md_;
+    const AaSystem&              s_;
+    const std::vector<int32_t>   picked_;
+    std::string                  xtcPath_, trrPath_;
+    int                          atoms_, slot_ = 0;
+    std::unique_ptr<AaXtcWriter> xtc_;
+    std::unique_ptr<TrrWriter>   trr_;
+    std::future<void>            job_;
+};
+
+static int64_t syncedLength(const std::string& path)
+{
+    const int64_t n = aaLength(path);
+    if (n >= 0) checkpoint::Fd(::open(path.c_str(), O_RDONLY | O_CLOEXEC)).sync();
+    return n;
+}
+
+static int simulate(const Options& o)
+{
+    const Clock::time_point started = Clock::now();
+    const RawSystem         raw = tpr::read(o.tpr);
+    AaSystem                s = aaBuildSystem(raw);
+    if (o.nsteps >= 0) s.run.nsteps = o.nsteps;
+    if (o.nPme > 0) s.run.nPme = o.nPme;
+
+    const checkpoint::WriterLock lock(o.name + ".lock");
+    const std::string            cpo = o.name + ".aacpt", gro = o.name + ".gro", edrPath = o.name + ".edr";
+    const checkpoint::Digest     signature = aaSignature(s);
+    const int64_t                last = s.run.initStep + s.run.nsteps;
+    const bool                   resuming = !o.cpi.empty() && aaLength(o.cpi) >= 0;
+    AaCheckpoint                 from;
+    if (resuming)
+    {
+        from = aaReadCheckpoint(o.cpi, signature, s.inputAtom.size());
+        if (from.step > last) throw std::runtime_error("the checkpoint is at step " + std::to_string(from.step) + ", behind the last step " + std::to_string(last));
+        if (from.step == last && aaLength(gro) >= 0)
+        {
+            std::printf("The run is complete (step %lld), nothing to do.\n", static_cast<long long>(last));
+            return 0;
+        }
+        aaFromInput(from.x, from.v, s);
+        s.box = makeAaBoxState(from.box[0], from.box[1], from.box[2]);
+        aaCutBack(o.name + ".xtc", from.length[0]), aaCutBack(o.name + ".trr", from.length[1]), aaCutBack(edrPath, from.length[2]);
+        aaBackUp(gro);
+    }
+    else
+    {
+        for (const char* e : { ".xtc", ".trr", ".edr", ".gro", ".log", ".aacpt" }) aaBackUp(o.name + e);
+        if (!s.run.continuation) aaPrepareStart(s);
+    }
+    const int64_t first = resuming ? from.step : s.run.initStep;
+
+    Log          log(o.name + ".log", resuming);
+    const AaCard card = aaThisCard();
+    AaMd         md;
+    md.capture = o.graphs;
+    md.allocate(s, card, Trajectories::periods(s.run), resuming ? &from.coupling : nullptr);
+    md.start();
+    {
+        cudaDeviceProp p{};
+        AA_V3_CHECK(cudaGetDeviceProperties(&p, 0));
+        const AaRun& r = s.run;
+        log("AA-v3, %s: %s\n", o.tpr.c_str(), raw.title.c_str());
+        log("%zu sites: %d solute atoms and %d waters with %d sites; box %.4f x %.4f x %.4f nm\n", s.inputAtom.size(), s.nSolute, s.nWaters, s.water.sites, double(s.box.box.x),
+            double(s.box.box.y), double(s.box.box.z));
+        log("cutoff %.3f nm%s, PME mesh %d x %d x %d every %d step(s), time step %g ps, %s, %s\n", double(s.params.rc), s.params.useForceSwitch ? " (force switch)" : "", s.params.pmeNx,
+            s.params.pmeNy, s.params.pmeNz, r.nPme, r.dt, r.constraintKind == kNoConstraints ? "no constraints" : r.constraintKind == kHBonds ? "constraints on hydrogen bonds" : "constraints on all bonds",
+            !r.pressureCoupling ? "constant volume" : r.semiIsotropic ? "semi-isotropic C-rescale" : "isotropic C-rescale");
+        for (const std::string& note : s.notes) log("note: %s\n", note.c_str());
+        log("%s, sm_%d, %d SMs, %zu MB; prepared in %.1f s\n", p.name, card.arch, card.sms, md.deviceBytes() >> 20, secondsSince(started));
+        log("steps %lld to %lld%s\n", static_cast<long long>(first), static_cast<long long>(last), resuming ? ", from a checkpoint" : "");
+        log("%12s %12s %16s %14s %16s %10s %12s %12s\n", "step", "time/ps", "potential", "kinetic", "conserved", "T/K", "p/bar", "density");
+    }
+
+    Trajectories files(md, s, raw.run.xtcAtoms, o.name, resuming);
+    AaEnergyFile edr(edrPath, aaEnergyTerms(s, raw.run.tcNames), s.run.dt, resuming);
+    const double mass     = aaTotalMass(s);
+    int          warnings = 0, pending = 0;
+    AaFrame      final;
+
+    const auto energies = [&] {
+        for (const AaRecordV3& r : md.records())
+        {
+            const AaThermo t = aaThermo(r, s, mass);
+            if (!std::isfinite(t.conserved + t.pressure)) throw std::runtime_error("the energy of step " + std::to_string(t.step) + " is not finite");
+            edr.write(t);
+            if (AaSchedule::due(t.step, s.run.nstlog) || t.step == last || t.step == first)
+                log("%12lld %12.3f %16.4f %14.4f %16.4f %10.3f %12.3f %12.3f\n", static_cast<long long>(t.step), t.time, t.potential, t.kinetic, t.conserved, t.temperature, t.pressure, t.density);
+        }
+        edr.flush();
+        pending       = 0;
+        const int now = md.checkFlags();
+        if (now > warnings) log("LINCS warnings so far: %d\n", now);
+        warnings = now;
+    };
+    const auto save = [&](int64_t step) {
+        energies();
+        files.flush();
+        const int slot = files.freeSlot();
+        md.copyState(slot, step, true, false);
+        AaCheckpoint c;
+        final  = md.frame(slot);
+        c.step = step, c.coupling = md.coupling(), c.x = final.x, c.v = final.v;
+        std::copy(std::begin(final.box), std::end(final.box), c.box);
+        c.length[0] = syncedLength(files.xtcPath()), c.length[1] = syncedLength(files.trrPath()), c.length[2] = syncedLength(edrPath);
+        aaWriteCheckpoint(cpo, c, signature);
+    };
+    // Where the host has something to do next: a frame, the end, or a look at clock, signals and flags.
+    const auto nextStop = [&](int64_t step) {
+        const int64_t base = md.schedule().segmentBase();
+        int64_t       to   = std::min(last, (step / base + 16) * base);
+        for (int every : Trajectories::periods(s.run))
+            if (every > 0) to = std::min(to, (step / every + 1) * every);
+        for (int64_t t = step; t < to; ++t)
+        {
+            pending += md.schedule().recorded(t);
+            if (pending == md.ringSize()) return t + 1;
+        }
+        return to;
+    };
+
+    Clock::time_point timer = Clock::now(), saved = timer, looked = timer;
+    int64_t           timed = first;
+    bool              reset = !o.resetHalfway, early = false;
+    for (int64_t step = first;;)
+    {
+        const bool end = step == last;
+        // The files hold the frame in front of a checkpoint already.
+        const bool split = (step > first || !resuming) && files.write(step, end);
+        early            = !end && (g_stop || (o.maxHours > 0.0 && secondsSince(started) > 0.99 * 3600.0 * o.maxHours));
+        if (end || early || secondsSince(saved) > 60.0 * o.cptMinutes) save(step), saved = looked = Clock::now();
+        if (early) break;
+        if (split) md.finishStep(step), pending += md.schedule().recorded(step);
+        else if (end) md.run(step, step + 1);
+        if (end) break;
+        if (split) ++step;
+        else
+        {
+            const int64_t to = nextStop(step);
+            md.run(step, to);
+            step = to;
+        }
+        if (pending >= md.ringSize() - 1 || secondsSince(looked) > 10.0) energies(), looked = Clock::now();
+        if (!reset && step - first >= (last - first) / 2)
+        {
+            AA_V3_CHECK(cudaStreamSynchronize(md.stream()));
+            timer = Clock::now(), timed = step, reset = true;
+        }
+    }
+    if (!early) energies();
+    AA_V3_CHECK(cudaStreamSynchronize(md.stream()));
+    const double seconds = secondsSince(timer);
+    files.flush();
+    const int64_t done = (early ? md.coupling().currentStep : last + 1) - timed;
+    if (seconds > 0.0 && done > 0)
+        log("%lld steps in %.2f s: %.2f us per step, %.2f ns/day; %zu graphs\n", static_cast<long long>(done), seconds, 1e6 * seconds / double(done), 86.4 * s.run.dt * double(done) / seconds, md.graphs());
+    if (early)
+    {
+        log("Stopped in front of step %lld. Go on with -cpi.\n", static_cast<long long>(md.coupling().currentStep));
+        return 99;
+    }
+    aaMakeWhole(s, final.box, final.x);
+    aaWriteGro(gro, raw, final);
+    log("Complete.\n");
+    return 0;
+}
+
+int main(int argc, char** argv)
+{
+    if (argc > 1 && (std::string(argv[1]) == "-h" || std::string(argv[1]) == "--help"))
+    {
+        std::fputs(kUsage, stdout);
+        return 0;
+    }
+    for (int signal : { SIGINT, SIGTERM, SIGUSR1 }) std::signal(signal, [](int) { g_stop = 1; });
+    try
+    {
+        return simulate(parse(argc, argv));
+    }
+    catch (const std::exception& e)
+    {
+        std::fprintf(stderr, "AA-v3: %s\n", e.what());
+        return 1;
+    }
+}

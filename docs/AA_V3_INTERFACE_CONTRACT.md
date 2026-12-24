@@ -85,7 +85,7 @@ A normal step with PME therefore has 6 launches. What a step has to do is in `Aa
 
 - Up to 8 temperature groups and 4 COM groups. All waters are in one group of each kind.
 - The update adds the kinetic energy per group to `CouplingState::ekinAccum`, and momentum and mass to `AaAccumulatorsV3::com`. SOLIS does the rest
-  in `aaCoupleStep`, with the state of `aaCouplingStart` in front of the first step. The group numbers of the waters are in `AaGroupsDev`.
+  in `aaCoupleStep`. The state in front of the first step is `aaStartCoupling` in the engine. The group numbers of the waters are in `AaGroupsDev`.
 - Thermostat and barostat use the sealed `gmx5x::CouplingParams` and `CouplingState`, which already have 8 groups and semi-isotropic C-rescale.
 - Pressure on the diagonal gets `pInvV2 / V^2` before the barostat reads it.
 

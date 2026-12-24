@@ -4,6 +4,7 @@
 //   aaRunStep    the order of the launches of a step; tests/aa_v3_scale_audit.cpp uses it too   host
 //   aaTail       the launch of one thread after the update of a coupling or energy step    host and device
 //   aaThermo     energies, temperature and pressure of a record under GROMACS's names       host
+//   aaPrepareStart, aaStartCoupling   start of a new run                                    host
 //   AaEngine     arrays, graphs, frames and records on the device                           nvcc
 #ifndef GMX5X_AA_V3_ENGINE_CUH
 #define GMX5X_AA_V3_ENGINE_CUH
@@ -11,6 +12,7 @@
 #include <math.h> // isfinite without std:: in the coupling header
 
 #include "aa_v3_barostat_semiiso.cuh"
+#include "aa_v3_bonded_ff.cuh"
 #include "aa_v3_types.hpp"
 #include "neon_coupling_kernels.cuh"
 
@@ -125,8 +127,7 @@ private:
 template<class Parts>
 void aaRunForces(const AaStepV3& k, Parts& p)
 {
-    if (k.check) p.launchCheck(k);
-    if (k.rebuild) p.launchRebuild(k);
+    if (k.check || k.rebuild) p.launchLists(k);
     p.launchPairs(k);
     p.launchBonded(k); // with the first PME kernel as guest on steps with k.mesh
     if (k.mesh) p.launchMesh(k);
@@ -146,6 +147,10 @@ void aaRunStep(const AaStepV3& k, bool scaleNext, Parts& p)
 }
 
 // ================================================================================================== the tail of a step
+constexpr AaLaunchInfo kStepLaunches[] = {
+    { "tail", kBufAcc | kBufBox | kBufCouple, 0, kBufAcc | kBufBox | kBufCouple | kBufRecord, kCouplingSteps },
+};
+
 struct AaRecordV3
 {
     int64_t step;
@@ -296,7 +301,125 @@ inline AaThermo aaThermo(const AaRecordV3& r, const AaSystem& s, double totalMas
     return t;
 }
 
-// ================================================================================================== frames
+// ================================================================================================== start of a run
+// Every atom with a mass: the solute, then O, H1 and H2 water by water. f(x, v, mass, temperature group, COM group, number in the input files)
+template<class System, class F>
+void aaForAtoms(System& s, F&& f)
+{
+    const auto group = [](const std::vector<uint8_t>& g, size_t i) { return g.empty() ? 0 : int(g[i]); };
+    for (size_t i = 0; i < size_t(s.nSolute); ++i)
+        f(s.solXQ[i], s.solVM[i], double(s.solMass[i]), group(s.solTc, i), group(s.solCom, i), size_t(s.inputAtom[i]));
+    const int tc = s.groups.waterTc, com = s.groups.waterCom;
+    for (size_t w = 0; w < size_t(s.nWaters); ++w)
+    {
+        const int32_t* in = &s.inputAtom[size_t(s.nSolute) + size_t(s.water.sites) * w];
+        f(s.wO[w], s.vO[w], double(s.water.mO), tc, com, size_t(in[0]));
+        f(s.wH1[w], s.vH1[w], double(s.water.mH), tc, com, size_t(in[1]));
+        f(s.wH2[w], s.vH2[w], double(s.water.mH), tc, com, size_t(in[2]));
+    }
+}
+
+// SHAKE in FP64 for the start configuration, numbers of the atoms as in aaForAtoms.
+class AaStartConstraints
+{
+public:
+    explicit AaStartConstraints(const AaSystem& s) : box_{ double(s.box.box.x), double(s.box.box.y), double(s.box.box.z) }
+    {
+        aaForAtoms(s, [&](const float4&, const float4&, double mass, int, int, size_t) { w_.push_back(1.0 / mass); });
+        for (const AaConstraint& c : s.constraints) pins_.push_back({ size_t(c.i), size_t(c.j), double(c.r0) });
+        for (size_t w = 0; w < size_t(s.nWaters); ++w)
+        {
+            const size_t o = size_t(s.nSolute) + 3 * w;
+            pins_.push_back({ o, o + 1, double(s.water.dOH) }), pins_.push_back({ o, o + 2, double(s.water.dOH) }), pins_.push_back({ o + 1, o + 2, double(s.water.dHH) });
+        }
+    }
+    // Moves x onto the constraints along the bonds of `ref`
+    void apply(const std::vector<double>& ref, std::vector<double>& x) const
+    {
+        for (int sweep = 0; sweep < 2000; ++sweep)
+        {
+            double worst = 0.0;
+            for (const Pin& p : pins_)
+            {
+                double b[3], r[3], rr = 0.0, rb = 0.0;
+                for (size_t d = 0; d < 3; ++d)
+                {
+                    b[d] = near(ref[3 * p.i + d] - ref[3 * p.j + d], d), r[d] = near(x[3 * p.i + d] - x[3 * p.j + d], d);
+                    rr += r[d] * r[d], rb += r[d] * b[d];
+                }
+                const double off = p.length * p.length - rr;
+                worst            = std::max(worst, std::abs(off) / (p.length * p.length));
+                if (!(rb > 0.1 * p.length * p.length)) throw std::runtime_error("the start configuration can't be constrained: atoms " + std::to_string(p.i) + " and " + std::to_string(p.j));
+                const double g = off / (2.0 * rb * (w_[p.i] + w_[p.j]));
+                for (size_t d = 0; d < 3; ++d) x[3 * p.i + d] += g * w_[p.i] * b[d], x[3 * p.j + d] -= g * w_[p.j] * b[d];
+            }
+            if (worst < 1e-10) return;
+        }
+        throw std::runtime_error("the constraints of the start configuration don't converge");
+    }
+
+private:
+    struct Pin
+    {
+        size_t i, j;
+        double length;
+    };
+    double near(double v, size_t d) const { return v - box_[d] * std::rint(v / box_[d]); }
+
+    double              box_[3];
+    std::vector<double> w_;
+    std::vector<Pin>    pins_;
+};
+
+// What mdrun does in front of a new run (continuation = no): the positions go onto the constraints, the velocities v(-1/2) are changed so that
+// x(-1) fulfils them too, and the motion of the centres of mass is taken out.
+inline void aaPrepareStart(AaSystem& s)
+{
+    std::vector<double> x, v;
+    aaForAtoms(s, [&](const float4& p, const float4& u, double, int, int, size_t) {
+        x.insert(x.end(), { double(p.x), double(p.y), double(p.z) }), v.insert(v.end(), { double(u.x), double(u.y), double(u.z) });
+    });
+    const AaStartConstraints pins(s);
+    const std::vector<double> start = x;
+    pins.apply(start, x);
+    std::vector<double> back(x.size());
+    for (size_t k = 0; k < x.size(); ++k) back[k] = x[k] - s.run.dt * v[k];
+    pins.apply(x, back);
+    for (size_t k = 0; k < x.size(); ++k) v[k] = (x[k] - back[k]) / s.run.dt;
+
+    double com[kMaxComGroups][4] = {};
+    size_t k = 0;
+    if (s.groups.nCom > 0)
+    {
+        aaForAtoms(s, [&](const float4&, const float4&, double mass, int, int g, size_t) {
+            for (size_t d = 0; d < 3; ++d) com[g][d] += mass * v[k++];
+            com[g][3] += mass;
+        });
+    }
+    k = 0;
+    aaForAtoms(s, [&](float4& p, float4& u, double, int, int g, size_t) {
+        const auto drift = [&](int d) { return com[g][3] > 0.0 ? com[g][d] / com[g][3] : 0.0; };
+        p.x = float(x[k]), p.y = float(x[k + 1]), p.z = float(x[k + 2]);
+        u.x = float(v[k] - drift(0)), u.y = float(v[k + 1] - drift(1)), u.z = float(v[k + 2] - drift(2));
+        k += 3;
+    });
+}
+
+// Coupling state in front of the first step: the box, and the kinetic energy of the start velocities v(-1/2) as both half steps, as in mdrun.
+inline gmx5x::CouplingState aaStartCoupling(const AaSystem& s)
+{
+    gmx5x::CouplingState cs{};
+    gmx5x::initCouplingState(cs, double(s.box.box.x), double(s.box.box.y), double(s.box.box.z), s.groups.nTc, s.run.initStep);
+    aaForAtoms(s, [&](const float4&, const float4& v, double mass, int g, int, size_t) {
+        const double x = v.x, y = v.y, z = v.z, h = 0.5 * mass;
+        const double e[6] = { h * x * x, h * y * y, h * z * z, h * x * y, h * x * z, h * y * z };
+        for (int c = 0; c < 6; ++c) cs.ekinAccum[g][c] += e[c];
+    });
+    gmx5x::commitHalfStepEkin(cs, s.groups.nTc);
+    for (auto& e : cs.ekinAccum) std::fill(std::begin(e), std::end(e), 0.0);
+    return cs;
+}
+
 // A configuration in the order of the input files, M sites included.
 struct AaFrame
 {
@@ -332,6 +455,17 @@ inline void aaToInput(const AaSystem& s, const float4* sol, const float4* o, con
     }
 }
 
+// The way back, for a restart: positions and velocities in input order into the system.
+inline void aaFromInput(const std::vector<float>& x, const std::vector<float>& v, AaSystem& s)
+{
+    if (x.size() != 3 * s.inputAtom.size() || v.size() != x.size()) throw std::runtime_error("the configuration has another number of atoms than the topology");
+    aaForAtoms(s, [&](float4& p, float4& u, double, int, int, size_t input) {
+        const size_t k = 3 * input;
+        p.x = x[k], p.y = x[k + 1], p.z = x[k + 2];
+        u.x = v[k], u.y = v[k + 1], u.z = v[k + 2];
+    });
+}
+
 #ifdef __CUDACC__
 
 #    define AA_V3_CHECK(call)                                                                                                    \
@@ -340,6 +474,18 @@ inline void aaToInput(const AaSystem& s, const float4* sol, const float4* o, con
             const cudaError_t aaErr_ = (call);                                                                                   \
             if (aaErr_ != cudaSuccess) throw std::runtime_error(std::string(#call) + ": " + cudaGetErrorString(aaErr_));         \
         } while (0)
+
+// The card this process sees first (CUDA_VISIBLE_DEVICES chooses it)
+inline AaCard aaThisCard()
+{
+    cudaDeviceProp p{};
+    AA_V3_CHECK(cudaGetDeviceProperties(&p, 0));
+    AaCard c;
+    c.sms         = p.multiProcessorCount;
+    c.arch        = 10 * p.major + p.minor;
+    c.sharedBytes = c.arch < 80 || c.arch == 86 ? 60000 : 100000; // what every card of the generation can give a block
+    return c;
+}
 
 template<class Coupling>
 __global__ void aaTailKernel(const AaStepV3 k, const bool scaleNext, const AaTailParams* p, gmx5x::CouplingState* cs, AaAccumulatorsV3* acc, AaBoxState* box,
@@ -365,13 +511,14 @@ public:
     Bonded bonded;
     Update update;
     Mesh   mesh;
+    bool   capture = true; // false: no graphs, every launch on its own (for tests)
 
     const AaSchedule&     schedule() const { return schedule_; }
     cudaStream_t          stream() const { return stream_; }
     const AaWaterArrays&  waters() const { return W_; }
     const AaSoluteArrays& solute() const { return S_; }
     size_t                graphs() const { return graphs_.size(); }
-    size_t                deviceBytes() const { return bytes_; }
+    size_t                deviceBytes() const { return bytes_ + pairs.deviceBytes() + bondedBytes_ + update.deviceBytes() + mesh.deviceBytes(); } // all parts
 
     // `outputs`: periods of frames and checkpoints. `restart`: coupling state of a checkpoint, else null.
     void allocate(const AaSystem& s, const AaCard& card, const std::vector<int>& outputs, const gmx5x::CouplingState* restart = nullptr, int ringSize = 256)
@@ -408,7 +555,7 @@ public:
         if (restart) cs[0] = *restart;
         else
         {
-            cs[0] = aaCouplingStart(s, p[0].coupling);
+            cs[0] = aaStartCoupling(s);
             if (schedule_.scalesV(schedule_.firstStep())) Coupling::nextLambda(p[0].coupling, cs[0], schedule_.firstStep());
         }
         d_params_  = upload(p);
@@ -422,12 +569,13 @@ public:
         const AaBondedPlan plan = aaPlanBonded(s);
         pairs.allocate(s, card);
         bonded.allocate(plan, 16 * std::max(1, card.sms));
+        bondedBytes_ = aaBondedDeviceBytes(plan);
         update.allocate(s, card);
         mesh.allocate(s, card);
-        for (int n = 0; n < kAhead; ++n) AA_V3_CHECK(cudaEventCreateWithFlags(&passed_[n], cudaEventDisableTiming));
+        for (int n = 0; n < kAhead; ++n) AA_V3_CHECK(cudaEventCreateWithFlags(&passed_[n], cudaEventDisableTiming | cudaEventBlockingSync));
         AA_V3_CHECK(cudaHostAlloc(reinterpret_cast<void**>(&h_flags_), kAhead * sizeof(int), cudaHostAllocDefault));
         std::fill(h_flags_, h_flags_ + kAhead, 0);
-        AA_V3_CHECK(cudaStreamSynchronize(stream_));
+        AA_V3_CHECK(cudaDeviceSynchronize()); // also the parts' copies with cudaMemcpy, which don't go through this stream
     }
 
     // First pair list. Everything after it is launches in stream order.
@@ -474,19 +622,22 @@ public:
     {
         Slot& h = slots_[slot];
         h.step = step, h.withV = withV, h.withF = withF;
-        const size_t nw = size_t(W_.nWaters), ns = size_t(S_.nSolute);
-        get(h.x, { { S_.xq, ns }, { W_.wO, nw }, { W_.wH1, nw }, { W_.wH2, nw } });
-        if (withV) get(h.v, { { S_.vm, ns }, { W_.vO, nw }, { W_.vH1, nw }, { W_.vH2, nw } });
+        const size_t nw = size_t(W_.nWaters);
+        const auto   take = [&](Pinned& to, float4* sol, float4* o, float4* h1, float4* h2) {
+            get(to, { { sol, size_t(S_.nSolute) }, { o, nw }, { h1, nw }, { h2, nw } });
+        };
+        take(h.x, S_.xq, W_.wO, W_.wH1, W_.wH2);
+        if (withV) take(h.v, S_.vm, W_.vO, W_.vH1, W_.vH2);
         if (withF)
         {
-            get(h.fNb, { { S_.fNb, ns }, { W_.fNbO, nw }, { W_.fNbH1, nw }, { W_.fNbH2, nw } });
-            get(h.fPme, { { S_.fPme, ns }, { W_.fPmeO, nw }, { W_.fPmeH1, nw }, { W_.fPmeH2, nw } });
+            take(h.fNb, S_.fNb, W_.fNbO, W_.fNbH1, W_.fNbH2);
+            take(h.fPme, S_.fPme, W_.fPmeO, W_.fPmeH1, W_.fPmeH2);
         }
         pinned(h.order, nw * sizeof(int));
         if (nw) AA_V3_CHECK(cudaMemcpyAsync(h.order.p, W_.origIdx, nw * sizeof(int), cudaMemcpyDeviceToHost, stream_));
         pinned(h.box, sizeof(AaBoxState));
         AA_V3_CHECK(cudaMemcpyAsync(h.box.p, d_box_, sizeof(AaBoxState), cudaMemcpyDeviceToHost, stream_));
-        if (!h.done) AA_V3_CHECK(cudaEventCreateWithFlags(&h.done, cudaEventDisableTiming));
+        if (!h.done) AA_V3_CHECK(cudaEventCreateWithFlags(&h.done, cudaEventDisableTiming | cudaEventBlockingSync));
         AA_V3_CHECK(cudaEventRecord(h.done, stream_));
     }
     // May be called from another thread, as long as nobody fills the same slot again.
@@ -563,7 +714,7 @@ public:
             int         bit;
             const char* text;
         } names[] = {
-            { kFlagListOverflow, "a pair list is full" },
+            { kFlagListOverflow, "a list of pairs or of mesh charges is full" },
             { kFlagNonFinite, "a coordinate or energy is not finite, or a sum has overflowed" },
             { kFlagBoxTooSmall, "the box is too small for the cutoff and the lists" },
             { kFlagCellOverflow, "too many atoms in one place" },
@@ -585,8 +736,7 @@ public:
     }
 
     // ------------------------------------------------------------------------------------------ the launches, called by aaRunStep
-    void launchCheck(const AaStepV3&) { pairs.enqueueCheck(stream_); }
-    void launchRebuild(const AaStepV3&) { pairs.enqueueRebuild(stream_); }
+    void launchLists(const AaStepV3& k) { pairs.enqueueLists(k, stream_); }
     void launchPairs(const AaStepV3& k) { pairs.enqueueForces(k, stream_); }
     void launchBonded(const AaStepV3& k)
     {
@@ -636,7 +786,7 @@ public:
         cudaStreamDestroy(stream_);
         stream_ = nullptr;
         W_ = AaWaterArrays{}, S_ = AaSoluteArrays{}, groups_ = AaGroupsDev{};
-        bytes_ = 0, taken_ = 0, queued_ = 0;
+        bytes_ = 0, bondedBytes_ = 0, taken_ = 0, queued_ = 0;
     }
 
 private:
@@ -674,7 +824,7 @@ private:
         const std::string key = schedule_.key(s, n);
         const auto        old = graphs_.find(key);
         if (old != graphs_.end()) return old->second;
-        if (graphs_.size() >= kMaxGraphs) return nullptr;
+        if (!capture || graphs_.size() >= kMaxGraphs) return nullptr;
         cudaGraph_t     g{};
         cudaGraphExec_t e{};
         AA_V3_CHECK(cudaStreamBeginCapture(stream_, cudaStreamCaptureModeThreadLocal));
@@ -778,7 +928,7 @@ private:
 
     std::map<std::string, cudaGraphExec_t> graphs_;
     std::vector<void*>                     owned_;
-    size_t                                 bytes_    = 0;
+    size_t                                 bytes_ = 0, bondedBytes_ = 0;
     int                                    ringSize_ = 0;
     int64_t                                taken_ = 0, queued_ = 0;
     std::array<Slot, kSlots>               slots_{};

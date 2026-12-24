@@ -28,6 +28,23 @@ struct Folder
     std::vector<int32_t>        three;     // input atom -> atom of ref::Reference (three per water), -1 for M
 
     const Rows& rows(const std::string& k) const { return t.at(k); }
+    // Sections of a text file: name, rows, columns, numbers
+    void read(const std::string& file)
+    {
+        std::ifstream f(path + "/" + file);
+        if (!f) throw std::runtime_error("no " + path + "/" + file);
+        std::string name;
+        size_t      n, m;
+        while (f >> name >> n >> m)
+        {
+            Rows& r = t[name];
+            r.assign(n, std::vector<double>(m));
+            for (auto& row : r)
+            {
+                for (double& v : row) f >> v;
+            }
+        }
+    }
     // [atoms][3] doubles in input order -> order of ref::Reference. M sites are left out; their force is 0 in the files.
     std::vector<V3> vectors(const std::string& name) const
     {
@@ -67,21 +84,9 @@ inline AaPhysicsParams physics(double rc, double sw, double beta, const double g
 
 inline Folder readFolder(const std::string& path)
 {
-    Folder        d;
-    std::ifstream f(path + "/system.txt");
-    if (!f) throw std::runtime_error("no " + path + "/system.txt");
+    Folder d;
     d.path = path;
-    std::string name;
-    size_t      n, m;
-    while (f >> name >> n >> m)
-    {
-        Rows& r = d.t[name];
-        r.assign(n, std::vector<double>(m));
-        for (auto& row : r)
-        {
-            for (double& v : row) f >> v;
-        }
-    }
+    d.read("system.txt");
     AaSystem&   s = d.s;
     const Rows &atom = d.rows("atom"), &water = d.rows("settle"), &site = d.rows("vsite"), &c6 = d.rows("c6"), &c12 = d.rows("c12");
     const auto& P = d.rows("params")[0];
@@ -207,6 +212,29 @@ inline Folder readFolder(const std::string& path)
         s.dispCorr     = { 0.0, t[2] * V, t[0] * V * V }; // right at the volume of the file; the loader knows the two parts of the energy
     }
     return d;
+}
+
+// Settings of the two coupled steps that .work/aa_v3/orion/ref/export_npt.py has put beside the system: thermostat with two groups, C-rescale and
+// removal of COM motion at every step. Afterwards d.rows("npt_energies") and "npt_box" are GROMACS's numbers.
+inline void readCoupling(Folder& d, const std::string& kind)
+{
+    d.read("npt_" + kind + ".txt");
+    AaSystem&   s = d.s;
+    const auto& g = d.rows("npt_groups");
+    const auto& r = d.rows("npt_run")[0];
+    s.groups.nTc = int(g.size()), s.groups.nCom = int(r[0]);
+    for (size_t k = 0; k < g.size(); ++k) s.groups.nrdf[k] = g[k][0], s.groups.refT[k] = g[k][1], s.groups.tauT[k] = g[k][2];
+    for (size_t i = 0; i < size_t(s.nSolute); ++i)
+    {
+        s.solTc[i]  = uint8_t(d.rows("npt_tc")[size_t(s.inputAtom[i])][0]);
+        s.solCom[i] = uint8_t(d.rows("npt_com")[size_t(s.inputAtom[i])][0]);
+    }
+    s.groups.waterTc  = int(d.rows("npt_tc")[size_t(s.inputAtom[size_t(s.nSolute)])][0]);
+    s.groups.waterCom = int(d.rows("npt_com")[size_t(s.inputAtom[size_t(s.nSolute)])][0]);
+    AaRun& run = s.run;
+    run.nsteps = 2, run.nstcalcenergy = run.nstenergy = run.nstlog = run.nsttcouple = run.nstpcouple = run.nstcomm = 1;
+    run.pressureCoupling = true, run.semiIsotropic = r[1] != 0.0, run.tauP = r[2], run.ldSeed = int64_t(r[7]);
+    run.refP[0] = run.refP[1] = r[3], run.refP[2] = r[4], run.compress[0] = run.compress[1] = r[5], run.compress[2] = r[6];
 }
 
 } // namespace ref
