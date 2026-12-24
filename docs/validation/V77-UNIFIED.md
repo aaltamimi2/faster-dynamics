@@ -251,8 +251,8 @@ export GMX5X_FULL=1
 export GMX_DD_SINGLE_RANK=0
 export OMP_NUM_THREADS=1
 # Leave GMX5X_EWALD_TIER unset.
-# Leave GMX5X_PRUNE unset for all normal runs; GMX5X_PRUNE=8 is certified ONLY for the 13 molecules on AUDITOR's locked 8-step list (rows 148, 150, 154, 159, 160, 359, 590, 601, 728, 787, 830, 863, 939) via dedicated audited launcher (see Addendum 7A below).
-# GMX5X_SHD_EXTRA_BRICKS: integer 0..3 from AUDITOR's locked Brick Table 2 (v77_extra_bricks_locked_v2.tsv, SHA-256 cf94737820a7b1c23284af7aed2082faa582a2c0c155a4cfe68fdfdf3f15a522; never empty string "", see Addendum 7B below).
+# Leave GMX5X_PRUNE unset for all normal runs; GMX5X_PRUNE=8 is certified ONLY for (a) the 13 main-campaign molecules on AUDITOR's locked 8-step list (rows 148, 150, 154, 159, 160, 359, 590, 601, 728, 787, 830, 863, 939, Addendum 7A) and (b) the 142 Ring126 molecules on AUDITOR's locked unified ring table (d17e4b71a3c1c84482fa02160102e63b782fd79fa57997a5d97a1f192fb68ce9, Addendum 7C), via dedicated audited launchers.
+# GMX5X_SHD_EXTRA_BRICKS: integer 0..3 from AUDITOR's locked Brick Table 2 (v77_extra_bricks_locked_v2.tsv, SHA-256 cf94737820a7b1c23284af7aed2082faa582a2c0c155a4cfe68fdfdf3f15a522, Addendum 7B) or the locked 142-model ring table (d17e4b71..., Addendum 7C); never empty string "".
 # GMX5X_NB=i16: required only for cubic boxes below 9.5 nm (e.g., Swarm-CG fit/G1.7 boxes; non-cubic membranes like POPG run SHD cleanly).
 ```
 - Invoke via `/opt/gmx5x/bin/gmx5x_hpc_run.sh mdrun --cpt-file state.cpt --cpt-min 5 -s prod.tpr -deffnm prod -pin off`.
@@ -290,6 +290,25 @@ export OMP_NUM_THREADS=1
   - **Zero Silent Corruption (`SOLIS` Source Proof):** In `V77`, the SHD brick failure flag word is never cleared mid-run and the engine checks all failure flags **before** writing any trajectory frame, energy frame, or checkpoint. Every `V77` run ending with `flags=0x0` never lost a force, and all frames/energies/checkpoints written prior to the three stops are `100%` valid.
 - **General Multi-Card Safe `V77` Weighted-Filling Rule (`ORION` `0528` + `ATLAS` `0534`):** On any card (`56`/`76`/`80` SMs), maintain `(N + 1.3 × non_water) / (1024 × bricks) <= 0.84` (`<= 860` weighted beads/brick; on `48`-SM Ada, Brick Table 2's `>= 3` bricks/SM rule satisfies this for every box). `CG-V78` removes both the `256`-bead column overflow at its source (`atlas_v78_even_columns.patch` `abf2c053`, `<= 242/256` across `300,000` cuts) and the `refreshPlan` flag-masking blind spot (`flags_before_box.patch` `5bf0c550`).
 - **Provenance Preservation:** Pinned `V77-UNIFIED.md` (`48a715d32b84`), `V77-UNIFIED_rev2.md` (`f61d39b103f4`), and `V77-UNIFIED_rev3.md` (`e134bf708e8e`) remain bit-exact and untouched on `R:` and Euler alongside this **`V77-UNIFIED_rev4.md`**.
+
+### 7C. Addendum (`rev5`, `2026-12-24 09:50 CST`): `Ring126` Unified `142`-Model `GMX5X_PRUNE=8` Table (`d17e4b71…`) & `LYRA` Ring `15 fs` / `20 fs` FP64 Closure
+
+- **Locked `V77` Unified `142`-Model Ring Table (`AUDITOR` `7e593c873ddf5431…` + `OVERSEER` signed `42a38cdfc0543416…`):**
+  - **File:** `20261224_0900_from_auditor_V77_ring_models_extra_bricks_and_steps_142_molecules.tsv`
+  - **SHA-256:** **`d17e4b71a3c1c84482fa02160102e63b782fd79fa57997a5d97a1f192fb68ce9`**
+  - **Scope & Policy:** Covers all `142` `Ring126` ring models under unified `+1` extra brick per SM (`GMX5X_SHD_EXTRA_BRICKS=1`, `>= 3` bricks/SM everywhere, `<= 630` beads/brick vs `ORION`'s `860` safe ceiling) and `GMX5X_PRUNE=8` (`<= 0.006` expected over-limit lists/`500 ns` across all `27` ready ring models vs `0.01` limit). Each molecule still enters a production wave only after `AUDITOR` computes and signs its box.
+- **Certified `LYRA` Ring `GMX5X_PRUNE=8` FP64 Coverage Statement (`RECEIPTS_RING_PRUNE8.sha256` `ac83d0860417`, RTX 4080, released `V77` `65c7397eff0e`, `6` runs):**
+  > Inner lists of 8 steps (`GMX5X_PRUNE=8`) with one extra brick per SM were also checked against FP64 for ring models at 15 fs (row 648, neutral) and at 20 fs with charges (row 854), both at constant pressure on the RTX 4080: 710 of 710 checks pass, and graph mode ends in the same bits as direct mode.
+
+| Row / Model (`V77 65c7397eff0e`, `GMX5X_PRUNE=8`, `+1` Extra Brick) | Box & Protocol (`NPT`, `OPUS` start states + topologies) | FP64 Checks | Steps Judged | Graph vs Direct (`200` Steps) |
+|---|---|---:|---|---|
+| **Row `648`, `SURF2185`** | `66,760` beads, neutral, **`15 fs`**, rigid ring with massless site (barostat every `10` steps) | **`357 / 357`** | `22` with dump, `6` without | **same bits** |
+| **Row `854`, `SURF410`** | `66,543` beads, `651` charges, **`20 fs`**, rigid ring (barostat every `5` steps) | **`353 / 353`** | `21` with dump, `8` without | **same bits** |
+
+- **Combined `GMX5X_PRUNE=8` Coverage & Explicit Limits (`LYRA`):**
+  - **Covered with `8`-step lists:** `10`, `15`, and `20 fs`, neutral and charged, and rigid rings across all three time steps.
+  - **Not tested together in one run:** rigid rings, `8`-step lists, and the mesh (`V77` uses the mesh above `950` charges). Mesh boxes without rings passed with `8`-step lists (Addendum `7A`), and ring boxes with the mesh passed with `10`-step lists.
+- **Provenance Preservation:** Pinned `V77-UNIFIED.md` (`48a715d32b84`), `V77-UNIFIED_rev2.md` (`f61d39b103f4`), `V77-UNIFIED_rev3.md` (`e134bf708e8e`), and `V77-UNIFIED_rev4.md` (`5e766dd49279`) remain bit-exact and untouched on `R:` and Euler alongside this **`V77-UNIFIED_rev5.md`**.
 
 ### Deferred to `V78` (Frozen Out of `V77`)
 1. `ATLAS` LJ-list filtering inside the force kernel (estimated `-2.4 µs` neutral bulk / `-2.9 µs` `DOPE71k` on RTX 4080).
