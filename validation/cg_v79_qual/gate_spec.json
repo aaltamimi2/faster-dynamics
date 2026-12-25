@@ -44,9 +44,9 @@
   "added_by_pressure": 72.6,
   "above_stock": 15.0,
   "long_run": {
-   "_about": "V77's charge lists failed (flag 0x80000) only where a constraint joins two charges: with 1,734 to 2,049 charges once in 55 to 80 million steps. OPUS: five runs of 750 ns with 15 fs would show such a rate with 95 %. Steps of all cards together",
+   "_about": "V77's charge lists failed (flag 0x80000) only where a constraint joins two charges, probably while it sorted them (ATLAS): with 1,734 to 2,049 charges once in 1.1 to 1.6 million sorts. V79 sorts at every search. 5 million searches would show such a rate with 95 %: OPUS's five runs of 750 ns with 15 fs, if it searches every 50 steps. All cards together",
    "charges": 1700,
-   "steps": 250000000
+   "searches": 5000000
   }
  },
  "speed": {

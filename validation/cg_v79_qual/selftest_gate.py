@@ -19,6 +19,7 @@ END = "GMX5X_PATH_END loop=universal flags=0x0 searches=13 new_plans=0 graphs=2 
 CLASSIC = "GMX5X_PATH_END renewals=5 flags=0x0 graph_nodes=133 graph_edges=132 all_serial=1 fallbacks=0"             # V78's loop
 AGAIN, UNCOUNTED = END.replace("card_faults=0", "card_faults=1"), END.replace(" card_faults=0", "")
 SPEC["workflow"]["archetypes"] = ["CHAIN_1", "SLAB_1"]
+CARD = SPEC["drift"]["long_run"]["searches"] // len(SPEC["drift"]["cards"])                     # searches that one card has to do, in nine starts
 
 
 def tpr(n):
@@ -46,7 +47,7 @@ def release():
             "bulk/a": {"verdict": "PASS", "beads": 10000, "nvt_drift": {"mean": 50.0, "limit": 150.0}, "npt_minus_nvt": {"mean": -5.0, "limit": 726.0}, "paths": good},
             "dihedrals/b": {"verdict": "PASS", "beads": 10000, "npt_drift_per_1000_beads": 80.0, "limit": 95.0, "stock_last_log_value": 80.0, "paths": good},
             "long/c": {"verdict": "PASS", "beads": 90000, "nvt_drift": {"mean": 50.0, "limit": 1350.0}, "npt_minus_nvt": {"mean": -5.0, "limit": 6534.0}, "tpr_sha256": [tpr("long"), tpr("long2")] if c == "v100" else tpr("long"),
-                       "steps": SPEC["drift"]["long_run"]["steps"] // len(SPEC["drift"]["cards"]), "paths": {**good, "ewald": {"mesh(60x60x60,planes)": 9}, "chargebricks": {"96(4x4),r=4.400": 9}}}}}
+                       "paths": {**good, "searches": {str(CARD // 9): 8, str(CARD - CARD // 9 * 8): 1}, "ewald": {"mesh(60x60x60,planes)": 9}, "chargebricks": {"96(4x4),r=4.400": 9}}}}}
     for c in SPEC["workflow"]["cards"]:
         r[f"workflow/{c}.json"] = {"image_sha256": IMAGE, "cases": {n: {"stages": [{"name": "run", "exit_code": 0, "facts": {"steps": True, "census": True}, "path_end": END, "steps": 1000}]} for n in SPEC["workflow"]["archetypes"]}}
     r["refusals/options.json"] = {"image_sha256": IMAGE, "cases": {f: {"tpr_sha256": tpr(f"r{i}"), "exit_code": 1, "reason": f, "files_written": 0} for i, f in enumerate(REFUSE)}}
@@ -125,7 +126,8 @@ PLANTED = [      # what is wrong, file, place in it, new value (None = delete), 
     ("run without the engine's last line, as after a silent fallback", "judge/v100.lyra.json", ("cases", "b1", "path_end"), None, "judge/v100.lyra/b1: path"),
     ("run with an empty last line", "judge/v100.lyra.json", ("cases", "b0", "path_end"), "", "judge/v100.lyra/b0: path"),
     ("drift run with a flag", "drift/v100.json", ("rows", "bulk/a", "paths", "flags"), {"0x0": 8, "0x1": 1}, "drift/v100/bulk/a: path"),
-    ("long run one step too short", "drift/v100.json", ("rows", "long/c", "steps"), SPEC["drift"]["long_run"]["steps"] // len(SPEC["drift"]["cards"]) - 1, "drift: long runs"),
+    ("long runs with too few searches", "drift/v100.json", ("rows", "long/c", "paths", "searches"), {str(CARD // 9): 8, str(CARD - CARD // 9 * 8 - 1): 1}, "drift: long runs"),
+    ("long run doesn't count its searches", "drift/v100.json", ("rows", "long/c", "paths", "searches"), None, "drift: long runs"),
     ("no long run on one card", "drift/v100.json", ("rows", "long/c"), None, "drift: long runs"),
     ("long run on V78's loop", "drift/v100.json", ("rows", "long/c", "paths", "loop"), {"classic": 9}, "drift: long runs"),
     ("one start of the long run with the direct sum", "drift/v100.json", ("rows", "long/c", "paths", "ewald"), {"mesh(60x60x60,planes)": 8, "direct(columns=900)": 1}, "drift: long runs"),

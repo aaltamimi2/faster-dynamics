@@ -11,7 +11,7 @@ RELEASE is a folder:
     judge/CARD.json           double-precision judge: cases with "tpr_sha256" and "checks" {name: {"value", "limit"}}
     judge/CARD.NAME.json      more receipts of the same card. If gate_spec.json lists NAME under "whole_program", every case also needs "path_end", the line with which the engine ends
     drift/CARD.json           energy drift, rows with mean and limit, and "paths" {field: {value: how often}} over all starts: "loop" from the GMX5X_ROUTE lines, "flags", "fallbacks" and "card_faults"
-                              from the GMX5X_PATH_END lines. Long runs also need "tpr_sha256" (one or a list), "steps" (all together), and "ewald" and "chargebricks" from the GMX5X_PATH lines
+                              from the GMX5X_PATH_END lines. Long runs also need "tpr_sha256" (one or a list), "searches" from the GMX5X_PATH_END lines, and "ewald" and "chargebricks" from the GMX5X_PATH lines
     speed/CARD.json           paired timing against the last release
     workflow/CARD.json        qualify.py: whole workflows of all archetypes
     plumed/CARD.json          plumed_kit.py check: "plumed" {"version", "libtorch"}, cases with "script_sha256", "path_end" (one line per start) and "checks" {name: {"value", "limit"}}
@@ -27,7 +27,7 @@ Rules
   - A run without the engine's closing line fails: if mdrun quietly fell back to GROMACS's own loop, all numbers would be right.
   - After a flag the universal loop repeats the same steps. If the flag doesn't come again, the loop goes on and counts a fault of the card (card_faults); the flags stay 0x0. A race between our own kernels
     looks the same, so a test with such a fault fails. If it comes again on another card, the program is wrong. V78's loop repeats nothing and doesn't have this field.
-  - Rare faults only show up in long runs. gate_spec.json says how many steps the drift runs need in boxes like those in which V77's charge lists failed (long_run). Only runs count in which the
+  - Rare faults only show up in long runs. gate_spec.json says how many searches the drift runs need in boxes like those in which V77's charge lists failed (long_run). Only runs count in which the
     universal loop used the mesh and lists of charges: V78's loop, the direct sum and all pairs without lists (up to 384 charges) would test something else.
   - A failed number may be accepted by a ruling in release.json: {"check": exact name, "by": who, "why": reason}. It stays visible in the verdict.
 """
@@ -269,15 +269,15 @@ class Gate:
                     self.tell(f"{where}: repeated steps", loops and faults == ({"0"} if "universal" in loops else set()), f"loops {sorted(loops) or 'not counted'}, card faults {sorted(faults) or 'not counted'}")
             self.lines.append(f"drift      {card:9s} {len(r['rows'])} systems, closest to a limit {far:.0%}")
         if self.engine in want["names_loop"]:
-            steps, long = 0, want["long_run"]
+            searches, long = 0, want["long_run"]
             for row in (row for r in got.values() for row in r["rows"].values()):
                 inputs, used = row.get("tpr_sha256", []), row.get("paths", {})
                 boxes = [self.features.get(q, {}) for q in ([inputs] if isinstance(inputs, str) else inputs)]
                 lists = set(used.get("loop", {})) == {"universal"} and used.get("ewald") and all(q.startswith("mesh(") for q in used["ewald"]) and "none" not in used.get("chargebricks", {"none": 1})
                 if lists and boxes and all(b.get("charged_constraints", 0) > 0 and b["charged"] >= long["charges"] for b in boxes):
-                    steps += row.get("steps", 0)
-            self.tell("drift: long runs with mesh and charge lists", steps >= long["steps"], f"{steps} of {long['steps']} steps in boxes with {long['charges']} charges or more and constraints between two of them")
-            self.lines.append(f"long runs  {steps / 1e6:.0f} million steps with mesh and charge lists")
+                    searches += sum(int(q) * n for q, n in used.get("searches", {}).items())
+            self.tell("drift: long runs with mesh and charge lists", searches >= long["searches"], f"{searches} of {long['searches']} searches in boxes with {long['charges']} charges or more and constraints between two of them")
+            self.lines.append(f"long runs  {searches / 1e6:.1f} million searches with mesh and charge lists")
         self.known("drift", got, lambda r: set(r["rows"]))
 
     def speed(self):

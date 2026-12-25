@@ -458,7 +458,8 @@ def ring_1():
     tie(k, 0, 3, 0.34)
     tie(k, 1, 6, 0.34)
     tie(k, 6, 7, 0.40)
-    k.terms += [("angles", (2, 0, 3), "1 120 60"), ("angles", (0, 3, 5), "1 120 60"), ("dihedrals", (2, 0, 3, 5), "1 0 2.0 2"), ("angles", (2, 1, 6), "1 130 40"),
+    # Function 10 where impropers depend on the angle: with function 1 it takes only 13 kT to make it straight, and there the impropers throw the beads apart.
+    k.terms += [("angles", (2, 0, 3), "10 120 60"), ("angles", (0, 3, 5), "10 120 60"), ("dihedrals", (2, 0, 3, 5), "1 0 2.0 2"), ("angles", (2, 1, 6), "1 130 40"),
                 ("angles", (1, 6, 7), "10 140 25"), ("dihedrals", (1, 0, 2, 3), "2 180 50"), ("dihedrals", (4, 3, 5, 0), "2 180 50")]
     exclude(k, (0, 1, 2, 3))
     exclude(k, (0, 3, 4, 5))
