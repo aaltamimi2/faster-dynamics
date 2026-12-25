@@ -11,6 +11,8 @@ Everything is checked against sums over all pairs in double precision that know 
 | up to 2,097,152 beads, on a card only | `OUT cases_big.txt` |
 | run inputs, pair forces only | `OUT cases_tpr.txt`, with the `.tpr` files of the stress suite in `tpr/` |
 | on a card: compiler messages, the tests above, times | `./pack.sh NAME` makes a package, `run.sh` in it does the rest, `results.py out/` turns what comes back into tables |
+| what the planner chooses for a card, without that card | `./build_cpu.sh t_plan.cu OUT`, `OUT - "name n=25000 charged=0.02 sms=124 arch=80 shared=..."` |
+| shape of the lists: groups and rows per brick, the longest brick | `t_shape.cu`; the same for V78's lists of the same box: `old_shape.cu`, built with V78's headers |
 | bricks in the whole loop against stock | `../atlas_v79_bricks_in_loop.py PROGRAM OUT` |
 
 The options of a case are at the top of `bench79.cuh`, `forces79.cuh` and `t_pairs.cu`.

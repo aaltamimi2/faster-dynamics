@@ -41,13 +41,13 @@ def make_system(out, shape, charged, seed=7, plain=p.make_system):
 
 
 def case(program, root, name, plain=p.case):
-    """Seven of ten starts have a pair at the cutoff, so the nine that the original tries can be too few"""
-    for later[name] in range(0, 50, 10):
+    """Up to 95 of 100 starts have a pair at the cutoff, because many beads of the start grid are nearly that far apart. The original tries nine starts."""
+    for later[name] in range(0, 200, 10):
         try:
             worst, bad = plain(program, root, name)
             break
         except RuntimeError as e:
-            if "no start" not in str(e) or later[name] == 40:
+            if "no start" not in str(e) or later[name] == 190:
                 raise
     path = re.search(r"GMX5X_PATH.*", (root / name / "ours.txt").read_text()).group(0)
     if " bricks=none" in path or (os.environ.get("GMX5X_CHARGES") == "bricks" and "chargebricks=none" in path and "charges=none" not in path):

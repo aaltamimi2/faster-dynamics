@@ -63,7 +63,8 @@ for f in ["lists.txt", "pairs.txt", *sorted(p.name for p in out.glob("ways_*.txt
     for i, l in enumerate(lines):
         if "FAIL" in l: print("     ", l.strip()[:200])
 if (out / "times.txt").exists():
-    print("== times, us"); print((out / "times.txt").read_text().rstrip())
+    t = (out / "times.txt").read_text().rstrip(); wrong = [l.split()[0] for l in t.splitlines() if re.search(r"FAIL|FLAGS|error", l)]
+    print(f"== times, us: {sum(l.count(' | ') > 1 and 'us;' not in l for l in t.splitlines())} systems, wrong flags or errors in {len(wrong)}", *wrong[:12]); print(t)
 if (out / "times78.txt").exists(): print("== V78 on the same systems"); print((out / "times78.txt").read_text().rstrip())
 for f in sorted(out.glob("build_*.txt")):
     t = f.read_text()

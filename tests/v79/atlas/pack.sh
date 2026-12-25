@@ -6,7 +6,7 @@ here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd); src=$(cd "$here/../../../src
 [ -d "$S/atlas" ] || { echo "no $S/atlas"; exit 1; }
 T=$(mktemp -d "${TMPDIR:-/tmp}/pack79.XXXXXX"); P=$T/$name; mkdir -p "$P/src" "$P/lab" "$P/tpr"
 cp "$src"/atlas_v79_* "$src"/orion_v79_{system,raw,buffer,import,tpr}.hpp "$src"/orion_v79_state.cuh "$P/src/"
-cp "$here"/{bench79.cuh,clock79.cuh,forces79.cuh,lists79.cuh,tpr79.cuh,t_pairs.cu,t_time.cu,k_pairs.cu,cases_*.txt} "$P/lab/"; cp "$here/run_on_card.sh" "$P/run.sh"; chmod +x "$P/run.sh"
+cp "$here"/{bench79.cuh,clock79.cuh,forces79.cuh,lists79.cuh,old79.cuh,tpr79.cuh,t_pairs.cu,t_time.cu,k_pairs.cu,cases_*.txt} "$P/lab/"; cp "$here/run_on_card.sh" "$P/run.sh"; chmod +x "$P/run.sh"
 [ -z "${V78:-}" ] || { cp -r "$V78/old" "$P/old" && cp "$here/old_time.cu" "$P/old/"; }
 grep -o 'tpr=tpr/[^ ]*' "$here/cases_tpr.txt" | sed 's|tpr=tpr/||' | sort -u | while read -r f; do cp "$S"/stress_suite_cases/"${f%%_*}"_*/tpr/"${f#*_}" "$P/tpr/$f"; done
 (cd "$P" && find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS)
