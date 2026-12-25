@@ -67,6 +67,7 @@ Energy minimization (`steep`, `cg`, `l-bfgs`) and `-rerun` run with stock's code
 - The pressure can differ by some tenths of a bar, and then stock is the one that is off: without `verlet-buffer-pressure-tolerance` in the run input its short inner list misses pairs at the cutoff. Its own log
   says so ("The average pressure is off by at most 3.66 bar due to missing LJ interactions"). V79 makes its lists for 0.1 bar. Example with 117,495 beads after 2 steps: stock -78.02 bar, V79 -78.27 bar, stock
   without the inner list (`GMX_DISABLE_DYNAMICPRUNING=1`) -78.27 bar.
+- With the geometry `dihedral` a moving reference must stay within 720 degrees of zero. Beyond that GROMACS folds it back one turn too few, and the force gets a wrong size and sign. V79 does the same.
 
 ## When a run stops
 
