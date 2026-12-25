@@ -17,8 +17,16 @@ PLAIN = (2e-5, 0.05)  # relative and absolute limit: stock adds up large numbers
 LIMITS = {"Pressure (bar)": (3e-4, 0.6), "Pres. DC (bar)": (2e-5, 1e-3), "Conserved En.": (2e-5, 0.5)}
 SUMS = ("Potential", "Total Energy", "Conserved En.")
 # Stock adds up in single precision, with an error that depends on its number of threads: T16 has 4110760 with 1 thread, 4112343 with 2. These sums are in FP64: the kinetic energy from
-# stock's own velocities of both half steps, the charges of T10 pair by pair (ATLAS).
-EXACT = {"T10_charges_25k_dense/nvt_rf": ("Coulomb (SR)", -312026.9), "T15_scale_500k": ("Kinetic En.", 2055959.1), "T16_scale_1M": ("Kinetic En.", 4113207.0)}
+# stock's own velocities of both half steps, the charges with LYRA's judge from the positions of the .tpr (T10/nvt_rf also pair by pair by ATLAS). Stock is up to 58 kJ/mol off.
+EXACT = {
+    "T15_scale_500k": ("Kinetic En.", 2055959.1), "T16_scale_1M": ("Kinetic En.", 4113207.0),
+    **{run: ("Coulomb (SR)", value) for run, value in {
+        "T03_types_512/nvt_pme_pshift": -9894.65, "T03_types_512/npt_pme_fswitch_enerpres": -9894.65, "T03_types_512/npt_pme_none_rc12_vdw10": -8166.49,
+        "T10_charges_25k_dense/nvt_rf": -312026.92, "T10_charges_25k_dense/nvt_pme": -404750.10, "T10_charges_25k_dense/npt_pme": -404750.10,
+        "T10_charges_25k_dense/npt_pme_rc12": -382659.07, "T10_charges_25k_dense/nvt_pme_aggregate_only": -112646.77,
+        "T15_scale_500k/nvt_rf": -82646.04, "T15_scale_500k/nvt_pme_256": -178859.28, "T15_scale_500k/npt_rf": -82646.04,
+        "T16_scale_1M/nvt_rf": -155933.56, "T16_scale_1M/nvt_pme": -341392.53, "T16_scale_1M/npt_rf": -155933.56}.items()},
+}
 # The manifest has stock's numbers of T17 without the bias, which has a virial. These are from stock 05a553da8a with -plumed: pressure, conserved and total energy.
 WITH_PLUMED = {
     "nvt_static": (-61.9253, -166245, -166245), "npt_static": (-61.9253, -166219, -166245), "nvt_stride_4": (-102.305, -166246, -166246), "npt_pme_mlcv": (-41.7243, -165870, -165862),

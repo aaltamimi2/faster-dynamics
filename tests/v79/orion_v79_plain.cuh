@@ -205,11 +205,12 @@ public:
         demand(charges.form != Coulomb::Ewald || charges.rc == s.el.rc, "stand-in", "the plain pairs know the Ewald shift of the run input only");
     }
     void order(cudaStream_t q, const uint4* pInput, const State& st) { orderKernel<><<<(st.n + 255) / 256, 256, 0, q>>>(pInput, st, d_.turn); }
-    void rows(cudaStream_t q, const State& st, const Step& k) { fail(q, st, k, plan_.room); }
+    void rows(cudaStream_t, const State&, const Step&) {}
     void forces(cudaStream_t q, const State& st, const Step& k)
     {
         if (k.energies) pairKernel<true><<<(st.n + 63) / 64, 64, 0, q>>>(st, d_, k.couple.pressure);
         else pairKernel<false><<<(st.n + 63) / 64, 64, 0, q>>>(st, d_, k.couple.pressure);
+        fail(q, st, k, plan_.room); // not in rows(), which only runs when the lists are due
     }
     std::size_t        bytes() const { return m_.bytes; }
     std::string        path() const { return "pairs=plain"; }
