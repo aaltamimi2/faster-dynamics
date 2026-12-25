@@ -28,6 +28,17 @@ def tpr(n):
     return hashlib.sha256(str(n).encode()).hexdigest()
 
 
+def old_kit(*names):
+    """Receipt of a test kit of the last release: s1 ran, two forms of inputs that it had to refuse."""
+    checks = {"s": {"x": {"value": 1e-7, "limit": 1e-6, "pass": True}}, "n": {"exit_nonzero": {"value": 1.0, "limit": None, "pass": True}, "token": {"value": None, "limit": None, "pass": True}},
+              "r": {"stopped": {"value": 0.0, "limit": 0.5, "pass": True}, "token_in_log": {"value": 0.0, "limit": 0.5, "pass": True}}}
+    return {"body": {"engine": {"binary_sha256": "4" * 64}, "items": [{"id": f"OLD:{n}", "pass": True, **({"kind": "refusal"} if n[0] == "n" else {}), "checks": checks[n[0]]} for n in names]}}
+
+
+def last_release():
+    return {**release(), **{f"judge/{c}.old.json": old_kit("s1", "no_a", "no_b", "r_c", "r_d") for c in CARDS}}
+
+
 def release():
     """All receipts of a good release, as {file: content}."""
     r = {"release.json": {"engine": "v79", "previous_engine": "v78", "patch": "engine.patch", "patch_sha256": hashlib.sha256(b"patch").hexdigest(), "image_sha256": IMAGE,
@@ -41,6 +52,9 @@ def release():
         r[f"judge/{c}.json"] = {"engine": {"libgromacs_sha256": "4" * 64}, "cases": {
             f"a{i}": {"tpr_sha256": tpr(f"a{i}"), "pass": True, "path_end": END, "checks": {"relF": {"value": 2e-6, "limit": 1e-5, "pass": True}, "energy": {"value": -0.2, "limit": 0.5, "pass": True}}} for i in range(4)}}
         r[f"judge/{c}.lyra.json"] = {"image_sha256": IMAGE, "cases": {f"b{i}": {"tpr_sha256": tpr(f"a{i}"), "path_end": END, "checks": {"forces": {"relF": {"value": 2e-6, "limit": 1e-5}}}} for i in range(2)}}
+        r[f"judge/{c}.kits.json"] = old_kit("s1", "r_d")
+        r[f"judge/{c}.lyra.json"]["cases"]["no_a-energies"] = {"path_end": END, "checks": {"forces": {"relF": {"value": 2e-6, "limit": 1e-5}}}}
+        r[f"refusals/{c}.lyra.json"] = {"image_sha256": IMAGE, "cases": {n: {"exit_code": 1, "reason": n, "files_written": 0} for n in ("no_b", "r_c")}}
         r[f"speed/{c}.json"] = {"sifs": {"v79": {"sha256": IMAGE}, "v78": {"sha256": OTHER}}, "rows": [
             {"id": f"R{i:02d}", "variants": {"v79": {"us_per_step_med": 20.0, "leg_metas": [{"round": 0, "leg": "long", "path_end": END}]}, "v78": {"us_per_step_med": 20.4, "leg_metas": []}}} for i in range(12)]}
     good = {"loop": {"universal": 9}, "flags": {"0x0": 9}, "fallbacks": {"0": 9}, "card_faults": {"0": 9}}
@@ -79,7 +93,7 @@ def gate(files, previous=None, **how):
     with tempfile.TemporaryDirectory() as d:
         d = pathlib.Path(d)
         write(d / "new", files, **how)
-        write(d / "old", previous or release())
+        write(d / "old", previous or last_release())
         (d / "spec.json").write_text(json.dumps(SPEC))
         p = subprocess.run([sys.executable, "-B", "-I", str(HERE / "cg_v79_release_qual_gate.py"), str(d / "new"), "--previous", str(d / "old"), "--spec", str(d / "spec.json"), "--all"], capture_output=True, text=True)
         return p.returncode, p.stdout + p.stderr
@@ -107,6 +121,12 @@ PLANTED = [      # what is wrong, file, place in it, new value (None = delete), 
     ("receipt says FAIL, numbers fine", "judge/v100.json", ("cases", "a1", "pass"), False, "judge/v100/a1: own verdict"),
     ("case without numbers", "judge/v100.json", ("cases", "a1", "checks"), {}, "judge/v100/a1: has numbers"),
     ("case of the last release missing", "judge/v100.json", ("cases", "a3"), None, "judge/v100: all cases of the last release"),
+    ("input that the last release refused, neither refused nor judged now", "judge/v100.lyra.json", ("cases", "no_a-energies"), None, "judge/v100.old: all inputs that the last release refused"),
+    ("old refusal not tested again", "refusals/v100.lyra.json", ("cases", "no_b"), None, "judge/v100.old: all inputs that the last release refused"),
+    ("old refusal without a kind not tested again", "refusals/v100.lyra.json", ("cases", "r_c"), None, "judge/v100.old: all inputs that the last release refused"),
+    ("old refusal gone from its receipt", "judge/v100.kits.json", ("body", "items", 1), None, "judge/v100.old: all inputs that the last release refused"),
+    ("input that the last release refused runs now, with wrong forces", "judge/v100.lyra.json", ("cases", "no_a-energies", "checks", "forces", "relF", "value"), 2e-5, "judge/v100.lyra/no_a-energies/checks/forces/relF"),
+    ("refusal with a number beyond its limit, own verdict PASS", "judge/v100.kits.json", ("body", "items", 1, "checks", "stopped", "value"), 1.0, "judge/v100.kits/OLD:r_d/checks/stopped"),
     ("another engine was judged", "judge/v100.json", ("engine", "libgromacs_sha256"), OTHER, "judge/v100: image"),
     ("branched graph", "judge/v100.json", ("cases", "a0", "path_end"), END.replace("edges=132", "edges=133"), "judge/v100/a0: path"),
     ("silent fallback", "judge/v100.json", ("cases", "a0", "path_end"), END.replace("fallbacks=0", "fallbacks=1"), "judge/v100/a0: path"),
@@ -207,6 +227,18 @@ def main():
         del r[f"judge/{c}.json"]["cases"]["a2"]
     code, text = gate(r, previous=r)
     test("feature judged on one card only", code == 1 and f"coverage: {V79['accept'][2]}" in text, text)
+    r = release()
+    r["judge/a100.lyra.json"]["cases"]["no_z-energies"] = r["judge/v100.lyra.json"]["cases"].pop("no_a-energies")
+    code, text = gate(r)
+    test("input that the last release refused, judged on other cards only", code == 1 and "judge/v100.old: all inputs that the last release refused: neither refused nor judged: no_a" in text, text)
+    r = release()                                                                     # what the last release could run is refused now
+    del r["judge/v100.kits.json"]["body"]["items"][0]
+    r["refusals/v100.lyra.json"]["cases"]["s1"] = r["refusals/v100.lyra.json"]["cases"]["no_b"]
+    code, text = gate(r)
+    test("input that the last release could run is refused now", code == 1 and "judge/v100.old: all cases of the last release" in text, text)
+    r["judge/v100.kits.json"]["body"]["items"].append({"id": "OLD:s1", "kind": "refusal", "pass": True, "checks": {"token": {"pass": True}}})
+    code, text = gate(r)
+    test("the same as a refusal in the old receipt", code == 1 and "judge/v100.old: all cases of the last release" in text, text)
     test("receipt changed after it was listed", (lambda q: q[0] == 1 and "changed after it was listed" in q[1])(gate(release(), stale=("judge/v100.json",))))
     test("receipt that nobody listed", (lambda q: q[0] == 1 and "not listed" in q[1])(gate(release(), unlisted=("judge/v100.json",))))
     test("another patch file", (lambda q: q[0] == 1 and "release: patch file" in q[1])(gate(release(), patch=b"other")))

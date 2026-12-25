@@ -24,7 +24,7 @@ Rules
   - A verdict in a receipt is never believed: value and limit are compared again, and a receipt that disagrees with its own numbers fails.
   - Limits may not be wider than those in gate_spec.json.
   - What a test covers is read from the run input or the PLUMED script itself (census), not from its name. Every feature in support.json needs evidence.
-  - Whatever the last release was tested with has to be there again (--previous).
+  - Whatever the last release was tested with has to be there again on the same card (--previous). An input that it had to refuse is refused again, or it is judged now, under its old name.
   - All receipts have to name this image or its libgromacs.
   - A run without the engine's closing line fails: if mdrun quietly fell back to GROMACS's own loop, all numbers would be right.
   - After a flag the universal loop repeats the same steps. If the flag doesn't come again, the loop goes on and counts a fault of the card (card_faults); the flags stay 0x0. A race between our own kernels
@@ -88,6 +88,11 @@ def cases(receipt):
     if "runs" in receipt:
         return receipt["runs"]
     return {k: v for k, v in receipt.items() if isinstance(v, dict) and "checks" in v}
+
+
+def must_be_refused(case):
+    """An input that has to end with an error. LYRA's SCHED receipts don't name the kind of a case, but only those inputs have a check for the reason in the log."""
+    return case.get("kind") == "refusal" or "token_in_log" in case.get("checks", {})
 
 
 def path_line(text):
@@ -224,7 +229,7 @@ class Gate:
                 self.image(f"judge/{k}", r)
                 whole = k.split(".")[-1] in self.spec["judge"]["whole_program"]
                 for name, c in cases(r).items():
-                    if c.get("kind") == "refusal":
+                    if must_be_refused(c):
                         self.refusal(f"judge/{k}/{name}", c)
                         continue
                     before = len(self.bad)
@@ -239,14 +244,29 @@ class Gate:
                         for feature in self.features.get(c.get("tpr_sha256"), {}).get("features", []):
                             self.covered[feature].add(card)
             self.lines.append(f"judge      {card:9s} {n_cases} cases, {total} checks, closest to a limit {top:.0%}")
-        self.known("judge", got, lambda r: set(cases(r)))
+        self.known("judge", got, lambda r: {n for n, c in cases(r).items() if not must_be_refused(c)})
+        self.refused_before(got)
 
-    def known(self, kind, got, names):
-        """Everything that the last release was tested with has to be there again."""
+    def refused_before(self, judged):
+        """Inputs that the last release had to refuse. If this one takes them, they are cases of any judge receipt of the same card: LYRA's judge for V79 calls W1B:no_charge_5 no_charge_5-energies."""
         if not self.old:
             return
+        now = collections.defaultdict(set)
+        for k, r in [*judged.items(), *self.receipts("refusals").items()]:
+            now[k.split(".")[0]] |= {n.split(":")[-1].split("-")[0] for n in cases(r)}
+        for k, r in self.receipts("judge", self.old).items():
+            missing = sorted({n.split(":")[-1] for n, c in cases(r).items() if must_be_refused(c)} - now[k.split(".")[0]])
+            self.tell(f"judge/{k}: all inputs that the last release refused", not missing, f"neither refused nor judged: {', '.join(missing)}")
+
+    def known(self, kind, got, names):
+        """Everything that the last release was tested with has to be there again on the same card, in whichever receipt."""
+        if not self.old:
+            return
+        now = collections.defaultdict(set)
+        for k, r in got.items():
+            now[k.split(".")[0]] |= names(r)
         for k, r in self.receipts(kind, self.old).items():
-            missing = sorted(names(r) - (names(got[k]) if k in got else set()))
+            missing = sorted(names(r) - now[k.split(".")[0]])
             self.tell(f"{kind}/{k}: all cases of the last release", not missing, f"missing: {', '.join(missing[:6])}{f' and {len(missing) - 6} more' if len(missing) > 6 else ''}")
 
     def drift(self):
@@ -373,7 +393,8 @@ class Gate:
 
     def refusal(self, where, c):
         """An input that has to be refused: with a reason, with an exit code, and before any file is written."""
-        if "checks" in c:                                  # the judge's form: one verdict per question
+        if "checks" in c:                                  # the judge's form: one verdict per question, some with a number
+            self.numbers(where, c)
             ok, text = bool(c["checks"]) and all(said(q) for q in c["checks"].values()), f"not true: {[k for k, q in c['checks'].items() if not said(q)]}"
         else:
             ok, text = c.get("exit_code") not in (0, None) and c.get("reason") and c.get("files_written") == 0, f"exit code {c.get('exit_code')}, reason {c.get('reason')!r}, {c.get('files_written')} files written"
