@@ -43,6 +43,16 @@ def ulp(x):
     return np.spacing(np.abs(np.asarray(x)).astype(np.float32)).astype(float)
 
 
+def box_ulp(L):
+    """What the box may be off by: 2 units in the last place for an edge. The sideways part of a tilted box may be kept as a fixed ratio to the edge along that axis: the error of the edge, and
+    three roundings."""
+    u = 2 * ulp(L)
+    if np.ndim(L) == 2:
+        d = np.diag(L)
+        u = np.where(np.eye(3) > 0, u, np.abs(L) / d * 2 * ulp(d) + 1.5 * ulp(L))
+    return u
+
+
 class System:
     """Everything about a .tpr that doesn't change during a run."""
 
@@ -222,10 +232,10 @@ def one(sys_, s, a, b, ek, energies, edge_ulps, full=True):
     se = [float(math.sqrt(((m[k, None] * o["v"][k] * (dv[k] - g[t] * o["v"][k])) ** 2).sum()) / (m[k, None] * o["v"][k] ** 2).sum())
           for t, k in enumerate(has & (tc == t) for t in range(q.ngt))]                  # from the scatter of the atoms: matters for groups of a hundred
     rec["lambda"], rec["lambda_error"], rec["lambda_over"], rec["scaled"] = o["lam"].tolist(), g, max(abs(a) - 6 * b for a, b in zip(g, se)), q.t_step(s)
-    tolE, tolP = sys_.limits(float(np.prod(L)))
+    tolE, tolP = sys_.limits(fo.volume(L))
     soft = q.compress * q.r.nstpcouple * dt / (3 * q.r.tau_p) * tolP if q.p_step(s) else 0.0
-    rec["box"] = ((b["box"] - o["L"]) / ulp(o["L"])).tolist()
-    rec["box_ok"] = bool((np.abs(b["box"] - o["L"]) <= 2 * ulp(o["L"]) + soft * o["L"]).all())
+    rec["box"] = ((b["box"] - o["L"]) / ulp(o["L"])).ravel().tolist()
+    rec["box_ok"] = bool((np.abs(b["box"] - o["L"]) <= box_ulp(o["L"]) + soft * np.abs(o["L"])).all())
     rec["mu"], rec["vcm"] = o["mu"].tolist(), np.abs(o["vcm"]).max().item()
     rec["pairs"], rec["edge_pairs"], rec["far"], rec["closest"] = r["pairs"], r["edge_pairs"], r["far"], r["closest"]
     # ---- forces in the file
@@ -264,7 +274,7 @@ NAMES = {"Vir-XX": (0, 0), "Vir-XY": (0, 1), "Vir-XZ": (0, 2), "Vir-YY": (1, 1),
 
 
 def judge_energies(sys_, o, r, e, L, tolE, tolP):
-    q, V = sys_.step, float(np.prod(L))
+    q, V = sys_.step, fo.volume(L)
     mine = fo.gromacs_terms(r["E"])
     mine["Kinetic En."], mine["Total Energy"] = o["ekin"], mine["Potential"] + o["ekin"]
     mine["Temperature"] = 2 * o["ekin"] / (sys_.ndf * fo.BOLTZ)
@@ -273,12 +283,12 @@ def judge_energies(sys_, o, r, e, L, tolE, tolP):
     xi = o["fvir"] + o["cvir"]
     for k, (a, b) in NAMES.items():
         mine[k], mine["Pres" + k[3:]] = xi[a, b], o["p"][a, b]
-    for k, d in zip(("Box-X", "Box-Y", "Box-Z"), L):
+    for k, d in zip(("Box-X", "Box-Y", "Box-Z"), L) if np.ndim(L) == 1 else ((f"Box-{'XYZ'[i]}{'XYZ'[j]}", L[i, j]) for i, j in ((0, 0), (1, 1), (2, 2), (1, 0), (2, 0), (2, 1))):
         mine[k] = d
     out, bad = {}, []
     for k, y in mine.items():
         if k not in e:
-            if k in ("Volume",) or (k == "Per. Imp. Dih." and "Improper Dih." in e) or k in ("U-B", "Box-X", "Box-Y", "Box-Z"):
+            if k in ("Volume",) or (k == "Per. Imp. Dih." and "Improper Dih." in e) or k == "U-B" or k.startswith("Box-"):
                 continue
             bad.append(f"{k} is missing")
             continue

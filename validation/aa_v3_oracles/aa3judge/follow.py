@@ -9,7 +9,7 @@ import math
 import numpy as np
 
 from . import files, forces as fo
-from .judge import ulp
+from .judge import box_ulp, ulp
 
 f32 = np.float32
 FACTOR = 3.0
@@ -63,8 +63,8 @@ class Stretch:
         """A run against FP64: b is its frame at the end."""
         ok, text, data = self.compare(self.distance((b["x"], b["v"]), self.exact[:2]), FACTOR, "from FP64 by", b)
         off = np.abs(b["box"] - self.exact[2])
-        box = bool((off <= 3 * ulp(self.exact[2]) + FACTOR * np.abs(self.twin[2] - self.exact[2])).all())
-        data["box"] = (off / ulp(self.exact[2])).tolist()
+        box = bool((off <= 1.5 * box_ulp(self.exact[2]) + FACTOR * np.abs(self.twin[2] - self.exact[2])).all())
+        data["box"] = (off / ulp(self.exact[2])).ravel().tolist()
         return ok and box, text + f"; box {max(data['box']):.1f} units in the last place" + ("" if box else " TOO FAR"), data
 
     def pair(self, b, c):

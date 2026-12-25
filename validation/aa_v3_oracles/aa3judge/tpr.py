@@ -415,7 +415,8 @@ def edit(path_in, path_out, changes=None, x=None, v=None, box=None, hmr=None):
         if w is not None:
             put(k, np.asarray(w).reshape(-1))
     if box is not None:
-        put("box", np.diag(np.asarray(box, float)).reshape(-1))
+        box = np.asarray(box, float)
+        put("box", (np.diag(box) if box.ndim == 1 else box).reshape(-1))
     if hmr is not None:
         lightest = min(m.mass[m.mass > 0].min() for m in t.moltypes)
         size = 32 if not t.double else 48
@@ -445,9 +446,10 @@ def _csr(start, idx, off, n_mol, natoms_mol):
 
 def flatten(t):
     """The whole system in FP64. Interactions of kind K: S[K] = atoms [n, atoms per interaction], S[K + "_p"] = parameters [n, k]."""
-    S = {"n": t.natoms, "box": np.diag(t.box).copy(), "x": t.x, "v": t.v, "natypes": t.natypes, "cmap": t.cmap, "fudge": t.fudge, "tpr": t}
-    if np.abs(t.box - np.diag(np.diag(t.box))).max() > 0:
-        raise TprError("the box is triclinic")
+    tilted = np.abs(np.tril(t.box, -1)).max() > 0                  # then the box stays a matrix, else three edges
+    S = {"n": t.natoms, "box": t.box.astype(float) if tilted else np.diag(t.box).copy(), "x": t.x, "v": t.v, "natypes": t.natypes, "cmap": t.cmap, "fudge": t.fudge, "tpr": t}
+    if np.abs(np.triu(t.box, 1)).max() > 0:
+        raise TprError("the box vectors don't have the usual form a = (ax 0 0), b = (bx by 0), c = (cx cy cz)")
     if t.reppow != 12.0:
         raise TprError(f"repulsion power {t.reppow}")
     lj = [k for k, f in enumerate(t.ftype) if f == "LJ"]

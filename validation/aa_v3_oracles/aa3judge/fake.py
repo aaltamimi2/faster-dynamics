@@ -68,9 +68,23 @@ def pair_force(S, P, i, j, x, L):
 def pairs_between(S, x, L, lo, hi, water=False):
     from scipy.spatial import cKDTree
     ix = np.flatnonzero((S["mass"] > 0) & (S["c6"][S["type"], S["type"]] > 0)) if water else np.flatnonzero(S["charge"] != 0)
-    y = np.mod(x[ix], L)
-    y[y >= L] = 0.0
-    pr = ix[cKDTree(y, boxsize=L).query_pairs(hi, output_type="ndarray")]
+    if np.ndim(L) == 1:
+        y = np.mod(x[ix], L)
+        y[y >= L] = 0.0
+        pr = ix[cKDTree(y, boxsize=L).query_pairs(hi, output_type="ndarray")]
+    else:                                                                              # the atoms of the block, and one of every two opposite images of them
+        y = x[ix].copy()
+        for k in (2, 1, 0):
+            y -= np.floor(y[:, k : k + 1] / L[k, k]) * L[k]
+        home, found = cKDTree(y), []
+        found.append(home.query_pairs(hi, output_type="ndarray"))
+        for k in ((a, b, c) for a in range(-2, 3) for b in range(-1, 2) for c in range(2) if (c, b, a) > (0, 0, 0)):
+            z = y + np.array(k) @ L
+            near_block = np.flatnonzero(((z > -hi) & (z < np.diag(L) + hi)).all(1))
+            if len(near_block):
+                m = home.sparse_distance_matrix(cKDTree(z[near_block]), hi, output_type="coo_matrix")
+                found.append(np.c_[m.row, near_block[m.col]])
+        pr = ix[np.concatenate(found)]
     r = np.linalg.norm(fo.near(x[pr[:, 0]] - x[pr[:, 1]], L), axis=1)
     pr = np.sort(pr[r > lo], axis=1)
     e = S["excl"]
@@ -143,17 +157,28 @@ def spoil(sys_, r, s, x, L, plant, rng, before):
         redo("proper", lambda T, y, B, F: fo.periodic(T, y, B, F, "PDIHS"), x=before[0])
     elif plant == "virial of the 1-4 pairs missing":
         r["vir"]["14"] = np.zeros((3, 3))
+    elif plant and plant.startswith("mesh with a tilt off by "):
+        B = L.copy()
+        B[2, 0] *= 1.0 + 0.01 * float(plant.split()[-2])
+        q = fo.evaluate(S, x, B, P)
+        r["mesh"], r["E"]["mesh"], r["vir"]["mesh"] = q["mesh"], q["E"]["mesh"], q["vir"]["mesh"]
+    elif plant == "nearest image along x first in one step" and s == 13:
+        pr = pairs_between(S, x, L, 0.0, rc)
+        d = x[pr[:, 0]] - x[pr[:, 1]]
+        for k in (0, 1, 2):
+            d = d - np.rint(d[:, k : k + 1] / L[k, k]) * L[k]
+        add(pr[np.linalg.norm(d, axis=1) > rc], -1.0)
     elif plant == "tail correction missing in the pressure":
         r["vir"]["tail"] = np.zeros((3, 3))
     elif plant == "references of the restraints don't follow the box":
-        redo("posres", fo.restraints, S={"tpr": SimpleNamespace(ir=SimpleNamespace(refcoord_scaling=2, posres_com=S["tpr"].ir.posres_com * S["box"] / L))})
+        redo("posres", fo.restraints, S={"tpr": SimpleNamespace(ir=SimpleNamespace(refcoord_scaling=2, posres_com=S["tpr"].ir.posres_com * fo.edges(S["box"]) / fo.edges(L)))})
     elif plant == "one restraint with the centre of the other group":
         g = S["com"].copy()
         g[S["POSRES"][3, 0]] = 1
         redo("posres", fo.restraints, S={"com": g})
     elif plant == "virial of the restraints from the displacements only":
         q, g = S["tpr"].ir, S["com"][S["POSRES"][:, 0]]
-        redo("posres", fo.restraints, S={"tpr": SimpleNamespace(ir=SimpleNamespace(refcoord_scaling=1)), "POSRES_x": S["POSRES_x"] / L + q.posres_com[g]})
+        redo("posres", fo.restraints, S={"tpr": SimpleNamespace(ir=SimpleNamespace(refcoord_scaling=1)), "POSRES_x": S["POSRES_x"] @ np.linalg.inv(fo.rows(L)) + q.posres_com[g]})
     elif plant == "one torsion restraint without its flat part":
         p = S["DIHRES_p"].copy()
         p[np.flatnonzero(p[:, 1] == 20.0)[2], 1] = 0.0
@@ -186,6 +211,8 @@ def run(sys_, out, nsteps, plant=None, forces=True, every=1, seed=1):
         o = q.advance(s, y, v.astype(float), B, ek, r)
         if plant == "one barostat step doesn't scale the velocities" and s == 10:
             o["v"] = o["v"] * o["mu"]
+        if plant == "one barostat step leaves the tilt of the box as it was" and s == 10:
+            o["L"][np.tril_indices(3, -1)] = B[np.tril_indices(3, -1)]
         if plant == "one water without a kick in one step" and s == 13:
             w = q.w[7]
             o["v"][w], o["x"][w] = v[w] / o["mu"], (y[w] + v[w].astype(float) * q.dt) * o["mu"]

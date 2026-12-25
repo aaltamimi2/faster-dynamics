@@ -9,7 +9,7 @@ class FileError(Exception):
 
 
 def read_trr(path, want=None):
-    """Yields frames as dicts: step, t, lam, box (3,), x, v, f (None if not in the frame), double. want(step) -> False skips the data."""
+    """Yields frames as dicts: step, t, lam, box (three edges, or the matrix of a tilted box), x, v, f (None if not in the frame), double. want(step) -> False skips the data."""
     with open(path, "rb") as fh:
         while True:
             head = fh.read(12)
@@ -42,9 +42,10 @@ def read_trr(path, want=None):
                 out[key] = np.frombuffer(raw, real, b // size, at).reshape(-1, 3).astype(np.float64) if b else None
                 at += b
             m = out["box"]
-            if m is None or np.abs(m - np.diag(np.diag(m))).max() > 0:
-                raise FileError(f"{path}: frame without a rectangular box")
-            out["box"] = np.diag(m).copy()
+            if m is None or np.abs(np.triu(m, 1)).max() > 0:
+                raise FileError(f"{path}: frame without a box, or one whose vectors don't have the usual form")
+            if np.abs(np.tril(m, -1)).max() == 0:
+                out["box"] = np.diag(m).copy()
             for key in "xvf":
                 if out[key] is not None and len(out[key]) != natoms:
                     raise FileError(f"{path}: {key} has {len(out[key])} of {natoms} atoms")
@@ -60,7 +61,8 @@ def write_trr(path, frames, double=False):
             fh.write(struct.pack(">iii", 1993, 13, 12) + b"GMX_trn_file")
             fh.write(struct.pack(">13i", 0, 0, 9 * size, 0, 0, 0, 0, b[0], b[1], b[2], n, fr["step"], 0))
             fh.write(np.array([fr.get("t", 0.0), 0.0]).astype(real).tobytes())
-            fh.write(np.diag(np.asarray(fr["box"], float)).astype(real).tobytes())
+            box = np.asarray(fr["box"], float)
+            fh.write((np.diag(box) if box.ndim == 1 else box).astype(real).tobytes())
             for k in "xvf":
                 if fr.get(k) is not None:
                     fh.write(np.asarray(fr[k]).astype(real).tobytes())

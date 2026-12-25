@@ -1,10 +1,13 @@
 """FP64 energies, forces and virials of an all-atom system read by tpr.py. No engine code, no code of the engine's own reference.
 
+Boxes L are three edges, or for a tilted box a matrix with the vectors a = (ax 0 0), b = (bx by 0), c = (cx cy cz) as rows. Edges, volume and everything
+that says "below half an edge" then mean the block ax * by * cz, which fills space like the box itself.
 Units nm, ps, kJ/mol, e, g/mol. Virial Xi_ab = -1/2 sum dr_a F_b as 3x3 matrix. Forces come in three parts, as the engine keeps them:
   near    pairs, excluded pairs, 1-4 pairs and all bonded terms        mesh    reciprocal part of the Ewald sum
 """
 import ctypes
 import fcntl
+import hashlib
 import math
 import os
 import subprocess
@@ -32,8 +35,8 @@ class PhysicsError(Exception):
 def _build():
     src = HERE / "kernels.cpp"
     cache = Path(os.environ.get("AA3_BUILD", HERE.parent / "build"))
-    so = cache / "libaa3judge.so"
-    if not so.exists() or so.stat().st_mtime < src.stat().st_mtime:
+    so = cache / f"libaa3judge-{hashlib.sha256(src.read_bytes()).hexdigest()[:12]}.so"      # two versions of the judge never share a library
+    if not so.exists():
         cache.mkdir(parents=True, exist_ok=True)
         part = cache / f"libaa3judge.{os.getpid()}.so"
         cxx = os.environ.get("CXX", "g++")
@@ -160,7 +163,30 @@ def prepare(S):
 
 # ------------------------------------------------------------------------------------------------------------------------- geometry
 def near(d, L):
-    return d - L * np.rint(d / L)
+    """The image nearest to the origin. In a tilted box: for everything shorter than half the smallest edge of the block."""
+    if np.ndim(L) == 1:
+        return d - L * np.rint(d / L)
+    d = np.array(d)
+    for k in (2, 1, 0):
+        d -= np.rint(d[..., k : k + 1] / L[k, k]) * L[k]
+    return d
+
+
+def edges(L):
+    return L if np.ndim(L) == 1 else np.diag(L)
+
+
+def rows(L):
+    """The three box vectors."""
+    return np.diag(L) if np.ndim(L) == 1 else np.asarray(L)
+
+
+def volume(L):
+    return float(np.prod(edges(np.asarray(L, float))))
+
+
+def _box(L):
+    return np.ascontiguousarray(rows(L), dtype=float)
 
 
 EPS = 2.0 ** -24                                                                      # half a unit in the last place of single precision, relative
@@ -371,7 +397,11 @@ def restraints(S, x, L, F):
         if g.max() >= len(r.posres_com):
             raise PhysicsError("a restrained atom belongs to no centre")
         part = r.posres_com[g]
-    d = near(x[ix] - (x0 + part * L), L)
+    if np.ndim(L) == 2 and np.ndim(part):
+        part = part @ L
+    else:
+        part = part * edges(L)
+    d = near(x[ix] - (x0 + part), L)
     f = -k * d
     Noise.book(S["POSRES"], 0, k.max(1) * math.sqrt(6.0) * Noise.sx)                   # atom and reference both rounded
     for a in range(3):
@@ -427,15 +457,16 @@ def _moduli(K, p):
 
 def mesh(S, x, L, P, F):
     """Smooth particle mesh Ewald in FP64. Returns energy and virial, adds the forces to F."""
-    K, p, b, V = P["K"], P["order"], P["beta"], float(np.prod(L))
+    K, p, b, V = P["K"], P["order"], P["beta"], volume(L)
     q = np.ascontiguousarray(S["charge"], float)
-    x, L_, K_ = np.ascontiguousarray(x), np.array(L, dtype=float), np.asarray(K, np.int32)
+    x, L_, K_ = np.ascontiguousarray(x), _box(L), np.asarray(K, np.int32)
     grid = np.zeros(K)
     lib().aa3_spread(_l(S["n"]), _p(x, _d), _p(q, _d), _p(L_, _d), _p(K_, _i), _i(p), _p(grid, _d))
     G = sfft.rfftn(grid, workers=THREADS, overwrite_x=True)
     del grid
     half = [np.fft.fftfreq(K[0], 1.0 / K[0]), np.fft.fftfreq(K[1], 1.0 / K[1]), np.arange(K[2] // 2 + 1.0)]
-    m2 = [(half[d] / L[d]) ** 2 for d in range(3)]
+    tilt = np.linalg.inv(L) if np.ndim(L) == 2 else None                               # wave vector m = tilt @ k
+    m2 = [(half[d] / edges(L)[d]) ** 2 for d in range(3)]
     mod = [1.0 / _moduli(K[d], p) for d in range(3)]
     mod[2] = mod[2][: K[2] // 2 + 1]
     twice = np.full(K[2] // 2 + 1, 2.0)
@@ -445,7 +476,12 @@ def mesh(S, x, L, P, F):
     E, vir = 0.0, np.zeros((3, 3))
     c = math.pi ** 2 / b ** 2
     for i in range(K[0]):                                                              # plane by plane, to keep the memory small
-        s = m2[0][i] + m2[1][:, None] + m2[2][None, :]
+        if tilt is None:
+            m = (half[0][i] / L[0], half[1][:, None] / L[1], half[2][None, :] / L[2])
+            s = m2[0][i] + m2[1][:, None] + m2[2][None, :]
+        else:
+            m = [tilt[d, 0] * half[0][i] + tilt[d, 1] * half[1][:, None] + tilt[d, 2] * half[2][None, :] for d in range(3)]
+            s = m[0] ** 2 + m[1] ** 2 + m[2] ** 2
         if i == 0:
             s[0, 0] = 1.0
         B = np.exp(-c * s) / (math.pi * V * s) * mod[0][i] * mod[1][:, None] * mod[2][None, :]
@@ -455,9 +491,7 @@ def mesh(S, x, L, P, F):
         E += e.sum()
         w = e * 2.0 * (1.0 + c * s) / s
         for (a, d) in SIX:
-            ma = half[a][i] / L[a] if a == 0 else half[1][:, None] / L[1] if a == 1 else half[2][None, :] / L[2]
-            md = half[d][i] / L[d] if d == 0 else half[1][:, None] / L[1] if d == 1 else half[2][None, :] / L[2]
-            vir[a, d] += (e.sum() if a == d else 0.0) - (w * ma * md).sum()
+            vir[a, d] += (e.sum() if a == d else 0.0) - (w * m[a] * m[d]).sum()
         G[i] *= B
     E *= 0.5 * P["fel"]
     vir *= 0.5 * P["fel"]
@@ -503,19 +537,20 @@ def evaluate(S, x, L, P, edge=0.0, with_mesh=True, sites=True, noise=False):
     ed, e, vir, count, closest = np.zeros(n), np.zeros(4), np.zeros(12), np.zeros(2, np.int64), np.zeros(1)
     typ = S["type"].astype(np.int32)
     nz = np.zeros((n, 8)) if noise else None
-    rc = lib().aa3_pairs(_i(n), _p(x, _d), _p(L, _d), _p(par, _d), _p(np.ascontiguousarray(S["charge"], float), _d), _p(typ, _i), _i(S["natypes"]), _p(np.ascontiguousarray(S["c6"]), _d),
+    H = _box(L)
+    rc = lib().aa3_pairs(_i(n), _p(x, _d), _p(H, _d), _p(par, _d), _p(np.ascontiguousarray(S["charge"], float), _d), _p(typ, _i), _i(S["natypes"]), _p(np.ascontiguousarray(S["c6"]), _d),
                          _p(np.ascontiguousarray(S["c12"]), _d), _p(S["ex_start"], _l), _p(S["ex_j"], _i), _i(THREADS), _p(Flj, _d), _p(Fc, _d), _p(ed, _d), _p(e, _d),
                          _p(vir, _d), _p(count, _l), _p(closest, _d), _p(nz, _d) if noise else None)
     if rc:
         raise PhysicsError({1: "a box edge is below twice the cutoff", 2: "a position is not a number"}[rc])
     E["lj"], E["coul"], W["lj"], W["coul"] = e[0], e[1], sym(vir[:6]), sym(vir[6:])
     ex, vx, far = np.zeros(1), np.zeros(6), np.zeros(1)
-    lib().aa3_excluded(_l(len(S["excl32"])), _p(S["excl32"], _i), _p(x, _d), _p(L, _d), _d(P["beta"]), _d(P["fel"]), _p(np.ascontiguousarray(S["charge"], float), _d), _p(Fc, _d), _p(ex, _d), _p(vx, _d),
+    lib().aa3_excluded(_l(len(S["excl32"])), _p(S["excl32"], _i), _p(x, _d), _p(H, _d), _d(P["beta"]), _d(P["fel"]), _p(np.ascontiguousarray(S["charge"], float), _d), _p(Fc, _d), _p(ex, _d), _p(vx, _d),
                        _p(far, _d))
     E["excl"], W["excl"] = float(ex[0]), sym(vx)
     sx = float(np.spacing(np.float32(max(L.max() * 0.999, np.abs(x).max())))) / math.sqrt(12.0)
     Noise.on, Noise.sx = np.zeros(n) if noise else None, sx
-    V, q2 = float(np.prod(L)), float((S["charge"] ** 2).sum())
+    V, q2 = volume(L), float((S["charge"] ** 2).sum())
     E["self"] = -P["fel"] * P["beta"] / math.sqrt(math.pi) * q2
     vc = P["fel"] * math.pi / (2.0 * V * V * P["beta"] ** 2) * S["charge_sum"] ** 2
     E["background"], W["background"] = -V * vc, np.eye(3) * vc                          # the virial as stock books it
@@ -570,13 +605,13 @@ def lost_pairs(S, x, L, P, body, err, var, shells, sure=8.0, most=20):
     pairs that should have been cut off (factor +1: all of them are there).
     Returns the mean factor of each shell (-1: all pairs lost), its standard error, the number of pairs, and single pairs that stand out."""
     n, L = S["n"], np.array(L, dtype=float)
-    shells = np.minimum(shells, 0.4999999 * L.min())
+    H, shells = _box(L), np.minimum(shells, 0.4999999 * edges(L).min())
     shells, reach = np.array(shells[:-1], float), float(shells[-1])
     par = np.array([P["rc"], P["rsw"], P["beta"], P["coul_shift"], *P["d6"], *P["d12"], P["fel"], 0.0])
     x, err, body = np.ascontiguousarray(x, float), np.ascontiguousarray(err, float), np.ascontiguousarray(body, np.int32)
     w = np.where(var > 0, 1.0 / np.where(var > 0, var, 1.0), 0.0)
     sh, out, found = np.ascontiguousarray(shells), np.zeros((len(shells), 4)), np.zeros((most, 6))
-    k = lib().aa3_lost(_i(n), _p(x, _d), _p(L, _d), _d(reach), _p(par, _d), _p(np.ascontiguousarray(S["charge"], float), _d), _p(S["type"].astype(np.int32), _i), _i(S["natypes"]),
+    k = lib().aa3_lost(_i(n), _p(x, _d), _p(H, _d), _d(reach), _p(par, _d), _p(np.ascontiguousarray(S["charge"], float), _d), _p(S["type"].astype(np.int32), _i), _i(S["natypes"]),
                        _p(np.ascontiguousarray(S["c6"]), _d), _p(np.ascontiguousarray(S["c12"]), _d), _p(S["ex_start"], _l), _p(S["ex_j"], _i), _i(THREADS), _p(body, _i),
                        _p(err, _d), _p(w, _d), _i(len(sh)), _p(sh, _d), _p(out, _d), _d(sure), _l(most), _p(found, _d))
     if k < 0:

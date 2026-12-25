@@ -26,6 +26,10 @@ from CHARMM-GUI, in production and during its equilibration), peptides, pure wat
 heavy hydrogens, mesh every step or every second one, isotropic and semi-isotropic pressure, constant volume and constant energy, constraints on all bonds, coupling every
 1 to 20 steps, restraints on positions (`refcoord-scaling` no, all, com) and torsions.
 
+**Boxes that aren't rectangular**: the judge can do them, the program can't yet. The cases `dodecahedron`, `octahedron`, `prism` (hexagonal, semi-isotropic, atoms held) and `aquaporin`
+(109,992 atoms, hexagonal) therefore only run if they are named. `make_inputs.sh` makes the three small ones if `GMX_D` is set (double precision, 2021 or later), and `aquaporin` if `AA3_AQUAPORIN` is
+the folder `aqp_ensemble` of the files in Zenodo 3893789.
+
 ## What passes
 All limits follow from single precision (`aa3judge/judge.py`, `aa3judge/follow.py`):
 - **Forces**: error at most 3 times the expected rounding error (rms), no atom or rigid group above 10 times. No force term off by more than 2e-5.
@@ -40,9 +44,10 @@ All limits follow from single precision (`aa3judge/judge.py`, `aa3judge/follow.p
 - **Production**: at most 3 times as far from double precision dynamics as a double precision run whose positions and velocities are rounded in every step.
 
 ## Is the judge right?
-- `against_stock.py`: GROMACS in double precision, 14 systems up to 465,399 atoms: energies, virial and pressure agree to 6e-9, every force to 3e-7. The same for 7 sets of
-  whole steps, three of them with coupling. AMBER19SB in OPC water, all restraints, and constraints on all bonds against GROMACS 2026 in single precision, to its rounding.
-- `selftest.py`: a perfect single precision engine must pass, and 41 planted errors must be found, such as one lost pair in one step or a mesh force 0.01 % too large.
+- `against_stock.py`: GROMACS in double precision, 18 systems up to 465,399 atoms: energies, virial and pressure agree to 6e-9, every force to 3e-7. Among them a dodecahedron, an
+  octahedron, a hexagonal prism with held atoms, and the published hexagonal membrane with aquaporin. The same for 7 sets of whole steps, three of them with coupling, all in rectangular boxes. AMBER19SB in OPC water, all restraints, and constraints on all bonds against GROMACS 2026 in single precision, to its rounding.
+- `selftest.py`: a perfect single precision engine must pass, and 49 planted errors must be found, such as one lost pair in one step or a mesh force 0.01 % too large. In a tilted box a mesh
+  whose tilt is 0.03 % off is found, 0.01 % isn't.
 
 ## Is anything dropped silently?
 `GMX=... GMX_TOP=... python3 -B options.py WORK PROGRAM [--text]` changes one small system in 142 ways, one option or interaction at a time. The program has to refuse with the
@@ -59,4 +64,4 @@ if the same steps in double precision tear it, too. Where GROMACS picks 25 mesh 
 The pressure of one frame can therefore differ from GROMACS by some 75 bar. With LINCS converged both agree to 6e-10. An angle or Urey-Bradley term that is at rest inside such
 a water is left out by program and judge. In a force file of GROMACS it is present and shows the rounding of the positions; the motion is the same.
 
-**Not tested here**: averages and energy drift over long runs (`validation/aa_v3_drift`), boxes above 465,399 atoms, boxes that aren't rectangular (the program refuses them), speed.
+**Not tested here**: averages and energy drift over long runs (`validation/aa_v3_drift`), boxes above 465,399 atoms, speed.

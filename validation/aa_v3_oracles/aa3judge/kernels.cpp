@@ -7,6 +7,7 @@
 //   mesh            cardinal B-splines of order p, spreading of charges and gathering of forces
 //
 // Virial Xi_ab = -1/2 sum over pairs of r_a F_b, order xx yy zz xy xz yz.
+// Boxes: nine numbers, the vectors a = (ax 0 0), b = (bx by 0), c = (cx cy cz) one after the other. Positions may be in any image.
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -55,13 +56,17 @@ inline void addVirial(double* v, double g, double dx, double dy, double dz)
     v[3] -= 0.5 * g * dx * dy, v[4] -= 0.5 * g * dx * dz, v[5] -= 0.5 * g * dy * dz;
 }
 
-// All pairs with r < rcut, each once, in blocks: f(thread, i, partners, r^2, dx, dy, dz of partner - i). Boxes with an edge below 2 rcut are refused.
+// All pairs with r < rcut, each once, in blocks: f(thread, i, partners, r^2, dx, dy, dz of partner - i). The cells fill the block ax * by * cz, which fills
+// space like the box itself. Boxes with ax, by or cz below 2 rcut are refused: every box vector is at least that long, so only one image is in reach.
 class Cells
 {
 public:
-    int build(int32_t n, const double* x, const double* L, double rcut)
+    int build(int32_t n, const double* x, const double* box, double rcut)
     {
-        n_ = n, rcut2_ = rcut * rcut;
+        n_ = n, rcut_ = rcut, rcut2_ = rcut * rcut;
+        const double L[3] = { box[0], box[4], box[8] };
+        std::copy_n(box, 9, H_);
+        tilted_ = box[3] != 0.0 || box[6] != 0.0 || box[7] != 0.0;
         int reach[3];
         for (int d = 0; d < 3; ++d)
         {
@@ -76,11 +81,13 @@ public:
         start_.assign(size_t(cells_) + 1, 0);
         for (int32_t i = 0; i < n; ++i)
         {
-            int c[3];
-            for (int d = 0; d < 3; ++d)
+            int    c[3];
+            double z[3] = { x[3 * size_t(i)], x[3 * size_t(i) + 1], x[3 * size_t(i) + 2] };
+            for (int d = 2; d >= 0; --d)
             {
-                double y = x[3 * size_t(i) + d] - L[d] * std::floor(x[3 * size_t(i) + d] / L[d]);
-                if (y >= L[d]) y -= L[d];
+                double k = std::floor(z[d] / L[d]), y = z[d] - L[d] * k;
+                if (y >= L[d]) y -= L[d], k += 1.0; // by rounding
+                for (int e = 0; tilted_ && e < d; ++e) z[e] -= k * box[3 * d + e];
                 if (!(y >= 0.0 && y < L[d])) return 2; // not a number
                 w[3 * size_t(i) + d] = y;
                 c[d]                 = std::min(nc_[d] - 1, int(y / L[d] * nc_[d]));
@@ -113,10 +120,41 @@ public:
     void each(int t, int threads, const int64_t* exStart, const int32_t* exJ, F&& f) const
     {
         std::vector<double> r2v;
+        const auto          pairsOf = [&](int64_t ca, int64_t cb, bool self, double sx, double sy, double sz) { // cb moved by s
+            const int64_t b0 = start_[cb], b1 = start_[cb + 1];
+            if (b0 == b1) return;
+            r2v.resize(size_t(b1 - b0));
+            for (int64_t ka = start_[ca]; ka < start_[ca + 1]; ++ka)
+            {
+                const int64_t from = self ? ka + 1 : b0;
+                const double  xi = px_[ka] - sx, yi = py_[ka] - sy, zi = pz_[ka] - sz;
+                for (int64_t kb = from; kb < b1; ++kb)
+                {
+                    const double dx = px_[kb] - xi, dy = py_[kb] - yi, dz = pz_[kb] - zi;
+                    r2v[size_t(kb - b0)] = dx * dx + dy * dy + dz * dz;
+                }
+                const int32_t  i  = order_[ka];
+                const int32_t *e0 = exJ + exStart[i], *e1 = exJ + exStart[i + 1];
+                for (int64_t kb = from; kb < b1; ++kb)
+                {
+                    const double r2 = r2v[size_t(kb - b0)];
+                    if (!(r2 < rcut2_)) continue;
+                    const int32_t j = order_[kb];
+                    if (e0 != e1 && std::binary_search(e0, e1, j)) continue;
+                    f(i, j, r2, px_[kb] - xi, py_[kb] - yi, pz_[kb] - zi);
+                }
+            }
+        };
         for (int64_t ca = t; ca < cells_; ca += threads)
         {
             if (start_[ca] == start_[ca + 1]) continue;
             const int cz = int(ca % nc_[2]), cy = int(ca / nc_[2] % nc_[1]), cx = int(ca / (int64_t(nc_[2]) * nc_[1]));
+            if (tilted_)
+            {
+                const int at[3] = { cx, cy, cz };
+                aroundTilted(at, ca, pairsOf);
+                continue;
+            }
             for (const Step& o : half_)
             {
                 const auto wrap = [](int v, int m, int& k) {
@@ -126,42 +164,55 @@ public:
                 int           kx, ky, kz;
                 const int     bx = wrap(cx + o.a, nc_[0], kx), by = wrap(cy + o.b, nc_[1], ky), bz = wrap(cz + o.c, nc_[2], kz);
                 const int64_t cb   = (int64_t(bx) * nc_[1] + by) * nc_[2] + bz;
-                const bool    self = o.a == 0 && o.b == 0 && o.c == 0;
-                const double  sx = kx * L_[0], sy = ky * L_[1], sz = kz * L_[2];
-                const int64_t b0 = start_[cb], b1 = start_[cb + 1];
-                if (b0 == b1) continue;
-                r2v.resize(size_t(b1 - b0));
-                for (int64_t ka = start_[ca]; ka < start_[ca + 1]; ++ka)
-                {
-                    const int64_t from = self ? ka + 1 : b0;
-                    const double  xi = px_[ka] - sx, yi = py_[ka] - sy, zi = pz_[ka] - sz;
-                    for (int64_t kb = from; kb < b1; ++kb)
-                    {
-                        const double dx = px_[kb] - xi, dy = py_[kb] - yi, dz = pz_[kb] - zi;
-                        r2v[size_t(kb - b0)] = dx * dx + dy * dy + dz * dz;
-                    }
-                    const int32_t  i  = order_[ka];
-                    const int32_t *e0 = exJ + exStart[i], *e1 = exJ + exStart[i + 1];
-                    for (int64_t kb = from; kb < b1; ++kb)
-                    {
-                        const double r2 = r2v[size_t(kb - b0)];
-                        if (!(r2 < rcut2_)) continue;
-                        const int32_t j = order_[kb];
-                        if (e0 != e1 && std::binary_search(e0, e1, j)) continue;
-                        f(i, j, r2, px_[kb] - xi, py_[kb] - yi, pz_[kb] - zi);
-                    }
-                }
+                pairsOf(ca, cb, o.a == 0 && o.b == 0 && o.c == 0, kx * L_[0], ky * L_[1], kz * L_[2]);
             }
         }
     }
 
 private:
+    // The images of cells around cell ca in a tilted box. A layer above or behind is shifted by any amount, not by whole cells, so every image k of the
+    // block gets its own range of cells. Of k and -k only one is taken, and within the block itself only cells that don't come before ca.
+    template<typename P>
+    void aroundTilted(const int* at, int64_t ca, P&& pairsOf) const
+    {
+        constexpr double slack = 1e-9; // an atom on a face may be counted to either side
+        double           lo[3], hi[3], h[3];
+        for (int d = 0; d < 3; ++d) h[d] = L_[d] / nc_[d], lo[d] = at[d] * h[d] - slack, hi[d] = (at[d] + 1) * h[d] + slack;
+        for (int kz = 0; kz <= 2; ++kz)
+            for (int ky = kz ? -2 : 0; ky <= 2; ++ky)
+                for (int kx = kz || ky ? -3 : 0; kx <= 3; ++kx)
+                {
+                    const double s[3] = { kx * H_[0] + ky * H_[3] + kz * H_[6], ky * H_[4] + kz * H_[7], kz * H_[8] };
+                    const bool   home = !kx && !ky && !kz;
+                    int          a[3], b[3];
+                    bool         any = true;
+                    for (int d = 0; d < 3; ++d)
+                    {
+                        a[d] = std::max(0, int(std::floor((lo[d] - rcut_ - s[d]) / h[d])));
+                        b[d] = std::min(nc_[d] - 1, int(std::floor((hi[d] + rcut_ - s[d]) / h[d])));
+                        any  = any && a[d] <= b[d];
+                    }
+                    if (!any) continue;
+                    const auto gap = [&](int d, int c) { return std::max({ 0.0, c * h[d] + s[d] - hi[d], lo[d] - ((c + 1) * h[d] + s[d]) }); };
+                    for (int cx = a[0]; cx <= b[0]; ++cx)
+                        for (int cy = a[1]; cy <= b[1]; ++cy)
+                            for (int cz = a[2]; cz <= b[2]; ++cz)
+                            {
+                                const double  gx = gap(0, cx), gy = gap(1, cy), gz = gap(2, cz);
+                                const int64_t cb = (int64_t(cx) * nc_[1] + cy) * nc_[2] + cz;
+                                if (gx * gx + gy * gy + gz * gz >= rcut2_ || (home && cb < ca)) continue;
+                                pairsOf(ca, cb, home && cb == ca, s[0], s[1], s[2]);
+                            }
+                }
+    }
+
     struct Step
     {
         int a, b, c;
     };
     int32_t              n_ = 0;
-    double               L_[3] = {}, rcut2_ = 0.0;
+    double               L_[3] = {}, H_[9] = {}, rcut_ = 0.0, rcut2_ = 0.0;
+    bool                 tilted_ = false;
     int                  nc_[3] = {};
     int64_t              cells_ = 0;
     std::vector<int32_t> order_;
@@ -221,14 +272,14 @@ extern "C" {
 // out: fLj[3n], fC[3n] (added to), edgeF[n] (largest force that hangs on the decision r < rc), e[4], vir[12], count[2], closest[1]
 //      noise[8n], may be null: derivative of the force on an atom by its own position (xx yy zz xy xz yz), sum of the squared norms of the derivatives
 //      of its pair forces, sum of the squares of its pair forces. What rounding does to a force follows from these.
-int aa3_pairs(int32_t n, const double* x, const double* L, const double* par, const double* q, const int32_t* type, int32_t nt, const double* c6m, const double* c12m,
+int aa3_pairs(int32_t n, const double* x, const double* box, const double* par, const double* q, const int32_t* type, int32_t nt, const double* c6m, const double* c12m,
               const int64_t* exStart, const int32_t* exJ, int32_t threads, double* fLj, double* fC, double* edgeF, double* e, double* vir, int64_t* count, double* closest,
               double* noise)
 {
     const Shape  s = shapeOf(par);
     const double fel = par[10], edge = par[11], tb = 2.0 * s.beta / std::sqrt(kPi);
     Cells        cells;
-    if (const int bad = cells.build(n, x, L, s.rc + edge)) return bad;
+    if (const int bad = cells.build(n, x, box, s.rc + edge)) return bad;
     threads = std::max(1, threads);
     const size_t                     width = noise ? 15 : 7;
     std::vector<Sums>                sums(threads);
@@ -292,14 +343,14 @@ int aa3_pairs(int32_t n, const double* x, const double* L, const double* par, co
 // For every pair with r0 < r < rc the best c with error = c x (force of this pair): -1 a lost pair, +1 a pair counted twice, 0 a correct one.
 // shells: bounds of ns shells in rising order, the last one ends at `reach`; beyond the cutoff the forces go on by the same formulas. out[4 ns]: sum of w c, sum of w, number of pairs, unused; found[6 nmax]: i j r c sigma |f| of single pairs with |c| between 0.65 and 1.35
 // that stand out by more than `sure` standard errors. Returns how many there are, or -1/-2 as aa3_pairs.
-int64_t aa3_lost(int32_t n, const double* x, const double* L, double reach, const double* par, const double* q, const int32_t* type, int32_t nt, const double* c6m, const double* c12m,
+int64_t aa3_lost(int32_t n, const double* x, const double* box, double reach, const double* par, const double* q, const int32_t* type, int32_t nt, const double* c6m, const double* c12m,
                  const int64_t* exStart, const int32_t* exJ, int32_t threads, const int32_t* body, const double* err, const double* w, int32_t ns, const double* shells,
                  double* out, double sure, int64_t nmax, double* found)
 {
     const Shape  s   = shapeOf(par);
     const double fel = par[10], tb = 2.0 * s.beta / std::sqrt(kPi);
     Cells        cells;
-    if (const int bad = cells.build(n, x, L, reach)) return -bad;
+    if (const int bad = cells.build(n, x, box, reach)) return -bad;
     threads = std::max(1, threads);
     std::vector<std::vector<double>> sum(threads), hit(threads);
     std::vector<int64_t>             hits(threads, 0);
@@ -341,7 +392,7 @@ int64_t aa3_lost(int32_t n, const double* x, const double* L, double reach, cons
 }
 
 // Excluded pairs i < j (nearest image). e: energy; vir[6]; far: largest distance
-void aa3_excluded(int64_t m, const int32_t* pair, const double* x, const double* L, double beta, double fel, const double* q, double* f, double* e, double* vir, double* far)
+void aa3_excluded(int64_t m, const int32_t* pair, const double* x, const double* box, double beta, double fel, const double* q, double* f, double* e, double* vir, double* far)
 {
     const double tb = 2.0 * beta / std::sqrt(kPi);
     double       sum = 0.0;
@@ -351,10 +402,11 @@ void aa3_excluded(int64_t m, const int32_t* pair, const double* x, const double*
     {
         const size_t i = size_t(pair[2 * k]), j = size_t(pair[2 * k + 1]);
         double       d[3];
-        for (int a = 0; a < 3; ++a)
+        for (int a = 0; a < 3; ++a) d[a] = x[3 * j + a] - x[3 * i + a];
+        for (int a = 2; a >= 0; --a)
         {
-            d[a] = x[3 * j + a] - x[3 * i + a];
-            d[a] -= L[a] * std::nearbyint(d[a] / L[a]);
+            const double kk = std::nearbyint(d[a] / box[4 * a]);
+            for (int b = 0; b <= a; ++b) d[b] -= box[3 * a + b] * kk;
         }
         const double qq = fel * q[i] * q[j], r2 = d[0] * d[0] + d[1] * d[1] + d[2] * d[2], r = std::sqrt(r2), br = beta * r;
         *far = std::max(*far, r);
@@ -399,18 +451,26 @@ static void splines(int p, double w, double* m, double* dm)
     std::copy(a, a + p, m);
 }
 
+// x = u[0] a + u[1] b + u[2] c
+static inline void fractions(const double* x, const double* box, double* u)
+{
+    u[2] = x[2] / box[8];
+    u[1] = (x[1] - u[2] * box[7]) / box[4];
+    u[0] = (x[0] - u[1] * box[3] - u[2] * box[6]) / box[0];
+}
+
 // grid[K0][K1][K2] += charges
-void aa3_spread(int64_t n, const double* x, const double* q, const double* L, const int32_t* K, int32_t p, double* grid)
+void aa3_spread(int64_t n, const double* x, const double* q, const double* box, const int32_t* K, int32_t p, double* grid)
 {
     for (int64_t i = 0; i < n; ++i)
     {
         if (q[i] == 0.0) continue;
-        double m[3][16], dm[16];
+        double m[3][16], dm[16], part[3];
         int    k0[3];
+        fractions(x + 3 * i, box, part);
         for (int d = 0; d < 3; ++d)
         {
-            double u = x[3 * i + d] / L[d];
-            u        = (u - std::floor(u)) * K[d];
+            const double u = (part[d] - std::floor(part[d])) * K[d];
             k0[d]    = int(u);
             splines(p, u - k0[d], m[d], dm);
         }
@@ -429,17 +489,17 @@ void aa3_spread(int64_t n, const double* x, const double* q, const double* L, co
 }
 
 // f -= q dPhi/dx, with Phi on the mesh
-void aa3_gather(int64_t n, const double* x, const double* q, const double* L, const int32_t* K, int32_t p, const double* phi, double* f)
+void aa3_gather(int64_t n, const double* x, const double* q, const double* box, const int32_t* K, int32_t p, const double* phi, double* f)
 {
     for (int64_t i = 0; i < n; ++i)
     {
         if (q[i] == 0.0) continue;
-        double m[3][16], dm[3][16], g[3] = { 0, 0, 0 };
+        double m[3][16], dm[3][16], g[3] = { 0, 0, 0 }, part[3];
         int    k0[3];
+        fractions(x + 3 * i, box, part);
         for (int d = 0; d < 3; ++d)
         {
-            double u = x[3 * i + d] / L[d];
-            u        = (u - std::floor(u)) * K[d];
+            const double u = (part[d] - std::floor(part[d])) * K[d];
             k0[d]    = int(u);
             splines(p, u - k0[d], m[d], dm[d]);
         }
@@ -459,7 +519,8 @@ void aa3_gather(int64_t n, const double* x, const double* q, const double* L, co
                 g[0] += dm[0][a] * m[1][b] * s, g[1] += m[0][a] * dm[1][b] * s, g[2] += m[0][a] * m[1][b] * ds;
             }
         }
-        for (int d = 0; d < 3; ++d) f[3 * i + d] -= q[i] * g[d] * K[d] / L[d];
+        const double fx = q[i] * g[0] * K[0] / box[0], fy = (q[i] * g[1] * K[1] - box[3] * fx) / box[4], fz = (q[i] * g[2] * K[2] - box[6] * fx - box[7] * fy) / box[8];
+        f[3 * i] -= fx, f[3 * i + 1] -= fy, f[3 * i + 2] -= fz;
     }
 }
 

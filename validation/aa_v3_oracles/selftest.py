@@ -5,7 +5,7 @@
 
 Needs AA3_DATA: folder with reference/c27/npt_iso.tpr (CHARMM with torsion maps, two temperature groups) and reference/a99/npt_semi.tpr (AMBER, TIP4P-Ew,
 semi-isotropic pressure, tail correction, two groups for the centre of mass), default .work/aa_v3/shared. And AA3_INPUTS: folder with small.tpr (restraints with
-two centres) from make_inputs.sh, default .work/aa_v3/lyra/inputs. About three minutes on two cores."""
+two centres), octahedron.tpr and prism.tpr from make_inputs.sh, default .work/aa_v3/lyra/inputs. About four minutes on two cores."""
 import os
 import sys
 import time
@@ -26,8 +26,10 @@ CASES = {  # name: (file, changes, factor for the hydrogens, steps between two m
     "charmm split mesh": ("reference/c27/npt_iso.tpr", {**TEN, "lincs-order": 4, "lincs-iter": 2}, None, 2),
     "amber tip4p semi": ("reference/a99/npt_semi.tpr", {**TEN, "lincs-order": 4, "lincs-iter": 1}, None, 1),
     "restraints": ("small.tpr", TEN, None, 1),
+    "octahedron": ("octahedron.tpr", {**TEN, "lincs-order": 4, "lincs-iter": 1}, None, 1),
+    "prism": ("prism.tpr", {**TEN, "lincs-order": 4, "lincs-iter": 1}, None, 1),
 }
-CLEAN = [(c, None, True) for c in CASES] + [("charmm", None, False), ("amber tip4p semi", None, False)]
+CLEAN = [(c, None, True) for c in CASES] + [(c, None, False) for c in ("charmm", "amber tip4p semi", "octahedron", "prism")]
 PLANTS = [  # case, error, forces in the file
     ("charmm", "one pair lost at 0.8 rc in one step", False),
     ("charmm", "one pair counted twice in one step", False),
@@ -61,9 +63,17 @@ PLANTS = [  # case, error, forces in the file
     ("restraints", "one restraint with the centre of the other group", False),
     ("restraints", "virial of the restraints from the displacements only", False),
     ("restraints", "one torsion restraint without its flat part", False),
+    ("octahedron", "nearest image along x first in one step", False),
+    ("octahedron", "mesh with a tilt off by 0.03 %", False),
+    ("octahedron", "one barostat step leaves the tilt of the box as it was", False),
+    ("prism", "one barostat step leaves the tilt of the box as it was", False),
+    ("prism", "one pair lost at 0.8 rc in one step", False),
+    ("prism", "references of the restraints don't follow the box", False),
+    ("octahedron", "old list: 5 % of the pairs in the last 2 pm lost at steps 8 and 9 of ten", False),
+    ("octahedron", "mesh forces 0.01 % too large", False),
 ]
 FOLLOW = [  # the same for whole stretches between two frames
-    ("charmm 4 fs", None), ("amber tip4p semi", None), ("charmm split mesh", None),
+    ("charmm 4 fs", None), ("amber tip4p semi", None), ("charmm split mesh", None), ("octahedron", None), ("prism", None),
     ("charmm 4 fs", "thermostat with the random numbers of the next step"),
     ("charmm 4 fs", "one step too many"),
     ("charmm 4 fs", "one water without a kick in one step"),
@@ -71,7 +81,7 @@ FOLLOW = [  # the same for whole stretches between two frames
     ("amber tip4p semi", "barostat with one random number for all axes"),
 ]
 START = [  # case, what is wrong with the first frame
-    ("charmm", None), ("amber tip4p semi", None), ("charmm", "positions as in the input"), ("charmm", "velocities as in the input"),
+    ("charmm", None), ("amber tip4p semi", None), ("octahedron", None), ("prism", None), ("charmm", "positions as in the input"), ("charmm", "velocities as in the input"),
     ("amber tip4p semi", "centre of mass not at rest"), ("amber tip4p semi", "massless sites as in the input"),
 ]
 

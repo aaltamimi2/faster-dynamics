@@ -89,10 +89,17 @@ CASES = {
     "mix4": Case("mix", FAST, 3.0, **SMALL),                                             # fourteen peptides: units with few atoms
     "squeeze": Case("mix", {**LONG, **FAST, **FLAT, "ref-p": np.diag([3000.0] * 3)}, 3.0, **{**SMALL, "warm": 0}),    # the box shrinks by 2.6 %: new plans for the lists
     "stretch": Case("mix", {**LONG, **FLAT, "ref-p": np.diag([-1500.0] * 3)}, **{**SMALL, "warm": 0}),                # and grows by 1.3 %
+    "dodecahedron": Case("dodecahedron", {"lincs-order": 4, "lincs-iter": 1}, **SMALL),    # boxes that aren't rectangular: a peptide in TIP4P-Ew, isotropic pressure
+    "octahedron": Case("octahedron", FAST, 3.0, 2, **SMALL),                             # CHARMM27 with torsion maps, 4 fs, mesh every second step
+    "prism": Case("prism", {"nsttcouple": 5, "nstpcouple": 5}, **SMALL),                 # hexagonal, semi-isotropic, atoms held around one centre
+    "aquaporin": Case("aquaporin", **LARGE),                                             # 109,992 atoms: four channels in POPC, hexagonal as published
     "contact": Case("mix", {**LONG, **NVE, "dt": 1e-6}, warm=0, steps=None, energies=1, restart=0, every=0, make="contacts", only="forces in the file"),    # up to 3e7 kJ/mol/nm
 }
 CARD = ["dhfr", "mix4", "opc4", "popc", "crambin4", "squeeze", "tip4p-semi", "contact", "dhfr4", "opls", "slab", "gbp", "peptide-held", "restraints-com", "bonds",
         "stretch", "water", "restraints-all", "restraints", "porin", "porin-held", "egfr"]                                                   # --short, most important first
+
+
+TILTED = ("dodecahedron", "octahedron", "prism", "aquaporin")                            # only by name, until the program can run them
 
 
 def slab(t):
@@ -170,8 +177,9 @@ mkdir -p "$W" && cd "$W" || exit 1
 start=$(date +%s); limit=$((${LIMIT:-40} * ${SLOW:-1})); budget=$((${BUDGET:-300} * ${SLOW:-1})); bad=0; runs=0
 new() { # NAME FROM OFFSET:HEX ... : a copy of an input with other settings
   [[ $1 =~ ${ONLY:-.} ]] || return
-  local p; cp "$K/$2.tpr" "$1.tpr" && chmod u+w "$1.tpr" || return
-  for p in "${@:3}"; do printf "$(sed 's/../\\x&/g' <<< "${p#*:}")" | dd of="$1.tpr" bs=1 seek="${p%%:*}" conv=notrunc status=none; done
+  local p ok=yes; rm -f "$1.tpr"; cat "$K/$2.tpr" > "$1.tpr" || ok=no # no chmod: some network drives don't allow it
+  for p in "${@:3}"; do printf "$(sed 's/../\\x&/g' <<< "${p#*:}")" | dd of="$1.tpr" bs=1 seek="${p%%:*}" conv=notrunc status=none || ok=no; done
+  [ $ok = yes ] || { echo "$1: can't write the input" | tee -a runs.txt; bad=$((bad + 1)); rm -f "$1.tpr"; }
 }
 take() { # NAME FROM ATOMS BOX X V : the last frame of FROM.trr (box, positions, velocities) into NAME.tpr, at these places of the file
   [[ $1 =~ ${ONLY:-.} ]] || return
@@ -396,7 +404,7 @@ def main():
             table(Path(k))
         return 0
     if len(a) >= 2 and a[0] == "prepare" and all(k in CASES for k in a[2:]):
-        prepare(Path(a[1]), a[2:] or (CARD if flags["--short"] else [k for k in CASES if k != "egfr4"]), flags["--short"], warm)
+        prepare(Path(a[1]), a[2:] or (CARD if flags["--short"] else [k for k in CASES if k not in ("egfr4", *TILTED)]), flags["--short"], warm)
         return 0
     if len(a) >= 3 and a[0] == "judge" and all(k in CASES for k in a[3:]):
         out, kit = Path(a[1]), Path(a[2])

@@ -2,7 +2,7 @@
 """The judge itself against GROMACS: energies and forces of whole systems, and whole steps with coupling.
 
     GMX_D=.../bin/gmx_d python3 -B against_stock.py WORK [NAME ...]     double precision (2021.7 is enough), CPU, runs with -nsteps 0 only
-    AA3_PORIN: folder with the run inputs of the CHARMM-GUI membrane, made by gmx_d grompp
+    AA3_PORIN: folder with the run inputs of the CHARMM-GUI membrane, made by gmx_d grompp; AA3_TILTED: that of make_tilted.py
     GMX=.../bin/gmx ...    adds AMBER19SB in OPC water, constraints on all bonds, position and torsion restraints: GROMACS 2025 or later, single precision
 
 Part 1: every energy term within 2e-9 of the potential energy; virial and pressure tensor, with the virial of the constraints, within 1e-6 of what the kinetic
@@ -23,11 +23,13 @@ from aa3judge import files, forces as fo, judge, step, tpr  # noqa: E402
 WORK3 = HERE.parents[1] / ".work/aa_v3"
 DATA, MORE = Path(os.environ.get("AA3_DATA", WORK3 / "shared")), Path(os.environ.get("AA3_MORE", WORK3 / "opus/inputs"))
 INPUTS = Path(os.environ.get("AA3_INPUTS", WORK3 / "lyra/inputs"))
+TILTED = Path(os.environ.get("AA3_TILTED", INPUTS / "tilted"))
 PORIN = Path(os.environ.get("AA3_PORIN", DATA / "charmm_gui/double"))
 ONE = {"c27": DATA / "reference/c27/one.tpr", "a99": DATA / "reference/a99/one.tpr", "opl": DATA / "reference/opl/one.tpr", "c27k": DATA / "reference/c27k/one.tpr",
        "mix": DATA / "reference/mix/bench.tpr", "tip4p": DATA / "reference/a99/npt_semi.tpr", "dhfr": DATA / "reference/dhfr/bench.tpr",
        "crambin": DATA / "hecbiosim/crambin_20k.tpr", "water": MORE / "tip4pew/judge.tpr", "popc": MORE / "popc/judge.tpr", "gbp": DATA / "hecbiosim/gbp_70k.tpr",
-       "egfr": DATA / "hecbiosim/egfr_membrane_465k.tpr", "porin": PORIN / "step7_production.tpr", "porin-held": PORIN / "step6.3_equilibration.tpr", **{k: INPUTS / f"{k}.tpr" for k in ("opc", "bonds", "rest", "rest-all", "rest-com", "small")}}
+       "egfr": DATA / "hecbiosim/egfr_membrane_465k.tpr", **{k: TILTED / f"{k}.tpr" for k in ("dodecahedron", "octahedron", "prism", "aquaporin")},
+       "porin": PORIN / "step7_production.tpr", "porin-held": PORIN / "step6.3_equilibration.tpr", **{k: INPUTS / f"{k}.tpr" for k in ("opc", "bonds", "rest", "rest-all", "rest-com", "small")}}
 SINGLE = ("opc", "bonds", "rest", "rest-all", "rest-com", "small")                           # made by GROMACS 2026, which the double precision version can't read
 STEPS = [("c27", "npt_iso", 3), ("a99", "npt_semi", 3), ("opl", "npt_iso", 0), ("c27", "one", 2), ("a99", "one", 2), ("opl", "one", 2), ("c27k", "one", 2)]
 
@@ -70,7 +72,7 @@ def compare(name, work):
     q = fo.evaluate(S, x, L, y.P)
     t0, o = time.time() - t0, y.step.advance(0, x, f["v"].astype(float), L, None, q)
     d = {k: v[0] for k, v in judge.judge_energies(y, o, q, e, L, 1.0, 1.0)["terms"].items()}
-    scale = {"energies": abs(e["Potential"]), "virial": e["Kinetic En."], "pressure": 2 * fo.PRESFAC / float(np.prod(L)) * e["Kinetic En."]}
+    scale = {"energies": abs(e["Potential"]), "virial": e["Kinetic En."], "pressure": 2 * fo.PRESFAC / fo.volume(L) * e["Kinetic En."]}
     worst = {}
     for k, v in d.items():
         kind = "virial" if k[:4] == "Vir-" else "pressure" if k[:4] == "Pres" else "energies" if k not in ("Temperature", "Volume") and k[:4] != "Box-" else None

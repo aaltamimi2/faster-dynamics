@@ -7,7 +7,7 @@ import math
 import numpy as np
 
 from . import noise
-from .forces import BOLTZ, PRESFAC, PhysicsError, near, total_virial, evaluate
+from .forces import BOLTZ, PRESFAC, PhysicsError, near, total_virial, evaluate, volume
 
 
 # ------------------------------------------------------------------------------------------------------------------------- constraints
@@ -283,7 +283,7 @@ class Stepper:
         out = {"free": vu, "lam": lam, "heat": heat, "F": F, "r": r}
         ek2 = self.kinetic(vc)
         out["ek"] = ek2
-        V = float(np.prod(L))
+        V = volume(L)
         if self.p_step(s) or energies:
             if self.every > 1 and self.mesh_step(s):                                   # stock: constraint forces that belong to the plain forces
                 vp = v * lam[self.S["tc"]][:, None] + (fast + slow) * (self.im * dt)[:, None]
