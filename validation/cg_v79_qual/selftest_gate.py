@@ -19,7 +19,9 @@ END = "GMX5X_PATH_END loop=universal flags=0x0 searches=13 new_plans=0 graphs=2 
 CLASSIC = "GMX5X_PATH_END renewals=5 flags=0x0 graph_nodes=133 graph_edges=132 all_serial=1 fallbacks=0"             # V78's loop
 AGAIN, UNCOUNTED = END.replace("card_faults=0", "card_faults=1"), END.replace(" card_faults=0", "")
 SPEC["workflow"]["archetypes"] = ["CHAIN_1", "SLAB_1"]
-CARD = SPEC["drift"]["long_run"]["searches"] // len(SPEC["drift"]["cards"])                     # searches that one card has to do, in nine starts
+PATH = "GMX5X_PATH loop=universal charges=1734,ewald chargebricks=36(4x3),r=5.501 ewald=mesh(48x48x48,planes) terms=none GMX5X_SEARCH=10"
+MANY = END.replace("searches=13", f"searches={SPEC['long_run']['searches'] // 4}")                                 # four starts are just enough
+DONE = "GMX5X_NATIVE complete steps=50000000 loop=universal warnings=0"
 
 
 def tpr(n):
@@ -46,8 +48,10 @@ def release():
         r[f"drift/{c}.json"] = {"sif_sha256": IMAGE, "rows": {
             "bulk/a": {"verdict": "PASS", "beads": 10000, "nvt_drift": {"mean": 50.0, "limit": 150.0}, "npt_minus_nvt": {"mean": -5.0, "limit": 726.0}, "paths": good},
             "dihedrals/b": {"verdict": "PASS", "beads": 10000, "npt_drift_per_1000_beads": 80.0, "limit": 95.0, "stock_last_log_value": 80.0, "paths": good},
-            "long/c": {"verdict": "PASS", "beads": 90000, "nvt_drift": {"mean": 50.0, "limit": 1350.0}, "npt_minus_nvt": {"mean": -5.0, "limit": 6534.0}, "tpr_sha256": [tpr("long"), tpr("long2")] if c == "v100" else tpr("long"),
-                       "paths": {**good, "searches": {str(CARD // 9): 8, str(CARD - CARD // 9 * 8): 1}, "ewald": {"mesh(60x60x60,planes)": 9}, "chargebricks": {"96(4x4),r=4.400": 9}}}}}
+            }}
+    r["long/a100.json"] = {"image_sha256": IMAGE, "cases": {"a": {"tpr_sha256": tpr("long"), "stops": 0, "path": [PATH, PATH], "path_end": [MANY, MANY], "complete": [DONE, DONE]},
+                                                                "b": {"tpr_sha256": tpr("long2"), "stops": 0, "path": [PATH], "path_end": [MANY], "complete": [DONE]}}}
+    r["long/v100.json"] = {"image_sha256": IMAGE, "cases": {"a": {"tpr_sha256": tpr("long"), "stops": 0, "path": [PATH], "path_end": [MANY], "complete": [DONE]}}}
     for c in SPEC["workflow"]["cards"]:
         r[f"workflow/{c}.json"] = {"image_sha256": IMAGE, "cases": {n: {"stages": [{"name": "run", "exit_code": 0, "facts": {"steps": True, "census": True}, "path_end": END, "steps": 1000}]} for n in SPEC["workflow"]["archetypes"]}}
     r["refusals/options.json"] = {"image_sha256": IMAGE, "cases": {f: {"tpr_sha256": tpr(f"r{i}"), "exit_code": 1, "reason": f, "files_written": 0} for i, f in enumerate(REFUSE)}}
@@ -126,19 +130,24 @@ PLANTED = [      # what is wrong, file, place in it, new value (None = delete), 
     ("run without the engine's last line, as after a silent fallback", "judge/v100.lyra.json", ("cases", "b1", "path_end"), None, "judge/v100.lyra/b1: path"),
     ("run with an empty last line", "judge/v100.lyra.json", ("cases", "b0", "path_end"), "", "judge/v100.lyra/b0: path"),
     ("drift run with a flag", "drift/v100.json", ("rows", "bulk/a", "paths", "flags"), {"0x0": 8, "0x1": 1}, "drift/v100/bulk/a: path"),
-    ("long runs with too few searches", "drift/v100.json", ("rows", "long/c", "paths", "searches"), {str(CARD // 9): 8, str(CARD - CARD // 9 * 8 - 1): 1}, "drift: long runs"),
-    ("long run doesn't count its searches", "drift/v100.json", ("rows", "long/c", "paths", "searches"), None, "drift: long runs"),
-    ("no long run on one card", "drift/v100.json", ("rows", "long/c"), None, "drift: long runs"),
-    ("long run on V78's loop", "drift/v100.json", ("rows", "long/c", "paths", "loop"), {"classic": 9}, "drift: long runs"),
-    ("one start of the long run with the direct sum", "drift/v100.json", ("rows", "long/c", "paths", "ewald"), {"mesh(60x60x60,planes)": 8, "direct(columns=900)": 1}, "drift: long runs"),
-    ("long run doesn't say mesh or direct sum", "drift/v100.json", ("rows", "long/c", "paths", "ewald"), None, "drift: long runs"),
-    ("long run without charge lists", "drift/v100.json", ("rows", "long/c", "paths", "chargebricks"), {"none": 9}, "drift: long runs"),
-    ("long run in a box without charges on a constraint", "census/kit.json", ("long.tpr", "charged_constraints"), 0, "drift: long runs"),
-    ("long run in a box with few charges", "census/kit.json", ("long.tpr", "charged"), 1699, "drift: long runs"),
-    ("one of the long runs in another box", "census/kit.json", ("long2.tpr", "charged_constraints"), 0, "drift: long runs"),
-    ("input of a long run not in the census", "census/kit.json", ("long2.tpr", "sha256"), OTHER, "drift: long runs"),
-    ("long run doesn't name its input", "drift/v100.json", ("rows", "long/c", "tpr_sha256"), None, "drift: long runs"),
-    ("steps repeated in a long run", "drift/v100.json", ("rows", "long/c", "paths", "card_faults"), {"0": 8, "1": 1}, "drift/v100/long/c: repeated steps"),
+    ("one search too few", "long/a100.json", ("cases", "a", "path_end", 1), MANY.replace("searches=1250000", "searches=1249999"), "long runs: searches"),
+    ("long run doesn't count its searches", "long/v100.json", ("cases", "a", "path_end", 0), END.replace("searches=13 ", ""), "long runs: searches"),
+    ("long run on V78's loop", "long/v100.json", ("cases", "a", "path", 0), PATH.replace("universal", "classic"), "long runs: searches"),
+    ("one start of a long run with the direct sum", "long/a100.json", ("cases", "a", "path", 1), PATH.replace("ewald=mesh(48x48x48,planes)", "ewald=direct(columns=900)"), "long runs: searches"),
+    ("long run without charge lists", "long/v100.json", ("cases", "a", "path", 0), PATH.replace("chargebricks=36(4x3),r=5.501", "chargebricks=none"), "long runs: searches"),
+    ("long run doesn't say how it went", "long/v100.json", ("cases", "a", "path"), None, "long runs: searches"),
+    ("long run in a box without charges on a constraint", "census/kit.json", ("long.tpr", "charged_constraints"), 0, "long runs: searches"),
+    ("long run in a box with few charges", "census/kit.json", ("long2.tpr", "charged"), 1699, "long runs: searches"),
+    ("input of a long run not in the census", "census/kit.json", ("long2.tpr", "sha256"), OTHER, "long runs: searches"),
+    ("long run doesn't name its input", "long/v100.json", ("cases", "a", "tpr_sha256"), None, "long runs: searches"),
+    ("long run of another image", "long/v100.json", ("image_sha256",), OTHER, "long/v100: image"),
+    ("long run stopped", "long/a100.json", ("cases", "a", "path_end", 0), MANY.replace("flags=0x0", "flags=0x80000"), "long/a100/a: path"),
+    ("long run stopped without a last word", "long/a100.json", ("cases", "a", "stops"), 1, "long/a100/a: stops"),
+    ("long run has no end", "long/a100.json", ("cases", "a", "path_end"), [], "long/a100/a: path"),
+    ("flag cured by new lists", "long/a100.json", ("cases", "a", "path_end", 0), MANY.replace("new_plans=0", "new_plans=1"), "long/a100/a: lists"),
+    ("excluded charges too far apart in a long run", "long/v100.json", ("cases", "a", "complete", 0), DONE.replace("warnings=0", "warnings=131072"), "long/v100/a: lists"),
+    ("long run doesn't say if there were warnings", "long/v100.json", ("cases", "a", "complete"), None, "long/v100/a: lists"),
+    ("steps repeated in a long run", "long/a100.json", ("cases", "b", "path_end", 0), MANY.replace("card_faults=0", "card_faults=1"), "long/a100/b: path"),
     ("only one ensemble", "drift/v100.json", ("rows", "bulk/a", "npt_minus_nvt"), None, "both ensembles"),
     ("workflow stage failed", "workflow/v100.json", ("cases", "SLAB_1", "stages", 0, "exit_code"), 1, "workflow/v100/SLAB_1/run"),
     ("interactions lost at the import", "workflow/v100.json", ("cases", "SLAB_1", "stages", 0, "facts", "census"), False, "workflow/v100/SLAB_1/run"),
@@ -187,7 +196,7 @@ def main():
             node[last] = value
         code, text = gate(r)
         test(name, code == 1 and any(line.startswith("FAIL") and need in line for line in text.splitlines()), text)
-    for name, drop, need in (("card missing", f"judge/{CARDS[1]}.", f"judge/{CARDS[1]}: receipts"), ("no drift receipt", "drift/v100.json", "drift/v100: receipt"), ("no timing", "speed/h100.json", "speed/h100: receipt"), ("no PLUMED runs", "plumed/rtx4080.json", "plumed/rtx4080: receipt"),
+    for name, drop, need in (("card missing", f"judge/{CARDS[1]}.", f"judge/{CARDS[1]}: receipts"), ("no drift receipt", "drift/v100.json", "drift/v100: receipt"), ("no long runs", "long/", "long runs: searches"), ("no timing", "speed/h100.json", "speed/h100: receipt"), ("no PLUMED runs", "plumed/rtx4080.json", "plumed/rtx4080: receipt"),
                              ("no compiler report", "compiler/report.json", "compiler: report"), ("no mutation tests", "mutations/judge.json", "mutations: receipts"), ("no census", "census/kit.json", "coverage: ")):
         r = {k: v for k, v in release().items() if not k.startswith(drop)}
         code, text = gate(r)

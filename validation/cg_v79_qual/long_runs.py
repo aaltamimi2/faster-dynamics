@@ -1,0 +1,54 @@
+#!/usr/bin/env python3
+"""Receipt for the long runs that look for rare faults of the charge lists (long_run in gate_spec.json), from what tests/v79/orion_v79_held.sh leaves behind.
+
+    long_runs.py OUT RELEASE CARD        writes RELEASE/long/CARD.json and RELEASE/census/long_CARD.json; exit code = number of runs that aren't clean
+
+OUT has a folder for each run, BOX.LOOP.NUMBER, with prod.tpr, md.log and a stopN.log for each stop. Runs meant for V78's loop are only named in the receipt.
+With GMX5X_SEARCH these runs renew their lists far more often than usual. That hides energy drift, so they are no drift tests.
+Clean means: an end, no stop, no repeated steps, no new lists on the way, no warnings.
+
+Environment: IMAGE_SHA256, GMX = stock's gmx, for the census."""
+import json
+import os
+import pathlib
+import re
+import sys
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import census  # noqa: E402
+from plumed_kit import repeats  # noqa: E402
+
+
+def lines(files, word):
+    return [q.strip() for f in files for q in re.findall(rf"^{word} .*$", f.read_text(errors="replace"), re.M)]
+
+
+def main():
+    if len(sys.argv) != 4:
+        print(__doc__)
+        return 2
+    out, release, card = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2]), sys.argv[3]
+    runs, boxes, others, bad = {}, {}, [], 0
+    for tpr in sorted(out.glob("*/prod.tpr")):
+        d = tpr.parent
+        if ".classic." in d.name:
+            others.append(d.name)
+            continue
+        stops = sorted(d.glob("stop*.log"))
+        logs = [f for f in (*stops, d / "md.log") if f.exists()]
+        c = boxes[f"{d.name}/prod.tpr"] = census.census(tpr)
+        end, complete = lines(logs, "GMX5X_PATH_END"), lines(logs, "GMX5X_NATIVE complete")
+        runs[d.name] = {"tpr_sha256": c["sha256"], "stops": len(stops), "path": lines(logs, "GMX5X_PATH"), "path_end": end, "complete": complete}
+        fine = not stops and end and all("flags=0x0 " in q and " new_plans=0 " in q and repeats(q) == 0 for q in end) and len(complete) == len(end) and all(q.endswith(" warnings=0") for q in complete)
+        bad += not fine
+        print(f"{d.name}: {c['charged']} charges, {c['charged_constraints']} constraints between two of them, {sum(int(n) for q in end for n in re.findall(r'searches=([0-9]+)', q))} searches, "
+              f"{len(stops)} stops" + ("" if fine else f", NOT CLEAN: {' '.join([end[-1][:200], *(q.split()[-1] for q in complete[-1:])]) if end else 'no closing line'}"))
+    for kind, name, content in (("long", card, {"image_sha256": os.environ["IMAGE_SHA256"], "cases": runs, "not_judged": others}), ("census", f"long_{card}", boxes)):
+        (release / kind).mkdir(parents=True, exist_ok=True)
+        (release / kind / f"{name}.json").write_text(json.dumps(content, indent=1) + "\n")
+    print(f"{len(runs)} runs, {bad} not clean" + (f"; for V78's loop and not judged: {', '.join(others)}" if others else ""))
+    return min(bad, 99) if runs else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

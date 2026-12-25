@@ -11,7 +11,9 @@ RELEASE is a folder:
     judge/CARD.json           double-precision judge: cases with "tpr_sha256" and "checks" {name: {"value", "limit"}}
     judge/CARD.NAME.json      more receipts of the same card. If gate_spec.json lists NAME under "whole_program", every case also needs "path_end", the line with which the engine ends
     drift/CARD.json           energy drift, rows with mean and limit, and "paths" {field: {value: how often}} over all starts: "loop" from the GMX5X_ROUTE lines, "flags", "fallbacks" and "card_faults"
-                              from the GMX5X_PATH_END lines. Long runs also need "tpr_sha256" (one or a list), "searches" from the GMX5X_PATH_END lines, and "ewald" and "chargebricks" from the GMX5X_PATH lines
+                              from the GMX5X_PATH_END lines
+    long/CARD.json            long_runs.py: runs that only look for rare faults, cases with "tpr_sha256", "stops", and the lines GMX5X_PATH, GMX5X_PATH_END and
+                              GMX5X_NATIVE complete of all starts as "path", "path_end" and "complete"
     speed/CARD.json           paired timing against the last release
     workflow/CARD.json        qualify.py: whole workflows of all archetypes
     plumed/CARD.json          plumed_kit.py check: "plumed" {"version", "libtorch"}, cases with "script_sha256", "path_end" (one line per start) and "checks" {name: {"value", "limit"}}
@@ -27,8 +29,10 @@ Rules
   - A run without the engine's closing line fails: if mdrun quietly fell back to GROMACS's own loop, all numbers would be right.
   - After a flag the universal loop repeats the same steps. If the flag doesn't come again, the loop goes on and counts a fault of the card (card_faults); the flags stay 0x0. A race between our own kernels
     looks the same, so a test with such a fault fails. If it comes again on another card, the program is wrong. V78's loop repeats nothing and doesn't have this field.
-  - Rare faults only show up in long runs. gate_spec.json says how many searches the drift runs need in boxes like those in which V77's charge lists failed (long_run). Only runs count in which the
-    universal loop used the mesh and lists of charges: V78's loop, the direct sum and all pairs without lists (up to 384 charges) would test something else.
+  - Rare faults only show up in long runs. gate_spec.json says how many searches they need in boxes like those in which V77's charge lists failed (long_run). Only runs count in which the universal
+    loop used the mesh and lists of charges: V78's loop, the direct sum and all pairs without lists (up to 384 charges) would test something else. A stop fails the release wherever it happens.
+    If a flag comes back even with fresh tables, the loop makes new lists with more room and goes on with flags=0x0 card_faults=0. A sort that fails each time from the same state would end like that,
+    and a mix-up that fills no list shows at most as a warning. So the long runs, whose boxes keep their size, may have neither new lists nor warnings.
   - A failed number may be accepted by a ruling in release.json: {"check": exact name, "by": who, "why": reason}. It stays visible in the verdict.
 """
 import argparse
@@ -268,17 +272,26 @@ class Gate:
                 if self.engine in want["names_loop"]:
                     self.tell(f"{where}: repeated steps", loops and faults == ({"0"} if "universal" in loops else set()), f"loops {sorted(loops) or 'not counted'}, card faults {sorted(faults) or 'not counted'}")
             self.lines.append(f"drift      {card:9s} {len(r['rows'])} systems, closest to a limit {far:.0%}")
-        if self.engine in want["names_loop"]:
-            searches, long = 0, want["long_run"]
-            for row in (row for r in got.values() for row in r["rows"].values()):
-                inputs, used = row.get("tpr_sha256", []), row.get("paths", {})
-                boxes = [self.features.get(q, {}) for q in ([inputs] if isinstance(inputs, str) else inputs)]
-                lists = set(used.get("loop", {})) == {"universal"} and used.get("ewald") and all(q.startswith("mesh(") for q in used["ewald"]) and "none" not in used.get("chargebricks", {"none": 1})
-                if lists and boxes and all(b.get("charged_constraints", 0) > 0 and b["charged"] >= long["charges"] for b in boxes):
-                    searches += sum(int(q) * n for q, n in used.get("searches", {}).items())
-            self.tell("drift: long runs with mesh and charge lists", searches >= long["searches"], f"{searches} of {long['searches']} searches in boxes with {long['charges']} charges or more and constraints between two of them")
-            self.lines.append(f"long runs  {searches / 1e6:.1f} million searches with mesh and charge lists")
         self.known("drift", got, lambda r: set(r["rows"]))
+
+    def long_runs(self):
+        want, got, total = self.spec["long_run"], self.receipts("long"), 0
+        for card, r in got.items():
+            self.image(f"long/{card}", r)
+            searches = 0
+            for name, c in r["cases"].items():
+                self.chain(f"long/{card}/{name}", c.get("path_end"))
+                self.tell(f"long/{card}/{name}: stops", c.get("stops") == 0, f"{c.get('stops')} stops")
+                plans, warnings = ([path_line(q).get(k) for q in c.get(part) or []] for part, k in (("path_end", "new_plans"), ("complete", "warnings")))
+                self.tell(f"long/{card}/{name}: lists", len(plans) == len(warnings) and {*plans, *warnings} == {"0"}, f"new lists {plans}, warnings {warnings}")
+                box, starts = self.features.get(c.get("tpr_sha256"), {}), [path_line(q) for q in c.get("path", [])]
+                lists = starts and all(p.get("loop") == "universal" and p.get("ewald", "").startswith("mesh(") and p.get("chargebricks", "none") != "none" for p in starts)
+                if lists and box.get("charged_constraints", 0) > 0 and box["charged"] >= want["charges"]:
+                    searches += sum(int(path_line(q).get("searches", 0)) for q in c["path_end"])
+            total += searches
+            self.lines.append(f"long runs  {card:9s} {len(r['cases'])} runs, {searches / 1e6:.1f} million searches with mesh and charge lists")
+        if self.engine in want["engines"]:
+            self.tell("long runs: searches", total >= want["searches"], f"{total} of {want['searches']} with mesh and charge lists, in boxes with {want['charges']} charges or more and constraints between two of them")
 
     def speed(self):
         want, got, last = self.spec["speed"], self.receipts("speed"), self.release.get("previous_engine")
@@ -391,7 +404,7 @@ class Gate:
         self.lines.append(f"coverage   {done} of {len(self.support['accept'])} features judged on {need} or more cards, {len(self.refused & set(refuse))} of {len(refuse)} refusals tested")
 
     def run(self):
-        for part in (self.provenance, self.compiler, self.judge, self.drift, self.speed, self.workflow, self.plumed, self.refusals, self.mutations, self.coverage):
+        for part in (self.provenance, self.compiler, self.judge, self.drift, self.long_runs, self.speed, self.workflow, self.plumed, self.refusals, self.mutations, self.coverage):
             part()
         rulings, open_, ruled = {r["check"]: r for r in self.release.get("rulings", [])}, [], []
         for name, why in self.bad:
