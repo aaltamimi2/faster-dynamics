@@ -46,7 +46,9 @@ box has become too small for V78. The state has to be as close to FP64 as after 
 `FIRST=universal` rehearses that with a program that has no V78 loop; the check "V78's loop did the first part" fails then, and only that one.
 
 A step that writes a frame normally gets new pair lists, so its forces say nothing about lists that have aged. Where every step is written, `GMX5X_OUTPUT_KEEPS_LISTS=1` leaves the lists alone, and the
-judge asks the log whether that has worked (`searches=`). One more run (`silent`) writes nothing at all in its first part and works in graphs, as production does. Where it stops, it has to have the same
+judge asks the log whether that has worked (`searches=`). Which pairs such a list may lack depends on its radius, and that comes from the log of the same part of the run: a second part with another run
+input makes a plan of its own (`no_nested_site` on 25 December: first 1.281 nm for ten steps, then 1.213 nm for seven). If the engine plans anew in the middle of a part, the log doesn't name the new
+radius; the judge then goes on with the old one. One more run (`silent`) writes nothing at all in its first part and works in graphs, as production does. Where it stops, it has to have the same
 x, v and box as the run that was judged step by step, to the last bit; only beads that the end of a part puts back into the box are rounded once more. So what the judge says about each step holds for a
 run without output, too. The contract (section 6) promises these bits if all forces are on the engine's grid. If the bits differ, it is an error, except in the following cases, where the state has to be
 as close to FP64 as after any other stretch (with PLUMED: as close to the run that wrote every step). The first three were seen on a card on 25 December 2026:

@@ -24,12 +24,14 @@ BIG = 5000                                                         # beads; larg
 def trial(d, tag, plant=None, steps=12, stop=0, seed=1):
     """Runs the engine on the system in d and judges it. stop: ends there and starts again; -1: judged from frames 20 steps apart, each by itself and one from the other.
     -11: stops after step 11 and starts again, and only the second part is judged: its first step couples the temperature right after one that moved the box, and no frame tells what the thermostat has seen.
-    -2, -3: like 0 and -1, but the engine has pair lists that end 0.1 nm behind the cutoff and are made every ten steps, and says so. More than 384 charges have lists of their own then, made every 20 steps."""
-    lists, alone, stop = None, stop == -11, abs(stop) if stop == -11 else stop
+    -2, -3: like 0 and -1, but the engine has pair lists that end 0.1 nm behind the cutoff and are made every ten steps, and says so. More than 384 charges have lists of their own then, made every 20 steps.
+    -12: like -2, but it stops after step 11, and the second part has a plan of its own: lists that end 0.08 nm behind the cutoff and are made every seven steps. V79 plans anew if the second part has another run input."""
+    lists, later, alone, stop = None, None, stop == -11, abs(stop) if stop == -11 else stop
     if stop < -1:
-        s, stop = judge.System(Path(d) / "run.tpr"), stop + 2
+        s, other, stop = judge.System(Path(d) / "run.tpr"), stop == -12, 11 if stop == -12 else stop + 2
         own = (s.P["rq"] + 0.1, 20, s.P["rq"], s.P["beta"]) if len(s.S["charged"]) > 384 else None
         lists = judge.Lists(max(s.P["rc"], s.P["rq"] if s.P["kind"] == "field" and not own else 0.0) + 0.1, 10, own)
+        later = lists._replace(radius=lists.radius - 0.02, every=7) if other else None
     if stop == -1:
         s = judge.System(Path(d) / "run.tpr")
         e = Engine(s, plant, seed, lists=lists)
@@ -54,11 +56,11 @@ def trial(d, tag, plant=None, steps=12, stop=0, seed=1):
         e.write(work / "a")
         parts = [work / "a"]
         if stop:
-            e = Engine(s, plant if plant and plant.stage != "restart" else None, seed + 1, make, cpt)
+            e = Engine(s, plant if plant and plant.stage != "restart" else None, seed + 1, make, cpt, later)
             e.go(steps)
             e.write(work / "b")
             parts.append(work / "b")
-        lists = e.lists if e.honest else lists
+        lists = [lists, later] if later else e.lists if e.honest else lists
         parts = parts[1:] if alone else parts
         s = judge.System(d / "run.tpr", plumed=(lambda S: pl.Plumed(S, d / "plumed.dat", folders["judge"], shadow=judge.energy_limit(S["tpr"].ir))) if biased else None)
         extra = [] if alone else [judge.start(s, next(files.read_trr(f"{parts[0]}.trr")))]
@@ -95,6 +97,7 @@ def main():
         jobs += [(k, None, -11) for k in ("sites_mesh", "slab", "groups", "pull_prints") if k in have and (not names or k in names)]
         jobs += [(k, None, -1) for k in ("chains", "sites_mesh", "pr_semi", "pr_aniso", "groups", "intervals", "octahedron", "pull_plate", "long_cable", "cables", "frozen", "skew") if k in have and (not names or k in names)]
         jobs += [(k, None, j) for k in ("plain", "salts", "sites_mesh", "prism", "pr_aniso", "types512", "held_charges", "melt_2") for j in (-2, -3) if k in have and (not names or k in names)]
+        jobs += [(k, None, -12) for k in ("plain", "salts") if k in have and (not names or k in names)]
         jobs += [(p.system, p, p.stop) for p in ALLOWED if not names or p.system in names]
     if "plants" in what:
         jobs += [(p.system, p, p.stop) for p in PLANTS if not names or any(k in p.name or k == p.system for k in names)]
@@ -104,7 +107,7 @@ def main():
             continue
         files.room()
         t = time.time()
-        title = p.name if p else "a perfect engine" + {-1: ", judged from frames 20 steps apart", -2: " with pair lists for ten steps", -11: ", only its second part",
+        title = p.name if p else "a perfect engine" + {-1: ", judged from frames 20 steps apart", -2: " with pair lists for ten steps", -11: ", only its second part", -12: ", stopped after 11 steps, with other pair lists after that",
                                                        -3: " with pair lists for ten steps, judged from frames 20 steps apart"}.get(stop, f", stopped after {stop} steps" if stop else "")
         if name not in have:
             print(f"??   {name}: {title}: no such system", flush=True)

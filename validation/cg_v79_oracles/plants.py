@@ -1121,6 +1121,12 @@ for stop_, how_ in ((-2, ""), (-3, ", seen from frames 20 steps apart")):
     plant(f"the lists of the charges are never made again, not every 20 steps as the program says{how_}", "melt_2", "input", 30, stop=stop_)(lambda e: charge_lists(e, every=10 ** 9))
 
 
+@plant("after a restart the pair lists end 0.03 nm earlier than the program says", "plain", "input", 30, stop=-12)
+def _(e):
+    if e.lists.every == 7:                                         # the plan of the second part
+        shorter(e, 0.03)
+
+
 @plant("the lists of the charges are planned for 2.5 times the energy that they may lose, and the program says so", "melt_2", "input", 30, stop=-2)
 def _(e):
     charge_lists(e, 0.04)

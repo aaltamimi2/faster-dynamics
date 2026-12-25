@@ -335,8 +335,8 @@ def one_run(name, kit, folder, mode):
         elif mode == "takeover":
             want -= first["step"] - s.t.ir.init_step
             extra += handed_over(s, c, folder, first)
-        lists = pair_lists(d)
-        recs = list(judge.steps(s, parts, [k.with_suffix(".edr") for k in parts] if mode not in ("steps", "restart", "silent") else None, lists=lists, search=searches(d)))
+        plans = [next(iter(lines_of(k.with_suffix(".log"))), "") or path_line(d) for k in parts]            # with another run input a second part makes new plans: judge each part by its own
+        recs = list(judge.steps(s, parts, [k.with_suffix(".edr") for k in parts] if mode not in ("steps", "restart", "silent") else None, lists=[judge.Lists.read(w) for w in plans], search=searches(plans[-1])))
         if mode == "signal" and recs:
             extra.append(Check("stopped by the signal", f"at step {recs[0]['step']}", yes(recs[0]["step"] > 0)))
             if (d / "again").is_dir():                             # the launcher once more, with the same command
@@ -411,9 +411,9 @@ def pair_lists(d):
     return judge.Lists.read(path_line(d))
 
 
-def searches(d):
-    """Every how many steps the program looks for the neighbours anew and puts all beads into the box for that; None if it doesn't say."""
-    n = re.search(r"\bsearch=(\d+)", path_line(d))
+def searches(line):
+    """Every how many steps the program looks for the neighbours anew and puts all beads into the box for that, from its line GMX5X_PATH; None if it doesn't say."""
+    n = re.search(r"\bsearch=(\d+)", line)
     return int(n[1]) if n else None
 
 

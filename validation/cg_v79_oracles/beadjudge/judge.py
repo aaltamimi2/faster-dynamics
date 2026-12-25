@@ -252,8 +252,9 @@ def as_seen(before, fr, begin, search):
 
 def steps(sys_, source, edr=None, first=None, last=None, edge_ulps=3.0, on_step=None, lists=None, search=None):
     """Yields a record for each step that can be judged. A step that comes twice in a row is taken as the end of one part of the run and the start of the next: PLUMED starts anew there, too.
-    lists: the run has kept its lists over the steps it has written, so some pairs may be missing. search: see as_seen."""
+    lists: the run has kept its lists over the steps it has written, so some pairs may be missing; a list of them if the parts of the run have plans of their own. search: see as_seen."""
     q, made = sys_.step, [None, None]
+    lists, *others = lists if isinstance(lists, list) and lists else [lists]
     en = {}
     for e in ([edr] if isinstance(edr, (str, Path)) else edr or []):
         en.update({int(k["step"]): k for k in (files.read_edr(e) if isinstance(e, (str, Path)) else [e])})
@@ -276,6 +277,7 @@ def steps(sys_, source, edr=None, first=None, last=None, edge_ulps=3.0, on_step=
                 q.plumed = q.plumed.again()
             old, begin = {**old, "f": fr["f"]}, s
             made = [old, old]                                                                # the next part has made lists of its own
+            lists = others.pop(0) if others else lists
             continue
         if old is not None and s == old["step"] + 1 and all(f[k] is not None for f in (old, fr) for k in ("x", "v")):
             u = old["step"]
