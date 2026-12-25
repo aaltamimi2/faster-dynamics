@@ -85,7 +85,7 @@ Speedup against V77 with RC3 and with RC4, each measured in its own session (**b
   - **SURF1033x2 on the RTX 4080, V78:** in the first round the short run was disturbed (0.53 s in the graph instead of 0.19 s). That makes the difference too small and the round look too fast (65.9 µs per step), so only the second round counts (78.2 µs). The long runs alone put V78 1.7 % behind V77 there, the table shows 2.9 %.
   - **POPG 10k on the SFF Ada, V77:** V77 renewed its plan in both rounds and took 65.7 and 75.2 µs per step (see "A speed bug"), so its full speed was not measured. The table uses V77's runs from the RC3 session with the same image, input and kind of card: 41.7 µs in both rounds.
 - **Clock and power** were recorded under load, ten times per second.
-- **Bead counts** from the logs: B 67,566, SURF1149 67,704, SURF102 67,683, SURF674 91,300, SURF1033x2 180,476, SC 23k 21,290, DOPE 18k 17,798, POPG 10k 9,479, DOPE 71k 71,192, POPG 71k 68,664, POPC/DOPE 142k 142,384, POPC/CHOL 139k 135,464.
+- **Bead counts** from the logs, virtual sites included: B 67,566, SURF1149 67,704, SURF102 67,683, SURF674 91,300, SURF1033x2 180,476, SC 23k 23,210 (1,920 of them virtual sites), DOPE 18k 17,798, POPG 10k 9,839 (360 of them virtual sites), DOPE 71k 71,192, POPG 71k 71,224 (2,560 of them virtual sites), POPC/DOPE 142k 142,384, POPC/CHOL 139k 139,544 (4,080 of them virtual sites).
 - **Launch time of the A100 and the H100:** 1.8 and 1.3 µs, measured like on the other cards, from kernel traces of V76.1b.
 - **"With L2"** uses the list sizes of V77. Those of V78 are not included.
 
@@ -102,7 +102,7 @@ Speedup against V77 with RC3 and with RC4, each measured in its own session (**b
 
 - **Cause:** when a box length exceeds that of the TPR by 3 %, the engine renews the plan of the mesh. From then on V77 sorts the charges and rebuilds their lists in every step, instead of only after a neighbor search. Writing a checkpoint rebuilds the whole engine and ends this state. The fix is one line of host code.
 - **How much it costs:** two V77 runs of POPG 10k in the RC2 session took 129.8 instead of 94.3 µs per step on the V100, and 65.0 instead of 40.9 µs on the SFF Ada. In the RC3 session one took 90.8 instead of 59.4 µs on the A100. These are averages over the run, including the part before the renewal.
-- **Checked on GPUs (LYRA):** a DOPE membrane whose plan is renewed at step 200. RC2 needed 488 and 483 launches per 50 steps afterwards instead of 390 and 385 (RTX 4080). RC3 stays at 390 and 385 on all six cards, and a run with graphs ends in the same bits as one without. RC4 passes the same test on the RTX 4080, the H100 and the A4500.
+- **Checked on GPUs (LYRA):** a DOPE membrane whose plan is renewed at step 200. RC2 needed 488 and 483 launches per 50 steps afterwards instead of 390 and 385 (RTX 4080). RC3 stays at 390 and 385 on all six cards, and a run with graphs ends in the same bits as one without. RC4 passes the same test on all six cards.
 - **V77 in production:** affected are boxes with the mesh at constant pressure, if they grow by more than 3 %. Until they run on V78, a shorter checkpoint interval (`-cpt`) limits the loss.
 - **Both rounds of one V77 pair were hit:** POPG 10k on the SFF Ada, where V77 took 65.7 and 75.2 instead of 41.7 µs per step. V77's full speed is taken from the RC3 session there. Against V77 as it ran here, V78 is 2.01 and 2.30 times as fast.
 - **With the direct sum a renewal costs nothing:** V78 renewed its plan in POPG 10k on the SFF Ada (32.80 µs per step in that round, 32.70 in the other).
