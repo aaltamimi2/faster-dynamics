@@ -130,10 +130,11 @@ def near_pairs(b, name, count):
     sys.exit(f"{name}: only {len(out)} pairs of molecules are close enough")
 
 
-def walls(b, *pairs):
-    """Keeps the two groups of each of these pairs within 0.4 of the box. Without that every pair that isn't held gets to 0.49 sooner or later, and there GROMACS and V79 stop (PULL_4 did in step 17,344)."""
-    far = round(0.4 * min(np.diag(b.h)), 1)
-    return [{"type": "flat-bottom", "geometry": "distance", "k": 1000, "start": "no", "init": far, "groups": (f"P{i}A", f"P{i}B")} for i in pairs]
+def walls(b, pairs, apart=()):
+    """Keeps the two groups of these pairs within 0.4 of the box. Without that every pair that isn't held gets to 0.49 sooner or later, and there GROMACS and V79 stop (PULL_4 did in step 17,344).
+    Pairs in apart stay 2 nm apart, too: they give the direction of an angle, whose forces have no limit when the two groups lie on top of each other."""
+    c = {"geometry": "distance", "k": 1000, "start": "no"}
+    return [{"type": "flat-bottom", "init": round(0.4 * min(np.diag(b.h)), 1), **c, "groups": (f"P{i}A", f"P{i}B")} for i in pairs] + [{"type": "flat-bottom-high", "init": 2, **c, "groups": (f"P{i}A", f"P{i}B")} for i in apart]
 
 
 def pull_distances(b):
@@ -144,7 +145,7 @@ def pull_distances(b):
     c = [{"type": "umbrella", "geometry": "distance", **g(1)}, {"type": "umbrella", "geometry": "direction", "vec": "1 1 0", "rate": 0.0002, **g(2)},
          {"type": "constant-force", "geometry": "direction", "vec": "0 0 1", "k": -60, **g(3)}, {"type": "constant-force", "geometry": "distance", "k": 40, **g(4)},
          {"type": "flat-bottom", "geometry": "distance", "k": 400, "start": "no", "init": 1.5, **g(5)}, {"type": "flat-bottom", "geometry": "direction", "vec": "0 1 1", "k": 200, "start": "no", "init": -1.0, **g(6)}]
-    return b, pull(c + walls(b, 2, 3, 6), list(parts)), index(parts)
+    return b, pull(c + walls(b, (2, 3, 6)), list(parts)), index(parts)
 
 
 def pull_cylinder(b):
@@ -168,14 +169,15 @@ def pull_periodic(b):
 
 
 def pull_angles(b):
-    """The geometries for angles and for directions between groups, and an absolute reference; averages and components in the output."""
+    """The geometries for angles and for directions between groups, and an absolute reference; averages and components in the output.
+    The dihedral turns by 400 degrees in the whole run. It must not turn further: beyond 720 GROMACS doesn't fold its reference back far enough, and the force gets a wrong size and sign (V79 does the same)."""
     pairs = near_pairs(b, "CHAIN_A", 6)
     parts = {f"P{i}{s}": np.arange(q.start, q.stop) for i, p in enumerate(pairs, 1) for s, q in zip("AB", p)}
     g = lambda *n: {"groups": tuple(f"P{i}{s}" for i in n for s in "AB")}
-    c = [{"type": "umbrella", "geometry": "angle", "k": 300, **g(1, 2)}, {"type": "umbrella", "geometry": "dihedral", "k": 200, "rate": 0.05, **g(1, 2, 3)}, {"type": "flat-bottom-high", "geometry": "angle-axis", "vec": "0 0 1", "k": 300, "start": "no", "init": 170, **g(4)},
+    c = [{"type": "umbrella", "geometry": "angle", "k": 300, **g(1, 2)}, {"type": "umbrella", "geometry": "dihedral", "k": 200, "rate": 0.02, **g(1, 2, 3)}, {"type": "flat-bottom-high", "geometry": "angle-axis", "vec": "0 0 1", "k": 300, "start": "no", "init": 170, **g(4)},
          {"type": "constant-force", "geometry": "direction-relative", "k": 50, **g(5, 6)}, {"type": "flat-bottom-high", "geometry": "distance", "k": 300, "init": 0.5, **g(3)},
          {"type": "umbrella", "geometry": "direction", "vec": "0 0 1", "k": 500, "groups": (0, "P4A")}]
-    return b, {**pull(c + walls(b, 1, 2, 3, 4, 5, 6), list(parts)), **{f"pull-{q}": "yes" for q in ("print-com", "print-ref-value", "print-components", "xout-average", "fout-average")}}, index(parts)
+    return b, {**pull(c + walls(b, (1, 2, 3, 4, 5, 6), (1, 2, 4, 6)), list(parts)), **{f"pull-{q}": "yes" for q in ("print-com", "print-ref-value", "print-components", "xout-average", "fout-average")}}, index(parts)
 
 
 def frozen(b):
