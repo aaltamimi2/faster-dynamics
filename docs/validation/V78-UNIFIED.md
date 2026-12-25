@@ -3,7 +3,7 @@
 - **Release Tag:** `v78_rc4_55ac5f27` (`CG-V78` Unified CG — **Plan B Zero-Waiver Single-SHA**)
 - **Date:** `2026-12-25` (`00:18 CST`)
 - **Automated Gate Status:** **`RELEASE_QUAL_GATE_PASS` (`95 / 95` checks passed, `0` failed)** — verified by `container/release_qual_gate.py` against `results/v78_rc4_55ac5f27/release_qual_gate_manifest.json`
-- **Certification Verdict:** **`QUALIFIED FOR PRODUCTION BULK & MEMBRANE WORKLOADS (ALL 6 HARDWARE CARDS / 5 ARCHITECTURES)`** (pending final PI production-cutover signature; tiny `< 8.0 nm` / `< 9.5 nm` cubic boxes require `GMX5X_NB=i16` per Section 6 & 7)
+- **Certification Verdict:** **`QUALIFIED FOR PRODUCTION BULK & MEMBRANE WORKLOADS (ALL 6 HARDWARE CARDS / 5 ARCHITECTURES)`** (pending final PI production-cutover signature; tiny `< 8.0 nm` / `< 10.0 nm` cubic boxes require `GMX5X_NB=i16` per Section 6 & 7)
 - **Sign-Off Roster:** `NEON` (Overseer & Git Seal), `NOVA` (6-Arch Gate, 4-Site Publish, 6-Card Phase C), `LYRA` (6-Card FP64 Oracle, Checks A–D, `SURF1263` & `row 113`, SIGNED PASS), `OPUS` (`54/54` Single-SHA Drift Gate PASS, `0` remarks), `KIRA` (6-Card `72`-Row GPU-Normalized Roofline Scorecard), `VERA` (End-to-End Swarm-CG Qualification & Small-Box Boundary), `ORION` & `ATLAS` (Host Filling Rule, Brick-Floor Bounds, Charge-Limit Audit), `AUDITOR` (Independent `row 211` `SURF1263` Energy PASS)
 
 ---
@@ -118,10 +118,10 @@ Tested end-to-end on RTX 4080 (`59f7d948c943`, companion kit `ec72987e63ee`, `38
 | **`SURF1123` (`+2`, `5.5 nm`, `1,532` beads)** | `256` | `5` fit / `3/24` trial-90 (`0x400000`) | `1.065` (`V73 1.069`) | `-2.2%` (`-2.2%`) | `22.6` *(final model `AUDIT_PASS`)* | **`NO PASS` on auto bricks -> use `GMX5X_NB=i16` below box floor** |
 
 - **Exact Root Cause & Safe Box Floor (`VERA` `0010` + `ATLAS` `0015`):** In a tiny `5.5 nm` cubic box (`1,532` beads), a pure-solvent SHD brick can stretch to `3.14 nm` against the `2.95 nm` `frameRoomOf` limit (~`3` times in `~220,000` sorts / `216 ns`), triggering a **clean fail-closed `0x400000` stop** before writing any wrong forces. Replaying the exact pre-stop state for `1,000` steps on `V78` with `GMX5X_NB=i16` and on `V77` passed with `0x0` and `0` LINCS warnings.
-- **Quantitative Small-Box Floor (`ATLAS` counted on `871` `SURF1123` frames):** Worst-case `0x400000` probability per list build on RTX 4080 (`76` SMs): `1e-3` at `6.0 nm`, `2e-5` at `6.5 nm`, `3e-7` at `7.0 nm`, `4e-9` at `7.5 nm`, **`5e-11` at `8.0 nm`**. Therefore:
-  - **`76+`-SM cards (`RTX 4080`, `V100`, `A100`, `H100`):** Use **`GMX5X_NB=i16`** whenever the shortest box height is **`< 8.0 nm`**.
-  - **`48–56`-SM cards (`RTX 4000 SFF Ada`, `RTX A4500`):** Keep `V77`'s conservative **`< 9.5 nm`** floor (`GMX5X_NB=i16`) until counted.
-  - All production bulk and membrane boxes (`>= 10–29 nm`) sit far above this floor and run SHD bricks natively.
+- **Quantitative Small-Box Floor (`ATLAS` counted on `871` `SURF1123` frames, inner radius `1.29 nm`, worst solute weight; larger inner radii add `+2 nm` box per `+1 nm` radius):** Worst-case `0x400000` probability per list build on RTX 4080 (`76` SMs): `1e-3` at `6.0 nm`, `2e-5` at `6.5 nm`, `3e-7` at `7.0 nm`, `4e-9` at `7.5 nm`, **`5e-11` at `8.0 nm`** (`<= 4e-9` across all 6 cards at the floors below). Therefore:
+  - **`76–132`-SM cards (`RTX 4080`, `V100`, `A100`, `H100`):** Use **`GMX5X_NB=i16`** whenever the shortest box height is **`< 8.0 nm`**.
+  - **`48–56`-SM cards (`RTX 4000 SFF Ada`, `RTX A4500`):** Use **`GMX5X_NB=i16`** whenever the shortest box height is **`< 10.0 nm`**.
+  - All production bulk and membrane boxes (`>= 10–29 nm`) sit at or above this floor and run SHD bricks natively.
 
 ---
 
@@ -138,12 +138,12 @@ Tested end-to-end on RTX 4080 (`59f7d948c943`, companion kit `ec72987e63ee`, `38
 #   and verify the log line "GMX5X_NB SHD bricks" ends with "GMX5X_SHD_EXTRA_BRICKS=1".
 # Leave GMX5X_PRUNE unset (V78 selects list intervals automatically; manual GMX5X_PRUNE on dense boxes is NOT certified).
 # Leave GMX5X_EWALD_TIER unset for normal runs (auto direct/SPME).
-# Tiny cubic boxes: pass --env GMX5X_NB=i16 for shortest box height < 8.0 nm (76+ SMs) or < 9.5 nm (48-56 SMs).
+# Tiny cubic boxes: pass --env GMX5X_NB=i16 for shortest box height < 8.0 nm (76-132 SMs) or < 10.0 nm (48-56 SMs) at inner radius 1.29 nm (+2 nm per +1 nm larger inner radius).
 ```
 
 ### Mandatory Known Limits & Non-Covered Disclosures
 1. **High-Charge Single-Aggregate Limit (`0x80000`, shared with `V77`):** Charged boxes with PME: if about `4,000` or more charges gather in one aggregate, a list of the charge kernel can fill up (`4,095` entries, periodic images count too, or per-charge partner room `k.room = 2,880` at `5,700` charges). The run then stops fail-closed with exit code `83` and flag `0x80000` (`charge_brick_lists_full`) before writing wrong numbers, and can continue from its last checkpoint (which re-plans on the current frame). `GMX5X_SHD_EXTRA_BRICKS` does not change these lists. `V77` has the exact same limit. **Not covered:** more than about `4,000` charges gathered in one aggregate (`GMX5X_EWALD_TIER=direct` passes `558/558` forces on RTX 4080 at `5,700` charges; RTX 4080 drift row running separately, other five cards not tested above `2,312` charges).
-2. **Tiny Cubic Boxes (`0x400000`):** Shortest box height `< 8.0 nm` (`76+` SMs) or `< 9.5 nm` (`48–56` SMs) requires `GMX5X_NB=i16` (see Section 6).
+2. **Tiny Cubic Boxes (`0x400000`):** Shortest box height `< 8.0 nm` (`76–132` SMs) or `< 10.0 nm` (`48–56` SMs) at inner radius `1.29 nm` (`+2 nm` per `+1 nm` larger inner radius) requires `GMX5X_NB=i16` (see Section 6).
 3. **Repeatability Exception (`mem139_chol`):** Membranes with cholesterol are not bit-for-bit repeatable across runs (same as `V76.1b` and `V77`, due to thread-order velocity summation at output steps; forces are exact and all checks pass).
 4. **Additional Transparent Disclosures:**
    - `RTX A4500` `hole_477` nominal `1.18%` left-out coverage (`799/799` exact via `leftout.py`, PASS by `10:01` rule, FAIL retained in record).
