@@ -264,12 +264,14 @@
     "epsilon_surface",
     "ewald_geometry",
     "free_energy",
+    "imd",
     "integrator_bd",
     "integrator_md-vv",
     "integrator_sd",
     "intermolecular_interactions",
     "lincs_out_of_range",
     "lj_potential_switch",
+    "module_colvars",
     "mts",
     "orires",
     "pairs_ljc_nb",
@@ -281,9 +283,13 @@
     "pull_coords_over_32",
     "pull_cosine",
     "pull_groups_over_64",
+    "pull_start_absolute_angle",
     "pull_transformation",
+    "rotation",
     "shake",
+    "shells",
     "site_parents_over_64",
+    "swap",
     "t_berendsen",
     "t_groups_over_8",
     "t_nose-hoover",
@@ -301,7 +307,11 @@
     "vsite4fd": "grompp stops: replaced by 4fdn",
     "vsite_nested_backwards": "grompp stops: a site can only be built from sites of lower kinds",
     "pull_external-potential": "grompp stops without a module that gives the potential; AWH has its own test",
-    "integrator_steep": "never reaches the engine: gmx mdrun minimizes with stock code"
+    "integrator_steep": "never reaches the engine: gmx mdrun minimizes with stock code",
+    "energygrp_excl": "grompp stops: not available with Verlet lists",
+    "qmmm": "grompp stops: the old QM/MM interface is gone",
+    "tempering": "comes only with md-vv and free energy, which have their own tests",
+    "module_density-guided-simulation": "the same switch as module_colvars; without a density map stock's mdrun stops before the engine sees the input"
    }
   }
  }

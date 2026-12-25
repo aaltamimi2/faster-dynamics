@@ -17,7 +17,7 @@ The judge doesn't repeat the dynamics, so chaos plays no part. It takes the fram
 Numbers: colvar, bias, hills    largest deviation of a column, relative to its largest value, beyond the digits that were printed
          lost_lines, lost_hills  steps that are missing or there twice (the step of a restart is printed twice, as by stock)
          bias_force              1 - projection of (engine - stock without PLUMED) on PLUMED's forces: 0 if the bias is there once, on the right beads, in the right direction, at the right step
-         relF                    rms deviation of all forces, relative to the rms force; single pairs right at the cutoff are left out (at_cutoff)
+         relF                    rms deviation of all forces, relative to the rms force; pairs right at the cutoff are left out (at_cutoff)
          virial                  largest deviation of the nine elements, relative to the largest element of the bias virial
          pressure                pressure against 2 / 3V (kinetic energy - virial), in bar
          exit_code               0 if the launcher ends with 99 after SIGTERM and the same command then finishes the run, and if a run that PLUMED stops ends with 0, as a finished one
@@ -450,24 +450,25 @@ def bias_forces(path, n):
 
 
 def at_cutoff(d, x, h):
-    """What single pairs right at the cutoff add to a difference d of forces: their forces, their virial, their number. The rounding of the positions decides whether such a pair counts, so within 3 units in the last
-    place it may fall on either side, as in the judge of single steps. With 25,900 beads that happens in every third frame, and one pair of 0.6 kJ/mol/nm is enough for a relF of 3e-5."""
+    """What pairs right at the cutoff add to a difference d of forces: their forces, their virial, the number of beads concerned. The rounding of the positions decides whether such a pair counts, so within 3 units in the
+    last place it may fall on either side, as in the judge of single steps. Each bead is looked at on its own: the engine computes a pair once for each of its beads, and in a tilted box the two can round differently.
+    With 25,900 beads there is such a pair in every third frame, and one of 0.6 kJ/mol/nm is enough for a relF of 3e-5."""
     out, virial, n = np.zeros_like(d), np.zeros((3, 3)), 0
     beads = np.nonzero(abs(d).max(1) > 0.02)[0]
-    if not 1 < len(beads) < 1000:                                                                    # so many beads aren't the work of single pairs
+    if len(beads) > 1000:                                                                             # so many beads aren't the work of single pairs
         return out, virial, n
-    i, j = np.triu_indices(len(beads), 1)
-    r = x[beads[j]].astype(float) - x[beads[i]]
-    for m in (2, 1, 0):
-        r -= np.round(r[:, m] / h[m, m])[:, None] * h[m]
-    length = np.linalg.norm(r, axis=1)
-    for k in np.nonzero(abs(length - CUTOFF) < 3 * np.spacing(np.float32(abs(x).max())))[0]:
-        a, b, u = beads[i[k]], beads[j[k]], r[k] / length[k]
-        force = np.clip((d[b] - out[b] - d[a] + out[a]) @ u / 2, -1, 1) * u
-        out[a] -= force
-        out[b] += force
-        virial -= 0.5 * np.outer(r[k], force)
-        n += 1
+    x, near = x.astype(float), 3 * np.spacing(np.float32(abs(x).max()))
+    for i in beads:
+        r = x[i] - x
+        for m in (2, 1, 0):
+            r -= np.round(r[:, m] / h[m, m])[:, None] * h[m]
+        length = np.linalg.norm(r, axis=1)
+        for j in np.nonzero(abs(length - CUTOFF) < near)[0]:
+            u = r[j] / length[j]
+            force = np.clip((d[i] - out[i]) @ u, -1, 1) * u
+            out[i] += force
+            virial -= 0.25 * np.outer(r[j], force)
+            n += 1
     return out, virial, n
 
 
@@ -585,7 +586,7 @@ def score(folder, energies=energies):
         value["exit_code"] = sum(p["code"] != (99 if p["until"] == "stop" else 0) for p in parts)
     log = folder / "w0/run.log"
     path = re.findall(r"^.*GMX5X_PATH.*END.*$", log.read_text(errors="replace"), re.M) if log.exists() else []
-    return {"script_sha256": info["script_sha256"], "tpr_sha256": info["tpr_sha256"], "path_end": path[-1].strip() if path else "", "pairs_at_cutoff": single, "checks": {c: {"value": float(f"{q:.3g}"), "limit": LIMITS[c]} for c, q in value.items()}}
+    return {"script_sha256": info["script_sha256"], "tpr_sha256": info["tpr_sha256"], "path_end": path[-1].strip() if path else "", "beads_at_cutoff": single, "checks": {c: {"value": float(f"{q:.3g}"), "limit": LIMITS[c]} for c, q in value.items()}}
 
 
 def check(folder):
@@ -597,7 +598,7 @@ def check(folder):
 
 def show(name, result):
     bad = [c for c, q in result["checks"].items() if not q["value"] <= q["limit"]]
-    print(f"{name:17s}{'FAIL' if bad else 'PASS'}  " + "  ".join(f"{c} {q['value']:g}{' (limit ' + format(q['limit'], 'g') + ')' if c in bad else ''}" for c, q in result["checks"].items()) + (f"  ({n} single pairs at the cutoff left out)" if (n := result["pairs_at_cutoff"]) else ""), flush=True)
+    print(f"{name:17s}{'FAIL' if bad else 'PASS'}  " + "  ".join(f"{c} {q['value']:g}{' (limit ' + format(q['limit'], 'g') + ')' if c in bad else ''}" for c, q in result["checks"].items()) + (f"  (pairs right at the cutoff left out at {n} beads)" if (n := result["beads_at_cutoff"]) else ""), flush=True)
 
 
 # ------------------------------------------------------------------------------------------------------- without an engine
@@ -730,8 +731,8 @@ def spoil(out):
         with open(f / "w0/run.trr", "ab") as g:
             write_frame(g, 5000, 100.0, h, x, v, q)
 
-    def lose(low, high):
-        """Takes away the forces of the pairs with a distance between these two among the first 2,000 beads."""
+    def lose(low, high, sides=2):
+        """Takes away the forces of the pairs with a distance between these two among the first 2,000 beads, or only the force on one of the two."""
         def damage(f):
             kept = list(frames(f / "w0/run.trr"))
             with open(f / "w0/run.trr", "wb") as g:
@@ -743,11 +744,12 @@ def spoil(out):
                     length, q = np.linalg.norm(r, axis=1), q.astype(float)
                     for k in np.nonzero((length > low) & (length < high))[0]:
                         q[i[k]] -= 0.61 * r[k] / length[k]
-                        q[j[k]] += 0.61 * r[k] / length[k]
+                        q[j[k]] += 0.61 * r[k] / length[k] * (sides == 2)
                     write_frame(g, s, t, h, x, v, q)
         return damage
     return [("some pairs lost just inside the cutoff", "npt_bias_virial", lose(CUTOFF - 1e-3, CUTOFF - 1e-5), "relF"),
             ("pairs right at the cutoff that only one program counts", "npt_bias_virial", lose(CUTOFF - 2e-6, CUTOFF + 2e-6), None),
+            ("pairs right at the cutoff that act on one of their beads only", "npt_bias_virial", lose(CUTOFF - 2e-6, CUTOFF + 2e-6, 1), None),
             ("no bias force", "npt_bias_virial", forces("npt_bias_virial", lambda q, b, s: q - b[s]), "bias_force"),
             ("bias force twice", "npt_bias_virial", forces("npt_bias_virial", lambda q, b, s: q + b[s]), "bias_force"),
             ("bias force on the next bead", "npt_bias_virial", forces("npt_bias_virial", lambda q, b, s: q - b[s] + np.roll(b[s], 1, 0)), "bias_force"),
@@ -795,13 +797,13 @@ def selftest(states, out, names):
             kept = {q: q.read_bytes() for q in [f / "parts.json", *f.glob("w?/COLVAR"), *f.glob("w?/HILLS"), *f.glob("w?/run.trr")]}
             wrong = damage(f)
             result = score(f, wrong if callable(wrong) else honest(f))
-            result, pairs = result["checks"], result["pairs_at_cutoff"]
+            result, pairs = result["checks"], result["beads_at_cutoff"]
             for q, data in kept.items():
                 q.write_bytes(data)
             found = [c for c, q in result.items() if not q["value"] <= q["limit"]]
             good = check in found if check else pairs and not found
             bad += not good
-            print(f"{('found ' if check else 'passed') if good else 'MISSED' if check else 'ALARM '}  {name:17s}{text}: " + (", ".join(f"{c} {result[c]['value']:g}" for c in found) if check else f"{pairs} pairs, relF {result['relF']['value']:g}"), flush=True)
+            print(f"{('found ' if check else 'passed') if good else 'MISSED' if check else 'ALARM '}  {name:17s}{text}: " + (", ".join(f"{c} {result[c]['value']:g}" for c in found) if check else f"{pairs} beads, relF {result['relF']['value']:g}"), flush=True)
         shutil.rmtree(f)
     print(f"{'PASS' if not bad else 'FAIL'}: {bad} surprises", flush=True)
     return bad

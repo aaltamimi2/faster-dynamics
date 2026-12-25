@@ -363,6 +363,8 @@ class Census:
                 f.add("pull_moving")
             if "0" in (c.get("group[0]"), c.get("group[1]")):
                 f.add("pull_absolute_reference")
+            if c.get("group[0]") == "0" and c.get("start") == "true" and c.get("geometry") in ("angle", "dihedral"):      # grompp measures the start value wrongly there
+                f.add("pull_start_absolute_angle")
         if len(self.pull) > 1:
             f.add("pull_coords_over_1")
         if any(beads > 1 and centre < 0 for beads, centre in list(zip(self.pull_groups, self.pull_centres))[1:]):
@@ -378,7 +380,8 @@ class Census:
         # everything else has to be at its default
         for key, value in ir.items():
             leaf = key.split(".")[-1]
-            if ("free_energy" in f and re.search(r"lambda|^sc-|dhdl|dh-hist", key)) or key.startswith("mts-level") or re.match(r"awh\d*-", key):      # its own settings come with it
+            if ("free_energy" in f and re.search(r"lambda|^sc-|dhdl|dh-hist", key)) or re.match(r"mts-level|awh\d*-|rot-|IMD-", key) or \
+                    ("swap" in f and re.match(r"swap-|massw_split|coupl-steps|cyl[01]-|bulk-offset|threshold|.*-in-[AB]$", key)):      # its own settings come with it
                 continue
             if "." in key:
                 if leaf == "active" and value == "true":

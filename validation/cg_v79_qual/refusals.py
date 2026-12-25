@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run inputs that the engine has to refuse, one for every feature on the refusal list of support.json.
+"""Run inputs that the engine has to refuse, one for every feature on the refusal list of support.json and one for every pair that it doesn't take together.
 
     refusals.py make STATES OUT [NAME ...]      NAME.tpr: the box TERM_1 with exactly one thing that the engine doesn't support
     refusals.py run OUT RECEIPT.json            starts the engine on each of them (GMX, ENGINE as in plumed_kit.py)
@@ -22,7 +22,7 @@ sys.path.insert(0, str(HERE))
 import census  # noqa: E402
 from archetypes import settings  # noqa: E402
 from boxes import Kind, grompp, groups, index, retype, tile, write  # noqa: E402
-from suite import alone, load, pull  # noqa: E402
+from suite import alone, load, pull, starts  # noqa: E402
 
 
 def mdp(**changes):
@@ -90,6 +90,31 @@ def cmap(b):
     return b, {}, "", f"[ cmaptypes ]\n{kinds} 1 24 24\\\n{values}\n"
 
 
+def shells(b):
+    """The first bead type becomes a type of shell particles."""
+    return b, {}, "", lambda text: text.replace(" A ", " S ", 1)
+
+
+def colvars(b):
+    pathlib.Path("colvars.dat").write_text("colvar {\n name d\n distance {\n group1 { atomNumbers 1 2 }\n group2 { atomNumbers 5 6 }\n }\n}\nharmonic {\n colvars d\n centers 0.5\n forceConstant 100\n}\n")
+    return b, {"colvars-active": "yes", "colvars-configfile": "colvars.dat"}, "", ""
+
+
+def tilted(**changes):
+    """Couplings that would change the angles of a tilted box. Beads overlap at the new border, but the engine has to stop before it computes anything."""
+    def f(b):
+        b.h = b.h.copy()
+        b.h[1, 0] = 0.3 * b.h[0, 0]
+        return b, {"pcoupl": "Parrinello-Rahman", "tau-p": 12, **{k.replace("_", "-"): v for k, v in changes.items()}}, {}, ""
+    return f
+
+
+def swap(b):
+    kind = lambda name: np.concatenate([np.arange(q.start, q.stop) for q in starts(b, name)])
+    parts = {"SPLIT_A": kind("G96_A")[:6], "SPLIT_B": kind("G96_A")[-6:], "SOLV": kind("SOLV"), "IONS": kind("ION_P")}
+    return b, {"swapcoords": "Z", "swap-frequency": 100, "split-group0": "SPLIT_A", "split-group1": "SPLIT_B", "solvent-group": "SOLV", "iontypes": 1, "iontype0-name": "IONS"}, index(parts), ""
+
+
 NO_P = {"pcoupl": "no"}
 ROWS = {
     "acceleration": mdp(acc_grps="SOLV", accelerate="0.01 0 0"),
@@ -124,15 +149,19 @@ ROWS = {
     "epsilon_surface": mdp(coulombtype="PME", epsilon_surface=1),
     "ewald_geometry": mdp(coulombtype="PME", ewald_geometry="3dc"),
     "free_energy": mdp(free_energy="yes", couple_moltype="TRI_A", couple_lambda1="none", couple_intramol="yes", init_lambda=0.5, nstdhdl=100, calc_lambda_neighbors=0),
+    "imd": mdp(IMD_group="G96_A"),
     "integrator_bd": mdp(integrator="bd", bd_fric=1000, tcoupl="No", **NO_P),
     "integrator_md-vv": mdp(integrator="md-vv", **NO_P),
     "integrator_sd": mdp(integrator="sd", tcoupl="No"),
     "intermolecular_interactions": lambda b: (b, {}, "", "END[ intermolecular_interactions ]\n[ bonds ]\n1 7 6 1.0 10\n"),
     "lj_potential_switch": mdp(vdw_modifier="Potential-switch", rvdw_switch=0.9),
     "lincs_out_of_range": mdp(lincs_iter=9),
+    "module_colvars": colvars,
     "mts": mdp(mts="yes", mts_levels=2, mts_level2_factor=2, mts_level2_forces="dihedral"),
     "orires": once("orientation_restraints", [(p, f"1 1 {i} 3 1.0 1.0 1.0") for i, p in enumerate(((0, 1), (0, 2), (0, 3), (1, 2), (1, 3), (2, 3)), 1)], orire="yes", orire_fc=1, orire_fitgrp="G96_A"),
     "pairs_ljc_nb": term("pairs_nb", (0, 3), "1 0.1 -0.1 0.1 0.001"),
+    "p_parrinello-rahman_anisotropic+box_tilted": tilted(pcoupltype="anisotropic", ref_p="1 1 1 0 0 0", compressibility="3e-4 3e-4 3e-4 0 0 0"),
+    "p_parrinello-rahman_surface-tension+box_tilted": tilted(pcoupltype="surface-tension", ref_p="0 1", compressibility="3e-4 3e-4"),
     "parameter_not_finite": term("bonds", (0, 2), "6 nan 100"),
     "periodic_molecules": mdp(periodic_molecules="yes"),
     "polarization": term("polarization", (0, 2), "1 0.001"),
@@ -141,8 +170,12 @@ ROWS = {
     "pull_coords_over_32": pulling(*[{}] * 33),
     "pull_cosine": pulling({"dim": "N N Y"}, pull_group1_pbcatom=-1),
     "pull_groups_over_64": pulling(*[{"geometry": "angle", "groups": tuple(f"G{4 * i + k}" for k in (1, 2, 3, 4))} for i in range(17)], n=68, beads=1),
+    "pull_start_absolute_angle": lambda b: pulling({"geometry": "angle", "groups": (0, "G1", "G2", "G3"), "origin": " ".join(f"{q + 0.5:.3f}" for q in b.x[0])}, n=3)(b),
     "pull_transformation": pulling({}, {"geometry": "transformation", "expression": "2*x1", "groups": ()}),
+    "rotation": mdp(rotation="yes", rot_ngroups=1, rot_group0="G96_A", rot_type0="iso", rot_vec0="0 0 1", rot_rate0=0.01, rot_k0=100),
     "shake": mdp(constraint_algorithm="shake"),
+    "shells": shells,
+    "swap": swap,
     "t_berendsen": mdp(tcoupl="berendsen"),
     "t_groups_over_8": with_groups(9, 1),
     "t_nose-hoover": mdp(tcoupl="nose-hoover"),
@@ -158,7 +191,8 @@ CODES = {"acceleration": "acceleration", "annealing": "annealing", "awh": "awh",
          "deform": "deform", "dispcorr_allener": "dispcorr", "dispcorr_allenerpres": "dispcorr", "electric_field": "electric-field|module", "energy_groups_over_1": "energygrps",
          "epsilon_surface": "ewald-geometry", "ewald_geometry": "ewald-geometry", "free_energy": "free-energy", "integrator_bd": "integrator", "integrator_md-vv": "integrator",
          "integrator_sd": "integrator", "intermolecular_interactions": "intermolecular", "lj_potential_switch": "vdw-modifier", "lincs_out_of_range": "lincs", "mts": "mts",
-         "parameter_not_finite": "topology|free-energy", "periodic_molecules": "periodic-molecules", "pressure_off_diagonal": "pressure-tensor", "pull_constraint": "pull-constraint", "pull_coords_over_32": "pull",
+         "imd": "imd", "module_colvars": "module", "p_parrinello-rahman_anisotropic+box_tilted": "tilted-box", "p_parrinello-rahman_surface-tension+box_tilted": "tilted-box",
+         "pull_start_absolute_angle": "pull-start", "rotation": "rotation", "shells": "shells", "swap": "swap", "parameter_not_finite": "topology|free-energy", "periodic_molecules": "periodic-molecules", "pressure_off_diagonal": "pressure-tensor", "pull_constraint": "pull-constraint", "pull_coords_over_32": "pull",
          "pull_cosine": "pull-cosine", "pull_groups_over_64": "pull", "pull_transformation": "pull-transformation", "shake": "constraint-algorithm", "site_parents_over_64": "sites",
          "t_berendsen": "tcoupl", "t_groups_over_8": "tc-grps", "t_nose-hoover": "tcoupl", "types_over_2048": "types", "vdwtype_pme": "vdwtype", "walls": "pbc"}
 FORCE_FIELD = "interaction"                          # all others: an interaction of the topology that the engine doesn't have
@@ -172,6 +206,7 @@ def reason(name, text):
 
 def make(states, out, wanted):
     out.mkdir(parents=True, exist_ok=True)
+    os.chdir(out)                                                                                     # some features need or write another file here
     table, wrong = json.load(open(HERE / "support.json"))["engines"]["v79"], 0
     for name in wanted:
         b, changes, _ = load(states, "TERM_1")
@@ -180,7 +215,7 @@ def make(states, out, wanted):
         write(b, stem, settings(changes, {"nsteps": 1000, **more}), pairs=name != "types_over_2048")
         text = pathlib.Path(f"{stem}.top").read_text()
         if top:
-            text = text + top[3:] if top.startswith("END") else text.replace("[ moleculetype ]", top + "[ moleculetype ]", 1)
+            text = top(text) if callable(top) else text + top[3:] if top.startswith("END") else text.replace("[ moleculetype ]", top + "[ moleculetype ]", 1)
             pathlib.Path(f"{stem}.top").write_text(text)
         args = []
         if groups_text:
@@ -190,18 +225,20 @@ def make(states, out, wanted):
             grompp(stem, *args, "-r", f"{stem}.g96", warnings=9)
         except SystemExit as e:
             reason = [q.strip() for q in str(e).splitlines() if q.strip() and not q.startswith(("---", "For more", "website"))]
-            print(f"{name:37s}NOT MADE: {' '.join(reason[-6:])[:400]}")
+            print(f"{name:48s}NOT MADE: {' '.join(reason[-6:])[:400]}")
             wrong += 1
             continue
         for q in ("top", "g96", "mdp", "ndx"):
             pathlib.Path(f"{stem}.{q}").unlink(missing_ok=True)
+        for q in ("colvars.dat", "imdgroup.gro", "rotref.0.trr"):
+            pathlib.Path(q).unlink(missing_ok=True)
         c = census.census(f"{stem}.tpr")
-        extra = [f for f in c["features"] if f not in table["accept"]]
+        extra = [f for f in c["features"] if f not in table["accept"]] + ["+".join(g) for g in table["not_together"] if set(g) <= set(c["features"])]
         json.dump({"name": name, "tpr_sha256": c["sha256"], "features": sorted(c["features"]), "refused": extra}, open(f"{stem}.json", "w"), indent=1)
         good = extra == [name]
         wrong += not good
-        print(f"{name:37s}{'ok' if good else 'has ' + ', '.join(extra)}", flush=True)
-    left = sorted(set(table["refuse"]) - set(ROWS))
+        print(f"{name:48s}{'ok' if good else 'has ' + ', '.join(extra)}", flush=True)
+    left = sorted({*table["refuse"], *map("+".join, table["not_together"])} - set(ROWS))
     print(f"{len(wanted) - wrong} of {len(wanted)} inputs with exactly one unsupported feature. On the list without an input: {', '.join(left) or 'none'}. Never in a .tpr: {len(table['refuse_without_test'])}")
     return wrong + len(left)
 
@@ -232,7 +269,7 @@ def run(out, receipt):
         cases[info["name"]] = {"tpr_sha256": info["tpr_sha256"], "exit_code": code, "reason": why, "files_written": len(files)}
         good = code != 0 and why and not files
         bad += not good
-        print(f"{info['name']:37s}{'refused' if good else 'WRONG'}  code {code}, {len(files)} files, {cases[info['name']]['reason'][:120]}", flush=True)
+        print(f"{info['name']:48s}{'refused' if good else 'WRONG'}  code {code}, {len(files)} files, {cases[info['name']]['reason'][:120]}", flush=True)
     json.dump({"image_sha256": os.environ.get("IMAGE_SHA256", ""), "cases": cases}, open(receipt, "w"), indent=1)
     return bad
 
@@ -246,13 +283,13 @@ def importer(program, out, accepted):
         said = (p.stdout + p.stderr).strip().split("\t")
         good = bool(reason(name, said[-1])) if wanted and said[1:2] == ["refused"] else not wanted and said[1:2] == ["ok"]
         bad += not good
-        print(f"{name:37s}{'right' if good else 'WRONG'}  {'code ' + CODES.get(name, FORCE_FIELD) if wanted else 'has to be taken'} | {' '.join(said[1:])[:200] or f'code {p.returncode}'}", flush=True)
+        print(f"{name:48s}{'right' if good else 'WRONG'}  {'code ' + CODES.get(name, FORCE_FIELD) if wanted else 'has to be taken'} | {' '.join(said[1:])[:200] or f'code {p.returncode}'}", flush=True)
     return bad
 
 
 if __name__ == "__main__":
     if sys.argv[1:2] == ["make"] and len(sys.argv) > 3:
-        sys.exit(make(pathlib.Path(sys.argv[2]), pathlib.Path(sys.argv[3]), sys.argv[4:] or list(ROWS)))
+        sys.exit(make(pathlib.Path(sys.argv[2]).resolve(), pathlib.Path(sys.argv[3]).resolve(), sys.argv[4:] or list(ROWS)))
     if sys.argv[1:2] == ["run"] and len(sys.argv) == 4:
         sys.exit(run(pathlib.Path(sys.argv[2]).resolve(), sys.argv[3]))
     if sys.argv[1:2] == ["importer"] and len(sys.argv) > 3:

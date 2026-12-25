@@ -13,6 +13,7 @@ import tempfile
 HERE = pathlib.Path(__file__).resolve().parent
 SPEC, SUPPORT = json.loads((HERE / "gate_spec.json").read_text()), json.loads((HERE / "support.json").read_text())
 V79, CARDS, ARCHES = SUPPORT["engines"]["v79"], list(SPEC["cards"]), SPEC["compiler"]["arches"]
+REFUSE = [*V79["refuse"], *map("+".join, V79["not_together"])]
 IMAGE, OTHER = "1" * 64, "2" * 64
 END = "GMX5X_PATH_END renewals=5 flags=0x0 graph_nodes=133 graph_edges=132 all_serial=1 fallbacks=0"
 SPEC["workflow"]["archetypes"] = ["CHAIN_1", "SLAB_1"]
@@ -29,7 +30,7 @@ def release():
     unit = {"kernels": 9, "spills": 0, "warnings": 0}
     r["compiler/report.json"] = {"patch_sha256": r["release.json"]["patch_sha256"], "fast_math": "OFF", "fuzz0_clean": True, "targets": {"engine.cu": {a: dict(unit) for a in ARCHES}}}
     r["census/kit.json"] = {**{f"a{i}.tpr": {"sha256": tpr(f"a{i}"), "features": V79["accept"][i::4]} for i in range(4)},
-                            **{f"r{i}.tpr": {"sha256": tpr(f"r{i}"), "features": ["types_32", f]} for i, f in enumerate(V79["refuse"])}}
+                            **{f"r{i}.tpr": {"sha256": tpr(f"r{i}"), "features": ["types_32", *f.split("+")]} for i, f in enumerate(REFUSE)}}
     for c in CARDS:
         r[f"judge/{c}.json"] = {"engine": {"libgromacs_sha256": "4" * 64}, "cases": {
             f"a{i}": {"tpr_sha256": tpr(f"a{i}"), "pass": True, "path_end": END, "checks": {"relF": {"value": 2e-6, "limit": 1e-5, "pass": True}, "energy": {"value": -0.2, "limit": 0.5, "pass": True}}} for i in range(4)}}
@@ -42,7 +43,7 @@ def release():
             "dihedrals/b": {"verdict": "PASS", "beads": 10000, "npt_drift_per_1000_beads": 80.0, "limit": 95.0, "stock_last_log_value": 80.0, "paths": good}}}
     for c in SPEC["workflow"]["cards"]:
         r[f"workflow/{c}.json"] = {"image_sha256": IMAGE, "cases": {n: {"stages": [{"name": "run", "exit_code": 0, "facts": {"steps": True, "census": True}, "path_end": END, "steps": 1000}]} for n in SPEC["workflow"]["archetypes"]}}
-    r["refusals/options.json"] = {"image_sha256": IMAGE, "cases": {f: {"tpr_sha256": tpr(f"r{i}"), "exit_code": 1, "reason": f, "files_written": 0} for i, f in enumerate(V79["refuse"])}}
+    r["refusals/options.json"] = {"image_sha256": IMAGE, "cases": {f: {"tpr_sha256": tpr(f"r{i}"), "exit_code": 1, "reason": f, "files_written": 0} for i, f in enumerate(REFUSE)}}
     r["census/scripts.json"] = {f"s{i}.dat": {"sha256": tpr(f"s{i}"), "features": SPEC["plumed"]["features"][i::len(SPEC["plumed"]["cases"])]} for i in range(len(SPEC["plumed"]["cases"]))}
     for c in SPEC["plumed"]["cards"]:
         r[f"plumed/{c}.json"] = {"image_sha256": IMAGE, "plumed": {"version": "2.9.0", "libtorch": True}, "cases": {
@@ -112,6 +113,7 @@ PLANTED = [      # what is wrong, file, place in it, new value (None = delete), 
     ("interactions lost at the import", "workflow/v100.json", ("cases", "SLAB_1", "stages", 0, "facts", "census"), False, "workflow/v100/SLAB_1/run"),
     ("archetype missing", "workflow/v100.json", ("cases", "SLAB_1"), None, "workflow/v100: all archetypes"),
     ("unsupported input accepted", "refusals/options.json", ("cases", V79["refuse"][0], "exit_code"), 0, f"coverage: {V79['refuse'][0]} is refused"),
+    ("unsupported combination accepted", "refusals/options.json", ("cases", REFUSE[-1], "exit_code"), 0, f"coverage: {REFUSE[-1]} is refused"),
     ("refused after writing files", "refusals/options.json", ("cases", V79["refuse"][1], "files_written"), 2, f"refusals/options/{V79['refuse'][1]}"),
     ("refused without a reason", "refusals/options.json", ("cases", V79["refuse"][1], "reason"), "", f"refusals/options/{V79['refuse'][1]}"),
     ("PLUMED without libtorch", "plumed/v100.json", ("plumed", "libtorch"), False, "plumed/v100: build"),

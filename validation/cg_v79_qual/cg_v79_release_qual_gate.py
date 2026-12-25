@@ -336,7 +336,8 @@ class Gate:
             ok, text = c.get("exit_code") not in (0, None) and c.get("reason") and c.get("files_written") == 0, f"exit code {c.get('exit_code')}, reason {c.get('reason')!r}, {c.get('files_written')} files written"
         self.n_refusals += 1
         if self.tell(where, ok, text):
-            out = [f for f in self.features.get(c.get("tpr_sha256"), {}).get("features", []) if f not in self.support["accept"]]
+            has = self.features.get(c.get("tpr_sha256"), {}).get("features", [])
+            out = [f for f in has if f not in self.support["accept"]] + ["+".join(g) for g in self.support["not_together"] if set(g) <= set(has)]
             if len(out) == 1:                              # only then the test shows that this one is noticed
                 self.refused.add(out[0])
 
@@ -359,10 +360,11 @@ class Gate:
         need = self.spec["coverage"]["cards"]
         for f in self.support["accept"]:
             self.tell(f"coverage: {f}", len(self.covered[f]) >= need, f"judged on {len(self.covered[f])} cards, {need} needed")
-        for f in self.support["refuse"]:
+        refuse = [*self.support["refuse"], *map("+".join, self.support["not_together"])]
+        for f in refuse:
             self.tell(f"coverage: {f} is refused", f in self.refused, "no test")
         done = sum(len(self.covered[f]) >= need for f in self.support["accept"])
-        self.lines.append(f"coverage   {done} of {len(self.support['accept'])} features judged on {need} or more cards, {len(self.refused & set(self.support['refuse']))} of {len(self.support['refuse'])} refusals tested")
+        self.lines.append(f"coverage   {done} of {len(self.support['accept'])} features judged on {need} or more cards, {len(self.refused & set(refuse))} of {len(refuse)} refusals tested")
 
     def run(self):
         for part in (self.provenance, self.compiler, self.judge, self.drift, self.speed, self.workflow, self.plumed, self.refusals, self.mutations, self.coverage):
