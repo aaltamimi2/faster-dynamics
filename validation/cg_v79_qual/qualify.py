@@ -6,6 +6,7 @@
     qualify.py selftest FOLDER OUT                       planted errors; FOLDER has md.{tpr,edr,xtc,cpt,log} of any finished run
 
 STOCK/NAME/run.{tpr,edr}: input and energies of stock's own 10 ns, as the package of package.py brings them back.
+A finished box isn't repeated; one that was cut off by a time limit starts again, and what it had written stays as NAME.cut1.
 The launcher of the release gets the same command again and again, as from a queue:
     start     stock's run input; SIGTERM, FIRST seconds after the first frame, has to give a checkpoint and exit code 99
     resume    goes on from the checkpoint until the 10 ns (UNTIL: some boxes run longer) are complete: 99 after each further SIGTERM (every SLICE seconds), 0 at the end
@@ -81,6 +82,9 @@ def run(stock, out, name):
     if (w / "stages.json").exists():
         print(f"{name}: there already")
         return 0
+    if w.exists():                                     # the time limit of a queue came in the middle of this box: it starts again, what it had written stays for a look
+        w.rename(out / f"{name}.cut{len(list(out.glob(f'{name}.cut*'))) + 1}")
+        print(f"{name}: was cut off, starts again", flush=True)
     w.mkdir(parents=True)
     first, slice_ = float(os.environ.get("FIRST", 2)), float(os.environ.get("SLICE", 40))
     stages, done, tpr = [], 0, (stock / name / "run.tpr").resolve()
@@ -103,7 +107,8 @@ def run(stock, out, name):
                 break
         if code != stages[-1]["expected_exit_code"]:
             break
-    json.dump(stages, open(w / "stages.json", "w"), indent=1)
+    (w / "stages.part").write_text(json.dumps(stages, indent=1))
+    (w / "stages.part").replace(w / "stages.json")     # it says that the box is finished, so it's there as a whole or not at all
     return int(any(q["exit_code"] != q["expected_exit_code"] for q in stages))
 
 
@@ -245,7 +250,15 @@ for q in edr xtc cpt log; do cp "$f/md.$q" run.$q; done; echo "GMX5X_PATH_END fl
     (stock / "BOX").mkdir(parents=True)
     for q in "tpr", "edr":
         (stock / "BOX" / f"run.{q}").write_bytes((folder / f"md.{q}").read_bytes())
+    for i in 1, 2:                                                                          # cut off twice, both times with a first output that the launcher would count
+        (out / "BOX").mkdir()
+        (out / "BOX" / "out.00").write_text(f"cut {i}")
+        if i == 1:
+            (out / "BOX").rename(out / "BOX.cut1")
     code = run(stock, out, "BOX")
+    tell([(out / f"BOX.cut{i}" / "out.00").read_text() for i in (1, 2)] == ["cut 1", "cut 2"] and "cut" not in (out / "BOX" / "out.00").read_text(), "a box that was cut off starts again, and its old files stay")
+    before = (out / "BOX" / "stages.json").read_bytes()
+    tell(run(stock, out, "BOX") == 0 and (out / "BOX" / "stages.json").read_bytes() == before and not (out / "BOX.cut3").exists(), "a finished box isn't repeated")
     stages = json.load(open(out / "BOX" / "stages.json"))
     tell(code == 0 and [(s["name"], s["exit_code"]) for s in stages] == [("start", 99), ("resume", 0), ("extend", 0)], "stopped, resumed, extended")
     base = energies(stock / "BOX" / "run.edr")

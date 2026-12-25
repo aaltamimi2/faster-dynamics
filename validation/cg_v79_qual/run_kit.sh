@@ -4,7 +4,8 @@
 #   run_kit.sh KIT OUT CARD [census|refusals|workflow|plumed ...]        exit code = number of parts that failed
 #
 # KIT has the folders states, suite and refuse (made by equilibrate.sh + harvest.py, suite.py and refusals.py). CARD is a name of gate_spec.json (rtx4080, v100 ...).
-# A part that has passed is not repeated, so after a break the same command goes on. OUT/PART.txt has what a part printed.
+# A part that has passed is not repeated, so after a break the same command goes on: workflow box by box, the other parts from their beginning.
+# OUT/PART.txt has what a part printed, OUT/PART.before1.txt and so on what its former starts printed: a failure that a second start doesn't show again stays visible.
 # Environment: LAUNCHER = command of the release (".../gmx5x_hpc_run.sh"), GMX = its gmx (without ENGINE's settings it is stock), IMAGE_SHA256, PLUMED, PLUMED_KERNEL.
 set -uo pipefail
 [ $# -ge 3 ] || { sed -n '2,8p' "$0"; exit 2; }
@@ -34,6 +35,10 @@ part()
 failed=0
 for p; do
     [ -e "$out/$p.ok" ] && { echo "$p passed before"; continue; }
+    if [ -e "$out/$p.txt" ]; then
+        n=1; while [ -e "$out/$p.before$n.txt" ]; do n=$((n + 1)); done
+        mv "$out/$p.txt" "$out/$p.before$n.txt"; echo "$p: start number $((n + 1)), the former one was cut off or failed"
+    fi
     echo "$(date +%T) $p"
     if part "$p" > "$out/$p.txt" 2>&1; then
         touch "$out/$p.ok"; echo "$(date +%T) $p passed"
