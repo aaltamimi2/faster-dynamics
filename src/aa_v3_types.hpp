@@ -86,10 +86,20 @@ struct AaRyckaertBellemans // dihedral type 3, and type 5 converted as grompp do
     int   i, j, k, l;
     float c[6];
 };
-struct AaPosRes // V = sum over d of k[d] / 2 (x[d] - x0[d])^2, nearest image; to be built after the other terms
+// V = sum over d of k[d] / 2 dx[d]^2 with dx = x - (x0 + frac * box), nearest image, and the virial -1/2 (dx + x0) f as in stock. refcoord-scaling
+//   no: x0 is the reference, frac = 0
+//   all: x0 = 0, frac is the reference as a fraction of the box
+//   com: x0 is the reference relative to the centre of its group, frac that centre as a fraction of the box
+struct AaPosRes // to be built after the other terms
 {
     int   i;
     float x0[3], k[3];
+    float frac[3] = { 0.0f, 0.0f, 0.0f };
+};
+struct AaDihRes // V = kd / 2 (|dphi| - dphiRad)^2 if |dphi| > dphiRad, else 0; dphi = phi - phi0Rad, from -180 to 180 degrees
+{
+    int   i, j, k, l;
+    float phi0Rad, dphiRad, kd;
 };
 struct AaCmap // phi of a[0..3], psi of a[1..4]
 {
@@ -114,6 +124,7 @@ enum ExtraEnergy : int
     kExtraCmap        = 3, // "CMAP Dih."
     kExtraDispCorr    = 4, // "Disper. corr.": no kernel adds to it, the step loop fills it in the records from the volume
     kExtraPosRes      = 5, // "Position Rest."
+    kExtraDihRes      = 6, // "Dih. Rest."
     kExtraCount       = 8,
 };
 struct AaAccumulatorsV3
@@ -224,6 +235,7 @@ struct AaSystem
     std::vector<AaPair14>            pairs14;   // every 1-4 pair of the topology, with its own C6, C12 and charge product
     std::vector<AaConstraint>        constraints;
     std::vector<AaPosRes>            posres;
+    std::vector<AaDihRes>            dihres;
 
     std::vector<float4>  wO, wH1, wH2, vO, vH1, vH2; // [nWaters], whole molecules
 

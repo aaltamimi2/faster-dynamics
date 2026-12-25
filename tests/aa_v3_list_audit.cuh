@@ -139,7 +139,7 @@ struct Audit
             const double d2 = r2(a, b);
             ++q.listed;
             if (kind == kNbFar && !(hydrogen(a) && hydrogen(b))) return; // the kernel for far pairs takes hydrogens only
-            if (kind < kNbKinds) q.closest[kind] = std::min(q.closest[kind], d2);
+            if (kind >= 0 && kind < kNbKinds) q.closest[kind] = std::min(q.closest[kind], d2);
             if (kind == kNbNear) q.farthest = std::max(q.farthest, d2);
             if (d2 < rc * rc) (ex ? haveEx : have).add(a, b);
             if (room) listed.push_back(uint64_t(uint32_t(std::min(a, b))) << 32 | uint32_t(std::max(a, b)));

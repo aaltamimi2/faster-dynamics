@@ -6,7 +6,8 @@
 //   Urey-Bradley angles, type 5             aaEvalUreyBradley                        kExtraUreyBradley
 //   periodic dihedrals, types 1, 9 and 4    aaEvalPeriodicDih (sealed), aaEvalTorsion    kEnerDihProp, kEnerDihImp
 //   Ryckaert-Bellemans, types 3 and 5       aaEvalRyckaertBellemans, aaEvalTorsion   kExtraRyckaert
-//   impropers, type 2                       aaEvalHarmImproper (sealed)              kExtraImproper
+//   impropers, type 2                       aaEvalImproper                           kExtraImproper
+//   dihedral restraints                     aaEvalImproper                           kExtraDihRes
 //   CMAP                                    aaEvalCmap                               kExtraCmap
 //   1-4 pairs                               aaEvalPair14 (sealed)                    kEnerLj14, kEnerCoul14
 //   position restraints                     aaEvalPosRes                             kExtraPosRes
@@ -239,12 +240,56 @@ AA_HD void aaEvalCmap(const AaCmapCell* cells,
     if (CalcEV) eCmap += double(v);
 }
 
-// V = sum over d of k[d] / 2 (x[d] - x0[d])^2 with the nearest image of the reference. The reference stays where it is when the box
-// changes (refcoord-scaling = no), so its place counts in the virial as in stock: Xi_dd = -1/2 (dx + x0) f.
+// V = k / 2 (|d| - width)^2 for |d| > width and 0 inside, with d = phi - phi0 from -180 to 180 degrees. An improper of type 2 has width 0.
+struct alignas(16) AaImproperRow
+{
+    int   i, j, k, l;
+    float phi0, width, kd, unused; // rad, rad, kJ/(mol rad^2)
+};
+template<bool CalcEV>
+AA_HD void aaEvalImproper(const AaImproperRow& d,
+                          float3               xi,
+                          float3               xj,
+                          float3               xk,
+                          float3               xl,
+                          float3               box,
+                          float3               invBox,
+                          float3&              fi,
+                          float3&              fj,
+                          float3&              fk,
+                          float3&              fl,
+                          double&              energy,
+                          double               vir[6])
+{
+    constexpr float twoPi = 6.2831853071795865f;
+    const AaDihGeom g     = aaDihGeometry(xi, xj, xk, xl, box, invBox);
+    float           dphi  = g.phi - d.phi0;
+    dphi -= twoPi * aaRintf(dphi / twoPi);
+    const float over = dphi > d.width ? dphi - d.width : dphi < -d.width ? dphi + d.width : 0.0f * dphi; // NaN stays NaN
+    aaDihForces<CalcEV>(g, d.kd * over, fi, fj, fk, fl, vir);
+    if (CalcEV) energy += 0.5 * double(d.kd) * double(over) * double(over);
+}
+
+// Brings two atoms at different edges of the box together: the one with the larger coordinate moves down by the length of the box, which FP32 does
+// without rounding. aaMinImage moves the first one, whichever that is; just above 0 it is rounded like a number of the size of the box then, which is
+// 0.3 kJ/(mol nm) for a C=O bond in a box of 8 nm. Found by OPUS. Only bonds are so stiff that it matters.
+AA_HD void aaTogether(float3& a, float3& b, float3 box, float3 invBox)
+{
+    const float3 s = make_float3(aaRintf((a.x - b.x) * invBox.x) * box.x, aaRintf((a.y - b.y) * invBox.y) * box.y, aaRintf((a.z - b.z) * invBox.z) * box.z);
+    a              = make_float3(a.x - fmaxf(s.x, 0.0f), a.y - fmaxf(s.y, 0.0f), a.z - fmaxf(s.z, 0.0f));
+    b              = make_float3(b.x + fminf(s.x, 0.0f), b.y + fminf(s.y, 0.0f), b.z + fminf(s.z, 0.0f));
+}
+
+// V = sum over d of k[d] / 2 dx[d]^2 with dx = x - (x0 + frac * box), nearest image. x0 stays where it is when the box changes, so it counts in the
+// virial as in stock: Xi_dd = -1/2 (dx + x0) f. The part frac * box moves with the box.
+AA_HD float3 aaPosResShift(const AaPosRes& r, float3 x, float3 box, float3 invBox)
+{
+    return aaMinImage(x, make_float3(fmaf(r.frac[0], box.x, r.x0[0]), fmaf(r.frac[1], box.y, r.x0[1]), fmaf(r.frac[2], box.z, r.x0[2])), box, invBox);
+}
 template<bool CalcEV>
 AA_HD void aaEvalPosRes(const AaPosRes& r, float3 x, float3 box, float3 invBox, float3& f, double& ePosRes, double vir[6])
 {
-    const float3 dx = aaMinImage(x, make_float3(r.x0[0], r.x0[1], r.x0[2]), box, invBox);
+    const float3 dx = aaPosResShift(r, x, box, invBox);
     f               = make_float3(-r.k[0] * dx.x, -r.k[1] * dx.y, -r.k[2] * dx.z);
     if (CalcEV)
     {
@@ -266,10 +311,11 @@ enum BondedKind : int
     kKindPerImproper   = 4,
     kKindRyckaert      = 5,
     kKindHarmImproper  = 6,
-    kKindCmap          = 7,
-    kKindPair          = 8, // 1-4 pairs that are not the ends of a torsion
-    kKindPosRes        = 9,
-    kBondedKinds       = 10,
+    kKindDihRes        = 7,
+    kKindCmap          = 8,
+    kKindPair          = 9, // 1-4 pairs that are not the ends of a torsion
+    kKindPosRes        = 10,
+    kBondedKinds       = 11,
 };
 struct alignas(16) AaAngleRow
 {
@@ -295,7 +341,7 @@ struct AaBondedPlan
     std::vector<float4>         angleTypes;
     std::vector<AaTorsionRow>   torsions;     // proper, periodic improper, Ryckaert-Bellemans
     std::vector<AaTorsionType>  torsionTypes;
-    std::vector<AaHarmImproper> impropers;
+    std::vector<AaImproperRow>  impropers;    // type 2, then dihedral restraints
     std::vector<AaCmap>         cmaps;
     std::vector<AaCmapCell>     cmapCells;
     std::vector<AaPair14>       pairs;
@@ -360,10 +406,13 @@ inline AaBondedPlan aaPlanBonded(const AaSystem& s)
 {
     AaBondedPlan p;
     p.bonds     = s.bonds;
-    p.impropers = s.impropers;
     p.cmaps     = s.cmaps;
     p.cmapCells = s.cmapCells;
     p.posres    = s.posres;
+
+    p.impropers.reserve(s.impropers.size() + s.dihres.size());
+    for (const AaHarmImproper& d : s.impropers) p.impropers.push_back({ d.i, d.j, d.k, d.l, d.xi0Rad, 0.0f, d.kxi, 0.0f });
+    for (const AaDihRes& d : s.dihres) p.impropers.push_back({ d.i, d.j, d.k, d.l, d.phi0Rad, d.dphiRad, d.kd, 0.0f });
 
     // angles with a table of their parameters
     std::map<std::array<float, 4>, int> angleTypes;
@@ -468,7 +517,8 @@ inline AaBondedPlan aaPlanBonded(const AaSystem& s)
     perKind[kKindBond]         = int(p.bonds.size());
     perKind[kKindAngle]        = int(s.angles.size());
     perKind[kKindUreyBradley]  = int(s.ureyBradleys.size());
-    perKind[kKindHarmImproper] = int(p.impropers.size());
+    perKind[kKindHarmImproper] = int(s.impropers.size());
+    perKind[kKindDihRes]       = int(s.dihres.size());
     perKind[kKindCmap]         = int(p.cmaps.size());
     perKind[kKindPair]         = int(p.pairs.size());
     perKind[kKindPosRes]       = int(p.posres.size());
@@ -480,12 +530,13 @@ inline AaBondedPlan aaPlanBonded(const AaSystem& s)
     return p;
 }
 
-// Place of torsion row n of its kind in AaBondedPlan::torsions, and of an angle row in AaBondedPlan::angles.
+// Place of row n of a kind in AaBondedPlan::torsions, AaBondedPlan::angles and AaBondedPlan::impropers.
 AA_HD int aaTorsionPlace(const AaBondedRowsV3& r, int kind, int n)
 {
     return n + (kind > kKindProper ? r.count[kKindProper] : 0) + (kind > kKindPerImproper ? r.count[kKindPerImproper] : 0);
 }
 AA_HD int aaAnglePlace(const AaBondedRowsV3& r, int kind, int n) { return n + (kind == kKindUreyBradley ? r.count[kKindAngle] : 0); }
+AA_HD int aaImproperPlace(const AaBondedRowsV3& r, int kind, int n) { return n + (kind == kKindDihRes ? r.count[kKindHarmImproper] : 0); }
 
 // The plan on the host, as the kernel does it. For tests and as the reference of the device kernel.
 inline void aaBondedOnHost(const AaBondedPlan&  p,
@@ -506,7 +557,9 @@ inline void aaBondedOnHost(const AaBondedPlan&  p,
     float3       fi, fj, fk, fl;
     for (const AaHarmBond& b : p.bonds)
     {
-        aaEvalHarmBond<true>(b, at(b.i), at(b.j), L, iL, fi, fj, slot(acc.base.energy[kEnerBond]), vir);
+        float3 xi = at(b.i), xj = at(b.j);
+        aaTogether(xi, xj, L, iL);
+        aaEvalHarmBond<true>(b, xi, xj, L, iL, fi, fj, slot(acc.base.energy[kEnerBond]), vir);
         add(b.i, fi), add(b.j, fj);
     }
     for (int kind = kKindAngle; kind <= kKindUreyBradley; ++kind)
@@ -536,9 +589,11 @@ inline void aaBondedOnHost(const AaBondedPlan&  p,
             add(r.i, fi), add(r.l, fl);
         }
     }
-    for (const AaHarmImproper& d : p.impropers)
+    for (size_t n = 0; n < p.impropers.size(); ++n)
     {
-        aaEvalHarmImproper<true>(d, at(d.i), at(d.j), at(d.k), at(d.l), L, iL, fi, fj, fk, fl, slot(acc.extra[kExtraImproper]), vir);
+        const AaImproperRow& d = p.impropers[n];
+        double&              e = acc.extra[int(n) < p.rows.count[kKindHarmImproper] ? kExtraImproper : kExtraDihRes];
+        aaEvalImproper<true>(d, at(d.i), at(d.j), at(d.k), at(d.l), L, iL, fi, fj, fk, fl, slot(e), vir);
         add(d.i, fi), add(d.j, fj), add(d.k, fk), add(d.l, fl);
     }
     for (const AaCmap& c : p.cmaps)
@@ -584,7 +639,7 @@ struct AaBondedDev
     const float4*         d_angleTypes   = nullptr;
     const AaTorsionRow*   d_torsions     = nullptr;
     const AaTorsionType*  d_torsionTypes = nullptr;
-    const AaHarmImproper* d_impropers    = nullptr;
+    const AaImproperRow*  d_impropers    = nullptr;
     const AaCmap*         d_cmaps        = nullptr;
     const AaCmapCell*     d_cmapCells    = nullptr;
     const AaPair14*       d_pairs        = nullptr;
@@ -603,6 +658,7 @@ AA_D void aaBookBonded(int kind, float (&e)[3], AaAccumulatorsV3* __restrict__ d
                     : kind == kKindPerImproper  ? &d_acc->base.energy[kEnerDihImp]
                     : kind == kKindRyckaert     ? &d_acc->extra[kExtraRyckaert]
                     : kind == kKindHarmImproper ? &d_acc->extra[kExtraImproper]
+                    : kind == kKindDihRes       ? &d_acc->extra[kExtraDihRes]
                     : kind == kKindCmap         ? &d_acc->extra[kExtraCmap]
                                                 : &d_acc->extra[kExtraPosRes];
 #pragma unroll
@@ -651,6 +707,7 @@ AA_D void aaBondedV3Block(const int                      block,
             if (used)
             {
                 xi = at(i), xj = at(j);
+                aaTogether(xi, xj, L, iL);
                 aaEvalHarmBond<CalcEV>(b, xi, xj, L, iL, fi, fj, term[0], unused);
             }
         }
@@ -680,14 +737,14 @@ AA_D void aaBondedV3Block(const int                      block,
                 fl = make_float3(fl.x + pl.x, fl.y + pl.y, fl.z + pl.z);
             }
         }
-        else if (kind == kKindHarmImproper)
+        else if (kind <= kKindDihRes)
         {
-            const AaHarmImproper d = B.d_impropers[safe];
+            const AaImproperRow d = B.d_impropers[aaImproperPlace(B.rows, kind, safe)];
             i = d.i, j = d.j, k = d.k, l = d.l;
             if (used)
             {
                 xi = at(i), xj = at(j), xk = at(k), xl = at(l);
-                aaEvalHarmImproper<CalcEV>(d, xi, xj, xk, xl, L, iL, fi, fj, fk, fl, term[0], unused);
+                aaEvalImproper<CalcEV>(d, xi, xj, xk, xl, L, iL, fi, fj, fk, fl, term[0], unused);
             }
         }
         else if (kind == kKindCmap)
@@ -724,9 +781,9 @@ AA_D void aaBondedV3Block(const int                      block,
                 aaEvalPosRes<CalcEV>(r, xi, L, iL, fi, term[0], unused);
                 if (CalcEV)
                 {
-                    // the reference stays where it is when the box changes, so its place counts: dx + x0. Stock books the diagonal only.
-                    const float3 x0 = make_float3(r.x0[0], r.x0[1], r.x0[2]), dx = aaMinImage(xi, x0, L, iL);
-                    vir[0] = fmaf(-0.5f * (dx.x + x0.x), fi.x, vir[0]), vir[1] = fmaf(-0.5f * (dx.y + x0.y), fi.y, vir[1]), vir[2] = fmaf(-0.5f * (dx.z + x0.z), fi.z, vir[2]);
+                    // x0 stays where it is when the box changes, so it counts: dx + x0. Stock books the diagonal only.
+                    const float3 dx = aaPosResShift(r, xi, L, iL);
+                    vir[0] = fmaf(-0.5f * (dx.x + r.x0[0]), fi.x, vir[0]), vir[1] = fmaf(-0.5f * (dx.y + r.x0[1]), fi.y, vir[1]), vir[2] = fmaf(-0.5f * (dx.z + r.x0[2]), fi.z, vir[2]);
                 }
             }
         }

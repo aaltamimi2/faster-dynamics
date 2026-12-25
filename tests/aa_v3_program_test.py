@@ -1,14 +1,17 @@
 #!/usr/bin/env python3
-"""What the program aa_v3_md does by itself (ORION): restarts, a random seed, what it writes when, a box that shrinks, lists that overflow.
+"""What the program aa_v3_md does by itself (ORION): restarts, a random seed, what it writes when, a box that shrinks, lists that overflow, a whole equilibration.
 
 aa_v3_program_test.py PROGRAM SYSTEMS PARITY OUT [CASE ...]
   SYSTEMS, PARITY: the systems and the output of tests/aa_v3_stock_parity.py, whose text files are used here
 
   seed      ld-seed = -1, in two parts and in one: the same trajectory; a checkpoint is refused when the settings have changed
+  backups   files of an older run are kept, and GMX_MAXBACKUP means what it means in stock
   records   the .edr has the steps of nstenergy and the last one, the .log those of nstlog, as in stock; also after a restart in between
   squeezed  a box that loses about 3 % of its edges under 5000 bar: the program plans new lists on its way, and the trajectory stays the one of a run without them
   overflow  the same under 20,000 bar and without new plans, until the box is too small for its lists: the run goes on from its last checkpoint and gets to the end
+  charmm_gui  the seven runs of a membrane from CHARMM-GUI (6.1 to 6.6 and 7), 20 steps each, every one from the .gro of the one before and only from text files
 """
+import os
 import re
 import struct
 import subprocess
@@ -38,11 +41,12 @@ class Case:
         self.system, self.of = systems / system, results / of
         out.mkdir(parents=True, exist_ok=True)
 
-    def run(self, mdp, name, *more, fresh=True):
+    def run(self, mdp, name, *more, fresh=True, backups=None):
         for old in self.out.glob(f"{name}.*") if fresh else ():
             old.unlink()
         command = [self.program, "-f", mdp, "-c", self.of / "st.gro", "-p", self.system / "topol.top", "-deffnm", self.out / name, *more]
-        done = subprocess.run([str(c) for c in command], capture_output=True, text=True, timeout=600)
+        env = {k: v for k, v in os.environ.items() if k != "GMX_MAXBACKUP"} | ({} if backups is None else {"GMX_MAXBACKUP": str(backups)})
+        done = subprocess.run([str(c) for c in command], capture_output=True, text=True, timeout=600, env=env)
         (self.out / f"{name}.txt").write_text(done.stdout + done.stderr)
         return done.returncode, done.stdout + done.stderr
 
@@ -66,6 +70,20 @@ def seed(new):
     code, text = c.run(other, "two", "-nsteps", 9, "-cpi", fresh=False)
     if code != 1 or "other run settings" not in text:
         bad.append(f"a checkpoint with other settings was taken (exit {code})")
+    return bad
+
+
+def backups(new):
+    c, bad = new("opc", "water-opc"), []
+    for old in c.out.glob("#old.*#"):
+        old.unlink()
+    there = lambda: sorted(f.name for f in c.out.glob("#old.*#"))  # noqa: E731
+    # setting, exit code, backups per file after it
+    for setting, code, count in ((None, 0, 0), (1, 0, 1), (1, 1, 1), (0, 1, 1), (-1, 0, 1), (None, 0, 2)):
+        got, text = c.run(c.of / "text.mdp", "old", "-nsteps", 0, fresh=False, backups=setting)
+        want = sorted(f"#old.{e}.{n}#" for e in ("aacpt", "edr", "gro", "log", "trr") for n in range(1, count + 1))
+        if got != code or there() != want or (code and "GMX_MAXBACKUP" not in text):
+            bad.append(f"GMX_MAXBACKUP = {setting}: exit {got}, backups {there()}, {text.strip().splitlines()[-1] if text.strip() else ''}")
     return bad
 
 
@@ -122,9 +140,109 @@ def overflow(new):
     return bad
 
 
+# The settings that CHARMM-GUI's membrane builder writes: run, dt, force constants of backbone, side chains, lipids and dihedrals
+STAGES = [("6.1", 0.001, 4000, 2000, 1000, 1000), ("6.2", 0.001, 2000, 1000, 400, 400), ("6.3", 0.001, 1000, 500, 400, 200), ("6.4", 0.002, 500, 200, 200, 200),
+          ("6.5", 0.002, 200, 50, 40, 100), ("6.6", 0.002, 50, 0, 0, 0), ("7", 0.002, None, None, None, None)]
+COMMON = """integrator              = md
+nstxout-compressed      = 10
+nstxout                 = 10
+nstvout                 = 10
+nstfout                 = 10
+nstcalcenergy           = 10
+nstenergy               = 10
+nstlog                  = 10
+;
+cutoff-scheme           = Verlet
+nstlist                 = 20
+rlist                   = 1.2
+vdwtype                 = Cut-off
+vdw-modifier            = Force-switch
+rvdw_switch             = 1.0
+rvdw                    = 1.2
+coulombtype             = PME
+rcoulomb                = 1.2
+;
+tcoupl                  = v-rescale
+tc_grps                 = SOLU MEMB SOLV
+tau_t                   = 1.0 1.0 1.0
+ref_t                   = 303.15 303.15 303.15
+;
+constraints             = h-bonds
+constraint_algorithm    = LINCS
+;
+nstcomm                 = 100
+comm_mode               = linear
+comm_grps               = SOLU_MEMB SOLV
+"""
+PRESSURE = """;
+pcoupl                  = C-rescale
+pcoupltype              = semiisotropic
+tau_p                   = 5.0
+compressibility         = 4.5e-5  4.5e-5
+ref_p                   = 1.0     1.0
+"""
+
+
+def charmm_gui(new):
+    """Here 14 peptides play the protein and the lipids. The restraints get their force constants from the .mdp, as there."""
+    c, bad = new("mixr", "several-centres"), []
+    top = (c.system / "topol.top").read_text()
+    rows = [r.split() for r in top[top.index("[ atoms ]"):top.index("[ bonds ]")].splitlines()[1:]]
+    atoms = [(int(r[0]), r[4]) for r in rows if r and r[0].isdigit()]
+    kinds = lambda i, name: "POSRES_FC_BB " * 3 if name in ("N", "CA", "C", "O") else "0.0 0.0 POSRES_FC_LIPID" if i % 5 == 0 else "POSRES_FC_SC " * 3  # noqa: E731
+    (c.out / "posre.itp").write_text("[ position_restraints ]\n" + "".join(f"{i:5d} 1 {kinds(i, name)}\n" for i, name in atoms if name[0] != "H"))
+    head, section = top.split("#ifdef DIHRES\n", 1)
+    section, tail = section.split("#endif", 1)
+    # restrain.py puts phi0 far from the structure on purpose, in this order. Here it belongs near it, or the start has 300,000 kJ/mol too much.
+    lines, away = section.splitlines(), (25, -25, 10, 7, 170, -170)
+    for n, row in enumerate(k for k, line in enumerate(lines) if line[0] not in "[;"):
+        f = lines[row].split()
+        lines[row] = " ".join([*f[:5], f"{(float(f[5]) - away[n % 6] + 180) % 360 - 180:.1f}", ("2.5", "0.0")[n % 2], "DIHRES_FC"])
+    section = "\n".join(lines)
+    (c.out / "topol.top").write_text(f"{head}#ifdef DIHRES\n{section}\n#endif{tail}")
+    copies, size, total = 14, atoms[-1][0], int((c.system / "em.gro").read_text().splitlines()[1])
+    groups = {"SOLU": (0, 7 * size), "MEMB": (7 * size, copies * size), "SOLV": (copies * size, total), "SOLU_MEMB": (0, copies * size), "SYSTEM": (0, total)}
+    (c.out / "index.ndx").write_text("".join(f"[ {k} ]\n" + "\n".join(str(i + 1) for i in range(a, b)) + "\n" for k, (a, b) in groups.items()))
+
+    def go(name, *start):
+        for old in c.out.glob(f"{name}.*"):
+            old.unlink() if old.suffix != ".mdp" else None
+        done = subprocess.run([str(v) for v in (c.program, *start, "-deffnm", c.out / name, "-nsteps", 20)], capture_output=True, text=True, timeout=600)
+        return done.returncode, (done.stdout + done.stderr).strip()
+
+    before = c.system / "em.gro"
+    for run, dt, bb, sc, lipid, dihedral in STAGES:
+        name, npt = f"step{run}", run >= "6.3"
+        define = f"define = -DPOSRES -DPOSRES_FC_BB={bb:.1f} -DPOSRES_FC_SC={sc:.1f} -DPOSRES_FC_LIPID={lipid:.1f} -DDIHRES -DDIHRES_FC={dihedral:.1f}\n" if bb is not None else ""
+        velocities = "gen-vel = yes\ngen-temp = 303.15\ngen-seed = -1\n" if run == "6.1" else "continuation = yes\n"
+        text = f"{define}dt = {dt}\nnsteps = 125000\n{COMMON}{PRESSURE * npt}{'refcoord_scaling = com' * (npt and bb is not None)}\n;\n{velocities}"
+        twice = run == "6.3" and parity.NEW.exists()
+        text += "ld-seed = 2026\n" * twice  # the files of CHARMM-GUI leave it out, then every run has its own
+        (c.out / f"{name}.mdp").write_text(text)
+        files = ["-f", c.out / f"{name}.mdp", "-c", before, "-p", c.out / "topol.top", "-n", c.out / "index.ndx", "-r", c.system / "ref.gro"]
+        code, said = go(name, *files)
+        if code:
+            return bad + [f"{name}: exit {code}: {said.splitlines()[-1]}"]
+        terms = open(c.out / f"{name}.edr", "rb").read()
+        if ((b"Position Rest." in terms), (b"Dih. Rest." in terms)) != (bool(bb), bool(dihedral)):  # restraints without a force constant are left out
+            bad.append(f"{name}: wrong terms in the .edr")
+        boxes = [[float(f["box"][d][d]) for d in range(3)] for f in oracle.read_trr(c.out / f"{name}.trr")]
+        if (boxes[0] != boxes[-1]) != npt or boxes[-1][0] != boxes[-1][1]:
+            bad.append(f"{name}: the box goes from {boxes[0]} to {boxes[-1]}")
+        hot = re.findall(r"^ *20 +\d+\.\d+ .*$", c.log(name), re.M)
+        print(f"  {name:8} {hot[-1].strip() if hot else said.splitlines()[-1]}")
+        if twice:  # the same from a .tpr of a recent grompp, which has a centre for each of the two groups
+            files[1] = c.out / f"{name}.mdp"
+            parity.run(c.out, "grompp", parity.NEW, "-quiet", "-nobackup", "grompp", *files, "-maxwarn", "5", "-o", "tpr.tpr", "-po", "out.mdp")
+            code, said = go("tpr_run", "-s", c.out / "tpr.tpr")
+            bad += [f"{name} from a .tpr: {said.splitlines()[-1]}"] if code else [f"{name} from a .tpr: {b}" for b in parity.differences(c.out / "tpr_run.trr", c.out / f"{name}.trr", 2e-5, 2e-2, 1e-2)]
+        before = c.out / f"{name}.gro"
+    return bad
+
+
 def main():
     program, systems, results, out = (Path(a).resolve() for a in sys.argv[1:5])
-    cases = {f.__name__: f for f in (seed, records, squeezed, overflow)}
+    cases = {f.__name__: f for f in (seed, backups, records, squeezed, overflow, charmm_gui)}
     failed = 0
     for name in sys.argv[5:] or cases:
         bad = cases[name](lambda system, of: Case(program, systems, results, out / name, system, of))

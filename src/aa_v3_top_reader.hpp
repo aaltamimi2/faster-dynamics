@@ -407,6 +407,7 @@ constexpr Function kFunctions[] = {
     { "settles", 1, Term::Settle, 1, 2, 0, false, false },
     { "virtualsites3", 1, Term::VSite3, 4, 2, 0, false, false },
     { "positionrestraints", 1, Term::PosRes, 1, 3, 3, false, false },
+    { "dihedralrestraints", 1, Term::DihRes, 4, 3, 3, false, false },
 };
 constexpr int kNoFunction = -1;
 inline int    functionOf(const std::string& section, int number)
@@ -927,7 +928,7 @@ private:
             t.atom[1] = t.atom[0] + 1, t.atom[2] = t.atom[0] + 2;
             return put(p.data());
         }
-        if (f.term == Term::VSite3 || f.term == Term::PosRes)
+        if (f.term == Term::VSite3 || f.term == Term::PosRes || f.term == Term::DihRes)
         {
             check(!p.empty(), "needs parameters");
             return put(p.data());
@@ -1046,7 +1047,7 @@ inline void finishMolecule(Molecule& m, Constrain constrain)
     for (const RawTerm& t : m.raw[Term::VSite3]) m.raw.atoms[size_t(t.atom[0])].site = true;
 
     // terms without any effect
-    for (const Term k : { Term::Angle, Term::UreyBradley, Term::Proper, Term::PerImproper, Term::Ryckaert, Term::HarmImproper, Term::PosRes })
+    for (const Term k : { Term::Angle, Term::UreyBradley, Term::Proper, Term::PerImproper, Term::Ryckaert, Term::HarmImproper, Term::PosRes, Term::DihRes })
     {
         auto&      list     = m.raw[k];
         const bool periodic = k == Term::Proper || k == Term::PerImproper;
@@ -1526,6 +1527,7 @@ inline void readRun(Mdp& mdp, RawSystem& s, const TopInput& in, const std::vecto
     Numbering com   = numberGroups(groups, mdp.text("comm-grps"), mdp.at("comm-grps"), atoms, kMaxComGroups);
     r.groups.nCom   = r.removeCom ? std::max(1, int(com.names.size())) : 0;
     if (!com.names.empty() && (com.names.size() > 1 || com.outside > 0)) r.com = com.number;
+    if (r.posresReference == 2) r.posresCom.resize(std::max(size_t(1), com.names.size())); // filled in by scaleReferences
 
     const Numbering out = numberGroups(groups, mdp.text("compressed-x-grps"), mdp.at("compressed-x-grps"), atoms, 200);
     if (!out.names.empty() && out.outside > 0)
@@ -1591,6 +1593,49 @@ inline aa_input::Gro readPositions(const std::string& path, const RawSystem& s, 
     return g;
 }
 
+// refcoord-scaling, as grompp 2026 does it: `all` takes the box of the file with the references, `com` that of the start of the run. The centre of a COM
+// group is that of all its atoms in molecules with restraints, whether they are restrained or not. comm-mode = none doesn't matter.
+inline void scaleReferences(RawSystem& s, const float3& box)
+{
+    RawRun& r = s.run;
+    aaNeed(r.posresReference == 0 || (box.x > 0.0f && box.y > 0.0f && box.z > 0.0f), "the file with the reference positions has no box");
+    if (r.posresReference == 1)
+    {
+        const float per[3] = { 1.0f / box.x, 1.0f / box.y, 1.0f / box.z };
+        for (RawBlock& b : s.blocks)
+            for (auto& x : b.posresX)
+                for (size_t d = 0; d < 3; ++d) x[d] = double(float(x[d]) * per[d]);
+    }
+    if (r.posresReference != 2) return;
+    const int  groups = int(r.posresCom.size()); // atoms in none of them get this number
+    const auto each   = [&](const auto& what) {
+        size_t atom = 0;
+        for (RawBlock& b : s.blocks)
+        {
+            const RawMolecule& m = s.molecules[size_t(b.molecule)];
+            for (size_t a = 0; a < b.posresX.size(); ++a) what(r.com.empty() ? 0 : std::min(int(r.com[atom + a]), groups), m.atoms[a % m.atoms.size()].mass, b.posresX[a]);
+            atom += m.atoms.size() * size_t(b.count);
+        }
+    };
+    std::vector<std::array<double, 4>> sum(size_t(groups) + 1);
+    bool                               rest = false;
+    each([&](int g, double mass, const std::array<double, 3>& x) {
+        for (size_t d = 0; d < 3; ++d) sum[size_t(g)][d] += double(float(mass)) * x[d];
+        sum[size_t(g)][3] += double(float(mass));
+        rest = rest || g == groups;
+    });
+    if (!rest) sum.pop_back();
+    std::vector<std::array<float, 3>> centre;
+    for (const auto& q : sum)
+        centre.push_back(q[3] > 0.0 ? std::array<float, 3>{ float(q[0]) / float(q[3]), float(q[1]) / float(q[3]), float(q[2]) / float(q[3]) } : std::array<float, 3>{});
+    each([&](int g, double, std::array<double, 3>& x) {
+        for (size_t d = 0; d < 3; ++d) x[d] = double(float(x[d]) - centre[size_t(g)][d]);
+    });
+    r.posresCom.clear();
+    for (const auto& c : centre)
+        r.posresCom.push_back({ double(c[0] * (1.0f / float(s.box[0]))), double(c[1] * (1.0f / float(s.box[1]))), double(c[2] * (1.0f / float(s.box[2]))) });
+}
+
 inline RawSystem read(const TopInput& in, std::vector<std::string>& notes)
 {
     Mdp                            mdp(in.mdp);
@@ -1645,6 +1690,7 @@ inline RawSystem read(const TopInput& in, std::vector<std::string>& notes)
                 for (size_t a = first; a < first + n; ++a) b.posresX.push_back({ reference.x[a].x, reference.x[a].y, reference.x[a].z });
             first += n;
         }
+        scaleReferences(s, reference.box.box);
     }
     return s;
 }

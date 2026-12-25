@@ -164,11 +164,20 @@ public:
         }
         for (const auto& r : s_.posres)
         {
-            const V3 x0{ r.x0[0], r.x0[1], r.x0[2] }, d = image(x[size_t(r.i)] - x0);
+            const V3 x0{ r.x0[0], r.x0[1], r.x0[2] }, scaled{ r.frac[0] * L_.x, r.frac[1] * L_.y, r.frac[2] * L_.z }, d = image(x[size_t(r.i)] - (x0 + scaled));
             const V3 f{ -double(r.k[0]) * d.x, -double(r.k[1]) * d.y, -double(r.k[2]) * d.z };
             F[size_t(r.i)] += f;
             t.extra[kExtraPosRes] -= 0.5 * dot(f, d);
             vir[0] -= 0.5 * (d.x + x0.x) * f.x, vir[1] -= 0.5 * (d.y + x0.y) * f.y, vir[2] -= 0.5 * (d.z + x0.z) * f.z;
+        }
+        for (const auto& r : s_.dihres)
+        {
+            const Torsion g = torsion(x, r.i, r.j, r.k, r.l);
+            double        d = g.phi - double(r.phi0Rad);
+            d -= 2.0 * kPi * std::rint(d / (2.0 * kPi));
+            const double over = std::copysign(std::max(0.0, std::abs(d) - double(r.dphiRad)), d);
+            push(g, -double(r.kd) * over, F, vir);
+            t.extra[kExtraDihRes] += 0.5 * double(r.kd) * over * over;
         }
     }
 

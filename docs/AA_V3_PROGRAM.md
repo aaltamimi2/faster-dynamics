@@ -14,7 +14,7 @@ aa_v3_md ... -cpi -maxh 24                                      # for a queue: g
 | | |
 |---|---|
 | Force fields | CHARMM (CMAP, Urey-Bradley, force switch, NBFIX), AMBER, GAFF, OPLS-AA; combination rules 1 to 3 |
-| Bonded terms | bonds 1 and 5, angles 1 and 5, dihedrals 1, 2, 3, 4, 5 and 9, `cmap` 1, pairs 1 and 2, position restraints |
+| Bonded terms | bonds 1 and 5, angles 1 and 5, dihedrals 1, 2, 3, 4, 5 and 9, `cmap` 1, pairs 1 and 2, position restraints (`refcoord-scaling` no, com, all), dihedral restraints |
 | Water | one model per system, rigid: TIP3P (also with Lennard-Jones on H, as in CHARMM), SPC, SPC/E, and four sites: TIP4P, TIP4P-Ew, TIP4P/2005, OPC. No water at all is fine, too |
 | Constraints | `none`, `h-bonds`, `all-bonds` (LINCS); water with SETTLE |
 | Electrostatics | PME, order 4, 12 to 256 points per edge, every step or every second one (`mts`, or `-npme 2`) |
@@ -25,12 +25,25 @@ aa_v3_md ... -cpi -maxh 24                                      # for a queue: g
 
 **Refused, always with the reason** (nothing is dropped silently): boxes that aren't rectangular, free energy, pulling, AWH, freeze and acceleration groups, walls, other
 thermostats and barostats, other integrators, virtual sites except the M site of a water, two water models in one system, unknown `.mdp` options.
-Two more are usual in the equilibration files of CHARMM-GUI, so do those steps with stock GROMACS: dihedral restraints, and position restraints with `refcoord-scaling` com or all.
+
+## A membrane from CHARMM-GUI
+Only the minimisation needs stock GROMACS. The rest runs from the files as they are:
+```bash
+gmx grompp -f step6.0_minimization.mdp -o min.tpr -c step5_input.gro -r step5_input.gro -p topol.top -n index.ndx && gmx mdrun -s min.tpr -deffnm step6.0_minimization
+last=step6.0_minimization.gro
+for n in 6.1 6.2 6.3 6.4 6.5 6.6; do
+  aa_v3_md -f step${n}_equilibration.mdp -c $last -r step5_input.gro -p topol.top -n index.ndx -deffnm step${n}_equilibration || break
+  last=step${n}_equilibration.gro
+done
+aa_v3_md -f step7_production.mdp -c $last -p topol.top -n index.ndx -deffnm step7_1
+```
+The `.mdp` files need `tcoupl = v-rescale` and `pcoupl = C-rescale`. Where yours still say berendsen, Nose-Hoover or Parrinello-Rahman, replace these.
 
 ## Files
 - `.edr`, `.trr`, `.xtc`, `.gro`: for all GROMACS tools. The `.trr` always ends with the last positions and velocities (`gmx grompp -t`). Velocities of step t are v(t - 1/2), as in stock.
 - `.aacpt`: checkpoint, the first one after a minute, then every 15 (`-cpt`). It keeps the random seed (`ld-seed = -1`) and refuses a system or settings other than its own.
 - `.log`: energies, notes, speed, and how often the pair lists were built and pruned.
+- Files of an older run are kept as `#NAME.1#`. `GMX_MAXBACKUP` changes that as in stock; with -1 they are deleted.
 
 ## If a run stops
 | message | what to do |
@@ -44,6 +57,6 @@ A box that changes during equilibration needs no care: when an edge has become 1
 ## How it was checked
 - `tests/aa_v3_stock_parity.py`: 23 systems and settings against double precision GROMACS over two steps: forces, energies, pressure tensor, box, and the same from text files.
 - `tests/aa_v3_engine_test.cu`: every kernel in the step loop, graphs against single launches, pair lists of every step against a search over all pairs, up to 2,007,040 atoms.
-- `tests/aa_v3_program_test.py`: restarts, a shrinking box, lists that overflow. `tests/aa_v3_blowup_test.cu`: 14 ways to break a run; it stops within 10 steps and touches no foreign memory.
+- `tests/aa_v3_program_test.py`: restarts, a shrinking box, lists that overflow, the seven runs of a CHARMM-GUI membrane. `tests/aa_v3_blowup_test.cu`: 14 ways to break a run; it stops within 10 steps and touches no foreign memory.
 
 All of them run without a GPU: `tests/cuda_on_cpu/build.sh PROGRAM.cu OUT` builds the real kernels for the CPU.

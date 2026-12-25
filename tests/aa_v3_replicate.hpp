@@ -45,17 +45,20 @@ inline RawSystem aaReplicate(const RawSystem& a, int nx, int ny, int nz, double 
         }
     }
     for (int g = 0; g < r.run.groups.nTc; ++g) r.run.groups.nrdf[g] *= double(nx) * ny * nz;
+    for (auto& c : r.run.posresCom) // fractions of the box: the same places in the larger one
+        for (size_t d = 0; d < 3; ++d) c[d] /= n[d];
     for (int i = 0; i < nx; ++i)
     {
         for (int j = 0; j < ny; ++j)
         {
             for (int k = 0; k < nz; ++k)
             {
+                const int    copy[3]  = { i, j, k };
                 const double shift[3] = { i * edge[0], j * edge[1], k * edge[2] };
                 for (RawBlock b : a.blocks)
                 {
                     for (auto& p : b.posresX)
-                        for (size_t d = 0; d < 3; ++d) p[d] = round(p[d]) + shift[d];
+                        for (size_t d = 0; d < 3; ++d) p[d] = a.run.posresReference == 1 ? (p[d] + copy[d]) / n[d] : round(p[d]) + shift[d];
                     r.blocks.push_back(b);
                 }
                 for (const auto& p : whole) r.x.push_back({ p[0] + shift[0], p[1] + shift[1], p[2] + shift[2] });

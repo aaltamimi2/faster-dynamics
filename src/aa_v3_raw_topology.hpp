@@ -38,13 +38,14 @@ enum class Term : int
     Pair14,        // C6, C12
     Pair14Q,       // fudge, qi, qj, C6, C12
     PosRes,        // k[3], reference from the molecule block
+    DihRes,        // phi0 / deg, half width of the flat part / deg, k
     Constraint,    // d
     ConstraintNc,  // d, without exclusions
     Settle,        // dOH, dHH
     VSite3,        // a, b: the M site of a water
     Count
 };
-constexpr int kTermAtoms[int(Term::Count)] = { 2, 3, 3, 4, 4, 4, 4, 5, 2, 2, 1, 2, 2, 3, 4 };
+constexpr int kTermAtoms[int(Term::Count)] = { 2, 3, 3, 4, 4, 4, 4, 5, 2, 2, 1, 4, 2, 2, 3, 4 };
 
 struct RawTerm
 {
@@ -73,7 +74,7 @@ struct RawMolecule
 struct RawBlock
 {
     int                                molecule = 0, count = 0;
-    std::vector<std::array<double, 3>> posresX; // references of the restrained molecules, atom by atom, or empty
+    std::vector<std::array<double, 3>> posresX; // references of the restrained molecules, atom by atom, or empty; see RawRun::posresReference
 };
 
 enum class LjCutoff { None, Shift, ForceSwitch };
@@ -93,7 +94,11 @@ struct RawRun
     std::vector<std::string> tcNames;      // [groups.nTc]
     std::vector<int32_t> xtcAtoms;         // atoms of the input that compressed-x-grps names, rising; empty: all
     bool     removeCom = true;
-    int      posresReference = 0;          // refcoord-scaling: 0 no, 1 all, 2 com
+    int      posresReference = 0;          // refcoord-scaling: 0 no; 1 all: posresX are fractions of the box; 2 com: posresX are relative to a centre
+    std::vector<std::array<double, 3>> posresCom; // the centres as fractions of the box: one for each COM group, then one for the atoms in none; a single one serves all
+
+    // Centre of an atom with the number c in `com` (255: in no group)
+    const std::array<double, 3>& posresCentre(int c) const { return posresCom[posresCom.size() == 1 ? 0 : size_t(c) < posresCom.size() ? size_t(c) : posresCom.size() - 1]; }
 };
 
 struct RawSystem

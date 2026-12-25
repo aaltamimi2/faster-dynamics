@@ -11,6 +11,7 @@
 #include "aa_v3_raw_topology.hpp"
 
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <functional>
 
@@ -60,6 +61,7 @@ inline std::vector<AaEnergyTerm> aaEnergyTerms(const AaSystem& s, const std::vec
     one(true, "Coulomb (SR)", kj, &AaThermo::coulombSr);
     one(true, "Coul. recip.", kj, &AaThermo::coulRecip);
     one(!s.posres.empty(), "Position Rest.", kj, &AaThermo::posRes);
+    one(!s.dihres.empty(), "Dih. Rest.", kj, &AaThermo::dihRes);
     one(true, "Potential", kj, &AaThermo::potential);
     one(true, "Kinetic En.", kj, &AaThermo::kinetic);
     one(true, "Total Energy", kj, &AaThermo::total);
@@ -244,6 +246,7 @@ inline checkpoint::Digest aaSignature(const AaSystem& s)
     for (const float4& a : s.solXQ) h.value(a.w);
     h.array(s.exclStart), h.array(s.exclAtom), h.array(s.bonds), h.array(s.angles), h.array(s.ureyBradleys), h.array(s.dihedrals), h.array(s.ryckaerts);
     h.array(s.impropers), h.array(s.cmaps), h.array(s.cmapCells), h.array(s.pairs14), h.array(s.constraints), h.array(s.posres);
+    if (!s.dihres.empty()) h.array(s.dihres); // older checkpoints of systems without them stay valid
     const AaPhysicsParams& p = s.params;
     for (float v : { p.rc, p.rvdwSwitch, p.ewaldBeta, p.ewaldShift, p.fc }) h.value(v);
     for (int v : { p.pmeNx, p.pmeNy, p.pmeNz, int(p.useForceSwitch) }) h.value(v);
@@ -357,13 +360,21 @@ inline AaCheckpoint aaReadCheckpoint(const std::string& path, const checkpoint::
 }
 
 // ------------------------------------------------------------------------------------------------- files that are there already
-// A new run moves an old file away under GROMACS's name for backups.
+// A new run moves an old file away under GROMACS's name for backups. GMX_MAXBACKUP means what it means there: at most so many, 0 refuses to run, and with -1 the
+// old file goes. It goes at once, so that no later -cpi can take up a checkpoint of an older run.
 inline void aaBackUp(const std::string& path)
 {
     namespace fs = std::filesystem;
     if (!fs::exists(path)) return;
+    const char* set  = std::getenv("GMX_MAXBACKUP");
+    const int   most = set && *set ? std::atoi(set) : 999;
+    if (most < 0)
+    {
+        fs::remove(path);
+        return;
+    }
     const fs::path p(path);
-    for (int n = 1; n < 1000; ++n)
+    for (int n = 1; n <= most; ++n)
     {
         const fs::path to = p.parent_path() / ("#" + p.filename().string() + "." + std::to_string(n) + "#");
         if (fs::exists(to)) continue;
@@ -371,7 +382,7 @@ inline void aaBackUp(const std::string& path)
         std::fprintf(stderr, "Backed up %s to %s\n", p.c_str(), to.c_str());
         return;
     }
-    throw std::runtime_error("too many backups of " + path);
+    throw std::runtime_error(path + " is there already, and no more than " + std::to_string(most) + " backups of a file are made (GMX_MAXBACKUP)");
 }
 inline int64_t aaLength(const std::string& path)
 {

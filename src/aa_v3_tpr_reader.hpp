@@ -32,7 +32,7 @@ constexpr int kNewestGeneration = 29;
 enum Func : int
 {
     fBonds = 0, fConnBonds = 4, fHarmonic = 5, fAngles = 10, fUreyBradley = 16, fPropers = 19, fRyckaert = 20, fFourier = 23, fImpropers = 24,
-    fPerImpropers = 25, fCmap = 27, fLj14 = 33, fLjC14Q = 35, fLjSr = 37, fPosRes = 52, fConstr = 62, fConstrNc = 63, fSettle = 64, fVSite1 = 65,
+    fPerImpropers = 25, fCmap = 27, fLj14 = 33, fLjC14Q = 35, fLjSr = 37, fPosRes = 52, fDihRes = 60, fConstr = 62, fConstrNc = 63, fSettle = 64, fVSite1 = 65,
     fVSite2 = 66, fVSite2Fd = 67, fVSite3 = 68, fNNPot = 78, fCount = 95
 };
 inline const char* funcName(int f)
@@ -195,6 +195,7 @@ inline Param readParam(Bytes& b, int func, int version)
         case fImpropers:
         case fHarmonic: pairs(2); break;
         case fUreyBradley: pairs(4); break;
+        case fDihRes: pairs(3); break;
         case fPropers:
         case fPerImpropers:
             pairs(2);
@@ -330,6 +331,7 @@ inline void readTopology(Bytes& b, int version, RawSystem& s, Groups& g)
                 case fLj14: term = Term::Pair14; break;
                 case fLjC14Q: term = Term::Pair14Q; break;
                 case fPosRes: term = Term::PosRes; break;
+                case fDihRes: term = Term::DihRes; break;
                 case fConstr: term = Term::Constraint; break;
                 case fConstrNc: term = Term::ConstraintNc; break;
                 case fSettle: term = Term::Settle; break;
@@ -560,7 +562,9 @@ inline void readRun(Bytes& b, int version, const Groups& g, RawRun& r)
         }
     const int reference  = b.integer(); // of position restraints: 0 fixed, 1 all scaled, 2 centre of mass scaled
     const int references = version >= 135 ? b.count(12) : 1;
-    for (int k = 0; k < 2 * references; ++k) b.vec();
+    for (int k = 0; k < references; ++k) r.posresCom.push_back(b.vec());
+    for (int k = 0; k < references; ++k) b.vec(); // of state B, whose references are the same
+    if (reference != 2) r.posresCom.clear();
     b.real(); // shake-tol
     need(b.integer() == 0, "free energy perturbation");
     // the parameters of the free energy calculation are there all the same

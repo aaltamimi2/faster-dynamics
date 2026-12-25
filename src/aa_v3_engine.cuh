@@ -230,7 +230,7 @@ struct AaThermo
     double  time = 0.0;
     // in the order of gmx energy; terms a system doesn't have are 0
     double bond = 0, angle = 0, ureyBradley = 0, properDih = 0, ryckaert = 0, periodicImproper = 0, improper = 0, cmap = 0, lj14 = 0, coulomb14 = 0, ljSr = 0,
-           dispCorr = 0, coulombSr = 0, coulRecip = 0, posRes = 0;
+           dispCorr = 0, coulombSr = 0, coulRecip = 0, posRes = 0, dihRes = 0;
     double potential = 0, kinetic = 0, total = 0, conserved = 0, temperature = 0, pressure = 0, presDC = 0;
     double groupT[kMaxTcGroups] = {};
     double pres[6] = {}, vir[6] = {}, box[3] = {}, volume = 0, density = 0;
@@ -263,12 +263,13 @@ inline AaThermo aaThermo(const AaRecordV3& r, const AaSystem& s, double totalMas
     t.coulombSr        = r.energy[kEnerCoulSr] + r.energy[kEnerCoulExcl] + r.energy[kEnerCoulSelf];
     t.coulRecip        = r.energy[kEnerPmeRecip] + r.energy[kEnerCoulBackground];
     t.posRes           = r.extra[kExtraPosRes];
+    t.dihRes           = r.extra[kExtraDihRes];
     for (int d = 0; d < 3; ++d) t.box[d] = r.box[d];
     t.volume   = r.box[0] * r.box[1] * r.box[2];
     t.dispCorr = s.dispCorr.eConst + s.dispCorr.eInvV / t.volume;
     t.presDC   = s.dispCorr.pInvV2 / (t.volume * t.volume);
     t.potential = t.bond + t.angle + t.ureyBradley + t.properDih + t.ryckaert + t.periodicImproper + t.improper + t.cmap + t.lj14 + t.coulomb14 + t.ljSr
-                + t.dispCorr + t.coulombSr + t.coulRecip + t.posRes;
+                + t.dispCorr + t.coulombSr + t.coulRecip + t.posRes + t.dihRes;
 
     double ekin[6] = {}, nrdf = 0.0;
     t.conserved = r.barosIntegral;

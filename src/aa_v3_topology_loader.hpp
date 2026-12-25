@@ -403,8 +403,7 @@ inline AaSystem aaBuildSystem(const RawSystem& raw)
         aaNeed(m[Term::VSite3].empty() && m[Term::Settle].empty(), "virtual sites or SETTLE in " + m.name);
         const bool restrained = !m[Term::PosRes].empty();
         aaNeed(!restrained || block.posresX.size() == n * size_t(block.count), "the reference positions of " + m.name + " are incomplete");
-        aaNeed(!restrained || run.posresReference == 0,
-               "position restraints with refcoord-scaling = " + std::string(run.posresReference == 1 ? "all" : "com") + "; only `no` is possible");
+        aaNeed(!restrained || run.posresReference != 2 || !run.posresCom.empty(), "position restraints with refcoord-scaling = com without a centre");
 
         for (int c = 0; c < block.count; ++c, input += int64_t(n))
         {
@@ -455,8 +454,17 @@ inline AaSystem aaBuildSystem(const RawSystem& raw)
             for (const RawTerm& t : m[Term::PosRes])
             {
                 const auto& x0 = block.posresX[size_t(c) * n + size_t(t.atom[0])];
-                s.posres.push_back({ at + t.atom[0], { f(x0[0]), f(x0[1]), f(x0[2]) }, { f(t.p[0]), f(t.p[1]), f(t.p[2]) } });
+                AaPosRes    p{ at + t.atom[0], { f(x0[0]), f(x0[1]), f(x0[2]) }, { f(t.p[0]), f(t.p[1]), f(t.p[2]) } };
+                if (run.posresReference == 1) std::swap(p.x0, p.frac); // nothing of the reference stays where it is
+                if (run.posresReference == 2)
+                {
+                    const auto& centre = run.posresCentre(run.com.empty() ? 0 : run.com[size_t(input) + size_t(t.atom[0])]);
+                    for (size_t d = 0; d < 3; ++d) p.frac[d] = f(centre[d]);
+                }
+                s.posres.push_back(p);
             }
+            for (const RawTerm& t : m[Term::DihRes])
+                if (t.p[2] != 0.0) s.dihres.push_back({ at + t.atom[0], at + t.atom[1], at + t.atom[2], at + t.atom[3], f(t.p[0] * rad), f(t.p[1] * rad), f(t.p[2]) });
         }
     }
     aaNeed(s.exclAtom.size() < size_t(std::numeric_limits<int32_t>::max()), "too many exclusions");
@@ -601,7 +609,8 @@ inline void aaWriteJson(const AaSystem& s, std::ostream& out)
     });
     j.list("pairs14", s.pairs14, [&](const AaPair14& t) { j.row(t.i, t.j, t.c6_14, t.c12_14, t.qq_14); });
     j.list("constraints", s.constraints, [&](const AaConstraint& t) { j.row(t.i, t.j, t.r0); });
-    j.list("posres", s.posres, [&](const AaPosRes& t) { j.row(t.i, t.x0[0], t.x0[1], t.x0[2], t.k[0], t.k[1], t.k[2]); });
+    j.list("posres", s.posres, [&](const AaPosRes& t) { j.row(t.i, t.x0[0], t.x0[1], t.x0[2], t.k[0], t.k[1], t.k[2], t.frac[0], t.frac[1], t.frac[2]); });
+    j.list("dihres", s.dihres, [&](const AaDihRes& t) { j.row(t.i, t.j, t.k, t.l, t.phi0Rad, t.dphiRad, t.kd); });
     j.list("wO", s.wO, four), j.list("wH1", s.wH1, four), j.list("wH2", s.wH2, four), j.list("vO", s.vO, four), j.list("vH1", s.vH1, four), j.list("vH2", s.vH2, four);
     j.list("inputAtom", s.inputAtom), j.value("hasVelocities", s.hasVelocities);
     j.end();

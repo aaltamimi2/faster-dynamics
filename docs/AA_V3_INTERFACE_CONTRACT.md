@@ -44,7 +44,7 @@ Each term has exactly one owner.
 | Mesh part | SOLIS | `kEnerPmeRecip` |
 | 1-4 pairs, plain LJ and plain Coulomb with their own parameters | KIRA | `kEnerLj14`, `kEnerCoul14` |
 | Bonds, angles, periodic dihedrals (types 1, 9) and impropers (type 4) | KIRA | `kEnerBond`, `kEnerAngle`, `kEnerDihProp`, `kEnerDihImp` |
-| Urey-Bradley (both parts), Ryckaert-Bellemans, impropers of type 2, CMAP, position restraints | KIRA | `extra[...]` |
+| Urey-Bradley (both parts), Ryckaert-Bellemans, impropers of type 2, CMAP, position restraints, dihedral restraints | KIRA | `extra[...]` |
 | Tail correction of the LJ energy and pressure | the step loop in the records, SOLIS in the barostat | `kExtraDispCorr` |
 
 - Excluded pairs of a 4-site water are H1-H2, M-H1 and M-H2.
@@ -55,6 +55,9 @@ Each term has exactly one owner.
 
 - Forms and signs are those of the GROMACS manual. The sealed evaluators in `aa_bonded.cuh` stay in use for the terms they have.
 - Ryckaert-Bellemans: V = sum of c[n] cos^n(phi - 180 degrees), n = 0 to 5. The loader converts type 5 as grompp does.
+- Position restraints: the reference is x0 + frac * box, dx the nearest image of x minus that, and the virial -1/2 (dx + x0) f. `refcoord-scaling` no: frac = 0; all: x0 = 0;
+  com: x0 is relative to the centre of its `comm-grps` group and frac that centre. From text files the centres follow grompp 2026 (all atoms of the restrained molecule blocks, box of `-c`).
+- Dihedral restraints: no force while phi is within dphi of phi0, harmonic outside, by the shorter way around.
 - CMAP: 24 x 24 cells of 15 degrees that start at -180. The loader makes the 16 coefficients of a cell in FP64 with the splines of grompp, or takes the table of the `.tpr`.
 - Every form is an `AA_HD` function that the host can call: `template<bool CalcEV> void aaEvalX(term, positions, box, invBox, forces&, energy&, vir[6])`.
 
