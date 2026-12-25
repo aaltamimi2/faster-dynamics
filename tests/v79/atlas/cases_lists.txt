@@ -1,0 +1,21 @@
+# rectangular
+small        n=6000 bricks=0.25 types=8 solute=0.3
+bulk         n=40000 types=8 solute=0.3
+flat         n=40000 shape=2.5,2.0,1 types=16 solute=0.5 weight=25
+slab         n=40000 shape=1,1.2,1.5 slab=0.45 types=64 solute=0.7
+types512     n=40000 types=512 solute=0.9 chain=30 excl=3
+longexcl     n=30000 types=32 solute=0.6 chain=201 excl=200
+dense        n=40000 rho=9.6 apart=0.38 types=16 solute=0.8 rows=40 rin=1.40
+# tilted
+dodeca       n=40000 tilt=0,0.5,0.5 shape=1,1,0.70710678 types=8 solute=0.3
+octa         n=40000 tilt=0.33333333,-0.33333333,0.5 shape=1,0.942809,0.816497 types=8 solute=0.3
+hexagon      n=40000 tilt=0.5,0,0 shape=1.3,1.12583,1 types=8 solute=0.3
+hexslab      n=40000 tilt=-0.5,0,0 shape=1,0.8660254,1.4 slab=0.5 types=64 solute=0.7
+skew         n=40000 tilt=0.31,-0.27,0.44 shape=1.2,1,0.9 types=100 solute=0.6
+smalltilt    n=9000 tilt=0,0.5,0.5 shape=1,1,0.70710678 bricks=0.5 types=8
+# other cards and radii
+card60       n=40000 shared=65536 types=8 solute=0.3 tilt=0.5,0,0 bricks=2
+card60b      n=40000 shared=65536 types=8 solute=0.3 bricks=1 rin=1.10 weight=16
+card60net    n=30000 shared=65536 types=40 solute=0.8 chain=300 excl=299 tilt=0,0.5,0.5 shape=1,1,0.70710678 bricks=3
+net          n=30000 types=32 solute=0.8 chain=300 excl=299
+wide16       n=40000 rin=1.75 rows=80 types=8 solute=0.3 sms=24 raw=1024 bricks=6

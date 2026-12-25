@@ -1,0 +1,16 @@
+# Tests of the pair forces (ATLAS)
+
+Everything is checked against sums over all pairs in double precision that know nothing of lists and kernels.
+
+| what | how |
+|---|---|
+| build for the CPU | `./build_cpu.sh t_pairs.cu OUT` (waits for the compiler lock and for memory) |
+| lists alone | `OUT lists cases_lists.txt` |
+| lists, forces, energies, virials | `OUT cases_pairs.txt`, one system: `OUT cases_pairs.txt NAME`, a new one: `OUT - "name n=4000 types=40"` |
+| the same with other ways through the code | `GMX5X_PAIRS=bricks`, `GMX5X_PAIRS=all`, `GMX5X_CHARGES=bricks`, `GMX5X_CHARGES=all`, `GMX5X_TABLE=wide` and `cases_ways.txt` |
+| up to 2,097,152 beads, on a card only | `OUT cases_big.txt` |
+| run inputs, pair forces only | `OUT cases_tpr.txt`, with the `.tpr` files of the stress suite in `tpr/` |
+| on a card: compiler messages, the tests above, times | `./pack.sh NAME` makes a package, `run.sh` in it does the rest, `results.py out/` turns what comes back into tables |
+| bricks in the whole loop against stock | `../atlas_v79_bricks_in_loop.py PROGRAM OUT` |
+
+The options of a case are at the top of `bench79.cuh`, `forces79.cuh` and `t_pairs.cu`.

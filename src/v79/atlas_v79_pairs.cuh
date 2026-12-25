@@ -1,0 +1,775 @@
+// CG-V79 (ATLAS): the part of the step loop that belongs to pairs of beads within a cutoff.
+//   planPairs()     sizes of all lists and how often they are renewed: plain data, a function of its arguments alone
+//   Pairs::order    order of the beads                      at search steps
+//   Pairs::rows     new inner lists                         every PairPlan::renew steps
+//   Pairs::forces   Lennard-Jones, then charges, then pairs of charges that are excluded
+// Pairs come from brick lists (atlas_v79_lists.cuh). If they are full, a flag goes up, and the loop comes back for a plan with more room. Small systems and few
+// charges need no lists: one kernel looks at all pairs.
+#ifndef GMX5X_ATLAS_V79_PAIRS_CUH
+#define GMX5X_ATLAS_V79_PAIRS_CUH
+
+#include "atlas_v79_nb.cuh"
+
+#include <cstddef>
+#include <limits>
+#include <memory>
+#include <tuple>
+
+#ifndef ATLAS_PLANNED
+#    define ATLAS_PLANNED(...) (void)0 // tests print here what the planner has tried
+#endif
+
+namespace gmx5x
+{
+namespace v79
+{
+
+// ================================================================================================================ plan
+struct PairPlan
+{
+    int           renew = 0, search = 0;       // steps between two inner lists and between two orders of the beads
+    int           renewCharges = 0;            // the same for the lists of the charges: a multiple of renew that divides search
+    int           waterType = -1;              // the type of the solvent, whose rows need no table
+    bool          direct = false, directCharges = false; // all pairs without lists. direct: the charges as well
+    float         radius = 0, chargeRadius = 0; // of the inner lists, nm
+    lists::Layout beads, charges;              // charges.nBricks = 0: no charges
+    ChargePlan    charge{};
+
+    bool operator==(const PairPlan& o) const
+    {
+        return renew == o.renew && search == o.search && renewCharges == o.renewCharges && waterType == o.waterType && direct == o.direct && directCharges == o.directCharges
+               && radius == o.radius && chargeRadius == o.chargeRadius && beads == o.beads && charges == o.charges && charge == o.charge;
+    }
+};
+
+// The charged beads by themselves: charge c is bead `bead[c]` of the input order.
+struct ChargedBeads
+{
+    std::vector<int>  bead;
+    std::vector<int>  exclStart{ 0 }, exclCharge; // excluded partners among the charges
+    std::vector<int2> pairs;                      // the same pairs once, numbers of beads
+
+    explicit ChargedBeads(const System& s)
+    {
+        std::vector<int> number(s.charge.size(), -1);
+        for (std::size_t i = 0; i < s.charge.size(); ++i)
+            if (s.charge[i] != 0.0f) number[i] = static_cast<int>(bead.size()), bead.push_back(static_cast<int>(i));
+        for (const int i : bead)
+        {
+            for (int e = s.exclStart[static_cast<std::size_t>(i)]; e < s.exclStart[static_cast<std::size_t>(i) + 1]; ++e)
+            {
+                const int j = s.exclBead[static_cast<std::size_t>(e)], c = number[static_cast<std::size_t>(j)];
+                if (c < 0) continue;
+                exclCharge.push_back(c);
+                if (j > i) pairs.push_back(make_int2(i, j));
+            }
+            exclStart.push_back(static_cast<int>(exclCharge.size()));
+        }
+    }
+};
+
+namespace lists
+{
+// Makes the plans. Every size is tried with the real kernels on the frame that the plan is for.
+class Planner
+{
+public:
+    // The lists are tried from 13 origins of the box, or 39 if these do not settle it, with every bead 0.08 nm away from where the sort has seen it (water at 300 K
+    // moves 0.06 nm in a picosecond). They tell what the fullest brick needs, see hasRoom(). The leaves need some percent of room as well.
+    static constexpr int    kOrigins = 13, kMostOrigins = 39, kLeafRoom = 3;
+    static constexpr double kSpread  = 0.08;
+    // In small boxes the frame of a brick can be too tight for it, see shapeOf(). So much of its room, in nm, has to be left in every trial; the rest is up to hasRoom().
+    static constexpr double kFrameRoom = 0.1;
+    // Weights of the beads other than water that are tried, in 1/16 of a water bead. Rows of pure water cost less, so in a box with much of it the others may weigh
+    // more. The lists of the first kRated origins tell.
+    static constexpr int kWeights[] = { 16, 20, 25, 31, 37 }, kRated = 3;
+    static int&          origins()
+    {
+#ifdef CUDA_ON_CPU // tests without a card: a trial takes seconds there
+        static int n = 2;
+#else
+        static int n = kOrigins;
+#endif
+        return n;
+    }
+    static int rated() { return std::max(1, std::min(kRated, origins())); } // trials that Found::cycles adds up
+
+    // What the fullest brick of each trial needs, see Need.
+    struct Needs
+    {
+        std::vector<int>                slots, raw, tiles, first, second, columns, rows, groups; // columns: see Builder::fullest
+        int                             splits = 0;                                              // most of a brick in all trials
+        std::array<std::vector<int>, 3> frames;                                                  // room of the widest brick across the faces, negative, in 0.001 nm
+        void                            add(const std::vector<Need>& bricks, int fullest, const std::array<double, 3>& L, double radius)
+        {
+            for (std::size_t d = 0; d < 3; ++d)
+            {
+                double wide = 0;
+                for (const auto& b : bricks) wide = std::max(wide, static_cast<double>(b.wide[d]));
+                frames[d].push_back(static_cast<int>(std::lround(1000 * std::max(-1000.0, radius + (wide - 0.5) * L[d]))));
+            }
+            columns.push_back(fullest);
+            const auto most = [&bricks](auto of) {
+                int m = 0;
+                for (const auto& b : bricks) m = std::max(m, of(b));
+                return m;
+            };
+            using N = const Need&;
+            slots.push_back(most([](N b) { return b.slots; })), raw.push_back(most([](N b) { return b.raw; })), tiles.push_back(most([](N b) { return b.tiles; }));
+            first.push_back(most([](N b) { return b.early[0]; })), second.push_back(most([](N b) { return b.early[1]; }));
+            rows.push_back(most([](N b) { return b.rows; })), groups.push_back(most([](N b) { return b.groups; })), splits = std::max(splits, most([](N b) { return b.splits; }));
+        }
+    };
+    // Out of `lists`, those whose fullest brick needs more than `limit`: law of Gumbel with the mean of the trials and the slope of its tail, which follows from
+    // their spread. 13 trials give that slope only to 30 %, so it then counts as `least` or more. 39 trials give it to 15 %, which are added (least = 0).
+    static double fullLists(const std::vector<int>& most, double limit, double least, double lists)
+    {
+        const double many = static_cast<double>(most.size());
+        double       mean = 0, var = 0;
+        for (const int x : most) mean += x / many;
+        for (const int x : most) var += (x - mean) * (x - mean) / std::max(1.0, many - 1);
+        const double own = std::max(1.0, std::sqrt(6 * var) / 3.141592653589793), slope = least > 0 ? std::max(own, least) : 1.15 * own;
+        return lists * std::exp((mean - 0.5772156649 * slope - limit) / slope);
+    }
+    // Room for a run of 500 ns, which makes 500,000 lists: at most 0.01 of them may be full. The slopes are the steepest of V78's dense boxes; `own`: those of this
+    // box alone. And at most one list in a hundred may need the third pass of the prune, which takes long. A full column loses beads; its tail falls by a factor e
+    // in 0.2 to 0.5 beads per brick and counts as 0.7 or more. `room`: by how much everything has to be smaller, because it has been full before. `slopes` and `spare`:
+    // those of the frames across the faces, nm.
+    static constexpr double kLists = 5e5, kMost = 0.01;
+    // A brick has 64 groups, one for each of its tiles and more for tiles that are split. Only where tiles are split, or have been, can that be too few.
+    static bool countsGroups(const Needs& n, double room) { return n.splits > 0 || room > 1; }
+    static bool hasRoom(const Needs& n, const Rows& k, bool own, double room, const std::array<double, 3>& slopes, const std::array<double, 3>& spare, double lists = kLists)
+    {
+        constexpr double most = kMost;
+        for (std::size_t d = 0; d < 3; ++d)
+            if (fullLists(n.frames[d], -1000 * spare[d], own ? 0 : 1000 * slopes[d], lists) > 1) return false; // often the only way to have lists in a small box
+        return fullLists(n.slots, k.slotStride / room, own ? 0 : 57.3, lists) <= most && fullLists(n.raw, k.rawStride / room, own ? 0 : 26, lists) <= most
+               && fullLists(n.tiles, kHaloTiles / room, own ? 0 : 7.4, lists) <= most && fullLists(n.second, k.slotStride / room, own ? 0 : 57.3, 1) <= most
+               && fullLists(n.columns, 16 * 2 * kLeaf / std::min(room, 1.1), 16 * 0.7, lists) <= most
+               && (!countsGroups(n, room) || fullLists(n.groups, 64 / room, own ? 0 : 1, lists) <= most);
+    }
+    // The least number of bricks that may pass, if the trials with b.g.nBrick of them have had the needs `n`. Slots and tiles grow with the volume of a brick and
+    // its halo, raw records with that of a brick and its shell, columns and groups with that of a brick alone. This asks for a quarter of the margin of
+    // hasRoom(), so that it does not pass over a size that would do.
+    static int wanted(const Needs& n, const Builder& b, double volume, double room)
+    {
+        const double margin = 0.25 * std::log(kLists / kMost), pi = 3.141592653589793;
+        const auto   mean   = [](const std::vector<int>& v) { return std::accumulate(v.begin(), v.end(), 0.0) / static_cast<double>(std::max<std::size_t>(v.size(), 1)); };
+        const auto   size   = [&](double r, int bricks) {
+            const double a = std::cbrt(volume / bricks);
+            return a * a * a + 6 * a * a * r + 3 * pi * a * r * r + 4 * pi / 3 * r * r * r;
+        };
+        struct Limit
+        {
+            double need, room, reach; // reach of the halo, nm
+        };
+        std::vector<Limit> all{ { mean(n.slots), b.k.slotStride / room - 57.3 * margin, b.radius() },
+                                { mean(n.raw), b.k.rawStride / room - 26 * margin, 0.5 },
+                                { mean(n.tiles), kHaloTiles / room - 7.4 * margin, b.radius() },
+                                { mean(n.columns), 16 * 2 * kLeaf / std::min(room, 1.1) - 16 * 0.7 * margin, 0.0 } };
+        if (countsGroups(n, room)) all.push_back({ mean(n.groups), 64 / room - margin, 0.0 });
+        const int nB = b.g.nBrick, step = std::max(1, nB / 64);
+        int       m  = nB;
+        while (m < 4 * nB && std::any_of(all.begin(), all.end(), [&](const Limit& l) { return l.need * size(l.reach, m) > l.room * size(l.reach, nB); })) m += step;
+        return m;
+    }
+
+    // Rows of a group for as many lists. The slope of 0.7 is that of the steepest box I have seen.
+    static int rowsFor(const Needs& n, double room)
+    {
+        int rows = 8;
+        while (rows < 248 && fullLists(n.rows, rows / room, 0.7, kLists) > kMost) rows += 8;
+        return rows;
+    }
+
+    struct Found
+    {
+        Layout    layout;
+        long long cycles = 0; // of the force kernel, added up over kRated origins; 0: nothing fits
+        bool      frame  = false; // the box was too narrow for one of the sizes
+    };
+    // As few bricks as pass, from `y.nBricks` on in steps of `step`, and for them the weight with the shortest force kernel. Sizes that a few trials have shown to be
+    // hopeless are passed over. The choice depends on the points, the radius and the card alone. The bricks are launched in the order of their work at the start.
+    static Found choose(const Points& h, double radius, Layout y, int step, int sms, double room, double frameRoom, bool fourth = false, int upTo = 1 << 30)
+    {
+        Found f;
+        for (int nB = y.nBricks, tries = 0, enough = 0; nB <= upTo; ++tries)
+        {
+            if (nB > h.size() || tries > 24) break;
+            enough = 0;
+            for (const Shape& cut : stripsFor(h.heights(), radius, h.size(), nB))
+            {
+                bool wide = cut.tail < 5; // the trials would only confirm it
+                if (!wide && cut.kx <= 128 && cut.ky <= 128)
+                {
+                    Layout at  = y;
+                    at.nBricks = nB, at.kx = cut.kx, at.ky = cut.ky, at.even = cut.even;
+                    std::unique_ptr<Builder> b    = std::make_unique<Builder>(h, radius, at, fourth);
+                    int                      rows = 0;
+                    const long long          time = tried(h, *b, sms, room, frameRoom, wide, rows, enough);
+                    if (time > 0 && b->fits(h, 0)) // the last lists of a builder are those of the start
+                    {
+                        at.other = b->g.other, at.first = b->k.first, at.groupRows = rows;
+                        b->longestFirst(b->work());
+                        at.launch = b->launched();
+                        f.layout = at, f.cycles = time;
+                        return f;
+                    }
+                    if (!wide && !cut.even) break; // full lists: cuts at equal distances fill them even more
+                }
+                f.frame = f.frame || wide;
+            }
+            const int more = std::max(enough - nB, tries < 6 ? 1 : nB / 8);
+            nB += (more + step - 1) / step * step;
+        }
+        return f;
+    }
+
+    // Capacities. `raw`: beads have raw records in the shared memory of the force kernel, charges do not.
+    static Layout layoutFor(const Points& h, double radius, double room, int sharedBytes, int nTypes, bool raw)
+    {
+        Layout y;
+        // The force kernel has room for this many records of both kinds. Of the slots of a brick about a third need a raw one; from 1,760 on they hardly ever run out.
+        const int total = (sharedBytes - static_cast<int>(nb::sharedBytes(0, 0, raw ? nTypes : 0))) / 16;
+        y.threads       = rowThreadsFor(sharedBytes), y.slotStride = std::min(slotsFor(sharedBytes), total & ~15);
+        if (raw && y.slotStride + 1760 > total) y.slotStride = std::min(y.slotStride, total * 17 / 25 & ~15);
+        y.rawStride = raw ? std::min({ y.slotStride, 2560, (total - y.slotStride) & ~15 }) : y.slotStride;
+        if (y.slotStride < 1024 || y.rawStride < 512) throw NoRoom("a block of this card has too little shared memory for a brick");
+        // Rows of a group in the trials: 0.12 for each partner of a bead, counted in many mixtures, and half as many again.
+        std::vector<std::array<double, 3>> at(h.at.size());
+        for (std::size_t i = 0; i < at.size(); ++i) at[i] = { h.at[i].x * 0x1p-32, h.at[i].y * 0x1p-32, h.at[i].z * 0x1p-32 };
+        Box box;
+        for (std::size_t d = 0; d < 3; ++d) box.edge[d] = h.box[d];
+        box.tilt    = h.tilt;
+        y.groupRows = std::min(248, (static_cast<int>(room * (0.18 * mostPartners(at, box, radius, 20000) + 8.0)) + 7) / 8 * 8);
+        return y;
+    }
+
+private:
+    static bool isMixed(const Points& h)
+    {
+        bool water = false, other = false;
+        for (std::size_t i = 0; i < h.at.size() && !(water && other); ++i) (h.water(i) ? water : other) = true;
+        return water && other;
+    }
+    // Whether the lists of `b` fit at all origins and have room for a long run. If so its weight is now the one with the shortest force kernel, its prune starts
+    // with the right pass, and the return value is the time of that kernel in cycles, added up over the first origins. Else 0, and `enough` is the next number of
+    // bricks that is worth a try.
+    static long long tried(const Points& h, Builder& b, int sms, double room, double frameRoom, bool& frame, int& rows, int& enough)
+    {
+        const int  few    = rated(), many = std::max(few, origins());
+        // A height may shrink by 1 % before the loop asks for a new plan. After a stop for the frame: 0.1 nm more, then 0.25.
+        const auto            L     = h.heights();
+        const double          volume = L[0] * L[1] * L[2], apart = std::cbrt(volume / h.size());
+        int                   least  = std::numeric_limits<int>::max();
+        std::array<double, 3> spare;
+        for (std::size_t d = 0; d < 3; ++d) spare[d] = 0.005 * L[d] + 2 * (frameRoom - kFrameRoom);
+        const auto slopes = [&](int weight) { // of the frames, at least
+            std::array<double, 3> s;
+            for (std::size_t d = 0; d < 3; ++d) s[d] = b.g.even ? kFrameSlopeEven : kFrameSlope[d](weight) * apart;
+            return s;
+        };
+        const auto passes = [&](int from, int upTo, long long* cycles, Needs& needs) {
+            std::vector<Need> need;
+            for (int k = from; k < upTo; ++k)
+            {
+                const bool ok = b.fits(h, kLeafRoom, k, kSpread, frameRoom, &need);
+                frame         = frame || (b.lastStatus & lists::kFailFrame) != 0;
+                needs.add(need, b.fullest, L, b.radius());
+                if (const int m = wanted(needs, b, volume, room); !ok || m > b.g.nBrick)
+                {
+                    least = std::min(least, m);
+                    return false;
+                }
+                if (!cycles) continue;
+                auto w = b.work();
+                std::sort(w.begin(), w.end(), std::greater<int>());
+                *cycles += Builder::span(w, sms);
+            }
+            return true;
+        };
+        const bool mixed = isMixed(h);
+        struct Rated
+        {
+            long long cycles;
+            int       weight;
+            Needs     needs;
+        };
+        std::vector<Rated> rated;
+        for (const int w : kWeights)
+        {
+            Rated r{ 0, w, {} };
+            b.g.other = w;
+            const bool counts = mixed && !b.g.even; // cuts at equal distances don't ask for weights
+            if ((w == kWeights[0] || counts) && leavesHold(h, b.g.nBrick, w) && passes(0, few, &r.cycles, r.needs)) rated.push_back(std::move(r));
+        }
+        std::stable_sort(rated.begin(), rated.end(), [](const Rated& p, const Rated& q) { return p.cycles < q.cycles; });
+        for (Rated& r : rated)
+        {
+            b.g.other = r.weight;
+            // By the slopes of this box alone if those of the steepest boxes say no. That takes three times as many trials, which are only made if the first ones
+            // come close: they have to have room for a run with a 300th of the lists.
+            const auto has  = [&](bool own, double lists) { return hasRoom(r.needs, b.k, own, room, slopes(r.weight), spare, lists); };
+            const bool good = passes(few, many, nullptr, r.needs)
+                              && (has(false, kLists) || (many == kOrigins && has(true, kLists / 300) && passes(many, kMostOrigins, nullptr, r.needs) && has(true, kLists)));
+            ATLAS_PLANNED("    %d bricks, weight %d: %s after %zu trials, %lld cycles\n", b.g.nBrick, r.weight, good ? "taken" : "too full", r.needs.slots.size(), r.cycles);
+            if (!good) continue;
+            const auto full = std::count_if(r.needs.first.begin(), r.needs.first.end(), [&b](int slots) { return slots > b.k.slotStride; });
+            b.k.first       = 4 * full > static_cast<long>(r.needs.first.size()); // the first pass would often be in vain
+            rows            = rowsFor(r.needs, room);
+            return r.cycles;
+        }
+        enough = least == std::numeric_limits<int>::max() ? 0 : least;
+        ATLAS_PLANNED("    %d bricks: no, %zu weights came to more trials, next %d\n", b.g.nBrick, rated.size(), enough);
+        return 0;
+    }
+};
+} // namespace lists
+
+// How often to renew, how often to search. The periods of the run want to be multiples of the search period or the other way round, or the loop needs many graphs.
+struct PairPeriods
+{
+    int    renew = 0, search = 0;
+    double radius = 0, cost = 0; // cost: time of the forces and the lists per step, in units of the forces at a radius of 1.15 nm
+};
+// The best choice first, then others with a smaller radius that may save bricks.
+inline std::vector<PairPeriods> periodsFor(const System& s)
+{
+    int often = 0; // steps between two of the rare events of the run
+    for (const int p : { s.periods.energyCalc, s.periods.energyOut, s.periods.log, s.coupling.nCom > 0 ? s.coupling.nstcomm : 0, s.periods.xOut, s.periods.vOut, s.periods.fOut, s.periods.xtc })
+        if (p > 0) often = std::gcd(often, p);
+    const double dt   = s.periods.dt > 0 ? s.periods.dt : 0.02;
+    const int    most = std::max(10, std::min(40, static_cast<int>(std::lround(0.2 / dt)))), far = std::max(20, std::min(100, static_cast<int>(std::lround(1.0 / dt))));
+    std::vector<PairPeriods> all;
+    for (int renew = 1; renew <= most; ++renew)
+    {
+        PairPeriods p;
+        p.renew  = renew;
+        p.radius = static_cast<double>(s.lj.rc) + static_cast<double>(s.buffers.lj(renew));
+        if (!std::isfinite(p.radius)) break; // the tolerances of the run input do not allow lists to live longer
+        // The forces take 1 % more time for every 0.01 nm. A new list costs as much as four force calculations, a new order as much as three.
+        const double force = std::pow(p.radius / 1.15, 1.15);
+        for (int search = std::max(renew, 10); search <= far; ++search)
+        {
+            if (search % renew || (often > 0 && often % search != 0 && search % often != 0 && often > 1)) continue;
+            const double cost = force * (1 + 4.0 / renew) + 3.0 / search;
+            if (p.search == 0 || cost < p.cost) p.search = search, p.cost = cost;
+        }
+        if (p.search > 0) all.push_back(p);
+    }
+    if (all.empty()) throw NoRoom("no period for the lists");
+    std::stable_sort(all.begin(), all.end(), [](const PairPeriods& p, const PairPeriods& q) { return p.cost < q.cost; });
+    std::vector<PairPeriods> good{ all.front() };
+    for (const PairPeriods& p : all)
+        if (good.size() < 4 && p.radius < good.back().radius - 0.01 && p.cost < 1.25 * all.front().cost) good.push_back(p);
+    return good;
+}
+
+inline lists::Points pointsOf(const System& s, const Frame& f)
+{
+    lists::Points h;
+    const Packer  k = makePacker(f.box.edge.data(), f.box.tilt);
+    const auto&   x = *f.x;
+    h.at.resize(x.size());
+    for (std::size_t i = 0; i < x.size(); ++i)
+    {
+        float4 r = make_float4(x[i][0], x[i][1], x[i][2], 0.0f);
+        h.at[i]   = f.box.tilted() ? pack<true>(r, k) : pack<false>(r, k);
+        h.at[i].w = s.word[i];
+    }
+    for (std::size_t d = 0; d < 3; ++d) h.box[d] = f.box.edge[d];
+    h.tilt = f.box.tilt, h.exclStart = &s.exclStart, h.exclAtoms = &s.exclBead;
+    return h;
+}
+// The type of more than a third of all beads, if it is alone in its molecules or not: rows of this type alone need no table. It has to repel itself.
+inline int waterTypeOf(const System& s)
+{
+    const std::size_t    n = static_cast<std::size_t>(s.lj.nTypes);
+    std::vector<int64_t> beads(n, 0);
+    for (const uint32_t w : s.word) ++beads[w & bead::kTypeMask];
+    const std::size_t t = static_cast<std::size_t>(std::max_element(beads.begin(), beads.end()) - beads.begin());
+    return 3 * beads[t] > s.size() && s.lj.table[t * (n + 1)][1] > 0.0f ? static_cast<int>(t) : -1;
+}
+
+// All pairs, 32 points and all their partners in a block: cycles of the kernel, and the most points that it is used for.
+inline double directCycles(int n, int sms) { return std::ceil(std::ceil(n / 32.0) / sms) * (2500.0 + 7.5 * n); }
+constexpr int kDirectAlways = 1024, kDirectCharges = 384, kDirectMost = 16384;
+
+inline PairPlan planPairs(const System& s, const Frame& f, const ChargePlan& c, const Card& card, const Room& room)
+{
+    using lists::Planner;
+    PairPlan      p;
+    const int     n = s.size();
+    const auto    faces = f.box.heights();
+    const double  width = std::min({ faces[0], faces[1], faces[2] }), frameRoom = Planner::kFrameRoom * static_cast<double>(room.box);
+    p.charge = c;
+    demand(static_cast<bool>(s.buffers.lj) && static_cast<bool>(s.buffers.coulomb), "pairs", "nobody has said how far the lists have to reach (System::buffers)");
+    if (width < 2.0 * std::max(static_cast<double>(s.lj.rc), c.form == Coulomb::None ? 0.0 : c.rc)) throw NoRoom("the box is narrower than twice the cutoff");
+    const std::vector<PairPeriods> periods = periodsFor(s);
+    const auto                     allPairs = [&]() {
+        // No lists: orders and renewals would be for nothing, but they may not get in the way of the graphs.
+        PairPlan d;
+        d.charge = c, d.direct = d.directCharges = true, d.search = d.renew = d.renewCharges = periods.front().search;
+        return d;
+    };
+    const Ways ways = Ways::fromEnvironment();
+    demand(ways.pairs != 2 || n <= 4 * kDirectMost, "pairs", "too many beads for GMX5X_PAIRS=all");
+    if (ways.pairs == 2 || (ways.pairs == 0 && n <= kDirectAlways)) return allPairs();
+    lists::Points h = pointsOf(s, f);
+    p.waterType = h.waterType = waterTypeOf(s);
+    // ---- Beads. Several renewal periods compete only where a smaller radius can save bricks: with more than one brick per multiprocessor.
+    lists::Layout                  y       = Planner::layoutFor(h, periods.front().radius, static_cast<double>(room.lists), card.sharedBytes, s.lj.nTypes, true);
+    y.nBricks                              = std::min(lists::bricksFor(h, card.sms, y.other), std::max(1, h.size() / 16));
+    const double round = card.arch < 75 ? 4200 : 0; // cycles that a round of bricks costs on Volta beyond those that Builder::work() counts
+    double       best  = 0;
+    bool         frame = false;
+    for (std::size_t i = 0; i < periods.size(); ++i)
+    {
+        const auto found = Planner::choose(h, periods[i].radius, y, card.sms, card.sms, static_cast<double>(room.lists), frameRoom, false, best > 0 ? p.beads.nBricks - 1 : 1 << 30);
+        frame            = frame || found.frame;
+        if (found.cycles == 0) continue;
+        const double cost = (static_cast<double>(found.cycles) / Planner::rated() + round * found.layout.nBricks / card.sms) * (1 + 4.0 / periods[i].renew);
+        if (best > 0 && cost > 0.97 * best) continue;
+        best = cost, p.beads = found.layout, p.renew = periods[i].renew, p.search = periods[i].search, p.radius = static_cast<float>(periods[i].radius);
+        if (found.layout.nBricks <= card.sms || (i == 0 && found.layout.nBricks > 5 * card.sms)) break; // one round of bricks less out of many saves little
+    }
+    if (ways.pairs == 0 && n <= kDirectMost && (best == 0 || directCycles(n, card.sms) < best)) return allPairs();
+    if (best == 0) throw NoRoom(frame ? "the box is too small for cutoff and lists" : "no number of bricks has room for the Lennard-Jones lists");
+    // ---- Charges
+    if (c.form == Coulomb::None || s.charge.empty()) return p;
+    const ChargedBeads q(s);
+    if (q.bead.empty()) return p;
+    const int nQ = static_cast<int>(q.bead.size());
+    demand(ways.charges != 2 || nQ <= 4 * kDirectMost, "pairs", "too many charges for GMX5X_CHARGES=all");
+    p.directCharges = ways.charges == 2 || (ways.charges == 0 && nQ <= kDirectCharges);
+    if (p.directCharges) return p;
+    lists::Points e;
+    e.at.reserve(q.bead.size());
+    for (const int i : q.bead) e.at.push_back(h.at[static_cast<std::size_t>(i)]);
+    for (uint4& u : e.at) u.w = 0u;
+    for (std::size_t d = 0; d < 3; ++d) e.box[d] = h.box[d];
+    e.tilt = h.tilt, e.waterType = -1, e.exclStart = &q.exclStart, e.exclAtoms = &q.exclCharge;
+    // Radii: rows grow with r^2, about. A new list costs as much as five force calculations.
+    struct Option
+    {
+        int    renew;
+        double radius, cost;
+    };
+    std::vector<Option> options;
+    for (int k = p.renew; k <= p.search; k += p.renew)
+    {
+        if (p.search % k) continue;
+        const double r = c.rc + static_cast<double>(s.buffers.coulomb(k, c.rc, c.beta));
+        if (!std::isfinite(r)) break;
+        options.push_back({ k, r, std::pow(r / c.rc, 2) * (1 + 5.0 / k) });
+    }
+    std::stable_sort(options.begin(), options.end(), [](const Option& a, const Option& b) { return a.cost < b.cost; });
+    for (const Option& o : options)
+    {
+        lists::Layout at = Planner::layoutFor(e, o.radius, static_cast<double>(room.charges), card.sharedBytes, 0, false);
+        const int     least = lists::bricksFor(e, 1, at.other), wanted = std::max(1, std::min(card.sms, nQ / 48));
+        at.nBricks       = std::max(least, wanted);
+        if (at.nBricks > card.sms) at.nBricks = (at.nBricks + card.sms - 1) / card.sms * card.sms;
+        const auto found = Planner::choose(e, o.radius, at, at.nBricks < card.sms ? std::max(1, card.sms / 4) : card.sms, card.sms, static_cast<double>(room.charges), frameRoom, true);
+        if (found.cycles == 0) continue;
+        if (ways.charges == 0 && nQ <= kDirectMost && directCycles(nQ, card.sms) < static_cast<double>(found.cycles) / Planner::rated() * (1 + 5.0 / o.renew)) break;
+        p.charges = found.layout, p.renewCharges = o.renew, p.chargeRadius = static_cast<float>(o.radius);
+        return p;
+    }
+    if (nQ > kDirectMost || ways.charges == 1) throw NoRoom("no number of bricks has room for the lists of the charges");
+    p.directCharges = true;
+    return p;
+}
+
+// ============================================================================================================== kernels
+constexpr int kCopyBlock = 256;
+template<int = 0>
+__global__ void sameOrderKernel(int* inputOfSlot, int* slotOfInput, int n)
+{
+    const int i = static_cast<int>(blockIdx.x * blockDim.x + threadIdx.x);
+    if (i < n) inputOfSlot[i] = slotOfInput[i] = i;
+}
+template<int = 0>
+__global__ void chargeOfSlotKernel(const float* ofInput, const int* inputOfSlot, float* ofSlot, int n)
+{
+    const int i = static_cast<int>(blockIdx.x * blockDim.x + threadIdx.x);
+    if (i < n) ofSlot[i] = ofInput[inputOfSlot[i]];
+}
+template<int = 0>
+__global__ void chargedInputKernel(const uint4* pInput, const int* beadOf, uint4* p, int n)
+{
+    const int c = static_cast<int>(blockIdx.x * blockDim.x + threadIdx.x);
+    if (c >= n) return;
+    const uint4 u = pInput[beadOf[c]];
+    p[c]          = make_uint4(u.x, u.y, u.z, 0u);
+}
+template<int = 0>
+__global__ void ownKernel(const int* chargeOf, const int* beadOf, const int* slotOfInput, int* own, int n) // own[place of a charge in the lists] = slot of its bead
+{
+    const int i = static_cast<int>(blockIdx.x * blockDim.x + threadIdx.x);
+    if (i < n) own[i] = slotOfInput[beadOf[chargeOf ? chargeOf[i] : i]]; // without lists the charges stay as they are
+}
+template<int = 0>
+__global__ void followKernel(const uint4* p, const int* own, uint4* q, int n)
+{
+    const int i = static_cast<int>(blockIdx.x * blockDim.x + threadIdx.x);
+    if (i >= n) return;
+    const uint4 u = p[own[i]];
+    q[i]          = make_uint4(u.x, u.y, u.z, static_cast<uint32_t>(own[i]));
+}
+
+// ================================================================================================================ launches
+class Pairs
+{
+public:
+    Pairs(const System& s, const PairPlan& y) : plan_(y)
+    {
+        const std::size_t n = static_cast<std::size_t>(s.size());
+        lists::Points     h;
+        for (std::size_t d = 0; d < 3; ++d) h.box[d] = s.box.edge[d];
+        h.tilt = s.box.tilt, h.waterType = y.waterType, h.exclStart = &s.exclStart, h.exclAtoms = &s.exclBead;
+        if (!y.direct)
+        {
+            h.at.resize(n);
+            for (std::size_t i = 0; i < n; ++i) h.at[i] = make_uint4(0u, 0u, 0u, s.word[i]);
+            beads_ = std::make_unique<lists::Builder>(h, y.radius, y.beads);
+        }
+        // ---- Lennard-Jones
+        const std::size_t   types = static_cast<std::size_t>(s.lj.nTypes);
+        std::vector<float2> table(types * types);
+        for (std::size_t i = 0; i < table.size(); ++i) table[i] = make_float2(s.lj.table[i][0], s.lj.table[i][1]);
+        const bool sw = s.lj.form == Vdw::ForceSwitch;
+        kind_         = (s.lj.nTypes > nb::kFast ? nb::LjWide : nb::Lj) + (sw ? nb::LjSwitch : 0);
+        if (beads_) fill(lj_, *beads_);
+        lj_.lj = upload(table), lj_.nTypes = s.lj.nTypes, lj_.rawStride = y.beads.rawStride, lj_.tilt = s.box.tilt, lj_.tilted = s.box.tilted();
+        lj_.s  = nb::ljShape(static_cast<double>(s.lj.rc), static_cast<double>(s.lj.rSwitch), sw ? nb::Modifier::ForceSwitch : s.lj.form == Vdw::Cutoff ? nb::Modifier::None : nb::Modifier::PotentialShift);
+        if (y.waterType >= 0)
+        {
+            const float2 c = table[static_cast<std::size_t>(y.waterType) * (types + 1)];
+            lj_.c12ww = c.y, lj_.k6ww = c.x / c.y, lj_.aww = lj_.s.a12 - lj_.k6ww * lj_.s.a6, lj_.bww = lj_.s.b12 - lj_.k6ww * lj_.s.b6;
+        }
+        if (y.direct) allBeads_ = upload(allBut(s.exclStart, s.exclBead)), allowDirect(kind_);
+        else sharedLj_ = nb::sharedBytes(y.beads.slotStride, y.beads.rawStride, s.lj.nTypes), allow(kind_, sharedLj_);
+        // ---- Charges
+        const ChargedBeads q(s);
+        if (y.charge.form != Coulomb::None && !q.bead.empty())
+        {
+            const double        scale = std::sqrt(s.el.epsfac);
+            std::vector<float>  charge(n, 0.0f);
+            std::vector<uint4>  none(q.bead.size(), make_uint4(0u, 0u, 0u, 0u));
+            double              sum2 = 0;
+            for (const int i : q.bead)
+            {
+                const double e = static_cast<double>(s.charge[static_cast<std::size_t>(i)]);
+                charge[static_cast<std::size_t>(i)] = static_cast<float>(e * scale), sum2 += e * e;
+            }
+            nQ_     = static_cast<int>(none.size());
+            beadOf_ = upload(q.bead), chargeOfInput_ = upload(charge), chargeOfSlot_ = array<float>(n), own_ = array<int>(none.size());
+            if (!y.directCharges)
+            {
+                lists::Points e;
+                e.at = none, e.tilt = h.tilt, e.waterType = -1, e.exclStart = &q.exclStart, e.exclAtoms = &q.exclCharge;
+                for (std::size_t d = 0; d < 3; ++d) e.box[d] = h.box[d];
+                charges_ = std::make_unique<lists::Builder>(e, y.chargeRadius, y.charges, true);
+                inputQ_ = array<uint4>(none.size()), pQ_ = array<uint4>(none.size());
+                fill(q_, *charges_);
+            }
+            q_.charge = chargeOfSlot_, q_.own = own_, q_.rawStride = 0, q_.nTypes = 0, q_.tilt = s.box.tilt, q_.tilted = s.box.tilted();
+            const bool ewald = y.charge.form == Coulomb::Ewald;
+            kindQ_           = ewald ? nb::Ewald : nb::Field;
+            x_.p = nullptr, x_.pairs = upload(q.pairs), x_.n = static_cast<int>(q.pairs.size()), x_.charge = chargeOfSlot_, x_.tilt = s.box.tilt;
+            constexpr double perRootPi = 0.56418958354775628695;
+            if (ewald)
+            {
+                double error = 0;
+                q_.e = nb::ewaldShape(y.charge.rc, y.charge.beta, s.el.rc, s.el.beta, s.el.shift, &error);
+                if (!(error < 1e-5)) throw NoRoom("the smooth part of Ewald's force has no good polynomial for this cutoff");
+                x_.selfSr = -s.el.epsfac * perRootPi * s.el.beta * sum2, x_.selfRecip = -s.el.epsfac * perRootPi * (y.charge.beta - s.el.beta) * sum2;
+            }
+            else
+            {
+                q_.e      = nb::fieldShape(y.charge.rc, s.el.kRf, s.el.cRf);
+                x_.selfSr = -0.5 * s.el.epsfac * s.el.cRf * sum2, x_.selfRecip = 0.0;
+            }
+            x_.e = q_.e;
+            if (y.directCharges) allCharges_ = upload(allBut(q.exclStart, q.exclCharge)), allowDirect(kindQ_);
+            else sharedQ_ = nb::sharedBytes(y.charges.slotStride, 0, 0), allow(kindQ_, sharedQ_);
+        }
+        check(cudaStreamSynchronize(nullptr));
+    }
+    Pairs(const Pairs&) = delete;
+    Pairs& operator=(const Pairs&) = delete;
+
+    // The order of the beads from their positions in the input order. Writes inputOfSlot and slotOfInput.
+    void order(cudaStream_t stream, const uint4* pInput, const State& st)
+    {
+        acc_ = st.acc;
+        if (beads_) beads_->order(pInput, st.box, stream, st.inputOfSlot, st.slotOfInput, report(st, *beads_, false));
+        else sameOrderKernel<><<<blocks(st.n), kCopyBlock, 0, stream>>>(st.inputOfSlot, st.slotOfInput, st.n);
+        if (nQ_ > 0) chargeOfSlotKernel<><<<blocks(st.n), kCopyBlock, 0, stream>>>(chargeOfInput_, st.inputOfSlot, chargeOfSlot_, st.n);
+        if (nQ_ > 0 && !charges_) ownKernel<><<<blocks(nQ_), kCopyBlock, 0, stream>>>(static_cast<const int*>(nullptr), beadOf_, st.slotOfInput, own_, nQ_);
+        if (charges_)
+        {
+            chargedInputKernel<><<<blocks(nQ_), kCopyBlock, 0, stream>>>(pInput, beadOf_, inputQ_, nQ_);
+            charges_->order(inputQ_, st.box, stream, charges_->s.slotToOrig, charges_->s.origToSlot, report(st, *charges_, true));
+            ownKernel<><<<blocks(nQ_), kCopyBlock, 0, stream>>>(charges_->s.slotToOrig, beadOf_, st.slotOfInput, own_, nQ_);
+        }
+        check(cudaGetLastError());
+    }
+    // New inner lists. Those of the charges may live longer, see renewsCharges(). Nothing is remembered from step to step: a graph that is launched again does not
+    // call this function.
+    void rows(cudaStream_t stream, const State& st, const Step& k)
+    {
+        if (beads_) beads_->rows(st.p, st.box, stream, report(st, *beads_, false));
+        if (charges_ && renewsCharges(k, 0))
+        {
+            followKernel<><<<blocks(nQ_), kCopyBlock, 0, stream>>>(st.p, own_, pQ_, nQ_);
+            charges_->rows(pQ_, st.box, stream, report(st, *charges_, true));
+        }
+        check(cudaGetLastError());
+    }
+    void forces(cudaStream_t stream, const State& st, const Step& k)
+    {
+        const int  mode = k.energies ? nb::Energy : !k.couple.pressure ? nb::Force : k.couple.planar ? nb::Planar : nb::Virial;
+        const auto here = [&st](auto a) {
+            a.p = st.p, a.box = st.box, a.f = st.f, a.vir6 = st.acc->sums.virialForces, a.energy = st.acc->energy, a.flags = &st.acc->flags;
+            return a;
+        };
+        const auto all = [&](int kind, const nb::Args& a, const uint32_t* mask, int n) {
+            nb::DirectArgs d;
+            d.of = here(a), d.mask = mask, d.n = n;
+            const auto kernel = nb::directFor(kind, mode);
+            kernel<<<(n + 31) / 32, nb::kThreads, nb::kDirectShared, stream>>>(d);
+        };
+        const auto listed = [&](int kind, const nb::Args& a, std::size_t shared) {
+            const auto kernel = nb::kernelFor(kind, mode);
+            kernel<<<a.nBricks, nb::threadsOf(mode, kind), shared, stream>>>(here(a));
+        };
+        if (beads_) listed(kind_, lj_, sharedLj_);
+        else all(kind_, lj_, allBeads_, st.n);
+        if (nQ_ > 0)
+        {
+            if (charges_) listed(kindQ_, q_, sharedQ_);
+            else all(kindQ_, q_, allCharges_, nQ_);
+            if (x_.n > 0 || mode == nb::Energy)
+            {
+                nb::ExcludedArgs a  = here(x_);
+                a.slotOfInput       = st.slotOfInput;
+                const auto excluded = nb::excludedFor(kindQ_, mode);
+                excluded<<<std::max(1, (x_.n + nb::kExcludedBlock - 1) / nb::kExcludedBlock), nb::kExcludedBlock, 0, stream>>>(a);
+            }
+        }
+        check(cudaGetLastError());
+    }
+
+    const PairPlan& plan() const { return plan_; }
+    std::size_t     bytes() const { return memory_.bytes() + (beads_ ? beads_->bytes() : 0) + (charges_ ? charges_->bytes() : 0); }
+    std::string     path() const
+    {
+        const auto of = [](const lists::Layout& y, float r, int steps) {
+            char t[160];
+            std::snprintf(t, sizeof(t), "%d(%dx%d),r=%.3f,every=%d,slots=%d/%d,rows=%d,weight=%d,first=%d,threads=%d", y.nBricks, y.kx, y.ky, static_cast<double>(r), steps, y.slotStride, y.rawStride, y.groupRows,
+                          y.other, y.first, y.threads);
+            return std::string(t);
+        };
+        const bool  fast = lj_.nTypes <= nb::kFast; // all types in shared memory
+        std::string s    = "pairs=table" + std::to_string(fast ? nb::kFast : lj_.nTypes) + (nb::switched(kind_) ? "+switch" : "") + (beads_ ? " bricks=" + of(plan_.beads, plan_.radius, plan_.renew) : std::string(" bricks=none")) + " search=" + std::to_string(plan_.search);
+        if (nQ_ == 0) return s + " charges=none";
+        return s + " charges=" + std::to_string(nQ_) + (kindQ_ == nb::Ewald ? ",ewald" : ",field") + " chargebricks=" + (charges_ ? of(plan_.charges, plan_.chargeRadius, plan_.renewCharges) : std::string("none"));
+    }
+    std::vector<Limit> limits() const
+    {
+        int fill[kFills] = {};
+        if (acc_) check(cudaMemcpy(fill, reinterpret_cast<const char*>(acc_) + offsetof(Accumulators, fill), sizeof(fill), cudaMemcpyDeviceToHost));
+        std::vector<Limit> v;
+        if (beads_)
+            v = { { "beads of a leaf", fill[kFillColumns], lists::kLeaf }, { "slots of a brick", fill[kFillHalo], plan_.beads.slotStride },
+                  { "rows of a group", fill[kFillRows], plan_.beads.groupRows }, { "groups of a brick", fill[kFillGroups], 64 } };
+        if (charges_) v.push_back({ "slots of a charge brick", fill[kFillChargeHalo], plan_.charges.slotStride }), v.push_back({ "rows of a charge group", fill[kFillChargeRows], plan_.charges.groupRows });
+        return v;
+    }
+    const lists::Builder* beads() const { return beads_.get(); } // for tests
+    const lists::Builder* charges() const { return charges_.get(); }
+    const int*            own() const { return own_; }
+
+private:
+    static void check(cudaError_t e)
+    {
+        if (e != cudaSuccess) throw std::runtime_error(std::string("pairs: ") + cudaGetErrorString(e));
+    }
+    static int blocks(int n) { return std::max(1, (n + kCopyBlock - 1) / kCopyBlock); }
+    // Whether a step with `renew` also renews the lists of the charges: at a search step, and every PairPlan::renewCharges steps. A loop whose Step does not say so gets
+    // new ones every time.
+    template<typename S>
+    static auto renewsCharges(const S& k, int) -> decltype(static_cast<bool>(k.renewCharges))
+    {
+        return k.search || k.renewCharges;
+    }
+    template<typename S>
+    static bool renewsCharges(const S&, long)
+    {
+        return true;
+    }
+    template<typename T>
+    T* array(std::size_t many)
+    {
+        return memory_.zeros<T>(many);
+    }
+    template<typename T>
+    T* upload(const std::vector<T>& v)
+    {
+        return memory_.copy(v);
+    }
+    static void allow(int kind, std::size_t shared)
+    {
+        for (int m = 0; m < nb::kModes; ++m) check(cudaFuncSetAttribute(nb::kernelFor(kind, m), cudaFuncAttributeMaxDynamicSharedMemorySize, static_cast<int>(shared)));
+    }
+    static void allowDirect(int kind)
+    {
+        for (int m = 0; m < nb::kModes; ++m) check(cudaFuncSetAttribute(nb::directFor(kind, m), cudaFuncAttributeMaxDynamicSharedMemorySize, static_cast<int>(nb::kDirectShared)));
+    }
+    // DirectArgs::mask: bit i of word [b][j] is set if 32 b + i and j are the same point or excluded, or if there is no such point.
+    static std::vector<uint32_t> allBut(const std::vector<int>& start, const std::vector<int>& partner)
+    {
+        const std::size_t     n = start.size() - 1, groups = (n + 31) / 32;
+        std::vector<uint32_t> mask(groups * n, 0u);
+        for (std::size_t i = 0; i < n; ++i)
+        {
+            mask[i / 32 * n + i] |= 1u << (i & 31);
+            for (int e = start[i]; e < start[i + 1]; ++e) mask[i / 32 * n + static_cast<std::size_t>(partner[static_cast<std::size_t>(e)])] |= 1u << (i & 31);
+        }
+        for (std::size_t j = 0; n % 32 != 0 && j < n; ++j) mask[(groups - 1) * n + j] |= ~0u << (n % 32);
+        return mask;
+    }
+    static void fill(nb::Args& a, const lists::Builder& b)
+    {
+        const lists::Rows& k = b.k;
+        a.bricks = k.desc, a.centers = k.center, a.haloIdx = k.haloIdx, a.meta = k.meta, a.words = k.words, a.haloStride = k.haloStride, a.slotStride = k.slotStride, a.nBricks = b.g.nBrick;
+    }
+    static lists::Report report(const State& st, const lists::Builder& b, bool charge)
+    {
+        lists::Report r;
+        r.status = b.s.say.status; // tells more than the flags; read by nobody but tests
+        r.flags = &st.acc->flags, r.fill = st.acc->fill, r.room = charge ? kRoomCharges : kRoomLists, r.box = kRoomBox;
+        if (charge) r.halo = kFillChargeHalo, r.rows = kFillChargeRows;
+        else r.leaf = kFillColumns, r.halo = kFillHalo, r.rows = kFillRows, r.groups = kFillGroups;
+        return r;
+    }
+
+    PairPlan                        plan_;
+    std::unique_ptr<lists::Builder> beads_, charges_;
+    nb::Args                        lj_{}, q_{};
+    nb::ExcludedArgs                x_{};
+    int                             kind_ = 0, kindQ_ = 0, nQ_ = 0;
+    std::size_t                     sharedLj_ = 0, sharedQ_ = 0;
+    int *                           beadOf_ = nullptr, *own_ = nullptr;
+    float *                         chargeOfInput_ = nullptr, *chargeOfSlot_ = nullptr;
+    uint4 *                         inputQ_ = nullptr, *pQ_ = nullptr;
+    uint32_t *                      allBeads_ = nullptr, *allCharges_ = nullptr; // masks of the kernel for all pairs
+    const Accumulators*             acc_ = nullptr;
+    lists::CardMemory               memory_;
+};
+
+} // namespace v79
+} // namespace gmx5x
+#endif // GMX5X_ATLAS_V79_PAIRS_CUH

@@ -1,0 +1,45 @@
+# Times on a card, see t_time.cu. Mixtures of 12,000 to 2 million beads.
+t8_12k     n=12000 types=8 solute=0.3 old=out/t8_12k.cgl
+t8_100k    n=12500 copies=2,2,2 types=8 solute=0.3 old=out/t8_100k.cgl
+t32_100k   n=12500 copies=2,2,2 types=32 solute=0.6 old=out/t32_100k.cgl
+water100k  n=12500 copies=2,2,2 types=2 solute=0.001 old=out/water100k.cgl
+t8_1532    n=1532 rho=9.17 types=8 solute=0.12
+t8_3000    n=3000 rho=9.17 types=8 solute=0.12 old=out/t8_3000.cgl
+t64_100k   n=12500 copies=2,2,2 types=64 solute=0.7
+t256_100k  n=12500 copies=2,2,2 types=256 solute=0.8
+t512_100k  n=12500 copies=2,2,2 types=512 solute=0.9
+rare_100k  n=12500 copies=2,2,2 types=300 solute=0.05
+sw_100k    n=12500 copies=2,2,2 types=8 solute=0.3 modifier=switch
+rc12_100k  n=12500 copies=2,2,2 types=8 solute=0.3 rvdw=1.2 modifier=switch rswitch=1.0
+dodeca100k n=12500 copies=2,2,2 types=8 solute=0.3 shape=1,1,0.70710678 tilt=0,0.5,0.5
+rf_100k    n=12500 copies=2,2,2 types=8 charged=0.05 ions=1
+ew_100k    n=12500 copies=2,2,2 types=8 charged=0.05 ions=1 coulomb=ewald
+ew20_100k  n=12500 copies=2,2,2 types=8 charged=0.05 ions=1 coulomb=ewald planrc=2.0
+q25k       n=12500 copies=2,2,2 types=8 charged=0.25 ions=1 coulomb=ewald
+q100k      n=12500 copies=2,2,2 types=8 charged=1 ions=1 coulomb=ewald apart=0.40
+q300       n=12500 copies=2,2,2 types=8 charged=0.003 ions=1 coulomb=ewald planrc=2.5
+tiny       n=335 types=6 charged=0.03 ions=1 coulomb=ewald
+n1000      n=1000 types=6 charged=0.03 ions=1 coulomb=ewald
+n2000      n=2000 types=6 charged=0.03 ions=1 coulomb=ewald
+n4000      n=4000 types=6 charged=0.03 ions=1 coulomb=ewald
+t8_500k    n=12500 copies=4,4,2 types=8 solute=0.3 charged=0.02 ions=1
+neutral400k n=12500 copies=4,4,2 types=8 solute=0.3 old=out/neutral400k.cgl
+t64_500k   n=12500 copies=4,4,2 types=64 solute=0.7 charged=0.02 ions=1
+t8_1M      n=15625 copies=4,4,4 types=8 solute=0.3 charged=0.02 ions=1
+t512_1M    n=15625 copies=4,4,4 types=512 solute=0.8 charged=0.02 ions=1 coulomb=ewald
+t8_2M      n=16384 copies=8,4,4 types=8 solute=0.3 charged=0.02 ions=1
+# Few charges with a mesh cutoff of 3.4 nm: with and without lists, for SOLIS's planner
+q250all     n=12500 copies=2,2,2 types=8 charged=0.0025 ions=1 coulomb=ewald planrc=3.4 charges=all
+q250bricks  n=12500 copies=2,2,2 types=8 charged=0.0025 ions=1 coulomb=ewald planrc=3.4 charges=bricks
+q500all     n=12500 copies=2,2,2 types=8 charged=0.005 ions=1 coulomb=ewald planrc=3.4 charges=all
+q500bricks  n=12500 copies=2,2,2 types=8 charged=0.005 ions=1 coulomb=ewald planrc=3.4 charges=bricks
+q1000all     n=12500 copies=2,2,2 types=8 charged=0.01 ions=1 coulomb=ewald planrc=3.4 charges=all
+q1000bricks  n=12500 copies=2,2,2 types=8 charged=0.01 ions=1 coulomb=ewald planrc=3.4 charges=bricks
+q1500all     n=12500 copies=2,2,2 types=8 charged=0.015 ions=1 coulomb=ewald planrc=3.4 charges=all
+q1500bricks  n=12500 copies=2,2,2 types=8 charged=0.015 ions=1 coulomb=ewald planrc=3.4 charges=bricks
+q3000all     n=12500 copies=2,2,2 types=8 charged=0.03 ions=1 coulomb=ewald planrc=3.4 charges=all
+q3000bricks  n=12500 copies=2,2,2 types=8 charged=0.03 ions=1 coulomb=ewald planrc=3.4 charges=bricks
+q500rc2b  n=12500 copies=2,2,2 types=8 charged=0.005 ions=1 coulomb=ewald planrc=2.0 charges=bricks
+q500rc5b  n=12500 copies=2,2,2 types=8 charged=0.005 ions=1 coulomb=ewald planrc=5.0 charges=bricks
+q1500rc2b n=12500 copies=2,2,2 types=8 charged=0.015 ions=1 coulomb=ewald planrc=2.0 charges=bricks
+q1500rc5b n=12500 copies=2,2,2 types=8 charged=0.015 ions=1 coulomb=ewald planrc=5.0 charges=bricks

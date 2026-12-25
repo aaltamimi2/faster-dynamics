@@ -1,0 +1,55 @@
+# Forces, virials and energies against FP64 sums over all pairs. See t_pairs.cu, forces79.cuh and bench79.cuh for the keys.
+# ---- types and modifiers, no charges
+t8        n=9000 types=8 solute=0.3
+t32       n=9000 types=32 solute=0.6
+t33       n=9000 types=33 solute=0.6
+t64       n=9000 types=64 solute=0.7
+t256      n=9000 types=256 solute=0.8
+t512      n=9000 types=512 solute=0.9
+none      n=9000 types=8 modifier=none
+switch    n=9000 types=8 modifier=switch
+switch64  n=9000 types=64 solute=0.7 modifier=switch
+long      n=20000 types=12 rvdw=1.4 modifier=switch rswitch=1.2
+long2     n=24000 types=40 rvdw=1.6
+short     n=9000 types=8 rvdw=0.8
+nowater   n=9000 types=8 solute=1 chain=10
+# ---- charges
+rf        n=9000 types=8 charged=0.08 ions=1
+rfsalt    n=9000 types=40 charged=0.08 ions=1 modifier=switch
+rfepsrf   n=9000 types=8 charged=0.08 ions=1 epsrf=78 rcoul=1.2
+ewald     n=9000 types=8 charged=0.08 ions=1 coulomb=ewald
+ewaldlong n=9000 types=8 charged=0.08 ions=1 coulomb=ewald planrc=1.7
+ewaldfar  n=20000 types=20 charged=0.02 ions=1 coulomb=ewald planrc=2.6
+ewaldexcl n=9000 types=8 solute=0.8 chain=40 excl=9 charged=0.3 coulomb=ewald planrc=1.8
+rfexcl    n=9000 types=8 solute=0.8 chain=40 excl=9 charged=0.3
+dense     n=12000 apart=0.40 types=8 charged=1 ions=1
+denseew   n=12000 types=8 charged=1 ions=1 coulomb=ewald
+few       n=9000 types=8 charged=0.0012 ions=1 coulomb=ewald planrc=2.0
+# ---- boxes
+dodeca    n=14000 types=20 charged=0.05 ions=1 shape=1,1,0.70710678 tilt=0,0.5,0.5
+octa      n=16000 types=40 charged=0.05 ions=1 coulomb=ewald planrc=1.4 shape=1,0.94280904,0.81649658 tilt=0.33333334,-0.33333334,0.5
+hexa      n=9000 types=20 charged=0.05 ions=1 shape=1,0.8660254,0.9 tilt=0.5,0,0 modifier=switch
+slab      n=9000 types=20 charged=0.05 ions=1 shape=1,1,2.2 slab=0.42 coulomb=ewald planrc=1.5
+small     n=700 types=8 charged=0.05 ions=1
+# ---- cards
+sm75      n=20000 types=40 charged=0.05 ions=1 shared=65536 sms=48 arch=75
+sm70      n=20000 types=32 charged=0.05 ions=1 shared=98304 sms=80 arch=70
+room      n=9000 types=20 charged=0.08 ions=1 room=1.5
+# ---- all pairs without lists
+tiny      n=335 types=6 charged=0.03 ions=1 coulomb=ewald
+tinytilt  n=900 types=300 charged=0.5 ions=1 shape=1,1,0.70710678 tilt=0,0.5,0.5 modifier=switch
+thin      n=5000 types=12 charged=0.1 ions=1 shape=1,3,3 box=3.4,13.2,13.4
+t2048      n=9000 types=2048 solute=0.7 charged=0.05 ions=1
+# Sites without Lennard-Jones forces exactly on top of beads, excluded from them or not
+sites      n=9000 types=8 solute=0.4 charged=0.05 ions=1 sites=0.02
+sitesew    n=9000 types=40 solute=0.4 charged=0.05 ions=1 sites=0.04 coulomb=ewald modifier=switch
+sitestiny  n=600 types=8 solute=0.4 charged=0.05 ions=1 sites=0.05 coulomb=ewald
+# Small boxes on bricks: the frames are tight there
+box55      n=1540 rho=9.17 types=6 solute=0.1
+box52      n=1290 rho=9.17 types=6 solute=0.1
+box60tilt  n=1700 rho=9.17 types=6 solute=0.1 shape=1,1,0.70710678 tilt=0,0.5,0.5
+box50      n=1146 rho=9.17 types=6 solute=0.1
+box60ew    n=1980 rho=9.17 types=6 solute=0.1 charged=0.3 ions=1 coulomb=ewald
+# Charges that crowd in a part of a small box: cuts by weight would make the bricks elsewhere too wide
+crowd      n=6500 rho=9.17 types=8 slab=0.35 solute=0.6 charged=0.4 coulomb=ewald planrc=2.2
+crowdball  n=9000 rho=9.17 types=8 cluster=2.4,520 solute=0.0577 chain=1 excl=0 charged=1 coulomb=ewald planrc=2.2

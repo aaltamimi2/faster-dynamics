@@ -1,0 +1,5 @@
+# The largest systems against FP64: a card only, minutes on the host
+n400k      n=12500 copies=4,4,2 types=32 solute=0.5
+n1M        n=15625 copies=4,4,4 types=64 solute=0.7 charged=0.03 ions=1 coulomb=ewald planrc=1.5
+n2M        n=16384 copies=8,4,4 types=8 solute=0.3 charged=0.02 ions=1
+n2Mtilt    n=16384 copies=8,4,4 types=40 solute=0.5 charged=0.02 ions=1 tilt=0.31,-0.27,0.44 shape=1.2,1,0.9

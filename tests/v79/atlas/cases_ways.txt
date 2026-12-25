@@ -1,0 +1,5 @@
+# For the switches GMX5X_PAIRS, GMX5X_CHARGES and GMX5X_TABLE, see run_on_card.sh
+rf         n=3000 types=20 charged=0.08 ions=1
+ew         n=6000 types=8 charged=0.12 ions=1 coulomb=ewald modifier=switch
+tilt       n=4000 types=40 charged=0.10 ions=1 coulomb=ewald shape=1,1,0.70710678 tilt=0,0.5,0.5
+exclusions n=4000 types=8 solute=0.8 chain=40 excl=9 charged=0.3 coulomb=ewald planrc=1.5
