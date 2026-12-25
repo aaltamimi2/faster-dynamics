@@ -130,24 +130,31 @@ def near_pairs(b, name, count):
     sys.exit(f"{name}: only {len(out)} pairs of molecules are close enough")
 
 
+def walls(b, *pairs):
+    """Keeps the two groups of each of these pairs within 0.4 of the box. Without that every pair that isn't held gets to 0.49 sooner or later, and there GROMACS and V79 stop (PULL_4 did in step 17,344)."""
+    far = round(0.4 * min(np.diag(b.h)), 1)
+    return [{"type": "flat-bottom", "geometry": "distance", "k": 1000, "start": "no", "init": far, "groups": (f"P{i}A", f"P{i}B")} for i in pairs]
+
+
 def pull_distances(b):
     pairs = near_pairs(b, "CHAIN_A", 6)
     parts = {f"P{i}{s}": np.arange(q.start, q.stop) for i, p in enumerate(pairs, 1) for s, q in zip("AB", p)}
     parts["P6A"] = parts["P6A"][:1]                                                                       # one bead
     g = lambda i: {"groups": (f"P{i}A", f"P{i}B")}
-    c = [{"type": "umbrella", "geometry": "distance", **g(1)}, {"type": "umbrella", "geometry": "direction", "vec": "1 1 0", "rate": 0.001, **g(2)},
+    c = [{"type": "umbrella", "geometry": "distance", **g(1)}, {"type": "umbrella", "geometry": "direction", "vec": "1 1 0", "rate": 0.0002, **g(2)},
          {"type": "constant-force", "geometry": "direction", "vec": "0 0 1", "k": -60, **g(3)}, {"type": "constant-force", "geometry": "distance", "k": 40, **g(4)},
          {"type": "flat-bottom", "geometry": "distance", "k": 400, "start": "no", "init": 1.5, **g(5)}, {"type": "flat-bottom", "geometry": "direction", "vec": "0 1 1", "k": 200, "start": "no", "init": -1.0, **g(6)}]
-    return b, pull(c, list(parts)), index(parts)
+    return b, pull(c + walls(b, 2, 3, 6), list(parts)), index(parts)
 
 
 def pull_cylinder(b):
-    """Three small molecules against the part of the slab that is below them."""
+    """Three small molecules against the part of the slab that is below them. The second one is pressed onto it, and the third can't go far away."""
     slab = np.concatenate([np.arange(q.start, q.stop) for q in starts(b, "SUB_A")])
     near = sorted(starts(b, "SURF_A"), key=lambda q: abs(b.x[q].mean(0)[2] - b.x[slab].mean(0)[2]))[:3]
     parts = {"SLAB": slab, **{f"S{i}": np.arange(q.start, q.stop) for i, q in enumerate(near, 1)}}
     g = lambda i: {"groups": ("SLAB", f"S{i}"), "geometry": "cylinder", "vec": "0 0 1"}
-    c = [{"type": "umbrella", **g(1)}, {"type": "constant-force", "k": 50, **g(2)}, {"type": "flat-bottom", "k": 500, "start": "no", "init": 0.5, **g(3)}]
+    away = lambda i: {"vec": "0 0 1" if b.x[parts[f"S{i}"]].mean(0)[2] > b.x[slab].mean(0)[2] else "0 0 -1"}                     # from the slab to the molecule
+    c = [{"type": "umbrella", **g(1)}, {"type": "constant-force", "k": 50, **g(2), **away(2)}, {"type": "flat-bottom", "k": 500, "start": "no", "init": 1.2, **g(3), **away(3)}]
     return b, pull(c, list(parts), {"pull-cylinder-r": 1.5}.items()), index(parts)
 
 
@@ -168,7 +175,7 @@ def pull_angles(b):
     c = [{"type": "umbrella", "geometry": "angle", "k": 300, **g(1, 2)}, {"type": "umbrella", "geometry": "dihedral", "k": 200, "rate": 0.05, **g(1, 2, 3)}, {"type": "flat-bottom-high", "geometry": "angle-axis", "vec": "0 0 1", "k": 300, "start": "no", "init": 170, **g(4)},
          {"type": "constant-force", "geometry": "direction-relative", "k": 50, **g(5, 6)}, {"type": "flat-bottom-high", "geometry": "distance", "k": 300, "init": 0.5, **g(3)},
          {"type": "umbrella", "geometry": "direction", "vec": "0 0 1", "k": 500, "groups": (0, "P4A")}]
-    return b, {**pull(c, list(parts)), **{f"pull-{q}": "yes" for q in ("print-com", "print-ref-value", "print-components", "xout-average", "fout-average")}}, index(parts)
+    return b, {**pull(c + walls(b, 1, 2, 3, 4, 5, 6), list(parts)), **{f"pull-{q}": "yes" for q in ("print-com", "print-ref-value", "print-components", "xout-average", "fout-average")}}, index(parts)
 
 
 def frozen(b):
@@ -250,7 +257,7 @@ ROWS = {  # name: (box that it is made from, what is done to it, what it stands 
     "EWALD_1": ("PELY_1", change({"coulombtype": "Ewald"}), "plain Ewald sum"),
     "CUTOFF_1": ("MIX_1", change({"coulombtype": "Cut-off", "coulomb-modifier": "None"}), "plain cutoff for the charges"),
     "FROZEN_1": ("FILM_1", frozen, "frozen layers, restraints with fixed references, a group without thermostat"),
-    "PULL_1": ("POLY_1", pull_distances, "six pull coordinates between chains"),
+    "PULL_1": ("POLY_1", pull_distances, "distances and directions between chains, six pull coordinates and three walls"),
     "PULL_2": ("FILM_1", pull_cylinder, "pulling against a cylinder of the substrate"),
     "PULL_3": ("POLY_1", pull_periodic, "constant energy and volume, pulling beyond half the box"),
     "PULL_4": ("POLY_1", pull_angles, "angles, dihedrals and relative directions, a point in space as reference; stock's own run fails, it never sets one force of direction-relative"),
