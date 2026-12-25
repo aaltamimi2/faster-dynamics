@@ -46,7 +46,8 @@ Energy minimization (`steep`, `cg`, `l-bfgs`) and `-rerun` run with stock's code
 ## PLUMED
 
 - PLUMED computes on the CPU while the GPU computes the forces, and only the beads that it asks for are copied. Steps without work for PLUMED cost nothing extra, so a `STRIDE` for biases helps where the method allows one.
-- PLUMED takes as many threads as `-ntomp` says. The launcher's default is 1; `OMP_NUM_THREADS=4` in front of it gives four. With one thread a restarted run has the same bits as one that never stopped.
+- PLUMED takes as many threads as `-ntomp` says. The launcher's default is 1; `OMP_NUM_THREADS=4` in front of it gives four.
+  `-ntomp 4` alone ends with an error, because the launcher has set `OMP_NUM_THREADS` to 1 by then. With one thread a restarted run has the same bits as one that never stopped.
   With more threads the last digits differ, which is harmless.
 - `HILLS`, `COLVAR`, grids and `WALKERS_DIR` go on at a restart. The script stays the same, `RESTART` isn't needed.
 - If a script wants to end the run (`COMMITTOR`), the next step is the last one: last frame, checkpoint, `confout.gro`, exit code 0. If PLUMED fails, for example because a variable leaves its grid,
