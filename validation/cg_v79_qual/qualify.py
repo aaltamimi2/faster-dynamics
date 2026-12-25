@@ -15,6 +15,7 @@ The launcher of the release gets the same command again and again, as from a que
     read      stock's gmx dump and gmx check read the files: no frame missing or twice, all numbers finite, no warnings, the same averages as stock
 
 Averages: a difference counts if it is larger than TOLERANCE and stands out from the noise with 20, 10 and 5 blocks per run (Welch's t-test, one false alarm in 100 receipts).
+Coulomb is the sum of the direct and the mesh part, because each program divides the charges' energy in its own way. The error of stock's coarse mesh (MESH_ERROR) is taken out of stock's sum.
 
 Environment: LAUNCHER = command of the release (".../gmx5x_hpc_run.sh" or "apptainer run --nv IMAGE.sif"), GMX = stock's gmx, ENGINE = more settings, IMAGE_SHA256,
              FIRST (default 2: a fast card needs only 5 s for the smaller boxes) and SLICE (40) seconds, LOCK = file that stays locked during every start."""
@@ -43,7 +44,10 @@ UNTIL = {"TINY_1": 200000, "TINY_2": 200000}           # ps instead of stock's 1
 SMALL = ("TINY_2",)                              # V78 takes this input, but its lists can overflow in a box of 5.4 nm: the program has to choose the universal loop by itself
 TOLERANCE = {"Temperature": 0.3, "Pressure": 1.0}      # K, bar
 SHARE = 0.002                                          # of stock's value, for energies, density and box
-NAMES = ["Bond", "Angle", "LJ (SR)", "Coulomb (SR)", "Potential", "Temperature", "Pressure", "Density", "Box-X", "Box-Y", "Box-Z"]
+NAMES = ["Bond", "Angle", "LJ (SR)", "Coulomb", "Potential", "Temperature", "Pressure", "Density", "Box-X", "Box-Y", "Box-Z"]
+# kJ/mol, stock's sum with the mesh it had chosen minus the sum with a fine one (0.08 nm, order 10, cutoff 1.6 nm, ewald-rtol 1e-7): mean over the six frames of stock's own 10 ns, unmodified GROMACS on a CPU
+# (mdrun -rerun). Standard errors 0.1 to 0.4, ION_1 1.8. The mesh that V79 chooses is off by 0.2 to 1.2 there, in ION_1 by 32.
+MESH_ERROR = {"BRANCH_1": -72.6, "FILM_1": -11.0, "ION_1": -884.1, "NET_1": -18.9, "PELY_1": -89.7, "SLAB_1": -61.3, "TINY_1": -2.9, "TINY_2": -2.9}
 Energies = collections.namedtuple("Energies", "steps names value mean")
 
 
@@ -100,7 +104,7 @@ def run(stock, out, name):
             code, stopped, path, route = start(w, file, first if stage == "start" else slice_, stage == "start")
             step = step_of(w / "run.cpt") if (w / "run.cpt").exists() else 0
             stages.append({"name": stage, "exit_code": code, "expected_exit_code": 99 if stopped or stage == "start" else 0, "steps": step - done, "path_end": path, "route": route,
-                           "facts": {"checkpoint_goes_on": step > done, "nothing_repeated": repeats(path) == 0, **({"universal_loop": " loop=universal" in route} if name in SMALL else {})}})
+                           "facts": {"nothing_repeated": repeats(path) == 0, **({"universal_loop": " loop=universal" in route} if name in SMALL else {})}})
             print(f"{name:9s}{stage:7s} exit code {code}, step {done:,d} to {step:,d}", flush=True)
             done = step
             if stage == "start" or code != 99 or len(stages) > 60:
@@ -116,8 +120,12 @@ def run(stock, out, name):
 
 def energies(edr):
     """All frames of an energy file: the values, and the averages since the frame before."""
+    return table(gmx("dump", "-e", edr).stdout)
+
+
+def table(text):
     steps, sums, rows, names, row = [], [], [], [], None
-    for line in gmx("dump", "-e", edr).stdout.splitlines():
+    for line in text.splitlines():
         if m := re.search(r"time:.*step:\s+(\d+)", line):
             steps.append(int(m.group(1)))
             row = {}
@@ -128,7 +136,11 @@ def energies(edr):
             row[m.group(1)] = (float(m.group(2)), float(m.group(4)) if m.group(4) else None)
     if len(rows) != len(sums):
         raise ValueError(f"{len(rows)} energy frames, but {len(sums)} counts of steps")
-    names = [n for n in rows[0] if n in NAMES] if rows else []
+    for r in rows:
+        parts = [r[n] for n in ("Coulomb (SR)", "Coul. recip.") if n in r]
+        if parts:
+            r["Coulomb"] = sum(p[0] for p in parts), None if None in [p[1] for p in parts] else sum(p[1] for p in parts)
+    names = [n for n in NAMES if n in rows[0]] if rows else []
     value = np.array([[r[n][0] for n in names] for r in rows])
     mean = np.array([[r[n][1] / k if k and r[n][1] is not None else r[n][0] for n in names] for r, k in zip(rows, sums)])
     return Energies(np.array(steps), names, value, mean)
@@ -140,11 +152,12 @@ def critical(alpha, dof):
     return z + (z ** 3 + z) / (4 * dof) + (5 * z ** 5 + 16 * z ** 3 + 3 * z) / (96 * dof ** 2) + (3 * z ** 7 + 19 * z ** 5 + 17 * z ** 3 - 15 * z) / (384 * dof ** 3)
 
 
-def compare(stock, engine, comparisons):
-    """{name: [stock, engine, standard error, how far beyond chance]}; beyond 1 at all block lengths and out of tolerance = a difference."""
-    out, wrong = {}, []
-    for name in [n for n in NAMES if n in stock.names and n in engine.names]:
+def compare(stock, engine, comparisons, mesh_error=0.0):
+    """{name: [stock, engine, standard error, how far beyond chance]}; beyond 1 at all block lengths and out of tolerance = a difference, and so is a quantity that the engine didn't write."""
+    out, wrong = {}, [n for n in stock.names if n not in engine.names]
+    for name in [n for n in stock.names if n in engine.names]:
         a, b = (e.mean[1:, e.names.index(name)] for e in (stock, engine))
+        a = a - mesh_error if name == "Coulomb" else a
         beyond, errors = [], []
         for blocks in 20, 10, 5:
             (ma, va), (mb, vb) = ((m.mean(), m.var(ddof=1) / blocks) for m in (np.array([q.mean() for q in np.array_split(x, blocks)]) for x in (a, b)))
@@ -158,17 +171,17 @@ def compare(stock, engine, comparisons):
     return out, wrong
 
 
-def read(stock, w, comparisons, stem="run"):
+def read(stock, w, comparisons, mesh_error=0.0, stem="run"):
     """The facts about the files of one finished run."""
-    ir = census.Census(w / "longer.tpr").ir
-    end, every, frames = int(ir["nsteps"]) + int(ir["init-step"]), int(ir["nstenergy"]), int(ir["nstxout-compressed"])
+    ir, end = census.Census(w / "longer.tpr").ir, last_step(w / "longer.tpr")
+    every, frames = int(ir["nstenergy"]), int(ir["nstxout-compressed"])
     e = energies(w / f"{stem}.edr")
     text = gmx("check", "-f", w / f"{stem}.xtc").stderr
     coords = re.search(r"^Coords\s+(\d+)(?:\s+([\d.]+))?", text, re.M)
     log = "".join(open(f, errors="replace").read() for f in [w / f"{stem}.log", *w.glob("out.*")])
     n = len(stock.steps)
     ten = Energies(e.steps[:n], e.names, e.value[:n], e.mean[:n])           # as long as stock's run
-    averages, wrong = compare(stock, ten, comparisons) if len(ten.steps) > 20 and np.isfinite(ten.mean).all() else ({}, ["too few numbers"])
+    averages, wrong = compare(stock, ten, comparisons, mesh_error) if len(ten.steps) > 20 and np.isfinite(ten.mean).all() else ({}, ["too few numbers"])
     return {"steps_reached": step_of(w / f"{stem}.cpt") == end,
             "energies_complete": e.steps.tolist() == list(range(0, end + 1, every)),
             "energies_finite": bool(np.isfinite(e.value).all() and np.isfinite(e.mean).all()),
@@ -177,14 +190,28 @@ def read(stock, w, comparisons, stem="run"):
             "averages_like_stock": not wrong}, averages, wrong
 
 
+def last_step(tpr):
+    ir = census.Census(tpr).ir
+    return int(ir["nsteps"]) + int(ir["init-step"])
+
+
+def progress(stages, last):
+    """Every start has to go on from its checkpoint. If SIGTERM comes just as the run ends, the launcher still answers 99, and the next start of the queue finds nothing left to do and ends with 0."""
+    done = 0
+    for s in stages:
+        s["facts"]["checkpoint_goes_on"] = s["steps"] > 0 or (s["name"], s["exit_code"], done) == ("resume", 0, last)
+        done += s["steps"]
+
+
 def check(stock, out, receipt, wanted):
     cases, bad = {}, 0
     comparisons = len(NAMES) * len(wanted)
     for name in wanted:
         w = out / name
         stages = json.load(open(w / "stages.json"))
+        progress(stages, last_step(w / "given.tpr" if name in UNTIL else stock / name / "run.tpr"))
         complete = stages[-1]["name"] == "extend" and stages[-1]["exit_code"] == 0
-        facts, averages, wrong = read(energies(stock / name / "run.edr"), w, comparisons) if complete else ({"all_stages_done": False}, {}, [])
+        facts, averages, wrong = read(energies(stock / name / "run.edr"), w, comparisons, MESH_ERROR.get(name, 0.0)) if complete else ({"all_stages_done": False}, {}, [])
         stages.append({"name": "read", "engine": False, "exit_code": 0, "facts": facts})
         false = [s["name"] + ": " + k for s in stages for k, v in s["facts"].items() if not v] + [f"{s['name']}: exit code {s['exit_code']}" for s in stages if s["exit_code"] != s.get("expected_exit_code", 0)]
         ok = not false
@@ -218,7 +245,7 @@ def selftest(folder, out):
         return f
 
     tell(not compare(first, part(n, 2 * n + 1), 143)[1], "two halves of one run agree")
-    for name, by, factor in ("Temperature", 1.0, 1), ("Density", 0, 0.996), ("LJ (SR)", 0, 1.004), ("Pressure", 30, 1), ("Box-Z", 0, 1.003):
+    for name, by, factor in ("Temperature", 1.0, 1), ("Density", 0, 0.996), ("LJ (SR)", 0, 1.004), ("Coulomb", 20, 1), ("Pressure", 30, 1), ("Box-Z", 0, 1.003):
         tell(compare(first, part(n, 2 * n + 1, shift(name, by, factor)), 143)[1] == [name], f"found: {name} {by:+g}" if by else f"found: {name} x {factor}")
     rng, false, trials = np.random.default_rng(3), 0, 400
     for _ in range(trials):                                                                 # slow noise: correlated over a tenth of a block
@@ -226,6 +253,39 @@ def selftest(folder, out):
         q = [Energies(None, ["Density"], x, x) for x in (a, b)]
         false += compare(*q, 1)[0]["Density"][3] > 1
     tell(false <= 0.03 * trials, f"noise alone: {false} of {trials} beyond the limit of a single comparison (1 % allowed for)")
+
+    text = gmx("dump", "-e", folder / "md.edr").stdout                                      # the charges: another division into direct and mesh part, and a file without them
+
+    def divided(direct, mesh):
+        lines, k = [], 0
+        for line in text.splitlines():
+            k = int(m.group(1)) if (m := re.search(r"sum steps:\s+(\d+)", line)) else k
+            if m := re.match(r"\s*(Coulomb \(SR\)|Coul\. recip\.)\s+(\S+)(?:\s+(\S+)\s+(\S+))?$", line):
+                by = direct if m.group(1) == "Coulomb (SR)" else mesh
+                line = f"  {m.group(1)}  {float(m.group(2)) + by:.9e}" + (f"  {m.group(3)}  {float(m.group(4)) + k * by:.9e}" if m.group(4) else "")
+            lines.append(line)
+        return table("\n".join(lines))
+
+    apart, whole = divided(-600, 600), e.names.index("Coulomb")
+    both = [sum(float(q) for q in re.findall(rf"^\s*{n}\s+(\S+)", text, re.M)[:1]) for n in (r"Coulomb \(SR\)", r"Coul\. recip\.")]
+    tell(all(both) and abs(e.value[0, whole] - sum(both)) < 1e-3, f"Coulomb is the sum of both parts: {both[0]:g} and {both[1]:g}")
+    tell(np.allclose(apart.mean, e.mean, rtol=0, atol=2e-3) and not compare(e, apart, 143)[1], "passed: another division into direct and mesh part")
+    tell(compare(e, divided(-600, 620), 143)[1] == ["Coulomb"], "found: only one of the parts wrong")
+    rest = [i for i in range(len(e.names)) if i != whole]
+    tell(compare(e, Energies(e.steps, [e.names[i] for i in rest], e.value[:, rest], e.mean[:, rest]), 143)[1] == ["Coulomb"], "found: a file without the charges' energy")
+    x, y = (rng.normal(size=(501, 1)) * 20 - 2500 for _ in range(2))
+    charges = lambda m, more=0.0: Energies(None, ["LJ (SR)", "Coulomb", "Density"], *[np.column_stack([m[::-1] * 40, m + more, m[::-1] / 3])] * 2)
+    for text, a, b, error, want in (("stock's mesh error of 1 % taken out", charges(x, -25), charges(y), -25, []), ("stock's mesh error forgotten", charges(x, -25), charges(y), 0, ["Coulomb"]),
+                                    ("an engine with stock's mesh error", charges(x, -25), charges(y, -25), -25, ["Coulomb"])):
+        tell(compare(a, b, 143, error)[1] == want, f"{'found' if want else 'passed'}: {text}")
+    for text, steps, want in (("stopped, resumed, extended", [("start", 99, 100), ("resume", 99, 500), ("resume", 0, 400), ("extend", 0, 10)], []),
+                              ("SIGTERM just as the run ended", [("start", 99, 100), ("resume", 99, 900), ("resume", 0, 0), ("extend", 0, 10)], []),
+                              ("a start that did nothing before the end", [("start", 99, 100), ("resume", 99, 0), ("resume", 0, 900), ("extend", 0, 10)], [1]),
+                              ("a run that ended too soon", [("start", 99, 100), ("resume", 99, 800), ("resume", 0, 0), ("extend", 0, 10)], [2]),
+                              ("an extension without a step", [("start", 99, 100), ("resume", 0, 900), ("extend", 0, 0)], [2])):
+        stages = [{"name": a, "exit_code": b, "steps": c, "facts": {}} for a, b, c in steps]
+        progress(stages, 1000)
+        tell([i for i, s in enumerate(stages) if not s["facts"]["checkpoint_goes_on"]] == want, f"{'found' if want else 'passed'}: {text}")
 
     # the whole way with a launcher that only copies files: SIGTERM, start again, extend; then broken files
     fake = out / "launcher.sh"

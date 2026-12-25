@@ -13,6 +13,7 @@ The judge doesn't repeat the dynamics, so chaos plays no part. It takes the fram
                         3 x 3 virial that PLUMED itself (plumed driver, double precision) gives for these frames.
                         For a bias on virtual sites: unmodified GROMACS with and without PLUMED.
     COLVAR, HILLS       plumed driver with the same script. Frames come at every step at which PLUMED prints or adds a hill, so the driver rebuilds the whole history of the bias.
+                        NL_STRIDE has to be a multiple of the steps between frames: the driver can renew a neighbour list only at a frame, and an older list gives other contacts.
 
 Numbers: colvar, bias, hills    largest deviation of a column, relative to its largest value, beyond the digits that were printed
          lost_lines, lost_hills  steps that are missing or there twice (the step of a restart is printed twice, as by stock)
@@ -79,7 +80,7 @@ METAD_2D = FILM + """asph: GYRATION TYPE=ASPHERICITY ATOMS=CHAIN
 acyl: GYRATION TYPE=ACYLINDRICITY ATOMS=CHAIN
 wall: UPPER_WALLS ARG=rg AT=1.2 KAPPA=100.0 EXP=2
 ree: DISTANCE ATOMS={first},{last} NOPBC
-contacts: COORDINATION GROUPA=CHAIN GROUPB=SLAB R_0=0.9 NN=6 MM=12 NLIST NL_CUTOFF=2.5 NL_STRIDE=20
+contacts: COORDINATION GROUPA=CHAIN GROUPB=SLAB R_0=0.9 NN=6 MM=12 NLIST NL_CUTOFF=2.5 NL_STRIDE=100
 nc: MATHEVAL ARG=contacts FUNC=x/1000 PERIODIC=NO
 TT: COORDINATION GROUPA=TAILS GROUPB=TAILS R_0=0.55 NN=6 MM=12 NLIST NL_CUTOFF=0.80 NL_STRIDE=500
 TW: COORDINATION GROUPA=TAILS GROUPB=SOLV R_0=0.55 NN=6 MM=12 NLIST NL_CUTOFF=0.80 NL_STRIDE=500
@@ -105,7 +106,7 @@ WALKERS = FILM + """metad: METAD ARG=dz PACE=100 HEIGHT=3 BIASFACTOR=70 TEMP=300
 low: LOWER_WALLS ARG=dz AT=1.0 KAPPA=500
 PRINT STRIDE=50 FILE=COLVAR ARG=dz,metad.bias,low.bias FMT=%.9g
 """
-ML_CV = FILM + """contacts: COORDINATION GROUPA=CHAIN GROUPB=SLAB R_0=0.9 NN=6 MM=12 NLIST NL_CUTOFF=2.5 NL_STRIDE=20
+ML_CV = FILM + """contacts: COORDINATION GROUPA=CHAIN GROUPB=SLAB R_0=0.9 NN=6 MM=12 NLIST NL_CUTOFF=2.5 NL_STRIDE=100
 nc: CUSTOM ARG=contacts FUNC=x/1000 PERIODIC=NO
 ml: PYTORCH_MODEL FILE=model.ptc ARG=dz,nc,rg
 metad: METAD ARG=ml.node-0 PACE=100 HEIGHT=3 BIASFACTOR=200 TEMP=300 SIGMA=0.05 GRID_MIN=-4 GRID_MAX=4 GRID_BIN=1600 FILE=HILLS
@@ -321,6 +322,8 @@ def layout(box):
 def make(states, out, wanted):
     for name in wanted:
         box, script, change, every, runs, _ = CASES[name]
+        if odd := [q for q in re.findall(r"NL_STRIDE=(\d+)", script) if int(q) % every]:
+            sys.exit(f"{name}: a neighbour list of {odd[0]} steps doesn't fit to frames every {every} steps, the judge would use older lists than the run")
         source, folder = states / box, out / name
         if folder.exists():
             shutil.rmtree(folder)
@@ -390,12 +393,13 @@ def begin_part(folder, i, walker):
 def run(folder):
     """The runs of one case. parts.json keeps where each of them began and how it ended."""
     name, parts = folder.name, []
-    env = {**os.environ, "GMX_MAXBACKUP": "-1", **dict(q.split("=", 1) for q in os.environ.get("ENGINE", ENGINE).split())}
+    threads = os.environ.get("OMP_NUM_THREADS", "4")                                                  # the launcher sets 1 if the variable is missing, and mdrun refuses two different numbers
+    env = {**os.environ, "GMX_MAXBACKUP": "-1", "OMP_NUM_THREADS": threads, **dict(q.split("=", 1) for q in os.environ.get("ENGINE", ENGINE).split())}
     for walker, until in CASES[name][4]:
         w = folder / f"w{walker}"
         begin = begin_part(folder, len(parts), walker)
         tpr = folder / f"until_{until}.tpr"
-        args = ["-s", tpr if tpr.exists() else folder / "topol.tpr", "-deffnm", "run", "-plumed", "plumed.dat", "-ntmpi", "1", "-ntomp", os.environ.get("OMP_NUM_THREADS", "4"), "-pin", "off"]
+        args = ["-s", tpr if tpr.exists() else folder / "topol.tpr", "-deffnm", "run", "-plumed", "plumed.dat", "-ntmpi", "1", "-ntomp", threads, "-pin", "off"]
         if name == "stop_and_resume":                                                                 # the same command twice, as a queue would start it
             args = [*shlex.split(os.environ["LAUNCHER"]), "mdrun", "--cpt-file", "run.cpt", *args]
         else:
@@ -609,8 +613,15 @@ def score(folder, energies=energies):
 
 
 def check(folder):
-    judge(folder)
-    result = score(folder)
+    """A case that can't be judged, because a run ended too soon or a file is missing, fails with all its numbers; the other cases are judged all the same."""
+    try:
+        judge(folder)
+        result = score(folder)
+    except (Exception, SystemExit) as error:
+        print(f"{folder.name}: not judged, {type(error).__name__}: {error}", flush=True)
+        info, parts = (json.load(open(folder / q)) if (folder / q).exists() else {} for q in ("case.json", "parts.json"))
+        result = {"script_sha256": info.get("script_sha256", ""), "tpr_sha256": info.get("tpr_sha256", ""), "path_end": [p.get("path_end", "") for p in parts], "beads_at_cutoff": 0,
+                  "checks": {c: {"value": math.inf, "limit": LIMITS[c]} for c in [*CASES[folder.name][5].split(), "card_faults"]}, "error": f"{type(error).__name__}: {error}"[:500]}
     show(folder.name, result)
     return result
 
