@@ -121,6 +121,7 @@ struct Audit
         size_t  wrong = 0, wrongExcluded = 0;  // sites whose pairs within the cutoff are not all there exactly once
         int64_t pairs = 0, excludedPairs = 0, listed = 0;
         double  closest[kNbKinds];             // least distance of two atoms in each kind of pairs
+        double  farthest = 0.0;                // largest distance of two atoms of near waters
         double  room = 0.0;                    // nearest pair that isn't in the list, minus the cutoff
     };
     template<class Engine>
@@ -139,10 +140,12 @@ struct Audit
             ++q.listed;
             if (kind == kNbFar && !(hydrogen(a) && hydrogen(b))) return; // the kernel for far pairs takes hydrogens only
             if (kind < kNbKinds) q.closest[kind] = std::min(q.closest[kind], d2);
+            if (kind == kNbNear) q.farthest = std::max(q.farthest, d2);
             if (d2 < rc * rc) (ex ? haveEx : have).add(a, b);
             if (room) listed.push_back(uint64_t(uint32_t(std::min(a, b))) << 32 | uint32_t(std::max(a, b)));
         });
         for (double& c : q.closest) c = std::sqrt(c);
+        q.farthest = std::sqrt(q.farthest);
         q.wrong += want.differ(have), q.wrongExcluded = wantEx.differ(haveEx), q.pairs = want.all, q.excludedPairs = wantEx.all;
         if (room)
         {
@@ -160,8 +163,7 @@ struct Audit
 // Least distance that the kernels of a kind of pairs are made for
 static double allowed(const AaPairForces& p, int kind)
 {
-    const double units = p.view().rSmooth - p.view().skinInner, waters = p.constants().water.smooth.r0;
-    return kind == kNbUnitMiddle || kind == kNbWaterMiddle ? units : kind == kNbMiddle ? waters : 0.0;
+    return kind == kNbMiddle ? p.constants().water.smooth.r0 : 0.0;
 }
 
 // A slab or a droplet: whole molecules in a box that is larger by `vacuum` nm, with a mesh as fine as before.
@@ -198,7 +200,7 @@ static int lists(const std::string& file, int steps, double heat, const std::arr
     e.start();
     Audit   audit(s);
     size_t  wrong = 0, wrongEx = 0;
-    double  room = 1e9, closest[kNbKinds];
+    double  room = 1e9, closest[kNbKinds], farthest = 0.0;
     int64_t pairs = 0, listed = 0;
     int     done = 0;
     for (double& c : closest) c = 1e9;
@@ -211,6 +213,7 @@ static int lists(const std::string& file, int steps, double heat, const std::arr
         const auto q = audit.compare(e, true);
         wrong += q.wrong, wrongEx += q.wrongExcluded, pairs = q.pairs, listed = q.listed, room = std::min(room, q.room);
         for (int k = 0; k < kNbKinds; ++k) closest[k] = std::min(closest[k], q.closest[k]);
+        farthest = std::max(farthest, q.farthest);
         if (q.wrong || q.wrongExcluded) std::printf("  step %d: %zu sites with wrong pairs, %zu with wrong exclusions\n", n, q.wrong, q.wrongExcluded);
         e.finishStep(n);
         try { e.checkFlags(); }
@@ -221,11 +224,16 @@ static int lists(const std::string& file, int steps, double heat, const std::arr
     line("sites with a missing, double or superfluous pair within the cutoff", double(wrong), 0.0);
     line("sites with a missing or double excluded pair", double(wrongEx), 0.0);
     std::printf("  nearest pair outside of the list: %.4f nm beyond the cutoff\n", room);
-    for (int k : { int(kNbUnitMiddle), int(kNbWaterMiddle), int(kNbMiddle) })
+    for (int k : { int(kNbMiddle) })
     {
         if (closest[k] > 1e3) continue; // this system has no such pairs
         const std::string what = "kind " + std::to_string(k) + ": nearest two atoms " + std::to_string(closest[k]) + " nm, below the allowed distance by";
         line(what.c_str(), std::max(0.0, allowed(e.pairs, k) - closest[k]), 0.0);
+    }
+    std::printf("  near waters %s a test for the cutoff; farthest two atoms of them: %.4f nm\n", e.pairs.view().inside ? "without" : "with", farthest);
+    if (e.pairs.view().inside)
+    {
+        line("near waters: farthest two atoms beyond the cutoff by", std::max(0.0, farthest - audit.rc), 0.0);
     }
     if (!stop.empty()) std::printf("  the run stopped by itself: %s\n", stop.c_str());
     return g_bad != 0;
@@ -361,7 +369,8 @@ static int energies(const std::string& file, int steps, int every, const std::st
     }
     if (kind != "nve" && kind != "nvt" && kind != "npt") { std::printf("KIND is nve, nvt or npt\n"); return 2; }
     if (kind != "npt") s.run.pressureCoupling = false;
-    if (kind == "nve") s.run.nsttcouple = 0, std::fill(s.groups.tauT, s.groups.tauT + s.groups.nTc, -1.0);
+    // Without a thermostat two iterations of LINCS, as the GROMACS manual advises: with one, KIRA measured 0.5 kJ/mol per ns of heat for every constraint
+    if (kind == "nve") s.run.nsttcouple = 0, s.run.lincsIter = std::max(2, s.run.lincsIter), std::fill(s.groups.tauT, s.groups.tauT + s.groups.nTc, -1.0);
     s.run.nsteps = steps, s.run.nstenergy = every, s.run.nstlog = 0, s.run.nstcalcenergy = every, s.run.nstcomm = 100;
     AaMd e;
     e.allocate(s, aaThisCard(), {});

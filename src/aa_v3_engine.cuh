@@ -485,7 +485,9 @@ inline AaCard aaThisCard()
     AaCard c;
     c.sms         = p.multiProcessorCount;
     c.arch        = 10 * p.major + p.minor;
-    c.sharedBytes = c.arch < 80 || c.arch == 86 ? 60000 : 100000; // what every card of the generation can give a block
+    // What a block may take. The hardware allows 96 KB on sm_70, 64 KB on sm_75, 99 KB on sm_86 and sm_89, more on sm_80 and sm_90 (CUDA Programming Guide,
+    // "Compute Capabilities"). The rest is for the static arrays of a kernel.
+    c.sharedBytes = c.arch == 75 ? 60000 : c.arch < 80 ? 97000 : 100000;
     return c;
 }
 
@@ -506,6 +508,15 @@ struct AaVirialKernel<Pairs, std::void_t<decltype(Pairs::virialKernel)>> : std::
 {
 };
 
+// A kernel has raised a flag
+struct AaStop : std::runtime_error
+{
+    AaStop(int f, const std::string& what) : std::runtime_error(what), flags(f) {}
+    // A buffer that was planned for the start of the run is too small now, and nothing else is wrong. New lists for a state from before help.
+    bool newListsHelp() const { return (flags & (kFlagListOverflow | kFlagBoxTooSmall | kFlagCellOverflow | kFlagSoluteList)) && !(flags & kFlagNonFinite); }
+    int  flags;
+};
+
 // Pairs: ATLAS. Bonded and Update: KIRA. Mesh and Coupling: SOLIS. The calls are listed in .work/aa_v3/shared/engine_hooks.md.
 template<class Pairs, class Bonded, class Update, class Mesh, class Coupling>
 class AaEngine
@@ -523,7 +534,8 @@ public:
     Bonded bonded;
     Update update;
     Mesh   mesh;
-    bool   capture = true; // false: no graphs, every launch on its own (for tests)
+    bool   capture   = true;  // false: no graphs, every launch on its own (for tests)
+    bool   followBox = false; // true: run() comes back early when boxMoved(), and the caller goes on with planAnew()
 
     static constexpr bool virialKernel = AaVirialKernel<Pairs>::value;
 
@@ -539,6 +551,8 @@ public:
     {
         release();
         sys_      = &s;
+        card_     = card;
+        outputs_  = outputs;
         schedule_ = AaSchedule(s.run, s.groups, Pairs::checkEvery, Pairs::rebuildEvery, outputs);
         AA_V3_CHECK(cudaStreamCreateWithFlags(&stream_, cudaStreamNonBlocking));
 
@@ -589,6 +603,7 @@ public:
         for (int n = 0; n < kAhead; ++n) AA_V3_CHECK(cudaEventCreateWithFlags(&passed_[n], cudaEventDisableTiming | cudaEventBlockingSync));
         AA_V3_CHECK(cudaHostAlloc(reinterpret_cast<void**>(&h_flags_), kAhead * sizeof(int), cudaHostAllocDefault));
         std::fill(h_flags_, h_flags_ + kAhead, 0);
+        AA_V3_CHECK(cudaHostAlloc(reinterpret_cast<void**>(&h_box_), kAhead * sizeof(float3), cudaHostAllocDefault));
         AA_V3_CHECK(cudaDeviceSynchronize()); // also the parts' copies with cudaMemcpy, which don't go through this stream
     }
 
@@ -601,8 +616,28 @@ public:
         checkFlags();
     }
 
+    // The buffers of the lists are planned for the box at the start, with room for a density about 15 % higher, and a small box may lose 1.5 % of an edge before
+    // the bricks no longer fit it. True as soon as an edge is 1 % shorter or 5 % longer than it was then; seen kAhead segments late.
+    bool boxMoved() const { return boxMoved_; }
+
+    // Plans everything anew for the state in front of `step` and goes on from there, like a restart from a checkpoint. Records and frames have to be fetched
+    // before. `s` is the system that allocate() was given.
+    void planAnew(AaSystem& s, int64_t step)
+    {
+        copyState(0, step, true, false);
+        const AaFrame              now     = frame(0);
+        const gmx5x::CouplingState state   = coupling();
+        const AaCard               card    = card_;
+        const std::vector<int>     outputs = outputs_;
+        aaFromInput(now.x, now.v, s);
+        s.box = makeAaBoxState(now.box[0], now.box[1], now.box[2]);
+        allocate(s, card, outputs, &state, ringSize_);
+        start();
+    }
+
     // The steps from .. to - 1, in captured graphs where possible. Returns as soon as they are queued; at most kAhead segments run ahead of the host.
-    void run(int64_t from, int64_t to)
+    // The result is the next step: `to`, or less with followBox.
+    int64_t run(int64_t from, int64_t to)
     {
         for (int64_t s = from; s < to;)
         {
@@ -614,7 +649,9 @@ public:
             }
             s += n;
             waitForSlot();
+            if (followBox && boxMoved_) return s;
         }
+        return to;
     }
 
     // A step cut in two, for output of forces: the first half leaves fNb and fPme of `step`, the second goes on from there.
@@ -761,12 +798,12 @@ public:
             { kFlagFrameJump, "an atom has jumped to another periodic image" },
             { kFlagPmePhase, "the PME steps are out of phase" },
         };
-        std::string m = "the simulation stopped (flags " + std::to_string(flags) + "):";
+        std::string m = "the simulation stopped (flags " + std::to_string(flags) + ")", between = ": ";
         for (const auto& n : names)
         {
-            if (flags & n.bit) m += std::string(" ") + n.text + ";";
+            if (flags & n.bit) m += between + n.text, between = "; ";
         }
-        throw std::runtime_error(m);
+        throw AaStop(flags, m);
     }
 
     // ------------------------------------------------------------------------------------------ the launches, called by aaRunStep
@@ -821,7 +858,8 @@ public:
             e = nullptr;
         }
         if (h_flags_) cudaFreeHost(h_flags_);
-        h_flags_ = nullptr;
+        if (h_box_) cudaFreeHost(h_box_);
+        h_flags_ = nullptr, h_box_ = nullptr, boxMoved_ = false;
         cudaStreamDestroy(stream_);
         stream_ = nullptr;
         W_ = AaWaterArrays{}, S_ = AaSoluteArrays{}, groups_ = AaGroupsDev{};
@@ -890,7 +928,7 @@ private:
         return e;
     }
 
-    // Copies the flags behind a segment and looks at those of the segment kAhead before.
+    // Copies flags and box behind a segment and looks at those of the segment kAhead before.
     void waitForSlot()
     {
         const int n = int(queued_ % kAhead);
@@ -898,8 +936,14 @@ private:
         {
             AA_V3_CHECK(cudaEventSynchronize(passed_[n]));
             stopOn(h_flags_[n]);
+            if (sys_->run.pressureCoupling)
+            {
+                const float3 now = h_box_[n], then = sys_->box.box;
+                for (float r : { now.x / then.x, now.y / then.y, now.z / then.z }) boxMoved_ = boxMoved_ || !(r > 0.99f && r < 1.05f);
+            }
         }
         AA_V3_CHECK(cudaMemcpyAsync(h_flags_ + n, &d_acc_->base.overflowFlags, sizeof(int), cudaMemcpyDeviceToHost, stream_));
+        if (sys_->run.pressureCoupling) AA_V3_CHECK(cudaMemcpyAsync(h_box_ + n, &d_box_->box, sizeof(float3), cudaMemcpyDeviceToHost, stream_));
         AA_V3_CHECK(cudaEventRecord(passed_[n], stream_));
         ++queued_;
     }
@@ -951,7 +995,9 @@ private:
         }
     }
 
-    const AaSystem* sys_ = nullptr;
+    const AaSystem*  sys_ = nullptr;
+    AaCard           card_{};
+    std::vector<int> outputs_;
     AaSchedule      schedule_;
     cudaStream_t    stream_ = nullptr;
     AaWaterArrays   W_{};
@@ -974,6 +1020,8 @@ private:
     std::array<Slot, kSlots>               slots_{};
     std::array<cudaEvent_t, kAhead>        passed_{};
     int*                                   h_flags_ = nullptr;
+    float3*                                h_box_   = nullptr;
+    bool                                   boxMoved_ = false;
 };
 
 #endif // __CUDACC__

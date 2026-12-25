@@ -27,13 +27,13 @@ int main(int argc, char** argv)
         const AaNbUnits u = aaNbMakeUnits(s, true);
         const AaNbSkins skins = aaNbDefaultSkins(s, u);
         // sm, multiprocessors, shared memory for a block (aaThisCard)
-        for (const AaCard& card : { AaCard{ 80, 60000, 70 }, AaCard{ 68, 60000, 75 }, AaCard{ 108, 100000, 80 }, AaCard{ 56, 60000, 86 }, AaCard{ 76, 100000, 89 }, AaCard{ 132, 100000, 90 } })
+        for (const AaCard& card : { AaCard{ 80, 97000, 70 }, AaCard{ 68, 60000, 75 }, AaCard{ 108, 100000, 80 }, AaCard{ 56, 100000, 86 }, AaCard{ 76, 100000, 89 }, AaCard{ 132, 100000, 90 } })
         {
             if (argc == 6 && card.arch != std::atoi(argv[5])) continue;
             const double t = now();
             try
             {
-                AaNbPlanner p(s, u, card, skins, aaNbLargestUnit(s, u), 0.0f, 0.985);
+                AaNbPlanner p(s, u, card, skins, aaNbLargestUnit(s, u), 0.985);
                 p.choose({});
                 const AaNbView& v = p.view;
                 std::printf("  sm_%d, %3d multiprocessors: %2d x %2d x %2d bricks, %d at a time on each; %5.1f units and waters per brick; shared memory: planes %.1f, inner list %.1f, forces %.1f of %.1f KB; %.1f s\n",

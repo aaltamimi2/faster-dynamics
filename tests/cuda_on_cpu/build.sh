@@ -23,14 +23,14 @@ python3 -B -I "$here/cuda_to_cpu.py" "$tmp/raw" "$tmp/cpu" > /dev/null
   [ ! -f "$tmp/raw/aa_v3_pme_scalable.cuh" ] || echo 'namespace gmx5x { namespace aa { namespace v3 { alignas(256) float2 s_mesh[1 << 16], s_line[1 << 16]; } } }'
   [ ! -f "$tmp/raw/aa_v2_shd_list.cuh" ] || echo 'namespace gmx5x { namespace aa { alignas(256) float4 aaShdMem[1 << 14]; } }'; } > "$tmp/cpu/main_emu.cpp"
 # g++ takes about 1.1 GB for a minute: one compiler at a time on this computer, g++ or nvcc (NEON, 2026-12-24), with low priority, and only with BUILD_FREE_MB
-# (default 4608) of free memory. The memory is awaited without the lock, so that a smaller job of somebody else can go first.
+# (default 5200: 4.0 GiB have to stay) of free memory.
 # A caller that holds the lock already has passed its open file on to this process.
 lock=/tmp/gmx5x_v75_nvcc.lock; mine=0; [[ $(ls -l /proc/$$/fd) == *"$lock"* ]] || { mine=1; exec 9>> "$lock"; }
-enough() { [ "$(awk '/MemAvailable/ {print int($2 / 1024)}' /proc/meminfo)" -ge "${BUILD_FREE_MB:-4608}" ]; }
-enough || echo "build.sh waits for memory" >&2
-while :; do
-  until enough; do sleep 3; done
-  [ $mine = 1 ] || break
-  flock 9; ! enough || break; flock -u 9
+enough() { [ "$(awk '/MemAvailable/ {print int($2 / 1024)}' /proc/meminfo)" -ge "${BUILD_FREE_MB:-5200}" ]; }
+while :; do # first the queue, then the memory; after two minutes without enough of it others may try
+  [ $mine = 0 ] || flock 9
+  enough || echo "build.sh waits for memory" >&2
+  for ((i = 0; i < 60 || mine == 0; i++)); do ! enough || break 2; sleep 2; done
+  flock -u 9; sleep 5
 done
 nice -n 10 ${CXX:-g++-11} -std=c++17 -O2 -g0 -w -fno-strict-aliasing -ffp-contract=off -I"$here/include" -I"$tmp/cpu" -I"$(dirname "$prog")" "$@" -o "$out" "$tmp/cpu/main_emu.cpp" -l:libfftw3.so.3 -pthread

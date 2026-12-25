@@ -32,6 +32,7 @@ static const char* const kUsage =
     "  -npme N        PME every N steps, 1 or 2 [as in the run input file]\n"
     "  -resethway     time only the second half of the run\n"
     "  -nograph       launch every kernel on its own, without CUDA graphs\n"
+    "  -keepplan      never plan the pair lists anew when the box has changed (for tests)\n"
     "\n"
     "Exit code 0: the run is complete. 99: it stopped at a checkpoint because of a signal or -maxh and goes on with -cpi. 1: error.\n";
 
@@ -42,7 +43,8 @@ struct Options
     double      cptMinutes = 15.0, maxHours = 0.0;
     int64_t     nsteps = -1;
     int         nPme = 0;
-    bool        resetHalfway = false, graphs = true;
+    bool        resetHalfway = false, graphs = true, keepPlan = false;
+    std::string why; // a second attempt: what happened to the first
 };
 
 static Options parse(int argc, char** argv)
@@ -77,6 +79,7 @@ static Options parse(int argc, char** argv)
         else if (key == "-npme") o.nPme = int(number(key, next()));
         else if (key == "-resethway") o.resetHalfway = true;
         else if (key == "-nograph") o.graphs = false;
+        else if (key == "-keepplan") o.keepPlan = true;
         else throw std::runtime_error("unknown option " + key + "; -h lists them all");
     }
     if (goOn && o.cpi.empty()) o.cpi = o.name + ".aacpt";
@@ -192,6 +195,9 @@ static int64_t syncedLength(const std::string& path)
     return n;
 }
 
+static const Clock::time_point g_started = Clock::now(); // -maxh counts from here
+static int64_t                 g_saved   = -1;           // step of the last checkpoint that this process wrote
+
 static int simulate(Options o)
 {
     const Clock::time_point started = Clock::now();
@@ -201,6 +207,7 @@ static int simulate(Options o)
     const RawSystem          raw = o.tpr.empty() ? top::read(o.files, notes) : tpr::read(o.tpr);
     AaSystem                 s   = aaBuildSystem(raw);
     s.notes.insert(s.notes.begin(), notes.begin(), notes.end());
+    if (!o.why.empty()) s.notes.insert(s.notes.begin(), o.why);
     if (o.nsteps >= 0) s.run.nsteps = o.nsteps;
     if (o.nPme > 0) s.run.nPme = o.nPme;
 
@@ -233,7 +240,8 @@ static int simulate(Options o)
     Log          log(o.name + ".log", resuming);
     const AaCard card = aaThisCard();
     AaMd         md;
-    md.capture = o.graphs;
+    md.capture   = o.graphs;
+    md.followBox = !o.keepPlan;
     md.allocate(s, card, Trajectories::periods(s.run), resuming ? &from.coupling : nullptr);
     md.start();
     {
@@ -255,22 +263,23 @@ static int simulate(Options o)
     Trajectories files(md, s, raw.run.xtcAtoms, o.name, resuming);
     AaEnergyFile edr(edrPath, aaEnergyTerms(s, raw.run.tcNames), s.run.dt, resuming);
     const double mass     = aaTotalMass(s);
-    int          warnings = 0, pending = 0;
+    int          warnings = 0, earlier = 0, pending = 0; // LINCS warnings since the last plan and before it; records to fetch
     AaFrame      final;
+    bool         warned = false; // about a drive that can't sync folders
 
     const auto energies = [&] {
         for (const AaRecordV3& r : md.records())
         {
             const AaThermo t = aaThermo(r, s, mass);
             if (!std::isfinite(t.conserved + t.pressure)) throw std::runtime_error("the energy of step " + std::to_string(t.step) + " is not finite");
-            edr.write(t);
+            if (AaSchedule::due(t.step, s.run.nstenergy) || t.step == last) edr.write(t);
             if (AaSchedule::due(t.step, s.run.nstlog) || t.step == last || t.step == first)
                 log("%12lld %12.3f %16.4f %14.4f %16.4f %10.3f %12.3f %12.3f\n", static_cast<long long>(t.step), t.time, t.potential, t.kinetic, t.conserved, t.temperature, t.pressure, t.density);
         }
         edr.flush();
         pending       = 0;
         const int now = md.checkFlags();
-        if (now > warnings) log("LINCS warnings so far: %d\n", now);
+        if (now > warnings) log("LINCS warnings so far: %d\n", earlier + now);
         warnings = now;
     };
     const auto save = [&](int64_t step) {
@@ -283,7 +292,18 @@ static int simulate(Options o)
         c.step = step, c.ldSeed = uint32_t(s.run.ldSeed), c.coupling = md.coupling(), c.x = final.x, c.v = final.v;
         std::copy(std::begin(final.box), std::end(final.box), c.box);
         c.length[0] = syncedLength(files.xtcPath()), c.length[1] = syncedLength(files.trrPath()), c.length[2] = syncedLength(edrPath);
-        aaWriteCheckpoint(cpo, c, signature);
+        const std::string warning = aaWriteCheckpoint(cpo, c, signature);
+        if (!warning.empty() && !std::exchange(warned, true)) log("note: %s\n", warning.c_str());
+        g_saved = step;
+    };
+    int64_t    rebuilds = 0, prunes = 0;
+    const auto count    = [&] { rebuilds += md.pairs.rebuilds(md.stream()), prunes += md.pairs.prunes(md.stream()); };
+    // The box has changed: records and frames first, because everything on the card goes.
+    const auto planAnew = [&](int64_t step) {
+        energies(), files.flush(), count();
+        earlier += warnings, warnings = 0;
+        md.planAnew(s, step);
+        log("note: new pair lists at step %lld for a box of %.4f x %.4f x %.4f nm\n", static_cast<long long>(step), double(s.box.box.x), double(s.box.box.y), double(s.box.box.z));
     };
     // Where the host has something to do next: a frame, the end, or a look at clock, signals and flags.
     const auto nextStop = [&](int64_t step) {
@@ -300,6 +320,7 @@ static int simulate(Options o)
     };
 
     Clock::time_point timer = Clock::now(), saved = timer, looked = timer;
+    double            wait  = std::min(1.0, o.cptMinutes); // minutes to the first checkpoint
     int64_t           timed = first;
     bool              reset = !o.resetHalfway, early = false;
     for (int64_t step = first;;)
@@ -307,8 +328,8 @@ static int simulate(Options o)
         const bool end = step == last;
         // The files hold the frame in front of a checkpoint already.
         const bool split = (step > first || !resuming) && files.write(step, end);
-        early            = !end && (g_stop || (o.maxHours > 0.0 && secondsSince(started) > 0.99 * 3600.0 * o.maxHours));
-        if (end || early || secondsSince(saved) > 60.0 * o.cptMinutes) save(step), saved = looked = Clock::now();
+        early            = !end && (g_stop || (o.maxHours > 0.0 && secondsSince(g_started) > 0.99 * 3600.0 * o.maxHours));
+        if (end || early || secondsSince(saved) > 60.0 * wait) save(step), saved = looked = Clock::now(), wait = o.cptMinutes;
         if (early) break;
         if (split) md.finishStep(step), pending += md.schedule().recorded(step);
         else if (end) md.run(step, step + 1);
@@ -316,9 +337,8 @@ static int simulate(Options o)
         if (split) ++step;
         else
         {
-            const int64_t to = nextStop(step);
-            md.run(step, to);
-            step = to;
+            step = md.run(step, nextStop(step));
+            if (md.boxMoved() && step < last && !o.keepPlan) planAnew(step);
         }
         if (pending >= md.ringSize() - 1 || secondsSince(looked) > 10.0) energies(), looked = Clock::now();
         if (!reset && step - first >= (last - first) / 2)
@@ -334,6 +354,9 @@ static int simulate(Options o)
     const int64_t done = (early ? md.coupling().currentStep : last + 1) - timed;
     if (seconds > 0.0 && done > 0)
         log("%lld steps in %.2f s: %.2f us per step, %.2f ns/day; %zu graphs\n", static_cast<long long>(done), seconds, 1e6 * seconds / double(done), 86.4 * s.run.dt * double(done) / seconds, md.graphs());
+    count();
+    log("pair lists: %lld rebuilds and %lld prunes in these %lld steps\n", static_cast<long long>(rebuilds), static_cast<long long>(prunes),
+        static_cast<long long>((early ? md.coupling().currentStep : last + 1) - first));
     if (early)
     {
         log("Stopped in front of step %lld. Go on with -cpi.\n", static_cast<long long>(md.coupling().currentStep));
@@ -355,7 +378,23 @@ int main(int argc, char** argv)
     for (int signal : { SIGINT, SIGTERM, SIGUSR1 }) std::signal(signal, [](int) { g_stop = 1; });
     try
     {
-        return simulate(parse(argc, argv));
+        int64_t before = -1; // the checkpoint that the last attempt started from
+        for (Options o = parse(argc, argv);;)
+        {
+            try
+            {
+                return simulate(o);
+            }
+            catch (const AaStop& e)
+            {
+                // A list overflows when some place has become much denser than at the start. The last checkpoint and lists planned for it get over that, once for
+                // every checkpoint. A system that has blown up ends the run.
+                if (!e.newListsHelp() || g_saved <= before) throw;
+                before = g_saved;
+                o.cpi  = o.name + ".aacpt";
+                o.why  = std::string(e.what()) + ". Going on from the last checkpoint with new pair lists.";
+            }
+        }
     }
     catch (const std::exception& e)
     {

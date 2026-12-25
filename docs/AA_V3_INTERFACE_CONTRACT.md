@@ -100,7 +100,7 @@ A normal step with PME therefore has 6 launches. What a step has to do is in `Aa
 | Pair counters over the whole box | `int64_t` | about 2 x 10^8 pairs |
 | Energies, virials, sum of the charges squared | FP64 | |
 | Mesh | 12 to 256 points per edge | 180 to 216 |
-| Shared memory of one block | 60 KB on sm_70, sm_75 and sm_86, 100 KB elsewhere | |
+| Shared memory of one block | 97,000 bytes on sm_70, 60,000 on sm_75, 100,000 elsewhere (the hardware allows 96, 64 and at least 99 KB) | corrected 2026-12-24 (ATLAS) |
 | Device memory of all lanes | 4 GB | ATLAS 0.7 GB, SOLIS 0.15 GB, KIRA 0.15 GB, state 0.1 GB |
 | Host memory of the loader | 4 GB | |
 

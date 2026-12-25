@@ -1,5 +1,6 @@
 // The whole step loop against double precision GROMACS (ORION): AaEngine with the kernels of all lanes, on the CPU emulator or on a GPU.
 //   engine_test FOLDER one        one step from the start of the reference data
+//   engine_test FILE.tpr overlaps  one step with molecules on top of each other: huge forces, too, are right to FP32
 //   engine_test FOLDER npt KIND   two steps with two temperature groups, C-rescale and removal of COM motion at every step
 //   engine_test FOLDER graphs N   N steps with thermostat, barostat and COM removal: captured graphs against single launches. Bit for bit on the CPU. A card adds
 //                                 forces in the order in which its threads come, so there the graphs may differ from single launches as much as two runs with
@@ -148,6 +149,84 @@ static int one(const std::string& folder)
     return g_bad != 0;
 }
 
+// Atoms on top of each other, as in a structure before its minimization: forces that the integers of the pair kernel can't hold. All of its variants against FP64.
+static int overlaps(const std::string& file)
+{
+    AaSystem          s = aaLoadTpr(file);
+    const double      distance[] = { 0.05, 0.08, 0.1, 0.12, 0.14, 0.16, 0.17, 0.18, 0.19, 0.2, 0.22, 0.24 };
+    const int         many = int(std::size(distance));
+    std::vector<int>  ions;
+    std::vector<char> taken(size_t(s.nWaters), 0);
+    for (int a = 0; a < s.nSolute; ++a)
+        if (s.exclStart[size_t(a)] == s.exclStart[size_t(a) + 1]) ions.push_back(a);
+    // from p to a place at the k-th distance from q, every time in another direction
+    const auto way = [&](int k, const float4& p, const float4& q) {
+        const double z = std::sin(1.7 * k + 0.3), r = std::sqrt(1.0 - z * z), l = distance[k % many];
+        return make_float3(float(q.x + l * r * std::cos(2.4 * k) - p.x), float(q.y + l * r * std::sin(2.4 * k) - p.y), float(q.z + l * z - p.z));
+    };
+    const auto move = [](float4& p, const float3& by) { p.x += by.x, p.y += by.y, p.z += by.z; };
+    const auto water = [&](int k, const float4& to) {
+        size_t w = size_t(k * 37 + 5) % size_t(s.nWaters);
+        while (taken[w]) w = (w + 1) % size_t(s.nWaters);
+        const float3 by = way(k, s.wO[w], to);
+        taken[w] = 1, move(s.wO[w], by), move(s.wH1[w], by), move(s.wH2[w], by);
+    };
+    int pairs = 0;
+    for (int k = 0; k < 2 * many && s.nWaters > 8 * many; ++k, ++pairs)
+    {
+        const size_t other = size_t(s.nWaters / 2 + 41 * k) % size_t(s.nWaters);
+        taken[other] = 1, water(k, s.wO[other]);
+    }
+    for (int k = 0; k < many && s.nSolute > 0 && s.nWaters > 8 * many; ++k, ++pairs) water(100 + k, s.solXQ[size_t(k) * size_t(s.nSolute - int(ions.size())) / size_t(many)]);
+    for (int k = 0; k < std::min(many, int(ions.size())); ++k, ++pairs)
+    {
+        float4&      ion = s.solXQ[size_t(ions[size_t(k)])];
+        const float3 by  = way(k, ion, s.solXQ[(size_t(k) * size_t(s.nSolute - int(ions.size())) + 7) / size_t(many)]);
+        move(ion, by);
+    }
+    aaPrepareStart(s);
+    s.run.nsteps = 10, s.run.nstenergy = s.run.nstcalcenergy = s.run.nstlog = 10;
+
+    const ref::Reference R(s);
+    const auto           x = R.startPositions();
+    ref::Terms           q;
+    R.bonded(x, q), R.pairs(x, q), R.mesh(x, q);
+    std::vector<double> size;
+    for (size_t i = 0; i < x.size(); ++i) size.push_back(ref::norm(q.bonded[i] + q.pairs[i] + q.mesh[i]));
+    std::sort(size.begin(), size.end());
+    const double usual = size[size.size() / 2], largest = size.back();
+    std::printf("%s, %d pairs of molecules on top of each other (%zu ions): largest force %.1e, median %.0f, %zu atoms above 16384 kJ/mol/nm\n", file.c_str(), pairs, ions.size(), largest, usual,
+                size_t(size.end() - std::upper_bound(size.begin(), size.end(), 16384.0)));
+
+    Engine e;
+    e.allocate(s, aaThisCard(), {});
+    e.start();
+    const struct { const char* name; int step; bool virial; } kinds[] = { { "forces alone", 1, false }, { "with the virial", 1, true }, { "with energies", 0, false } };
+    for (const auto& kind : kinds)
+    {
+        if (kind.virial && !Engine::virialKernel) continue;
+        e.forcesOnly(kind.step, kind.virial);
+        e.copyState(0, kind.step, false, true);
+        const AaFrame          f = e.frame(0);
+        const AaAccumulatorsV3 a = e.accumulators();
+        e.checkFlags();
+        e.clearForces();
+        double worst = 0.0, most = 0.0, off = 0.0;
+        for (size_t i = 0; i < x.size(); ++i)
+        {
+            const size_t ns = size_t(s.nSolute), w = i < ns ? 0 : (i - ns) / 3, k = i < ns ? i : ns + size_t(s.water.sites) * w + (i - ns) % 3, c = 3 * size_t(s.inputAtom[k]);
+            const V3     want = q.bonded[i] + q.pairs[i] + q.mesh[i];
+            worst = std::max(worst, ref::norm(V3{ f.f[c], f.f[c + 1], f.f[c + 2] } - want) / std::max(usual, ref::norm(want)));
+        }
+        line((std::string(kind.name) + ": force error of an atom / its force").c_str(), worst, 1e-4);
+        if (kind.step && !kind.virial) continue;
+        for (int c = 0; c < 6; ++c) most = std::max(most, std::abs(q.virialForce[c])), off = std::max(off, std::abs(a.base.virialForce[c] - q.virialForce[c]));
+        line((std::string(kind.name) + ": virial element / the largest").c_str(), off / most, 3e-5);
+        if (!kind.step) line("with energies: Lennard-Jones", std::abs(a.base.energy[kEnerLjSr] / q.energy[kEnerLjSr] - 1.0), 3e-5);
+    }
+    return g_bad != 0;
+}
+
 static int npt(const std::string& folder, const std::string& kind)
 {
     ref::Folder d = ref::readFolder(folder);
@@ -278,6 +357,7 @@ int main(int argc, char** argv)
         const auto        number = [&](int n, int other) { return argc > n ? std::atoi(argv[n]) : other; };
         const auto        real = [&](int n) { return argc > n ? std::atof(argv[n]) : 0.0; };
         const int         bad  = what == "one"                  ? one(argv[1])
+                               : what == "overlaps"           ? overlaps(argv[1])
                                : what == "npt" && argc > 3    ? npt(argv[1], argv[3])
                                : what == "graphs"             ? graphs(argv[1], number(3, 60))
                                : what == "lists"              ? lists(argv[1], number(3, 20), argc > 4 ? std::atof(argv[4]) : 1.0, { real(5), real(6), real(7) })

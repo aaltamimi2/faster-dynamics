@@ -265,10 +265,46 @@ struct CheckpointHead
     uint32_t           ldSeed = 0;
     checkpoint::Digest signature{};
 };
+// Replaces the old file in one go, so there is always a complete one. Returns a warning if the drive can't sync a folder, as network drives often can't: the new
+// file is complete then, too.
+template<class Emit>
+inline std::string replaceFile(const std::string& path, Emit&& emit)
+{
+    std::string    tmp = path + ".tmp.XXXXXX";
+    checkpoint::Fd f(::mkstemp(tmp.data()));
+    try
+    {
+        emit([&](const void* data, size_t n) {
+            for (const char* p = static_cast<const char*>(data); n > 0;)
+            {
+                const ssize_t done = ::write(f.fd, p, n);
+                if (done < 0 && errno == EINTR) continue;
+                if (done <= 0) throw std::runtime_error("can't write " + path + ": " + std::strerror(errno));
+                p += done, n -= size_t(done);
+            }
+        });
+        f.sync(), f.close();
+        if (::rename(tmp.c_str(), path.c_str()) != 0) throw std::runtime_error("can't write " + path + ": " + std::strerror(errno));
+    }
+    catch (...)
+    {
+        ::unlink(tmp.c_str());
+        throw;
+    }
+    try
+    {
+        checkpoint::syncParent(path);
+    }
+    catch (const std::exception&)
+    {
+        return "the drive of " + path + " can't sync a folder. After a power failure an older checkpoint may be back";
+    }
+    return {};
+}
 } // namespace detail
 
-// Replaces the old file in one go, so there is always a complete one.
-inline void aaWriteCheckpoint(const std::string& path, const AaCheckpoint& c, const checkpoint::Digest& signature)
+// Returns a warning, or nothing.
+inline std::string aaWriteCheckpoint(const std::string& path, const AaCheckpoint& c, const checkpoint::Digest& signature)
 {
     for (const auto* a : { &c.x, &c.v })
         for (float n : *a)
@@ -276,7 +312,7 @@ inline void aaWriteCheckpoint(const std::string& path, const AaCheckpoint& c, co
     detail::CheckpointHead h;
     h.step = c.step, h.atoms = int64_t(c.x.size() / 3), h.ldSeed = c.ldSeed, h.signature = signature;
     std::copy(std::begin(c.box), std::end(c.box), h.box), std::copy(std::begin(c.length), std::end(c.length), h.length);
-    checkpoint::atomicReplace(path, [&](auto put) {
+    return detail::replaceFile(path, [&](auto put) {
         checkpoint::Sha256 sum;
         const auto         all = [&](const void* p, size_t n) { sum.update(p, n), put(p, n); };
         all(&h, sizeof(h)), all(&c.coupling, sizeof(c.coupling)), all(c.x.data(), c.x.size() * sizeof(float)), all(c.v.data(), c.v.size() * sizeof(float));
