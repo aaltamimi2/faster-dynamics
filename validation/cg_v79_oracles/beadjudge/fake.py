@@ -4,7 +4,8 @@ Order of one step: forces - bias - update, coupling, sites - rounding. A plant h
   input    do(e)                       parameters, before anything is built from them            step     do(e)     methods of the stepper e.q, once
   force    do(e, s, x, L, r)           the result r of forces.evaluate, before the bias           bias     do(e)     the PLUMED object e.q.plumed, once
   after    do(e, s, x, v, L, o)        the new state in single precision: o["x"], o["v"], o["L"]   record   do(e, s, rec)     the energy record
-  restart  do(e, cpt)                  the checkpoint"""
+  restart  do(e, cpt)                  the checkpoint; cpt["undo"]: functions to call when the next part has begun
+  script   do(text) -> text            the script that the engine gives to PLUMED"""
 import copy
 
 import numpy as np
@@ -14,6 +15,7 @@ from .bonded import rows
 from .step import Stepper
 
 f32 = np.float32
+SEARCH = 50                                                        # steps from one search to the next one: judge.as_seen has to know them, too
 
 
 class Engine:
@@ -41,7 +43,7 @@ class Engine:
             for p, a in zip(q.extras, cpt["pull"]):
                 p.seen = a
             self.since = copy.deepcopy(cpt.get("since", [[], []]))
-        self.first, self.before = (self.x.astype(float), self.L.astype(float)), None
+        self.first, self.before, self.begin = (self.x.astype(float), self.L.astype(float)), None, self.s
 
     def act(self, stage, *more):
         if self.plant is not None and self.plant.stage == stage:
@@ -57,7 +59,22 @@ class Engine:
         st = self.S["sites"]
         return st.place(x.astype(float), L.astype(float)).astype(f32) if st.any else x
 
+    def into_box(self):
+        """All beads into the box, as V79 does it at a search step before PLUMED sees them: in single precision through the fraction of the edge, which rounds the beads that move once more. Where a
+        part ends, the state is read out in another way (go), so that some beads have other last digits there than PLUMED has seen (on a V100 22 of 3,506 beads, by 1e-6 nm at most)."""
+        x, H = self.x.copy(), rows(self.L).astype(f32)
+        for k in (2, 1, 0):
+            f = x[:, k] / H[k, k]
+            n = np.floor(f)
+            m = n != 0
+            x[m, k] = (f[m] - n[m]) * H[k, k]
+            for j in range(k):
+                x[m, j] -= n[m] * H[k, j]
+        self.x = x
+
     def step(self):
+        if self.q.plumed is not None and self.s > self.begin and (self.s - self.begin) % SEARCH == 0:
+            self.into_box()
         q, s, x, v, L = self.q, self.s, self.x.astype(float), self.v.astype(float), self.L.astype(float)
         moved = x + self.rng.uniform(-0.5, 0.5, x.shape) * float(np.spacing(f32(max(np.max(L), np.abs(x).max()))))          # rounding of the positions inside of the kernels
         bias, q.plumed = q.plumed, None

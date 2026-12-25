@@ -142,19 +142,83 @@ def slope(old, f):
     return m if (np.abs(k - m) < 1e-9).mean() > 0.5 else 0.0
 
 
+def _lines(path):
+    """The lines of a file of PLUMED, and where in them its data are: [(number of the line, its time)]; no data if its first column isn't the time."""
+    text, at, timed = Path(path).read_text(errors="replace").split("\n"), [], False
+    for i, w in enumerate(text):
+        k = w.split()
+        if k[:2] == ["#!", "FIELDS"]:
+            timed = k[2:3] == ["time"]
+        elif k and k[0][0] != "#":
+            at.append((i, float(k[0]) if timed and _NUMBER.match(k[0]) else math.nan))
+    return text, at
+
+
+def _put(path, text):
+    new = Path(f"{path}.lyra_new")
+    new.write_text("\n".join(text))
+    os.replace(new, path)
+
+
+def take_over(mine, theirs, end):
+    """The next part of a run starts from the files that the program has written, not from those of the judge. Only the lines of the last moment (time end) may differ between them: there V79 rounds the
+    beads that it puts into the box once more, after PLUMED has seen them (compare_files). A hill that lies a millionth beside the program's moves every bias after it. So these lines are taken from the
+    program. Returns {(file, number of the data line): (what the judge had written, what stands there now)}; give_back puts them back in the end, so that they are compared, too."""
+    kept = {}
+    for p in sorted(Path(mine).iterdir()):
+        q = Path(theirs) / p.name
+        if not p.is_file() or p.name.startswith("bck.") or not q.is_file():
+            continue
+        (a, at), (b, bt) = _lines(p), _lines(q)
+        for k, ((i, s), (j, t)) in enumerate(zip(at, bt)):
+            if abs(s - end) < 2e-6 + 1e-6 * abs(end) and abs(t - end) < 2e-6 + 1e-6 * abs(end) and a[i] != b[j]:
+                kept[p.name, k], a[i] = (a[i], b[j]), b[j]
+        if any(name == p.name for name, _ in kept):
+            _put(p, a)
+    return kept
+
+
+def give_back(mine, kept):
+    for name in sorted({name for name, _ in kept}):
+        a, at = _lines(Path(mine) / name)
+        for (n, k), (old, new) in kept.items():
+            if n == name and k < len(at) and a[at[k][0]] == new:
+                a[at[k][0]] = old
+        _put(Path(mine) / name, a)
+
+
+DATA = Path(__file__).resolve().parents[1] / "data"
+
+
+def rounded_network(dat, folder):
+    """A script whose network (PYTORCH_MODEL) is off by one unit in the last place of 1 in single precision, now up, now down: data/make_model.py. LibTorch adds up in single precision, and the order
+    depends on the vector instructions of the CPU, so on another machine other last digits are right, too. None if the script has no network, or one without such a twin: then nothing is allowed."""
+    text, known = Path(dat).read_text(), (DATA / "model.ptc").read_bytes() if (DATA / "model.ptc").exists() else None
+    for name in re.findall(r"^\s*(?:\S+:\s*)?PYTORCH_MODEL\b.*?\bFILE=(\S+)", text, re.M):
+        p = Path(folder) / name
+        if known and p.exists() and p.read_bytes() == known:
+            text = text.replace(f"FILE={name}", f"FILE={DATA / 'model_rounded.ptc'}")
+    return text if text != Path(dat).read_text() else None
+
+
 class Plumed:
     """One run of PLUMED in a folder. restart: as after mdrun -cpi. Used by step.Stepper(plumed=...).
     shadow: if the script asks for the potential energy, a second PLUMED runs in FOLDER_shadow with an energy that is off by one to two times this much, now up, now down. What it writes
-    shows how far each number may be off for an error of the energy that the judge allows (compare_files)."""
+    shows how far each number may be off for an error of the energy that the judge allows (compare_files). The same for a script with a network, whose twin has other last digits (rounded_network).
+    program: the folder of the program under test, whose files the next part of a run starts from (again, take_over)."""
 
-    def __init__(self, S, dat, folder, restart=False, single=True, shadow=0.0):
-        self.made, self.more, self.shadow = (S, dat, folder, single, shadow), shadow, None
-        if shadow and re.search(r"^\s*(\S+:\s*)?ENERGY\b(?!=)", Path(dat).read_text(), re.M):
-            twin = Path(f"{folder}_shadow")
+    def __init__(self, S, dat, folder, restart=False, single=True, shadow=0.0, program=None, kept=None):
+        self.made, self.more, self.shadow, self.kept = (S, dat, folder, single, shadow, program), shadow, None, kept or {}
+        network = rounded_network(dat, folder) if shadow else None
+        if shadow and (network or re.search(r"^\s*(\S+:\s*)?ENERGY\b(?!=)", Path(dat).read_text(), re.M)):
+            twin, script = Path(f"{folder}_shadow"), dat
             if not restart:
                 shutil.rmtree(twin, ignore_errors=True)
                 shutil.copytree(folder, twin)
-            self.shadow = Plumed(S, dat, twin, restart, single)
+            if network:
+                script = twin / "judge_rounded.dat"
+                script.write_text(network)
+            self.shadow = Plumed(S, script, twin, restart, single)
         r, self.n, self.sites, self.folder = S["tpr"].ir, S["n"], S["sites"], Path(folder)
         self.real = (lambda v: np.asarray(np.asarray(v, np.float32), float)) if single else (lambda v: np.asarray(v, float))      # what the program under test rounds before PLUMED sees it
         kbt = float(self.real(float(self.real(r.ensemble_t)) * BOLTZ)) if r.ensemble_t is not None else 0.0     # GROMACS gives no kT if the groups have different temperatures
@@ -231,11 +295,13 @@ class Plumed:
             r["noise"] = np.sqrt(r["noise"] ** 2 + (2e-6 ** 2) * (f ** 2).sum(1))
         return r
 
-    def again(self):
-        """Another PLUMED in the same folder, as after a restart of the run."""
-        self.close()
-        S, dat, folder, single, shadow = self.made
-        return Plumed(S, dat, folder, restart=True, single=single, shadow=shadow)
+    def again(self, end=None):
+        """Another PLUMED in the same folder, as after a restart of the run at the time end (ps)."""
+        self.close(last=False)
+        S, dat, folder, single, shadow, program = self.made
+        if program is not None and end is not None:
+            self.kept.update(take_over(folder, program, end))
+        return Plumed(S, dat, folder, restart=True, single=single, shadow=shadow, program=program, kept=self.kept)
 
     def checkpoint(self):
         if self.shadow is not None:
@@ -243,14 +309,17 @@ class Plumed:
         self._send({"do": "checkpoint"})
         self._answer()
 
-    def close(self):
+    def close(self, last=True):
         if self.shadow is not None:
-            self.shadow.close()
+            self.shadow.close(last)
         if self.p.poll() is None:
             self._send({"do": "end"})
             self._answer()
             self.p.wait(timeout=60)
         self.err.close()
+        if last and self.kept:
+            give_back(self.folder, self.kept)
+            self.kept = {}
 
     def __enter__(self):
         return self
@@ -299,10 +368,14 @@ def _change(rows, j):
 def compare_files(mine, theirs, units=2.0, shadow=None, ends=()):
     """Every number of theirs (but the time of day) against mine, within some units of the last digit; shadow: the same file of a run with another energy, whose distance is allowed on top. Returns (lines
     compared, list of what is wrong). The time may come from a time step in single precision, as in GROMACS, or in double precision.
+    In a file with the outputs of a network (NAME.node-0, ...) it is the largest distance within three lines: a bias depends on the distance of two outputs, and where both are off by the same it isn't seen.
     ends: times (ps) at which a part of the run ended. V79 puts the beads into the box there after PLUMED has seen them, so that the last frame and the checkpoint hold the same numbers. Each bead
     that crosses the boundary is rounded once more, by about a ten-thousandth of what it moves in a step. So there a number may be off by a thousandth of its largest change from line to line."""
-    a, b = read_fields(mine), read_fields(theirs)
-    c = {(k, i, j): float(w) for k, (_, _, rs) in enumerate(read_fields(shadow) if shadow else ()) for i, u in enumerate(rs) for j, w in enumerate(u) if _NUMBER.match(w)}
+    a, b, c = read_fields(mine), read_fields(theirs), {}
+    for k, ((names, _, rs), (_, _, ts)) in enumerate(zip(a, read_fields(shadow) if shadow else ())):
+        far = {(i, j): abs(float(w) - float(p)) for i, (u, v) in enumerate(zip(rs, ts)) for j, (p, w) in enumerate(zip(u, v)) if _NUMBER.match(p) and _NUMBER.match(w)}
+        near = 3 if any(".node-" in n for n in names) else 0
+        c.update({(k, i, j): max(far.get((i + h, j), 0.0) for h in range(-near, near + 1)) for i, j in far})
     bad, lines = [], 0
     if [x[0] for x in a] != [x[0] for x in b]:
         bad.append(f"{len(b)} blocks with fields {[' '.join(x[0])[:80] for x in b][:3]}, not {len(a)} with {[' '.join(x[0])[:80] for x in a][:3]}")
@@ -322,7 +395,7 @@ def compare_files(mine, theirs, units=2.0, shadow=None, ends=()):
                 same = p == q or name == "clock"
                 if not same and _NUMBER.match(p) and _NUMBER.match(q):
                     want, digit = float(p), max(_last_digit(p), _last_digit(q))
-                    room = units * digit * (1 + 1e-9) + abs(c.get((k, i, j), want) - want)
+                    room = units * digit * (1 + 1e-9) + c.get((k, i, j), 0.0)
                     if abs(want - at) <= 2 * digit + abs(at) * 2.0 ** -24:      # this column shows the time
                         room += abs(want) * 2.0 ** -24
                     if last:

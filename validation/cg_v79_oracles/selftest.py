@@ -15,7 +15,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 from beadjudge import files, follow, judge, plumed as pl  # noqa: E402
-from beadjudge.fake import Engine  # noqa: E402
+from beadjudge.fake import SEARCH, Engine  # noqa: E402
 from plants import ALLOWED, PLANTS  # noqa: E402
 
 BIG = 5000                                                         # beads; larger systems get two steps
@@ -50,22 +50,28 @@ def trial(d, tag, plant=None, steps=12, stop=0, seed=1):
         shutil.copytree(d / "plumed_start", folders[k])
     try:
         s = judge.System(d / "run.tpr")
-        make = (lambda S, again: pl.Plumed(S, d / "plumed.dat", folders["engine"], restart=again)) if biased else None
+        script = d / "plumed.dat"
+        if biased and plant and plant.stage == "script":            # the engine's PLUMED gets a script of its own
+            script = folders["engine"] / "engine.dat"
+            script.write_text(plant.do((d / "plumed.dat").read_text()))
+        make = (lambda S, again: pl.Plumed(S, script, folders["engine"], restart=again)) if biased else None
         e = Engine(s, plant, seed, make, lists=lists)
         cpt = e.go(stop or steps)
         e.write(work / "a")
         parts = [work / "a"]
         if stop:
             e = Engine(s, plant if plant and plant.stage != "restart" else None, seed + 1, make, cpt, later)
+            for undo in cpt.get("undo", ()):                        # what a restart has read wrongly stands rightly in its file
+                undo()
             e.go(steps)
             e.write(work / "b")
             parts.append(work / "b")
         lists = [lists, later] if later else e.lists if e.honest else lists
         parts = parts[1:] if alone else parts
-        s = judge.System(d / "run.tpr", plumed=(lambda S: pl.Plumed(S, d / "plumed.dat", folders["judge"], shadow=judge.energy_limit(S["tpr"].ir))) if biased else None)
+        s = judge.System(d / "run.tpr", plumed=(lambda S: pl.Plumed(S, d / "plumed.dat", folders["judge"], shadow=judge.energy_limit(S["tpr"].ir), program=folders["engine"])) if biased else None)
         extra = [] if alone else [judge.start(s, next(files.read_trr(f"{parts[0]}.trr")))]
         try:
-            recs = list(judge.steps(s, [f"{p}.trr" for p in parts], [f"{p}.edr" for p in parts], lists=lists, search=50))
+            recs = list(judge.steps(s, [f"{p}.trr" for p in parts], [f"{p}.edr" for p in parts], lists=lists, search=SEARCH))
         except judge.JudgeError as err:
             return judge.Result(d.name, "", [judge.Check("files", str(err), judge.yes(False))])
         extra.append(judge.length(s, recs, steps if alone else steps + stop))
@@ -94,6 +100,7 @@ def main():
     if "perfect" in what:
         jobs += [(k, None, 0) for k in have if not names or k in names]
         jobs += [(k, None, 11) for k in ("pr_semi", "sites_mesh", "bias_metad", "bias_walkers", "bias_opes", "bias_contacts", "pull_plate", "pull_prints", "groups") if k in have and (not names or k in names)]
+        jobs += [(k, None, 50) for k in ("bias_contacts",) if k in have and (not names or k in names)]          # a search step, as in the runs on the cards: PLUMED sees the beads in the box, and the last frame has other last digits
         jobs += [(k, None, -11) for k in ("sites_mesh", "slab", "groups", "pull_prints", "pr_always") if k in have and (not names or k in names)]
         jobs += [(k, None, -1) for k in ("chains", "sites_mesh", "pr_semi", "pr_aniso", "groups", "intervals", "octahedron", "pull_plate", "long_cable", "cables", "frozen", "skew") if k in have and (not names or k in names)]
         jobs += [(k, None, j) for k in ("plain", "salts", "sites_mesh", "prism", "pr_aniso", "types512", "held_charges", "melt_2") for j in (-2, -3) if k in have and (not names or k in names)]

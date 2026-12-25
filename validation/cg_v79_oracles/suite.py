@@ -126,8 +126,9 @@ for c in $(if [ $# -gt 0 ]; then echo "$@"; elif [ -z "$REFUSED" ]; then ls "$K/
     Y=("${X[@]}"); want=1; [ -n "$LAUNCHER" ] && { Y=(bash "$LAUNCHER" mdrun --cpt-file run.cpt); want=99; }
     stop() { # folder, run: a SIGTERM shortly after the engine has begun (S); timeout hands it on and ends the run if it isn't over 120 s later (PATIENCE)
       local n p; n=$(cat "$1/run.log" 2> /dev/null | grep -c "GMX5X_PATH "); (cd "$1" && exec timeout --foreground -k "${PATIENCE:-120}" "${LIMIT:-300}" "${Y[@]}" -s "$C/long.tpr" -deffnm run "${B[@]}" >> out.txt 2>&1) & p=$!
-      for i in $(seq 300); do [ "$(cat "$1/run.log" 2> /dev/null | grep -c "GMX5X_PATH ")" -gt "$n" ] && break; sleep 0.1; done; sleep "${S:-0.3}"; kill -TERM $p; wait $p; echo "$c $2 exit $? want $want" | tee -a "$O/runs.txt"; rm -f "$1/run.trr"; }
-    stop "$d" signal-1; [ -n "$LAUNCHER" ] && { cp -r "$d" "$O/$c/again"; mv "$O/$c/again" "$d/again"; stop "$d/again" signal-again; }
+      for i in $(seq 300); do [ "$(cat "$1/run.log" 2> /dev/null | grep -c "GMX5X_PATH ")" -gt "$n" ] && break; sleep 0.1; done; sleep "${S:-0.3}"; kill -TERM $p; wait $p; echo "$c $2 exit $? want $want" | tee -a "$O/runs.txt"; }
+    stop "$d" signal-1; [ -n "$LAUNCHER" ] && { cp -r "$d" "$O/$c/again"; stop "$O/$c/again" signal-again; mv "$O/$c/again" "$d/again"; }       # beside the first one, because PLUMED looks for files one folder up
+    rm -f "$d/run.trr" "$d/again/run.trr"                              # not earlier: the launcher goes on with -append, and GROMACS refuses that if a file of the first part is missing
     mkdir "$d/at_stop"; for f in "$d"/*; do case "$f" in *.trr|*.edr|*.log|*.cpt|*.gro|*.xtc|*.meta|*/out.txt|*/again|*/at_stop) ;; *) cp -r "$f" "$d/at_stop/";; esac; done
     go "$d" "$c signal-2" -s "$C/after.tpr" -cpi run.cpt -noappend -nsteps 24 "${B[@]}"
   fi
@@ -320,7 +321,7 @@ def one_run(name, kit, folder, mode):
     if biased:
         shutil.rmtree(mine, ignore_errors=True)
         shutil.copytree(d / "at_stop" if mode == "signal" else c / "plumed_start", mine)
-    s = judge.System(c / f"{MODES.get(mode, 'energies')}.tpr", plumed=(lambda S: pl.Plumed(S, c / "plumed.dat", mine, restart=mode == "signal", shadow=judge.energy_limit(S["tpr"].ir))) if biased else None)
+    s = judge.System(c / f"{MODES.get(mode, 'energies')}.tpr", plumed=(lambda S: pl.Plumed(S, c / "plumed.dat", mine, restart=mode == "signal", shadow=judge.energy_limit(S["tpr"].ir), program=d)) if biased else None)
     want, extra = 24 if mode == "signal" else s.t.ir.nsteps, []
     mdrun = (d / "run.log").exists() or bool(list(d.glob("run.part*.log")))                  # orion_v79_md writes none
     try:
@@ -429,6 +430,29 @@ def quiet(name, kit, folder, mode="quiet"):
             out += judge.verdict(s, [judge.frame(s, a), judge.frame(s, b, w.made, lists)])
     out.append(Check("comes to its last step", f"{fr[-1]['step']} of {s.t.ir.nsteps}", {"steps missing": (s.t.ir.nsteps - fr[-1]["step"], 0)}))
     return Result(f"{name} {mode}", f"{len(fr)} frames, {s.S['n']} beads", out)
+
+
+# Runs that can't come to their end: (step in which FP64 stops, the reason). pull_prints: a constant force pulls two molecules apart, until they are farther apart than GROMACS allows, 0.98 times half the shortest
+# length of the box that counts (max_pull_distance2). FP64 passes that in step 307, from the input on and from the last good state of the engine (step 300) on (25 December 2026). The engine has one flag and
+# one sentence for three causes (0x4: a site without a place, pull groups too far apart, a FENE bond too long); FP64 says which one it is
+STOPS = {("pull_prints", "later"): (307, "pull groups are further apart than 0.49 of the box")}
+
+
+def stopped(name, kit, folder, mode, codes):
+    """A run that has to stop (STOPS): within 10 steps of the one where FP64 stops, with a reason that covers FP64's, exit code 1, no other flag, and its last good state on the disk. What it wrote until then is judged."""
+    d, (step_, why) = folder / mode, STOPS[name, mode]
+    said = " ".join((d / "out.txt").read_text(errors="replace").split()) if (d / "out.txt").exists() else ""
+    at = re.search(r"The run can't go on: (.*?) in step (\d+)", said)
+    ok = bool(at and why in at[1] and abs(int(at[2]) - step_) <= 10 and codes == [1] and "failure_flags=0x4" in said.split())
+    checks = [Check("stops where FP64 does, with a reason that covers it", f"in step {at[2]}, FP64 in step {step_} ({why}): {at[1]}" if at else f"no reason given, exit code {codes}", yes(ok))]
+    s = judge.System(kit / "cases" / name / f"{MODES[mode]}.tpr")
+    fr = [f for f in files.read_trr(d / "run.trr") if f["x"] is not None] if (d / "run.trr").exists() else []
+    end = [f for f in files.read_trr(d / "run_stop.trr")] if (d / "run_stop.trr").exists() else []
+    good = len(end) == 1 and end[0]["step"] <= step_ and all(end[0][k] is not None and np.isfinite(end[0][k]).all() for k in ("x", "v"))
+    checks.append(Check("last good state", f"step {end[0]['step']}" if end else "none written", yes(good)))
+    if not fr:
+        return Result(f"{name} {mode}", "stops", [*checks, Check("frames until then", "none", yes(False))])
+    return Result(f"{name} {mode}", "stops as it has to", checks + judge.verdict(s, [judge.frame(s, f) for f in fr]))
 
 
 def later(name, kit, folder):
@@ -652,6 +676,10 @@ def judge_all(out, kit, names, part, verbose, like=None):
                     print(f"{name} {m}: not possible, {said[-1][:300]}")
                     continue
                 tpr_sha, bits = sha256(kit / "cases" / name / f"{needs}.tpr"), print_of(folder / m)
+                if (name, m) in STOPS:
+                    r = stopped(name, kit, folder, m, mine)
+                    results.append((r.ok, r.text, {"name": f"stops {name}-{m}", "ok": r.ok, "tpr_sha256": tpr_sha, "bits": bits, "checks": r.receipt(), "text": r.text}))
+                    continue
                 old = known.get((f"{name}-{m}", tpr_sha, bits))
                 if old and mine and not any(mine):
                     text = f"{name} {m}: PASS   (the same bits as in {Path(like).name}, judged there)"

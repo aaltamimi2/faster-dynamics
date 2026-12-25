@@ -70,6 +70,8 @@ A minimization (`refused/steep.tpr`) isn't counted if `gmx` made the run: GROMAC
 One run (`later`) is 5,000 steps long and writes eleven frames (fewer above 20,000 beads). Each of them is judged by itself: forces, sites, constraints, all energies and the pressure. Some errors need
 thousands of steps with the same plans to show: V79 once lost pairs in half-empty boxes only after 5,400 steps. Not with PLUMED, whose bias no single frame tells (there the run with a SIGTERM does it),
 and not for the systems in `RUNS_AWAY`, whose boxes or pulled molecules run away. That list comes from GROMACS itself: its CPU code ran 52 of the systems for 5,000 steps (those that get a SIGTERM for 100,000).
+`pull_prints` can't come to its end, either (`suite.STOPS`): a constant force pulls two molecules apart, and in step 307 of an FP64 run they are farther apart than GROMACS allows. There the engine has to
+stop within 10 steps of that one, with a reason that covers FP64's, exit code 1 and its last good state on the disk, and what it has written until then has to be right.
 
 The engine works in stretches of 100 steps and makes new plans in between if the box has changed. Nine systems therefore run 130 steps. In `stretch` each edge grows by
 about 2 % at every coupling, in `squeeze` and `bias_squeeze` it shrinks by 2.6 % at the first one and by less later.
@@ -83,6 +85,14 @@ these lists; the judge asks PLUMED 2.9.0 as it was.
 
 At the end of a part V79 puts all beads back into the box, after PLUMED has seen the last step; in the step of a search it does so before. A variable without periodic images (`NOPBC`) notices that, so the
 judge shows its own PLUMED the last frame where the beads were (`as_seen`, with `search=` from the log). In both cases the images are allowed ones.
+
+That last frame is also rounded once more (on a V100 22 of 3,506 beads, by 1e-6 nm at most), so the last lines of PLUMED's files may be off by a thousandth of what a number changes from line to line; at
+most 2e-7 of it was seen. If that step has left a hill, the hill lies as much beside the judge's, and every bias after it differs in the last digits. The judge's next part therefore starts from the last
+lines of the program's files (`plumed.take_over`). They are compared like all the others. The price: a last hill that is less than a thousandth beside its place isn't found any more.
+
+`PYTORCH_MODEL` calculates in single precision, and LibTorch adds up in an order that depends on the vector instructions of the CPU. Two machines differed by up to 6.4e-8 in outputs of about 0.2, both as
+far from FP64 as the other (rms 2e-8). So the judge lets a second PLUMED run with a network that is off by 1.2e-7, one unit in the last place of 1, now up, now down (`data/model_rounded.ptc`), and allows
+each number the distance between the two. In the self-test outputs that are off by a millionth are found. A network without such a twin in `data` gets no allowance.
 
 ## What the judge looks at
 

@@ -64,3 +64,7 @@ Checked by numbers against 2021.7 in double precision and our own line (`05a553d
    `pull-fout-average` every number is the mean over all steps since the last line, step 0 a mean of one. The pull files come after the checkpoint within a step, so the first step after a restart is counted
    once, as without a stop. For a fixed point (group 0) the 2026 line prints the centre 0 0 0, GROMACS 2021.7 the point itself. The judge's numbers agree with the files of the 2026 line to the last digit written (224
    numbers, three steps of `pull_prints`).
+30. How far apart pull groups may be (`max_pull_distance2`, pull.cpp of the 2026 line; also asked at every step): the run stops above 0.98 sqrt(m/4). For `direction`, `direction-relative` and `cylinder` m is the
+   smallest box[k][k]^2 - sum over d > k of box[d][k]^2 of the axes k along which the vector points, for all others the smallest box[k][k]^2 + sum over d < k of box[k][d]^2 of the axes in `dim`.
+   `direction-periodic` has no limit. A constant force between two molecules can carry them there (`pull_prints`, step 307).
+31. `mdrun -cpi X -append` stops at once if a file that X names, such as the trajectory, isn't there any more. So nothing of a first part may be deleted before the last one has begun.

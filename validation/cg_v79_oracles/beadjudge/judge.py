@@ -274,7 +274,7 @@ def steps(sys_, source, edr=None, first=None, last=None, edge_ulps=3.0, on_step=
             if q.plumed is not None:                                                     # the end of the first part belongs to it, the start of the second one to the next
                 sys_.ends.append(s * q.dt)
                 q.forces(s, as_seen(before, old, begin, search), fr["box"])
-                q.plumed = q.plumed.again()
+                q.plumed = q.plumed.again(s * q.dt)
             old, begin = {**old, "f": fr["f"]}, s
             made = [old, old]                                                                # the next part has made lists of its own
             lists = others.pop(0) if others else lists
@@ -550,7 +550,7 @@ def in_any_image(off, what, H):
     return off
 
 
-def plumed_files(mine, theirs, ends=(), skip=("PLUMED.OUT", "judge_plumed.err")):
+def plumed_files(mine, theirs, ends=(), skip=("PLUMED.OUT", "judge_plumed.err", "judge_rounded.dat")):
     """What the two runs of PLUMED wrote, number by number, as checks for report(). ends: times at which parts of the run ended (System.ends)."""
     from . import plumed
     out = []

@@ -2,6 +2,7 @@
 import copy
 import math
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Callable
 
 import numpy as np
@@ -980,7 +981,38 @@ def _(e):
     wrap(e.q.plumed, "finish", finish)
 
 
+def network(name):
+    """A script whose network is another one of data/ (make_model.py)."""
+    return lambda text: text.replace("FILE=../model.ptc", f"FILE={Path(__file__).resolve().parent / 'data' / name}")
+
+
+plant("a network calculated on another kind of CPU, so with other last digits", "bias_learned", "script", where=ALLOWED)(network("model_other_cpu.ptc"))
+plant("the outputs of a network are off by a millionth", "bias_learned", "script")(network("model_wrong.ptc"))
+
+
 # ---------------------------------------------------------------------------------------------------------------- restarts
+def last_hill(e, change):
+    """Changes the last line of the file of hills, which the next part reads. Returns the function that puts the old one back."""
+    p = e.q.plumed.folder / "HILLS"
+    old = p.read_text()
+    lines = old.rstrip("\n").split("\n")
+    lines[-1] = "  ".join(change([k.split() for k in lines if k.strip() and k.lstrip()[0] != "#"]))
+    p.write_text("\n".join(lines) + "\n")
+    return lambda: p.write_text(p.read_text().replace(lines[-1], old.rstrip("\n").split("\n")[-1]))
+
+
+# Stopped after 50 steps, a search step. Elsewhere the beads jump into the box where the part ends, and a variable without periodic images jumps with them, so far that the old hills don't matter any more.
+# The place along the first variable, whose hills are 0.3 wide: along the second one, 2 wide, 1e-5 changes the bias by less than its last printed digit.
+@plant("a restart reads the last hill 1e-5 beside its place", "bias_contacts", "restart", 12, stop=50)
+def _(e, cpt):
+    cpt["undo"] = [last_hill(e, lambda w: [w[-1][0], repr(float(w[-1][1]) + 1e-5), *w[-1][2:]])]
+
+
+@plant("the last hill before a stop lies where the one before it lies", "bias_contacts", "restart", 12, stop=12)
+def _(e, cpt):
+    last_hill(e, lambda w: [w[-1][0], *w[-2][1:3], *w[-1][3:]])
+
+
 @plant("restart forgets the velocities of the box", "pr_semi", "restart", 6, stop=17)
 def _(e, cpt):
     cpt["bv"] = 0.0 * cpt["bv"]
