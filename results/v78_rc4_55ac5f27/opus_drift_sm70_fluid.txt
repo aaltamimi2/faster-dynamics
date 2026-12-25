@@ -1,0 +1,29 @@
+score_v76_g3.py f9755666c694; expected charge method changed to V78's choice for: no row
+
+exact Ewald sum of the sealed oracle: fast_recip.py 7c35d30639cc
+{"tag": "drift2-MEM_POPC_DOPE-rf-nvt", "pass": true, "status": "PASS"}
+{"tag": "drift2-MEM_POPC_DOPE-rf-npt", "pass": true, "status": "PASS"}
+{"tag": "drift2-MEM_POPC_DOPE-pme-direct-nvt", "pass": true, "status": "PASS"}
+{"tag": "drift2-MEM_POPC_DOPE-pme-direct-npt", "pass": true, "status": "PASS"}
+{"tag": "drift2-MEM_POPC_DOPE_2x2-rf-nvt", "pass": true, "status": "PASS"}
+{"tag": "drift2-MEM_POPC_DOPE_2x2-rf-npt", "pass": true, "status": "PASS"}
+{"tag": "drift2-MEM_POPC_DOPE_2x2-pme-spme-nvt", "pass": true, "status": "PASS"}
+{"tag": "drift2-MEM_POPC_DOPE_2x2-pme-spme-npt", "pass": true, "status": "PASS"}
+{"tag": "drift2-MEM_POPC_POPG_Q4-rf-nvt", "pass": true, "status": "PASS"}
+{"tag": "drift2-MEM_POPC_POPG_Q4-rf-npt", "pass": true, "status": "PASS"}
+{"tag": "drift2-MEM_POPC_POPG_Q4-pme-direct-nvt", "pass": true, "status": "PASS"}
+{"tag": "drift2-MEM_POPC_POPG_Q4-pme-direct-npt", "pass": true, "status": "PASS"}
+{"tag": "drift2-MEM_NEUT_SC13-neutral-nvt", "pass": true, "status": "PASS"}
+{"tag": "drift2-MEM_NEUT_SC13-neutral-npt", "pass": true, "status": "PASS"}
+{"gate": "g3", "phase": "V76-G3-membranes", "n": 14, "n_pass": 14, "all_pass": true, "complete": true, "gate_pass": true} -> g3_receipt.json
+
+GPU Tesla V100-SXM2-32GB; image 29e97d1e, 59f7d948, b3ccf3eb; kJ/mol/ns, +- is one standard error
+
+row                  NVT mean   limit     NPT minus NVT   limit  max dP bar   max dW  tier   NVT/NPT       kernels
+DOPE_rf          86.7 +-  16.3   267.0     155.0 +-  26.3  1292.1      0.0017  1.7e-11  rf     PASS/PASS  SHD bricks, 80 of 80 SMs, 3728 slots (2304 raw
+DOPE_pme         99.7 +-  15.3   267.0     120.7 +-  44.1  1292.1      0.0018  1.6e-11  direct PASS/PASS  SHD bricks, 80 of 80 SMs, 3728 slots (2304 raw
+DOPE71k_rf      335.2 +-  24.1  1067.9     125.2 +-  24.3  5168.5      0.0004  6.0e-11  rf     PASS/PASS  SHD bricks, 160 of 80 SMs, 3728 slots (2304 ra | SHD bricks, 80 of 80 SMs, 3728 slots (2304 raw
+DOPE71k_pme     316.9 +-  23.6  1067.9     158.8 +-  36.6  5168.5      0.0006  6.2e-11  spme   PASS/PASS  SHD bricks, 160 of 80 SMs, 3728 slots (2304 ra | SHD bricks, 80 of 80 SMs, 3728 slots (2304 raw
+POPG_rf          62.6 +-   5.5   147.6      92.4 +-  37.6   714.3      0.0035  8.5e-12  rf     PASS/PASS  SHD bricks, 80 of 80 SMs, 3728 slots (2208 raw
+POPG_pme         73.1 +-   2.4   147.6      81.7 +-  27.0   714.3      0.0075  8.7e-12  direct PASS/PASS  SHD bricks, 80 of 80 SMs, 3728 slots (2208 raw
+SC13             95.7 +-   9.7   308.1     546.3 +-  15.3  1491.2      0.0044  1.6e-11  none   PASS/PASS  SHD bricks, 80 of 80 SMs, 3728 slots (2256 raw

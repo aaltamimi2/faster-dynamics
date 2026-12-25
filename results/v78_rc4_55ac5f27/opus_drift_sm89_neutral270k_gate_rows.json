@@ -1,0 +1,63 @@
+{
+ "opus_g3": {
+  "neutral_270k_sm89": {
+   "sif_sha256": "59f7d948c943661c16c88e31d5c1342177d39b8baf5f0f48c701988ba14f7dbf",
+   "archive_sha256": "b1cd379350bf579311c265d513468d5af3133139bfb6feba24b0c21b858cd85e",
+   "rows": {
+    "SURF1268x4_20fs": {
+     "verdict": "PASS",
+     "beads": 270264,
+     "electrostatics": "none",
+     "tolerance_bar": 0.5,
+     "nvt_drift": {
+      "mean": 1149.74,
+      "se": 32.32,
+      "limit": 4054.0,
+      "per_1000_beads": 4.254
+     },
+     "npt_minus_nvt": {
+      "mean": 173.1,
+      "se": 33.22,
+      "limit": 19621.2,
+      "per_1000_beads": 0.64
+     }
+    }
+   },
+   "paths": {
+    "lj": {
+     "shd": 15
+    },
+    "charge": {
+     "none": 15
+    },
+    "bonded": {
+     "own_molecules": 15
+    },
+    "update": {
+     "bulk": 15
+    },
+    "tier": {
+     "none": 15
+    },
+    "mesh": {
+     "0x0x0": 15
+    },
+    "renew": {
+     "10": 15
+    },
+    "regrown": {
+     "0": 15
+    },
+    "reimports": {
+     "0": 15
+    },
+    "fallbacks": {
+     "0": 15
+    },
+    "flags": {
+     "0x0": 15
+    }
+   }
+  }
+ }
+}

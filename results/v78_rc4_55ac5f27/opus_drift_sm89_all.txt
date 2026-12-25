@@ -1,0 +1,66 @@
+
+mem: gmx b3ccf3eb, libgromacs.so.13.0.0 29e97d1e; kJ/mol/ns per 1,000 beads; in brackets V77 and the difference
+DOPE142k_pme          PASS  constant volume   +4.33 +- 0.16 ( +4.62,  -0.29 +- 0.32) of 15 | added at constant pressure   +1.10 +- 0.27 ( +0.94,  +0.16 +- 0.43) of 72.6 | spme, spme_bricks, free+fast, list every 10 steps
+CHOL139k_pme          PASS  constant volume   +5.10 +- 0.04 ( +4.65,  +0.45 +- 0.05) of 15 | added at constant pressure   +1.18 +- 0.27 ( +1.40,  -0.22 +- 0.32) of 72.6 | spme, spme_bricks, triangles_v72+fast, list every 10 steps
+SC23k                 PASS  constant volume   +8.50 +- 0.70 ( +7.21,  +1.28 +- 0.74) of 15 | added at constant pressure  +15.15 +- 0.98 (+15.05,  +0.10 +- 1.44) of 72.6 | none, none, early_triangles+fast, list every 10 steps
+
+fluid: gmx b3ccf3eb, libgromacs.so.13.0.0 29e97d1e; kJ/mol/ns per 1,000 beads; in brackets V77 and the difference
+DOPE_rf               PASS  constant volume   +5.10 +- 0.68 ( +5.52,  -0.41 +- 1.02) of 15 | added at constant pressure   +7.84 +- 1.81 ( +7.12,  +0.71 +- 2.46) of 72.6 | none, rf, free+hybrid, list every 10 steps
+DOPE_pme              PASS  constant volume   +5.14 +- 1.11 ( +4.69,  +0.45 +- 1.61) of 15 | added at constant pressure   +8.12 +- 3.01 ( +4.22,  +3.89 +- 3.57) of 72.6 | direct (V77: spme), direct, free+hybrid, list every 10 steps
+DOPE71k_rf            PASS  constant volume   +4.88 +- 0.45 ( +4.94,  -0.06 +- 0.46) of 15 | added at constant pressure   +1.77 +- 0.52 ( +0.86,  +0.91 +- 0.72) of 72.6 | none, rf, free+fast, list every 10 steps
+DOPE71k_pme           PASS  constant volume   +4.89 +- 0.20 ( +4.36,  +0.54 +- 0.27) of 15 | added at constant pressure   +1.51 +- 0.47 ( +2.94,  -1.42 +- 0.53) of 72.6 | spme, spme_bricks, free+fast, list every 10 steps
+POPG_rf               PASS  constant volume   +4.83 +- 1.12 ( +7.13,  -2.30 +- 1.14) of 15 | added at constant pressure  +13.26 +- 3.15 ( +8.21,  +5.05 +- 4.46) of 72.6 | none, rf, early_triangles+fast, list every 10 steps
+POPG_pme              PASS  constant volume   +7.68 +- 0.47 ( +5.01,  +2.66 +- 0.80) of 15 | added at constant pressure  +13.48 +- 3.84 ( +8.72,  +4.76 +- 5.02) of 72.6 | direct (V77: spme), direct, early_triangles+fast, list every 10 steps
+SC13                  PASS  constant volume   +4.30 +- 0.04 ( +5.00,  -0.71 +- 0.77) of 15 | added at constant pressure  +28.18 +- 2.17 (+25.80,  +2.38 +- 2.77) of 72.6 | none, none, early_triangles+hybrid, list every 10 steps
+
+neutral: gmx b3ccf3eb, libgromacs.so.13.0.0 29e97d1e; kJ/mol/ns per 1,000 beads; in brackets V77 and the difference
+SURF1149_rf           PASS  constant volume   +4.52 +- 0.16 ( +4.64,  -0.13 +- 0.28) of 15 | added at constant pressure   +0.39 +- 0.38 ( -0.05,  +0.44 +- 0.48) of 72.6 | none, none, triangles_v72+fast, list every 10 steps
+
+bulk: gmx b3ccf3eb, libgromacs.so.13.0.0 29e97d1e; kJ/mol/ns per 1,000 beads; in brackets V77 and the difference
+B_rf                  PASS  constant volume   +3.88 +- 0.16 ( +4.36,  -0.47 +- 0.58) of 15 | added at constant pressure   +3.26 +- 0.28 ( +2.30,  +0.95 +- 0.64) of 72.6 | none, none, bulk, list every 10 steps
+B_rf_p01              PASS  constant volume   +4.91 +- 0.06 ( +4.89,  +0.01 +- 0.39) of 15 | added at constant pressure   +2.76 +- 0.21 ( +2.64,  +0.12 +- 0.46) of 72.6 | none, none, bulk, list every 10 steps
+SURF103_rf            PASS  constant volume   +4.03 +- 0.24 ( +4.39,  -0.36 +- 0.31) of 15 | added at constant pressure   +0.47 +- 0.33 ( +0.09,  +0.38 +- 0.42) of 72.6 | none, rf, bulk, list every 10 steps
+SURF103_pme           PASS  constant volume   +4.28 +- 0.37 ( +4.54,  -0.26 +- 0.39) of 15 | added at constant pressure   +0.23 +- 0.50 ( +0.25,  -0.02 +- 0.52) of 72.6 | direct, direct, bulk, list every 10 steps
+SURF102_rf            PASS  constant volume  +10.43 +- 0.27 (+10.57,  -0.14 +- 0.36) of 15 | added at constant pressure   +0.47 +- 0.29 ( +0.04,  +0.43 +- 0.46) of 72.6 | none, rf, triangles_v72+fast, list every 10 steps
+SURF102_pme           PASS  constant volume  +10.17 +- 0.44 (+10.19,  -0.02 +- 0.62) of 15 | added at constant pressure   +0.55 +- 0.48 ( +0.58,  -0.04 +- 0.68) of 72.6 | direct, direct, triangles_v72+fast, list every 10 steps
+SURF102_spme          PASS  constant volume  +10.34 +- 0.54 (+10.12,  +0.22 +- 0.85) of 15 | added at constant pressure   +0.99 +- 0.59 ( +0.66,  +0.33 +- 0.88) of 72.6 | spme, spme_bricks, triangles_v72+fast, list every 10 steps
+SURF674_rf            PASS  constant volume  +11.23 +- 0.37 (+10.77,  +0.45 +- 0.61) of 15 | added at constant pressure   +0.15 +- 0.58 ( +0.36,  -0.21 +- 0.79) of 72.6 | none, rf, triangles_v72+fast, list every 10 steps
+SURF674_pme           PASS  constant volume  +11.47 +- 0.13 (+11.01,  +0.46 +- 0.31) of 15 | added at constant pressure   +0.60 +- 0.35 ( +0.65,  -0.05 +- 0.58) of 72.6 | direct (V77: spme), direct, triangles_v72+fast, list every 10 steps
+
+large: gmx b3ccf3eb, libgromacs.so.13.0.0 29e97d1e; kJ/mol/ns per 1,000 beads; in brackets V77 and the difference
+SURF1033x2_10fs       PASS  constant volume   -0.23 +- 0.14 ( -0.26,  +0.02 +- 0.20) of 15 | added at constant pressure   +1.06 +- 0.18 ( +1.15,  -0.09 +- 0.37) of 72.6 | spme, spme_bricks, triangles_v72+fast, list every 10 steps
+
+p1: gmx b3ccf3eb, libgromacs.so.13.0.0 29e97d1e; kJ/mol/ns per 1,000 beads; in brackets V77 and the difference
+SURF1033_10fs         PASS  constant volume   -0.43 +- 0.23 ( -0.20,  -0.23 +- 0.30) of 15 | added at constant pressure   +1.93 +- 0.59 ( +1.77,  +0.16 +- 0.65) of 72.6 | direct (V77: spme), direct, triangles_v72+fast, list every 10 steps
+SURF1033_15fs         PASS  constant volume   +3.51 +- 0.31 ( +3.09,  +0.42 +- 0.36) of 15 | added at constant pressure   +3.60 +- 0.34 ( +4.00,  -0.40 +- 0.46) of 72.6 | direct (V77: spme), direct, triangles_v72+fast, list every 10 steps
+SURF1472_10fs         PASS  constant volume   +1.85 +- 0.15 ( +2.01,  -0.16 +- 0.20) of 15 | added at constant pressure   +2.63 +- 0.33 ( +2.58,  +0.06 +- 0.47) of 72.6 | none, none, triangles_v72+fast, list every 10 steps
+SURF1472_15fs         PASS  constant volume  +11.51 +- 0.42 (+10.90,  +0.61 +- 0.60) of 15 | added at constant pressure   +4.17 +- 0.50 ( +4.25,  -0.08 +- 0.67) of 72.6 | none, none, triangles_v72+fast, list every 10 steps
+SURF477_20fs          PASS  constant volume   +2.89 +- 0.28 ( +3.23,  -0.33 +- 0.30) of 15 | added at constant pressure   +2.38 +- 0.36 ( +3.94,  -1.56 +- 0.49) of 72.6 | direct, direct, warps+fast, list every 8 steps
+SURF484_20fs          PASS  constant volume   +3.44 +- 0.03 ( +3.71,  -0.27 +- 0.16) of 15 | added at constant pressure   +3.23 +- 0.29 ( +3.05,  +0.18 +- 0.44) of 72.6 | direct, direct, warps+fast, list every 10 steps
+SURF292_20fs          PASS  constant volume   +5.40 +- 0.19 ( +4.54,  +0.86 +- 0.42) of 15 | added at constant pressure   +2.62 +- 0.34 ( +3.45,  -0.83 +- 0.73) of 72.6 | direct, direct, triangles_v72+fast, list every 10 steps
+SURF1491_20fs         PASS  constant volume   +6.74 +- 0.42 ( +7.90,  -1.15 +- 0.45) of 15 | added at constant pressure   +2.37 +- 0.44 ( +2.85,  -0.48 +- 0.48) of 72.6 | none, none, warps+fast, list every 8 steps
+
+parity: gmx b3ccf3eb, libgromacs.so.13.0.0 29e97d1e; kJ/mol/ns per 1,000 beads; in brackets V77 and the difference
+SURF561_15fs          PASS  constant pressure  +571.5 (+567.3, +4.2) of 595.0 | runs +580.3 +563.2 +570.9 | direct (V77: spme), direct, bulk, list every 10 steps
+SURF1021_10fs         PASS  constant pressure  +309.0 (+305.2, +3.8) of 340.0 | runs +311.2 +306.5 +309.2 | direct (V77: spme), direct, bulk, list every 10 steps
+SURF303_10fs          PASS  constant pressure  +155.5 (+156.2, -0.7) of 173.0 | runs +154.2 +155.4 +156.9 | direct, direct, warps+fast, list every 10 steps
+SURF927_10fs          PASS  constant pressure  +781.5 (+778.0, +3.5) of 838.0 | runs +781.1 +800.6 +762.8 | direct (V77: spme), direct, triangles_v72+fast, list every 10 steps
+SURF269_15fs          PASS  constant pressure  +327.1 (+329.7, -2.6) of 356.0 | runs +324.1 +332.3 +324.8 | direct (V77: spme), direct, triangles_v72+fast, list every 10 steps
+
+addendum: gmx b3ccf3eb, libgromacs.so.13.0.0 29e97d1e; kJ/mol/ns per 1,000 beads; in brackets V77 and the difference
+SURF1482_20fs         PASS  constant volume   +4.25 +- 0.03 ( +4.17,  +0.08 +- 0.30) of 15 | added at constant pressure   +2.18 +- 0.21 ( +2.50,  -0.32 +- 0.49) of 72.6 | none, none, triangles_v72+fast, list every 10 steps
+SURF1491_10fs         PASS  constant volume   -0.99 +- 0.23 ( -1.01,  +0.02 +- 0.29) of 15 | added at constant pressure   +2.27 +- 0.47 ( +2.26,  +0.02 +- 0.54) of 72.6 | none, none, warps+fast, list every 10 steps
+SURF292_10fs          PASS  constant volume   -1.29 +- 0.09 ( -1.02,  -0.26 +- 0.10) of 15 | added at constant pressure   +2.34 +- 0.16 ( +1.72,  +0.63 +- 0.51) of 72.6 | direct, direct, triangles_v72+fast, list every 10 steps
+SURF484_10fs          PASS  constant volume   -0.73 +- 0.13 ( -1.03,  +0.30 +- 0.16) of 15 | added at constant pressure   +2.40 +- 0.56 ( +2.06,  +0.33 +- 0.68) of 72.6 | direct, direct, warps+fast, list every 10 steps
+SURF1027_15fs         PASS  constant pressure   +85.7 (+85.5, +0.2) of 101.9 | runs +84.7 +88.0 +84.4 | direct (V77: spme), direct, warps+fast, list every 10 steps
+SURF1021_5fs          PASS  constant pressure  +114.4 (+113.5, +0.9) of 340.0 | runs +113.5 +115.5 +114.2 | direct (V77: spme), direct, bulk, list every 10 steps
+SURF303_5fs           PASS  constant pressure   +63.0 (+64.4, -1.4) of 173.0 | runs +63.5 +61.7 +63.9 | direct, direct, warps+fast, list every 10 steps
+SURF269_5fs           PASS  constant pressure   +70.9 (+71.1, -0.2) of 356.0 | runs +71.5 +70.3 +70.9 | direct (V77: spme), direct, triangles_v72+fast, list every 10 steps
+SURF561_10fs          PASS  constant pressure  +333.5 (+329.9, +3.6) of 595.0 | runs +335.3 +332.3 +332.9 | direct (V77: spme), direct, bulk, list every 10 steps
+SURF1033x2_10fs_spme  PASS  one run at constant pressure 0.81 (1.09) of 15.0 | spme, spme_bricks, triangles_v72+fast, list every 10 steps
+
+mesh15: gmx b3ccf3eb, libgromacs.so.13.0.0 29e97d1e, SHA256SUMS.tpr e5f2495b; kJ/mol/ns per 1,000 beads; in brackets V77 and the difference
+SURF430_15fs          PASS  one run at constant volume  +5.50 (+4.90, +0.60) of 15 | spme, spme_bricks, triangles_v72+fast, list every 10 steps
+SURF1116_15fs         PASS  constant pressure  +164.7 (+164.4, +0.3) of 182.0 | runs +162.8 +164.3 +167.0 | spme, spme_bricks, triangles_v72+fast, list every 10 steps
+
+46 of 46 rows PASS
