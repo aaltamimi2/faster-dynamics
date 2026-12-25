@@ -1,6 +1,6 @@
 --- a/src/gromacs/CMakeLists.txt
 +++ b/src/gromacs/CMakeLists.txt
-@@ -671,4 +671,23 @@
+@@ -671,4 +671,24 @@
      set_source_files_properties("${_cg_obj}" PROPERTIES EXTERNAL_OBJECT TRUE GENERATED TRUE)
      target_sources(libgromacs PRIVATE "${_cg_obj}")
  endforeach()
@@ -19,6 +19,7 @@
 +target_sources(libgromacs PRIVATE "${_cg_obj}")
 +set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/mdrun/md.cpp"
 +                    "${CMAKE_CURRENT_SOURCE_DIR}/mdrun/runner.cpp"
++                    "${CMAKE_CURRENT_SOURCE_DIR}/mdrun/simulatorbuilder.cpp"
 +                    "${CMAKE_CURRENT_SOURCE_DIR}/mdrunutility/handlerestart.cpp"
 +                    "${CMAKE_CURRENT_SOURCE_DIR}/fileio/checkpoint.cpp"
 +                    "${CMAKE_CURRENT_SOURCE_DIR}/applied_forces/plumed/plumedforceprovider.cpp"

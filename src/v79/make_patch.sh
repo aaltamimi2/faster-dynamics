@@ -21,6 +21,10 @@ patch -d "$work/patched" -p1 --fuzz=0 -s < "$v78"
 patch -d "$work/patched" -p1 --fuzz=0 -s < "$hooks"
 mkdir "$work/patched/src/gromacs/gmx5x/v79"
 cp "$v79"/*.cu "$v79"/*.cuh "$v79"/*.hpp "$v79"/*.inc "$work/patched/src/gromacs/gmx5x/v79/"
+# A file of GROMACS that asks for GMX5X_V79 gets it from the list in src/gromacs/CMakeLists.txt. One that isn't in there would silently be compiled without V79.
+missing=$(cd "$work/patched/src/gromacs" && grep -rlE '^[[:space:]]*#[[:space:]]*(if|elif).*GMX5X_V79' --include='*.cpp' --include='*.h' . | sed 's,^\./,,' | while read -r f; do
+  sed -n '/^set_property(SOURCE/,/GMX5X_V79)/p' CMakeLists.txt | grep -qF "\${CMAKE_CURRENT_SOURCE_DIR}/$f\"" || echo "$f"; done)
+[ -z "$missing" ] || { echo "these files use GMX5X_V79, but src/gromacs/CMakeLists.txt doesn't define it for them:" $missing >&2; exit 1; }
 
 cd "$work"
 code=0; LC_ALL=C diff -ruN stock patched > all.diff || code=$?
