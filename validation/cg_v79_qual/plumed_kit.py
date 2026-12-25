@@ -263,7 +263,9 @@ def energies(files, dt):
     for edr in files:
         gmx("energy", "-f", edr, "-o", pathlib.Path(edr).with_suffix(".xvg"), "-dp", "-xvg", "none", stdin="\n".join(names) + "\n\n")
         for r in np.loadtxt(pathlib.Path(edr).with_suffix(".xvg"), ndmin=2):
-            for n, q in zip(names, r[1:], strict=True):
+            if len(r) != len(names) + 1:
+                raise ValueError(f"{edr}: {len(r) - 1} columns, not {len(names)}")
+            for n, q in zip(names, r[1:]):
                 found[n][round(r[0] / dt)] = q
     return found
 

@@ -12,7 +12,9 @@ set -uo pipefail
 here=$(dirname "$(readlink -f "$0")"); kit=$(readlink -f "$1"); mkdir -p "$2"; out=$(readlink -f "$2"); card=$3; shift 3
 to=$out/receipts; mkdir -p "$to"/{census,refusals,workflow,plumed}
 [ $# -gt 0 ] || set -- census refusals workflow plumed
-py() { python3 -B -I "$here/$1" "${@:2}"; }
+for python in python3 "${GMX5X_ROOT:-/opt/gmx5x}/py39/bin/python3" ""; do "$python" -B -I -c 'import numpy' 2> /dev/null && break; done     # the image has one, but not in its PATH
+[ -n "$python" ] || { echo "no python3 with numpy, and none in ${GMX5X_ROOT:-/opt/gmx5x}/py39/bin"; exit 2; }
+py() { "$python" -B -I "$here/$1" "${@:2}"; }
 
 part()
 {

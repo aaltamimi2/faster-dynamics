@@ -32,7 +32,7 @@ Rules
   - Rare faults only show up in long runs. gate_spec.json says how many searches they need in boxes like those in which V77's charge lists failed (long_run). Only runs count in which the universal
     loop used the mesh and lists of charges: V78's loop, the direct sum and all pairs without lists (up to 384 charges) would test something else. A stop fails the release wherever it happens.
     If a flag comes back even with fresh tables, the loop makes new lists with more room and goes on with flags=0x0 card_faults=0. A sort that fails each time from the same state would end like that,
-    and a mix-up that fills no list shows at most as a warning. So the long runs, whose boxes keep their size, may have neither new lists nor warnings.
+    and a mix-up that fills no list shows at most as a warning. So the long runs may have neither warnings nor new lists of this kind (new_plans). Those for a box that has changed its size (new_boxes) are harmless.
   - A failed number may be accepted by a ruling in release.json: {"check": exact name, "by": who, "why": reason}. It stays visible in the verdict.
 """
 import argparse
@@ -92,6 +92,15 @@ def cases(receipt):
 
 def path_line(text):
     return dict(re.findall(r"(\w+)=(\S+)", text or ""))
+
+
+def counted_searches(case, box, want):
+    """Searches of a long run that count: V79's own loop with mesh and lists of charges, in a box like those in which V77's lists failed."""
+    starts = [path_line(q) for q in case.get("path", [])]
+    lists = starts and all(p.get("loop") == "universal" and p.get("ewald", "").startswith("mesh(") and p.get("chargebricks", "none") != "none" for p in starts)
+    if not lists or not box.get("charged_constraints", 0) > 0 or box["charged"] < want["charges"]:
+        return 0
+    return sum(int(path_line(q).get("searches", 0)) for q in case["path_end"])
 
 
 class Gate:
@@ -284,10 +293,7 @@ class Gate:
                 self.tell(f"long/{card}/{name}: stops", c.get("stops") == 0, f"{c.get('stops')} stops")
                 plans, warnings = ([path_line(q).get(k) for q in c.get(part) or []] for part, k in (("path_end", "new_plans"), ("complete", "warnings")))
                 self.tell(f"long/{card}/{name}: lists", len(plans) == len(warnings) and {*plans, *warnings} == {"0"}, f"new lists {plans}, warnings {warnings}")
-                box, starts = self.features.get(c.get("tpr_sha256"), {}), [path_line(q) for q in c.get("path", [])]
-                lists = starts and all(p.get("loop") == "universal" and p.get("ewald", "").startswith("mesh(") and p.get("chargebricks", "none") != "none" for p in starts)
-                if lists and box.get("charged_constraints", 0) > 0 and box["charged"] >= want["charges"]:
-                    searches += sum(int(path_line(q).get("searches", 0)) for q in c["path_end"])
+                searches += counted_searches(c, self.features.get(c.get("tpr_sha256"), {}), want)
             total += searches
             self.lines.append(f"long runs  {card:9s} {len(r['cases'])} runs, {searches / 1e6:.1f} million searches with mesh and charge lists")
         if self.engine in want["engines"]:

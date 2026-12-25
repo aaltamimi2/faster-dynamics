@@ -15,7 +15,7 @@ SPEC, SUPPORT = json.loads((HERE / "gate_spec.json").read_text()), json.loads((H
 V79, CARDS, ARCHES = SUPPORT["engines"]["v79"], list(SPEC["cards"]), SPEC["compiler"]["arches"]
 REFUSE = [*V79["refuse"], *map("+".join, V79["not_together"])]
 IMAGE, OTHER = "1" * 64, "2" * 64
-END = "GMX5X_PATH_END loop=universal flags=0x0 searches=13 new_plans=0 graphs=2 graph_nodes=133 graph_edges=132 all_serial=1 fallbacks=0 card_faults=0 card_MB=62 constraint_warnings=0"
+END = "GMX5X_PATH_END loop=universal flags=0x0 searches=13 new_plans=0 new_boxes=0 graphs=2 graph_nodes=133 graph_edges=132 all_serial=1 fallbacks=0 card_faults=0 card_MB=62 constraint_warnings=0"
 CLASSIC = "GMX5X_PATH_END renewals=5 flags=0x0 graph_nodes=133 graph_edges=132 all_serial=1 fallbacks=0"             # V78's loop
 AGAIN, UNCOUNTED = END.replace("card_faults=0", "card_faults=1"), END.replace(" card_faults=0", "")
 SPEC["workflow"]["archetypes"] = ["CHAIN_1", "SLAB_1"]
@@ -49,7 +49,7 @@ def release():
             "bulk/a": {"verdict": "PASS", "beads": 10000, "nvt_drift": {"mean": 50.0, "limit": 150.0}, "npt_minus_nvt": {"mean": -5.0, "limit": 726.0}, "paths": good},
             "dihedrals/b": {"verdict": "PASS", "beads": 10000, "npt_drift_per_1000_beads": 80.0, "limit": 95.0, "stock_last_log_value": 80.0, "paths": good},
             }}
-    r["long/a100.json"] = {"image_sha256": IMAGE, "cases": {"a": {"tpr_sha256": tpr("long"), "stops": 0, "path": [PATH, PATH], "path_end": [MANY, MANY], "complete": [DONE, DONE]},
+    r["long/a100.json"] = {"image_sha256": IMAGE, "cases": {"a": {"tpr_sha256": tpr("long"), "stops": 0, "path": [PATH, PATH], "path_end": [MANY.replace("new_boxes=0", "new_boxes=1"), MANY], "complete": [DONE, DONE]},
                                                                 "b": {"tpr_sha256": tpr("long2"), "stops": 0, "path": [PATH], "path_end": [MANY], "complete": [DONE]}}}
     r["long/v100.json"] = {"image_sha256": IMAGE, "cases": {"a": {"tpr_sha256": tpr("long"), "stops": 0, "path": [PATH], "path_end": [MANY], "complete": [DONE]}}}
     for c in SPEC["workflow"]["cards"]:
@@ -144,7 +144,8 @@ PLANTED = [      # what is wrong, file, place in it, new value (None = delete), 
     ("long run stopped", "long/a100.json", ("cases", "a", "path_end", 0), MANY.replace("flags=0x0", "flags=0x80000"), "long/a100/a: path"),
     ("long run stopped without a last word", "long/a100.json", ("cases", "a", "stops"), 1, "long/a100/a: stops"),
     ("long run has no end", "long/a100.json", ("cases", "a", "path_end"), [], "long/a100/a: path"),
-    ("flag cured by new lists", "long/a100.json", ("cases", "a", "path_end", 0), MANY.replace("new_plans=0", "new_plans=1"), "long/a100/a: lists"),
+    ("flag cured by new lists", "long/a100.json", ("cases", "b", "path_end", 0), MANY.replace("new_plans=0", "new_plans=1"), "long/a100/b: lists"),
+    ("flag cured by new lists, and a new box", "long/a100.json", ("cases", "a", "path_end", 0), MANY.replace("new_plans=0 new_boxes=0", "new_plans=1 new_boxes=1"), "long/a100/a: lists"),
     ("excluded charges too far apart in a long run", "long/v100.json", ("cases", "a", "complete", 0), DONE.replace("warnings=0", "warnings=131072"), "long/v100/a: lists"),
     ("long run doesn't say if there were warnings", "long/v100.json", ("cases", "a", "complete"), None, "long/v100/a: lists"),
     ("steps repeated in a long run", "long/a100.json", ("cases", "b", "path_end", 0), MANY.replace("card_faults=0", "card_faults=1"), "long/a100/b: path"),

@@ -121,9 +121,11 @@ def energies(edr):
             sums.append(int(m.group(1)))
         elif row is not None and (m := re.match(r"\s*(\S.*?)\s\s+([-+.\deEnaif]+)(?:\s+([-+.\deEnaif]+)\s+([-+.\deEnaif]+))?$", line)) and m.group(1) != "Component":
             row[m.group(1)] = (float(m.group(2)), float(m.group(4)) if m.group(4) else None)
+    if len(rows) != len(sums):
+        raise ValueError(f"{len(rows)} energy frames, but {len(sums)} counts of steps")
     names = [n for n in rows[0] if n in NAMES] if rows else []
     value = np.array([[r[n][0] for n in names] for r in rows])
-    mean = np.array([[r[n][1] / k if k and r[n][1] is not None else r[n][0] for n in names] for r, k in zip(rows, sums, strict=True)])
+    mean = np.array([[r[n][1] / k if k and r[n][1] is not None else r[n][0] for n in names] for r, k in zip(rows, sums)])
     return Energies(np.array(steps), names, value, mean)
 
 
