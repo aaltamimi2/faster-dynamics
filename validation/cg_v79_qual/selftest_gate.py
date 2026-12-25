@@ -32,7 +32,8 @@ def release():
     unit = {"kernels": 9, "spills": 0, "warnings": 0}
     r["compiler/report.json"] = {"patch_sha256": r["release.json"]["patch_sha256"], "fast_math": "OFF", "fuzz0_clean": True, "targets": {"engine.cu": {a: dict(unit) for a in ARCHES}}}
     r["census/kit.json"] = {**{f"a{i}.tpr": {"sha256": tpr(f"a{i}"), "features": V79["accept"][i::4]} for i in range(4)},
-                            **{f"r{i}.tpr": {"sha256": tpr(f"r{i}"), "features": ["types_32", *f.split("+")]} for i, f in enumerate(REFUSE)}}
+                            **{f"r{i}.tpr": {"sha256": tpr(f"r{i}"), "features": ["types_32", *f.split("+")]} for i, f in enumerate(REFUSE)},
+                            **{f"{n}.tpr": {"sha256": tpr(n), "features": ["types_32"], "charged": 2049, "charged_constraints": 200} for n in ("long", "long2")}}
     for c in CARDS:
         r[f"judge/{c}.json"] = {"engine": {"libgromacs_sha256": "4" * 64}, "cases": {
             f"a{i}": {"tpr_sha256": tpr(f"a{i}"), "pass": True, "path_end": END, "checks": {"relF": {"value": 2e-6, "limit": 1e-5, "pass": True}, "energy": {"value": -0.2, "limit": 0.5, "pass": True}}} for i in range(4)}}
@@ -43,7 +44,9 @@ def release():
     for c in SPEC["drift"]["cards"]:
         r[f"drift/{c}.json"] = {"sif_sha256": IMAGE, "rows": {
             "bulk/a": {"verdict": "PASS", "beads": 10000, "nvt_drift": {"mean": 50.0, "limit": 150.0}, "npt_minus_nvt": {"mean": -5.0, "limit": 726.0}, "paths": good},
-            "dihedrals/b": {"verdict": "PASS", "beads": 10000, "npt_drift_per_1000_beads": 80.0, "limit": 95.0, "stock_last_log_value": 80.0, "paths": good}}}
+            "dihedrals/b": {"verdict": "PASS", "beads": 10000, "npt_drift_per_1000_beads": 80.0, "limit": 95.0, "stock_last_log_value": 80.0, "paths": good},
+            "long/c": {"verdict": "PASS", "beads": 90000, "nvt_drift": {"mean": 50.0, "limit": 1350.0}, "npt_minus_nvt": {"mean": -5.0, "limit": 6534.0}, "tpr_sha256": [tpr("long"), tpr("long2")] if c == "v100" else tpr("long"),
+                       "steps": SPEC["drift"]["long_run"]["steps"] // len(SPEC["drift"]["cards"]), "paths": {**good, "ewald": {"mesh(60x60x60,planes)": 9}, "chargebricks": {"96(4x4),r=4.400": 9}}}}}
     for c in SPEC["workflow"]["cards"]:
         r[f"workflow/{c}.json"] = {"image_sha256": IMAGE, "cases": {n: {"stages": [{"name": "run", "exit_code": 0, "facts": {"steps": True, "census": True}, "path_end": END, "steps": 1000}]} for n in SPEC["workflow"]["archetypes"]}}
     r["refusals/options.json"] = {"image_sha256": IMAGE, "cases": {f: {"tpr_sha256": tpr(f"r{i}"), "exit_code": 1, "reason": f, "files_written": 0} for i, f in enumerate(REFUSE)}}
@@ -122,6 +125,18 @@ PLANTED = [      # what is wrong, file, place in it, new value (None = delete), 
     ("run without the engine's last line, as after a silent fallback", "judge/v100.lyra.json", ("cases", "b1", "path_end"), None, "judge/v100.lyra/b1: path"),
     ("run with an empty last line", "judge/v100.lyra.json", ("cases", "b0", "path_end"), "", "judge/v100.lyra/b0: path"),
     ("drift run with a flag", "drift/v100.json", ("rows", "bulk/a", "paths", "flags"), {"0x0": 8, "0x1": 1}, "drift/v100/bulk/a: path"),
+    ("long run one step too short", "drift/v100.json", ("rows", "long/c", "steps"), SPEC["drift"]["long_run"]["steps"] // len(SPEC["drift"]["cards"]) - 1, "drift: long runs"),
+    ("no long run on one card", "drift/v100.json", ("rows", "long/c"), None, "drift: long runs"),
+    ("long run on V78's loop", "drift/v100.json", ("rows", "long/c", "paths", "loop"), {"classic": 9}, "drift: long runs"),
+    ("one start of the long run with the direct sum", "drift/v100.json", ("rows", "long/c", "paths", "ewald"), {"mesh(60x60x60,planes)": 8, "direct(columns=900)": 1}, "drift: long runs"),
+    ("long run doesn't say mesh or direct sum", "drift/v100.json", ("rows", "long/c", "paths", "ewald"), None, "drift: long runs"),
+    ("long run without charge lists", "drift/v100.json", ("rows", "long/c", "paths", "chargebricks"), {"none": 9}, "drift: long runs"),
+    ("long run in a box without charges on a constraint", "census/kit.json", ("long.tpr", "charged_constraints"), 0, "drift: long runs"),
+    ("long run in a box with few charges", "census/kit.json", ("long.tpr", "charged"), 1699, "drift: long runs"),
+    ("one of the long runs in another box", "census/kit.json", ("long2.tpr", "charged_constraints"), 0, "drift: long runs"),
+    ("input of a long run not in the census", "census/kit.json", ("long2.tpr", "sha256"), OTHER, "drift: long runs"),
+    ("long run doesn't name its input", "drift/v100.json", ("rows", "long/c", "tpr_sha256"), None, "drift: long runs"),
+    ("steps repeated in a long run", "drift/v100.json", ("rows", "long/c", "paths", "card_faults"), {"0": 8, "1": 1}, "drift/v100/long/c: repeated steps"),
     ("only one ensemble", "drift/v100.json", ("rows", "bulk/a", "npt_minus_nvt"), None, "both ensembles"),
     ("workflow stage failed", "workflow/v100.json", ("cases", "SLAB_1", "stages", 0, "exit_code"), 1, "workflow/v100/SLAB_1/run"),
     ("interactions lost at the import", "workflow/v100.json", ("cases", "SLAB_1", "stages", 0, "facts", "census"), False, "workflow/v100/SLAB_1/run"),

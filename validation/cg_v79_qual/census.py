@@ -241,7 +241,9 @@ class Census:
             "beads": total("beads"), "lj_types": self.atnr, "lj_types_used": len(set().union(*(self.types[t]["used"] for t in n))), "charged": total("charged"), "net_charge": round(total("q"), 4),
             "largest_charge": max(self.types[t]["qmax"] for t in n), "massless": total("massless"), "molecules": sum(n.values()), "kinds": len(n),
             "largest_molecule": {"beads": max(self.types[t]["beads"] for t in n), "terms": sum(self.types[big]["terms"].values())},
-            "coupled_constraints": max(self.coupled(self.types[t]["tied"]) for t in n), "terms": dict(sorted(terms.items())), "box": box, "dt": float(ir["dt"]), "integrator": ir["integrator"],
+            "coupled_constraints": max(self.coupled(self.types[t]["tied"]) for t in n),
+            "charged_constraints": sum(len({tuple(sorted(map(int, q[:2]))) for q in self.types[t]["tied"]} & set(self.types[t]["apart"])) * c for t, c in n.items()),      # between two excluded charges
+            "terms": dict(sorted(terms.items())), "box": box, "dt": float(ir["dt"]), "integrator": ir["integrator"],
             "rvdw": float(ir["rvdw"]), "rcoulomb": float(ir["rcoulomb"]), "epsilon_r": float(ir["epsilon-r"]), "epsilon_rf": float(ir["epsilon-rf"]),
             "grid": [int(ir[f"fourier-n{d}"]) for d in "xyz"], "lincs": [int(ir["lincs-order"]), int(ir["lincs-iter"]), float(ir["lincs-warnangle"])],
             "t_groups": len(self.opts["ref-t"]), "com_groups": len(self.groups.get("VCM", [])), "features": sorted(self.features(n, terms, box)),
