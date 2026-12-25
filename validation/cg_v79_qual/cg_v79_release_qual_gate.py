@@ -10,10 +10,11 @@ RELEASE is a folder:
     census/*.json             census.py --json of every run input that was used as a test
     judge/CARD.json           double-precision judge: cases with "tpr_sha256" and "checks" {name: {"value", "limit"}}
     judge/CARD.NAME.json      more receipts of the same card
-    drift/CARD.json           energy drift, rows with mean and limit
+    drift/CARD.json           energy drift, rows with mean and limit, and "paths" {field: {value: how often}} over all starts: "loop" from the GMX5X_ROUTE lines, "flags", "fallbacks" and "card_faults"
+                              from the GMX5X_PATH_END lines
     speed/CARD.json           paired timing against the last release
     workflow/CARD.json        qualify.py: whole workflows of all archetypes
-    plumed/CARD.json          plumed_kit.py check: "plumed" {"version", "libtorch"}, cases with "script_sha256", "path_end" and "checks" {name: {"value", "limit"}}
+    plumed/CARD.json          plumed_kit.py check: "plumed" {"version", "libtorch"}, cases with "script_sha256", "path_end" (one line per start) and "checks" {name: {"value", "limit"}}
     refusals/*.json           inputs that the engine has to refuse: "tpr_sha256", "exit_code", "reason", "files_written"
     mutations/*.json          planted errors: {name: {"detected": true}}
 
@@ -23,6 +24,8 @@ Rules
   - What a test covers is read from the run input or the PLUMED script itself (census), not from its name. Every feature in support.json needs evidence.
   - Whatever the last release was tested with has to be there again (--previous).
   - All receipts have to name this image or its libgromacs.
+  - After a flag the universal loop repeats the same steps. If the flag doesn't come again, the loop goes on and counts a fault of the card (card_faults); the flags stay 0x0. A race between our own kernels
+    looks the same, so a test with such a fault fails. If it comes again on another card, the program is wrong. V78's loop repeats nothing and doesn't have this field.
   - A failed number may be accepted by a ruling in release.json: {"check": exact name, "by": who, "why": reason}. It stays visible in the verdict.
 """
 import argparse
@@ -121,14 +124,18 @@ class Gate:
             found = {n[k] for _, n in walk(receipt) for k in HASHES if k in n}
         return self.tell(f"{name}: image", bool(found) and found <= mine, f"names {sorted(str(f)[:12] for f in found) or 'no image'}, not {self.release['image_sha256'][:12]}")
 
-    def chain(self, name, line, need=True):
-        """No failure flag, no fallback, and one unbranched chain of kernels in every recorded graph."""
-        p = path_line(line)
-        if not p:
-            return self.tell(f"{name}: path", not need, "no GMX5X_PATH_END line")
-        ok = p.get("flags") == "0x0" and p.get("fallbacks", "0") == "0" and p.get("all_serial", "1") == "1"
-        nodes, edges = int(p.get("graph_nodes", 0)), int(p.get("graph_edges", 0))
-        return self.tell(f"{name}: path", ok and (nodes == 0 or edges + 1 == nodes), f"flags {p.get('flags')}, fallbacks {p.get('fallbacks')}, serial {p.get('all_serial')}, {nodes} nodes and {edges} edges")
+    def chain(self, name, lines):
+        """No failure flag, no fallback, no repeated steps, and one unbranched chain of kernels in every recorded graph. lines: the last words of the engine, a list if there were several starts."""
+        for line in lines if isinstance(lines, list) and lines else [lines]:
+            p = path_line(line)
+            if not p:
+                self.tell(f"{name}: path", False, "no GMX5X_PATH_END line")
+                continue
+            faults = p.get("card_faults", "not counted" if p.get("loop") == "universal" else "0")
+            ok = p.get("flags") == "0x0" and p.get("fallbacks", "0") == "0" and p.get("all_serial", "1") == "1" and faults == "0"
+            nodes, edges = int(p.get("graph_nodes", 0)), int(p.get("graph_edges", 0))
+            self.tell(f"{name}: path", ok and (nodes == 0 or edges + 1 == nodes),
+                      f"flags {p.get('flags')}, fallbacks {p.get('fallbacks')}, card faults {faults}, serial {p.get('all_serial')}, {nodes} nodes and {edges} edges")
 
     # the parts
 
@@ -253,6 +260,9 @@ class Gate:
                     self.tell(f"{where}: own verdict", False, f"the receipt says {row.get('verdict')}")
                 used = row.get("paths", {})
                 self.tell(f"{where}: path", set(used.get("flags", {})) == {"0x0"} and set(used.get("fallbacks", {})) == {"0"}, f"flags {list(used.get('flags', {}))}, fallbacks {list(used.get('fallbacks', {}))}")
+                loops, faults = set(used.get("loop", {})), set(used.get("card_faults", {}))
+                if self.engine in want["names_loop"]:
+                    self.tell(f"{where}: repeated steps", loops and faults == ({"0"} if "universal" in loops else set()), f"loops {sorted(loops) or 'not counted'}, card faults {sorted(faults) or 'not counted'}")
             self.lines.append(f"drift      {card:9s} {len(r['rows'])} systems, closest to a limit {far:.0%}")
         self.known("drift", got, lambda r: set(r["rows"]))
 

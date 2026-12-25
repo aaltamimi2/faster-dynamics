@@ -28,7 +28,10 @@
   "cards": 2
  },
  "drift": {
-  "_about": "kJ/mol per ns and 1000 beads",
+  "_about": "kJ/mol per ns and 1000 beads. names_loop: engines with two loops, whose receipts have to say which of them ran",
+  "names_loop": [
+   "v79"
+  ],
   "cards": [
    "rtx4080",
    "v100"
@@ -91,7 +94,8 @@
    "virial": 0.01,
    "pressure": 0.1,
    "exit_code": 0,
-   "overrun": 1
+   "overrun": 1,
+   "card_faults": 0
   },
   "cases": {
    "metad_2d": [
@@ -103,7 +107,8 @@
     "bias_force",
     "relF",
     "virial",
-    "pressure"
+    "pressure",
+    "card_faults"
    ],
    "wt_metad_walkers": [
     "colvar",
@@ -112,7 +117,8 @@
     "lost_lines",
     "lost_hills",
     "bias_force",
-    "relF"
+    "relF",
+    "card_faults"
    ],
    "ml_cv_walls": [
     "colvar",
@@ -122,7 +128,8 @@
     "lost_hills",
     "bias_force",
     "relF",
-    "virial"
+    "virial",
+    "card_faults"
    ],
    "opes": [
     "colvar",
@@ -131,7 +138,8 @@
     "lost_lines",
     "lost_hills",
     "bias_force",
-    "relF"
+    "relF",
+    "card_faults"
    ],
    "npt_bias_virial": [
     "colvar",
@@ -139,7 +147,8 @@
     "bias_force",
     "relF",
     "virial",
-    "pressure"
+    "pressure",
+    "card_faults"
    ],
    "npt_tilted": [
     "colvar",
@@ -147,14 +156,16 @@
     "bias_force",
     "relF",
     "virial",
-    "pressure"
+    "pressure",
+    "card_faults"
    ],
    "volume_bias": [
     "colvar",
     "bias",
     "relF",
     "virial",
-    "pressure"
+    "pressure",
+    "card_faults"
    ],
    "energy_cv": [
     "colvar",
@@ -162,20 +173,23 @@
     "bias_force",
     "relF",
     "virial",
-    "pressure"
+    "pressure",
+    "card_faults"
    ],
    "sparse_steps": [
     "colvar",
     "bias",
     "bias_force",
     "relF",
-    "lost_lines"
+    "lost_lines",
+    "card_faults"
    ],
    "bias_on_sites": [
     "colvar",
     "bias",
     "bias_force",
-    "relF"
+    "relF",
+    "card_faults"
    ],
    "stop_and_resume": [
     "colvar",
@@ -183,12 +197,14 @@
     "hills",
     "lost_lines",
     "lost_hills",
-    "exit_code"
+    "exit_code",
+    "card_faults"
    ],
    "stop_flag": [
     "colvar",
     "exit_code",
-    "overrun"
+    "overrun",
+    "card_faults"
    ]
   },
   "features": [

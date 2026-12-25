@@ -15,7 +15,9 @@ SPEC, SUPPORT = json.loads((HERE / "gate_spec.json").read_text()), json.loads((H
 V79, CARDS, ARCHES = SUPPORT["engines"]["v79"], list(SPEC["cards"]), SPEC["compiler"]["arches"]
 REFUSE = [*V79["refuse"], *map("+".join, V79["not_together"])]
 IMAGE, OTHER = "1" * 64, "2" * 64
-END = "GMX5X_PATH_END renewals=5 flags=0x0 graph_nodes=133 graph_edges=132 all_serial=1 fallbacks=0"
+END = "GMX5X_PATH_END loop=universal flags=0x0 searches=13 new_plans=0 graphs=2 graph_nodes=133 graph_edges=132 all_serial=1 fallbacks=0 card_faults=0 card_MB=62 constraint_warnings=0"
+CLASSIC = "GMX5X_PATH_END renewals=5 flags=0x0 graph_nodes=133 graph_edges=132 all_serial=1 fallbacks=0"             # V78's loop
+AGAIN, UNCOUNTED = END.replace("card_faults=0", "card_faults=1"), END.replace(" card_faults=0", "")
 SPEC["workflow"]["archetypes"] = ["CHAIN_1", "SLAB_1"]
 
 
@@ -36,7 +38,7 @@ def release():
             f"a{i}": {"tpr_sha256": tpr(f"a{i}"), "pass": True, "path_end": END, "checks": {"relF": {"value": 2e-6, "limit": 1e-5, "pass": True}, "energy": {"value": -0.2, "limit": 0.5, "pass": True}}} for i in range(4)}}
         r[f"speed/{c}.json"] = {"sifs": {"v79": {"sha256": IMAGE}, "v78": {"sha256": OTHER}}, "rows": [
             {"id": f"R{i:02d}", "variants": {"v79": {"us_per_step_med": 20.0, "leg_metas": [{"round": 0, "leg": "long", "path_end": END}]}, "v78": {"us_per_step_med": 20.4, "leg_metas": []}}} for i in range(12)]}
-    good = {"flags": {"0x0": 9}, "fallbacks": {"0": 9}}
+    good = {"loop": {"universal": 9}, "flags": {"0x0": 9}, "fallbacks": {"0": 9}, "card_faults": {"0": 9}}
     for c in SPEC["drift"]["cards"]:
         r[f"drift/{c}.json"] = {"sif_sha256": IMAGE, "rows": {
             "bulk/a": {"verdict": "PASS", "beads": 10000, "nvt_drift": {"mean": 50.0, "limit": 150.0}, "npt_minus_nvt": {"mean": -5.0, "limit": 726.0}, "paths": good},
@@ -47,7 +49,7 @@ def release():
     r["census/scripts.json"] = {f"s{i}.dat": {"sha256": tpr(f"s{i}"), "features": SPEC["plumed"]["features"][i::len(SPEC["plumed"]["cases"])]} for i in range(len(SPEC["plumed"]["cases"]))}
     for c in SPEC["plumed"]["cards"]:
         r[f"plumed/{c}.json"] = {"image_sha256": IMAGE, "plumed": {"version": "2.9.0", "libtorch": True}, "cases": {
-            n: {"script_sha256": tpr(f"s{i}"), "path_end": END, "checks": {q: {"value": 0, "limit": SPEC["plumed"]["ceilings"].get(q, 1e-3)} for q in checks}} for i, (n, checks) in enumerate(SPEC["plumed"]["cases"].items())}}
+            n: {"script_sha256": tpr(f"s{i}"), "path_end": [END, END], "checks": {q: {"value": 0, "limit": SPEC["plumed"]["ceilings"].get(q, 1e-3)} for q in checks}} for i, (n, checks) in enumerate(SPEC["plumed"]["cases"].items())}}
     r["mutations/judge.json"] = {"wrong sign": {"detected": True}, "lost pair": {"detected": True}}
     return r
 
@@ -107,6 +109,15 @@ PLANTED = [      # what is wrong, file, place in it, new value (None = delete), 
     ("drift limit widened", "drift/v100.json", ("rows", "bulk/a", "nvt_drift", "limit"), 200.0, "nvt_drift: limit"),
     ("more than 15 above stock", "drift/v100.json", ("rows", "dihedrals/b", "npt_drift_per_1000_beads"), 96.0, "drift/v100/dihedrals/b"),
     ("stock run drifts downwards", "drift/v100.json", ("rows", "dihedrals/b", "stock_last_log_value"), -5.0, "drift/v100/dihedrals/b"),
+    ("steps repeated, judge", "judge/v100.json", ("cases", "a0", "path_end"), AGAIN, "judge/v100/a0: path"),
+    ("steps repeated, timing", "speed/a100.json", ("rows", 3, "variants", "v79", "leg_metas", 0, "path_end"), AGAIN, "speed/a100/R03/0-long: path"),
+    ("steps repeated, workflow", "workflow/v100.json", ("cases", "SLAB_1", "stages", 0, "path_end"), AGAIN, "workflow/v100/SLAB_1/run: path"),
+    ("steps repeated in the first of two PLUMED starts", "plumed/v100.json", ("cases", "stop_and_resume", "path_end"), [AGAIN, END], "plumed/v100/stop_and_resume: path"),
+    ("PLUMED start without a last line", "plumed/v100.json", ("cases", "stop_and_resume", "path_end"), [END, ""], "plumed/v100/stop_and_resume: path"),
+    ("steps repeated in a drift run", "drift/v100.json", ("rows", "bulk/a", "paths", "card_faults"), {"0": 8, "1": 1}, "drift/v100/bulk/a: repeated steps"),
+    ("engine doesn't count repeated steps", "judge/v100.json", ("cases", "a0", "path_end"), UNCOUNTED, "judge/v100/a0: path"),
+    ("drift receipt doesn't count repeated steps", "drift/v100.json", ("rows", "bulk/a", "paths", "card_faults"), None, "drift/v100/bulk/a: repeated steps"),
+    ("drift receipt doesn't name the loop", "drift/v100.json", ("rows", "bulk/a", "paths", "loop"), None, "drift/v100/bulk/a: repeated steps"),
     ("drift run with a flag", "drift/v100.json", ("rows", "bulk/a", "paths", "flags"), {"0x0": 8, "0x1": 1}, "drift/v100/bulk/a: path"),
     ("only one ensemble", "drift/v100.json", ("rows", "bulk/a", "npt_minus_nvt"), None, "both ensembles"),
     ("workflow stage failed", "workflow/v100.json", ("cases", "SLAB_1", "stages", 0, "exit_code"), 1, "workflow/v100/SLAB_1/run"),
@@ -140,6 +151,11 @@ def main():
 
     code, text = gate(release())
     test("a complete release passes", code == 0 and "GATE_PASS" in text, text)
+    r = copy.deepcopy(release())                                                      # V79 can also take V78's loop, which repeats nothing and says nothing about it
+    r["judge/v100.json"]["cases"]["a0"]["path_end"] = r["speed/a100.json"]["rows"][3]["variants"]["v79"]["leg_metas"][0]["path_end"] = CLASSIC
+    r["drift/v100.json"]["rows"]["bulk/a"]["paths"] = {"loop": {"classic": 9}, "flags": {"0x0": 9}, "fallbacks": {"0": 9}}
+    code, text = gate(r)
+    test("runs with V78's loop pass", code == 0 and "GATE_PASS" in text, text)
     for name, file, path, value, need in PLANTED:
         if need is None:
             continue

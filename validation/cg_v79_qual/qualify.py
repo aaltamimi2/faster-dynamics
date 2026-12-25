@@ -10,6 +10,7 @@ The launcher of the release gets the same command again and again, as from a que
     start     stock's run input; SIGTERM, FIRST seconds after the first frame, has to give a checkpoint and exit code 99
     resume    goes on from the checkpoint until the 10 ns (UNTIL: some boxes run longer) are complete: 99 after each further SIGTERM (every SLICE seconds), 0 at the end
     extend    200 ps more with gmx convert-tpr -extend: exit code 0
+    each      nothing_repeated: the universal loop had no flag that was gone when it repeated the steps (card_faults: a short fault of the card, or a race between our own kernels)
     read      stock's gmx dump and gmx check read the files: no frame missing or twice, all numbers finite, no warnings, the same averages as stock
 
 Averages: a difference counts if it is larger than TOLERANCE and stands out from the noise with 20, 10 and 5 blocks per run (Welch's t-test, one false alarm in 100 receipts).
@@ -34,7 +35,7 @@ import numpy as np
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import census  # noqa: E402
-from plumed_kit import step_of  # noqa: E402
+from plumed_kit import closing, repeats, step_of  # noqa: E402
 
 EXTRA = 200                                            # ps of the extension
 UNTIL = {"TINY_1": 200000, "TINY_2": 200000}           # ps instead of stock's 10 ns: in a box this small V78 stopped at one list in about 80,000, which a short run rarely shows
@@ -50,15 +51,6 @@ def gmx(*args):
 
 
 # ------------------------------------------------------------------------------------------------ running
-
-def closing(output, log):
-    """The line with which the engine ends, and the one that names its loop. V78's loop ends in its output, the universal loop in the log, where lines of earlier starts can still stand."""
-    text, log = output.read_text(errors="replace"), log.read_text(errors="replace") if log.exists() else ""
-    begin = max(log.rfind("\nGMX5X_ROUTE "), 0) or max(log.rfind("\nGMX5X_PATH loop="), 0)
-    now = log[begin:] if begin else ""
-    path, route = re.findall(r"^GMX5X_PATH_END .*$", text + "\n" + now, re.M), re.findall(r"^GMX5X_ROUTE .*$", now, re.M)
-    return path[-1].strip() if path else "", route[-1].strip() if route else ""
-
 
 def start(w, tpr, seconds, first):
     """One start of the launcher, with SIGTERM after some seconds, counted from the first frame of a new run: exit code, whether it was stopped, the lines of closing()."""
@@ -104,7 +96,7 @@ def run(stock, out, name):
             code, stopped, path, route = start(w, file, first if stage == "start" else slice_, stage == "start")
             step = step_of(w / "run.cpt") if (w / "run.cpt").exists() else 0
             stages.append({"name": stage, "exit_code": code, "expected_exit_code": 99 if stopped or stage == "start" else 0, "steps": step - done, "path_end": path, "route": route,
-                           "facts": {"checkpoint_goes_on": step > done, **({"universal_loop": " loop=universal" in route} if name in SMALL else {})}})
+                           "facts": {"checkpoint_goes_on": step > done, "nothing_repeated": repeats(path) == 0, **({"universal_loop": " loop=universal" in route} if name in SMALL else {})}})
             print(f"{name:9s}{stage:7s} exit code {code}, step {done:,d} to {step:,d}", flush=True)
             done = step
             if stage == "start" or code != 99 or len(stages) > 60:
@@ -237,6 +229,9 @@ def selftest(folder, out):
         a.write_text(text), b.write_text(log)
         got, route = closing(a, b)
         tell((got.endswith("flags=" + want) if want else got == "") and ("loop=universal" in route) == ("ROUTE" in log), f"last line of the engine: {want or 'none'}")
+    for line, want in (("flags=0x0 fallbacks=0", 0), ("loop=universal flags=0x0 card_faults=0", 0), ("loop=universal flags=0x0 card_faults=2 card_MB=62", 2), ("loop=universal flags=0x0", math.inf)):
+        tell(repeats("GMX5X_PATH_END " + line) == want, f"repeated steps in '{line}': {want}")
+    tell(repeats("") == math.inf, "repeated steps without a last line: not known")
     fake.write_text(f"""#!/bin/bash
 n=$(ls out.* | wc -l); f={shlex.quote(str(folder.resolve()))}
 [ "$n" = 1 ] && {{ echo > run.xtc; trap 'cp "$f/eq.cpt" run.cpt; echo GMX5X_PATH_END flags=0x0; exit 99' TERM; for i in $(seq 100); do sleep 0.1; done; }}

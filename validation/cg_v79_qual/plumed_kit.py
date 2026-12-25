@@ -22,6 +22,7 @@ Numbers: colvar, bias, hills    largest deviation of a column, relative to its l
          pressure                pressure against 2 / 3V (kinetic energy - virial), in bar
          exit_code               0 if the launcher ends with 99 after SIGTERM and the same command then finishes the run, and if a run that PLUMED stops ends with 0, as a finished one
          overrun                 steps that a run still made after PLUMED's stop flag
+         card_faults             how often, in all starts, the universal loop repeated steps after a flag that then didn't come again: a short fault of the card, or a race between our own kernels
 
 Environment: GMX (engine and stock are the same program), LAUNCHER = command of the release (".../gmx5x_hpc_run.sh" or "apptainer run --nv IMAGE.sif", for stop_and_resume), PLUMED (default plumed), PLUMED_KERNEL,
              ENGINE = settings that switch the engine on (default GMX5X_NATIVE=graph GMX5X_FULL=1 GMX_DD_SINGLE_RANK=0)."""
@@ -48,7 +49,7 @@ from archetypes import settings  # noqa: E402
 KT = 300 * 0.0083144626
 BAR = 16.605391                                     # kJ/mol/nm^3 in bar
 CUTOFF = 1.1                                        # nm, in all boxes of archetypes.py
-LIMITS = {"colvar": 1e-5, "bias": 1e-5, "hills": 1e-5, "lost_lines": 0, "lost_hills": 0, "bias_force": 5e-3, "relF": 2e-5, "virial": 1e-2, "pressure": 0.1, "exit_code": 0, "overrun": 1}
+LIMITS = {"colvar": 1e-5, "bias": 1e-5, "hills": 1e-5, "lost_lines": 0, "lost_hills": 0, "bias_force": 5e-3, "relF": 2e-5, "virial": 1e-2, "pressure": 0.1, "exit_code": 0, "overrun": 1, "card_faults": 0}
 
 # ---------------------------------------------------------------------------------------------------------------- scripts
 # PLUMED stops when a variable leaves its grid, so the grids hold every value that can occur: half the box (7.3 nm), 4,835 contacts (all space around the chain filled with
@@ -359,6 +360,22 @@ def step_of(cpt):
     return int(re.search(r"^\s*step = (\d+)", gmx("dump", "-cp", cpt), re.M).group(1))
 
 
+def closing(output, log):
+    """The line with which the engine ends, and the one that names its loop. V78's loop ends in its output, the universal loop in the log, where lines of earlier starts can still stand.
+    It has to be read before the next start, which writes over the log from the last checkpoint on."""
+    text, log = output.read_text(errors="replace"), log.read_text(errors="replace") if log.exists() else ""
+    begin = max(log.rfind("\nGMX5X_ROUTE "), 0) or max(log.rfind("\nGMX5X_PATH loop="), 0)
+    now = log[begin:] if begin else ""
+    path, route = re.findall(r"^GMX5X_PATH_END .*$", text + "\n" + now, re.M), re.findall(r"^GMX5X_ROUTE .*$", now, re.M)
+    return path[-1].strip() if path else "", route[-1].strip() if route else ""
+
+
+def repeats(line):
+    """card_faults of a closing line; infinite if it isn't there but should be. V78's loop repeats nothing and doesn't have the field."""
+    p = dict(re.findall(r"(\w+)=(\S+)", line))
+    return float(p.get("card_faults", 0 if p and p.get("loop") != "universal" else math.inf))
+
+
 def begin_part(folder, i, walker):
     """Keeps what run i finds at its start, for the replay. Returns the step at which it begins."""
     w = folder / f"w{walker}"
@@ -390,7 +407,7 @@ def run(folder):
                 if p.poll() is None:
                     p.send_signal(signal.SIGTERM)
             code = p.wait()
-        parts.append({"walker": walker, "begin": begin, "code": code, "until": until})
+        parts.append({"walker": walker, "begin": begin, "code": code, "until": until, "path_end": closing(w / f"out.{len(parts)}", w / "run.log")[0]})
         json.dump(parts, open(folder / "parts.json", "w"))
         print(f"{name:17s}walker {walker} from step {begin}: exit code {code}", flush=True)
         if code != (99 if until == "stop" else 0):
@@ -584,9 +601,9 @@ def score(folder, energies=energies):
             worst("overrun", last - FLAG_STEP if last >= FLAG_STEP else math.inf)
     if "exit_code" in value:
         value["exit_code"] = sum(p["code"] != (99 if p["until"] == "stop" else 0) for p in parts)
-    log = folder / "w0/run.log"
-    path = re.findall(r"^.*GMX5X_PATH.*END.*$", log.read_text(errors="replace"), re.M) if log.exists() else []
-    return {"script_sha256": info["script_sha256"], "tpr_sha256": info["tpr_sha256"], "path_end": path[-1].strip() if path else "", "beads_at_cutoff": single, "checks": {c: {"value": float(f"{q:.3g}"), "limit": LIMITS[c]} for c, q in value.items()}}
+    path = [p.get("path_end", "") for p in parts]
+    value["card_faults"] = sum(map(repeats, path))
+    return {"script_sha256": info["script_sha256"], "tpr_sha256": info["tpr_sha256"], "path_end": path, "beads_at_cutoff": single, "checks": {c: {"value": float(f"{q:.3g}"), "limit": LIMITS[c]} for c, q in value.items()}}
 
 
 def check(folder):
@@ -648,13 +665,12 @@ def pretend(folder, states):
         if "virial" in CASES[name][5]:                                                                 # energies and virials of a rerun aren't complete
             zero_steps(folder, w, w / "in.trr", some(list(range(begin, end + 1, every))), (lambda s: past(w, s, info["dt"])) if name != "energy_cv" else None)
             gmx("eneconv", "-f", *sorted(w.glob("zero.*.edr"), key=lambda q: int(q.name.split(".")[1])), "-o", w / "run.edr")
-        (w / "run.log").write_text("GMX5X_PATH END rehearsal\n")
         if name == "energy_cv":                                                                        # stock's interface doesn't know PLUMED's ENERGY, so its effect is written by hand
             e = energies([w / "run.edr"], info["dt"])["Potential"]
             (w / "COLVAR").write_text("#! FIELDS time e scale.bias scale.force2\n" + "".join(f" {s * info['dt']:f} {q:.12g} {0.02 * q:.12g} 0.0004\n" for s, q in e.items()))
             change_frames(w / "run.trr", lambda s, f: 1.02 * f)
         (w / "in.trr").unlink()
-        parts.append({"walker": walker, "begin": begin, "end": end, "code": 99 if until == "stop" else 0, "until": until})
+        parts.append({"walker": walker, "begin": begin, "end": end, "code": 99 if until == "stop" else 0, "until": until, "path_end": "GMX5X_PATH_END loop=universal flags=0x0 card_faults=0"})
         json.dump(parts, open(folder / "parts.json", "w"))
 
 
@@ -724,7 +740,8 @@ def spoil(out):
     forces = lambda case, what: (lambda f: change_frames(f / "w0/run.trr", lambda s, q: what(q, fb(case), s)))
     lines = lambda path, what: (lambda f: change_lines(f / path, lambda r: [" ".join(q) for q in what(r)]))
     column = lambda r, i, new: [[*q[:i], new(k, q), *q[i + 1:]] for k, q in enumerate(r)]
-    codes = lambda a, b: (lambda f: (f / "parts.json").write_text((f / "parts.json").read_text().replace(f'"code": {a}', f'"code": {b}')) and None)
+    parts = lambda a, b, most=-1: (lambda f: (f / "parts.json").write_text((f / "parts.json").read_text().replace(a, b, most)) and None)
+    codes = lambda a, b: parts(f'"code": {a}', f'"code": {b}')
 
     def further(f):
         s, t, h, x, v, q = list(frames(f / "w0/run.trr"))[-1]
@@ -770,6 +787,8 @@ def spoil(out):
             ("bias forgotten at the restart", "stop_and_resume", lines("w0/COLVAR", lambda r: column(r, 3, lambda k, q: "0" if k > 20 else q[3])), "bias"),
             ("exit code 0 after SIGTERM", "stop_and_resume", codes(99, 0), "exit_code"),
             ("exit code 99 after PLUMED's stop", "stop_flag", codes(0, 99), "exit_code"),
+            ("steps repeated in the first of two starts", "stop_and_resume", parts("card_faults=0", "card_faults=1", 1), "card_faults"),
+            ("repeated steps not counted by the engine", "wt_metad_walkers", parts(" card_faults=0", "", 1), "card_faults"),
             ("bias on the volume left out", "volume_bias", lambda f: tilt_energies(f, lambda e, s, b: add_virial(e, s, b, -1.0)), "virial"),
             ("PLUMED's stop flag ignored", "stop_flag", further, "overrun"),
             ("hills of the other walker not read", "wt_metad_walkers", lines("w1/COLVAR", lambda r: column(r, 2, lambda k, q: "0")), "bias")]
