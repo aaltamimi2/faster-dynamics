@@ -365,7 +365,7 @@ inline AaSystem aaBuildSystem(const RawSystem& raw)
         return make_float4(float(x[0]), float(x[1]), float(x[2]), 0.0f);
     };
     const auto tcOf  = [&](int64_t a) { return run.tc.empty() ? uint8_t(0) : run.tc[size_t(a)]; };
-    const auto comOf = [&](int64_t a) { return run.com.empty() ? uint8_t(0) : run.com[size_t(a)]; };
+    const auto comOf = [&](int64_t a) { return run.groups.nCom == 0 || run.com.empty() ? uint8_t(0) : run.com[size_t(a)]; }; // comm-mode = none: only refcoord-scaling needs the groups
     double     charge = 0.0;
     int64_t    input  = 0; // first input atom of the molecule
     bool       anyWater = false;
