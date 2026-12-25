@@ -383,6 +383,11 @@ def main():
     crowd = {"check": "long/a100/b: lists", "by": "NEON", "why": "345 partners by the positions alone"}
     r["release.json"]["rulings"] = [crowd]
     code, text = gate(r)
+    b["path_end"], b["full_lists"] = [MANY], ["GMX5X_V79 step 7: in step 7 the charge lists are full"]
+    code, hidden = gate(r)
+    test("a full list in a part whose end was cut off is still seen", "RULED  long/a100/b: lists" in hidden and "in step 7 the charge lists are full" in hidden and "3750000 of" in hidden, hidden)
+    del b["full_lists"]
+    b["path_end"] = [MANY.replace("new_plans=0", "new_plans=1")]
     test("the searches of a run with new lists don't count", code == 1 and "long runs: searches: 3750000 of" in text and "1 failed, 1 accepted by a ruling" in text, text)
     r["long/v100.json"]["cases"]["a"]["path_end"] = [MANY.replace("searches=1250000", "searches=2500000")]
     code, text = gate(r)

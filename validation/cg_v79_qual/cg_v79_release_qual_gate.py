@@ -118,7 +118,7 @@ def counted_searches(case, box, want):
     lists = starts and all(p.get("loop") == "universal" and p.get("ewald", "").startswith("mesh(") and p.get("chargebricks", "none") != "none" for p in starts)
     if not lists or not box.get("charged_constraints", 0) > 0 or box["charged"] < want["charges"]:
         return 0
-    if any(path_line(q).get("new_plans") != "0" for q in case["path_end"]):              # the new plan may have no lists of charges, and the log doesn't say how many searches came after it
+    if case.get("full_lists") or any(path_line(q).get("new_plans") != "0" for q in case["path_end"]):              # the new plan may have no lists of charges, and the log doesn't say how many searches came after it
         return 0
     return sum(int(path_line(q).get("searches", 0)) for q in case["path_end"])
 
@@ -338,7 +338,8 @@ class Gate:
                 self.chain(f"long/{card}/{name}", c.get("path_end"))
                 self.tell(f"long/{card}/{name}: stops", c.get("stops") == 0, f"{c.get('stops')} stops")
                 plans, warnings = ([path_line(q).get(k) for q in c.get(part) or []] for part, k in (("path_end", "new_plans"), ("complete", "warnings")))
-                self.tell(f"long/{card}/{name}: lists", set(plans) == {"0"}, f"new lists {plans}")
+                full = c.get("full_lists", [])                                                          # also those of an earlier part of the run, whose closing lines a restart has cut off
+                self.tell(f"long/{card}/{name}: lists", set(plans) == {"0"} and not full, f"new lists {plans}" + (f", {'; '.join(full)}" if full else ""))
                 self.tell(f"long/{card}/{name}: warnings", len(plans) == len(warnings) and set(warnings) == {"0"}, f"warnings {warnings}")
                 searches += counted_searches(c, self.features.get(c.get("tpr_sha256"), {}), want)
             total += searches
