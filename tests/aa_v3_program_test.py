@@ -9,6 +9,7 @@ aa_v3_program_test.py PROGRAM SYSTEMS PARITY OUT [CASE ...]
   records   the .edr has the steps of nstenergy and the last one, the .log those of nstlog, as in stock; also after a restart in between
   squeezed  a box that loses about 3 % of its edges under 5000 bar: the program plans new lists on its way, and the trajectory stays the one of a run without them
   overflow  the same under 20,000 bar and without new plans, until the box is too small for its lists: the run goes on from its last checkpoint and gets to the end
+  crowded   pair lists with half the room they need: the program gives them more by itself, and the trajectory stays the one of a run with the usual room
   charmm_gui  the seven runs of a membrane from CHARMM-GUI (6.1 to 6.6 and 7), 20 steps each, every one from the .gro of the one before and only from text files
 """
 import os
@@ -140,6 +141,18 @@ def overflow(new):
     return bad
 
 
+def crowded(new):
+    c, bad = new("c27", "charmm"), []
+    usual, tight = (c.run(c.of / "text.mdp", name, "-nsteps", 12, *more)[0] for name, more in (("usual", ()), ("tight", ("-listroom", 0.4))))
+    if (usual, tight) != (0, 0):
+        return [f"exit codes {usual} and {tight}"]
+    told = re.search(r"a pair list was full right after planning; all of them have ([\d.]+) times", c.log("tight"))
+    print(f"  crowded: {told[1] if told else 'no'} times the room of -listroom 0.4 were needed")
+    if not told:
+        bad.append("no list was full, so nothing is tested")
+    return bad + parity.differences(c.out / "usual.trr", c.out / "tight.trr", 2e-6, 1e-3, 2e-4)
+
+
 # The settings that CHARMM-GUI's membrane builder writes: run, dt, force constants of backbone, side chains, lipids and dihedrals
 STAGES = [("6.1", 0.001, 4000, 2000, 1000, 1000), ("6.2", 0.001, 2000, 1000, 400, 400), ("6.3", 0.001, 1000, 500, 400, 200), ("6.4", 0.002, 500, 200, 200, 200),
           ("6.5", 0.002, 200, 50, 40, 100), ("6.6", 0.002, 50, 0, 0, 0), ("7", 0.002, None, None, None, None)]
@@ -242,7 +255,7 @@ def charmm_gui(new):
 
 def main():
     program, systems, results, out = (Path(a).resolve() for a in sys.argv[1:5])
-    cases = {f.__name__: f for f in (seed, backups, records, squeezed, overflow, charmm_gui)}
+    cases = {f.__name__: f for f in (seed, backups, records, squeezed, overflow, crowded, charmm_gui)}
     failed = 0
     for name in sys.argv[5:] or cases:
         bad = cases[name](lambda system, of: Case(program, systems, results, out / name, system, of))

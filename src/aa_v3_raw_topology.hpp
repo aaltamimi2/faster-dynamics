@@ -33,6 +33,7 @@ enum class Term : int
     Proper,        // phi0 / deg, k, multiplicity
     PerImproper,   // the same
     Ryckaert,      // c[0 .. 5]
+    Fourier,       // the same: a series of type 5 in this form; stock has a term of its own for it in the energy file
     HarmImproper,  // xi0 / deg, k
     Cmap,          // number of the table
     Pair14,        // C6, C12
@@ -45,7 +46,7 @@ enum class Term : int
     VSite3,        // a, b: the M site of a water
     Count
 };
-constexpr int kTermAtoms[int(Term::Count)] = { 2, 3, 3, 4, 4, 4, 4, 5, 2, 2, 1, 4, 2, 2, 3, 4 };
+constexpr int kTermAtoms[int(Term::Count)] = { 2, 3, 3, 4, 4, 4, 4, 4, 5, 2, 2, 1, 4, 2, 2, 3, 4 };
 
 struct RawTerm
 {

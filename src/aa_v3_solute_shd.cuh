@@ -18,6 +18,8 @@
 #include "aa_v3_shd_list.cuh"
 #include "aa_v3_water4_shd.cuh"
 
+#include <array>
+
 namespace gmx5x
 {
 namespace aa
@@ -629,6 +631,7 @@ struct AaNbChoice // for tests and tuning; the defaults decide by themselves
     int       join    = -1; // 0: units are heavy atoms with their hydrogens only, 1: neighbours joined, -1: joined if the box allows it
     int       perSm   = 0;  // bricks at a time on a multiprocessor
     bool      smooth  = true;
+    float     room    = 1.0f; // times the room in all lists: more after one was full although it had just been planned
 };
 
 // The inner skin has to outlast the steps from one check to the next. The longest ways are those of free flight at about 5.2 standard deviations of a
@@ -930,6 +933,79 @@ public:
         return l;
     }
 
+    // Special pairs of the outer list: excluded or NBFIX, and every unit with itself. Only the place of their middle, in bins of the planes: it doesn't
+    // depend on the grid. They crowd where aromatic rings meet the heads of lipids, or ions carboxylates, and such a brick need not be a heavy one.
+    void special()
+    {
+        if (!special_.empty()) return;
+        const float L[3] = {s_.box.box.x, s_.box.box.y, s_.box.box.z};
+        const auto  add  = [&](const AaNbItem& a, const AaNbItem& c) {
+            std::array<uint16_t, 3> bin;
+            float                   r2 = 0.0f;
+            for (int d = 0; d < 3; ++d)
+            {
+                float way = c.x[d] - a.x[d];
+                way -= std::rint(way);
+                const float m = a.x[d] + 0.5f * way;
+                r2 += way * L[d] * way * L[d], bin[d] = uint16_t(std::min(int((m - std::floor(m)) * kShdBins), kShdBins - 1));
+            }
+            if (r2 < (view.rOuter + a.r + c.r) * (view.rOuter + a.r + c.r)) special_.push_back(bin);
+        };
+        const auto excluded = [&](int a, int c) {
+            for (int q = u_.exclStart[a]; q < u_.exclStart[a + 1]; ++q)
+                if (u_.excl[q].unit == c) return true;
+            return false;
+        };
+        for (int k = 0; k < u_.n; ++k)
+        {
+            if (u_.atom[k].y >= 0) add(item_[k], item_[k]);
+            for (int q = u_.exclStart[k]; q < u_.exclStart[k + 1]; ++q)
+                if (u_.excl[q].unit > k) add(item_[k], item_[u_.excl[q].unit]);
+        }
+        if (u_.fix.empty()) return;
+        std::vector<int> start(first_.size(), 0), some; // the units with such types, by cells
+        for (size_t c = 0; c + 1 < first_.size(); start[++c] = int(some.size()))
+            for (int q = first_[c]; q < first_[c + 1]; ++q)
+                if (item_[sorted_[q]].unit && (u_.fix[sorted_[q]].own | u_.fix[sorted_[q]].want)) some.push_back(sorted_[q]);
+        for (int k : some)
+        {
+            const AaNbItem& a = item_[k];
+            const float     far = view.rOuter + a.r + view.rMost;
+            int             from[3], many[3];
+            for (int d = 0; d < 3; ++d)
+            {
+                const float w = L[d] / cells_[d];
+                from[d] = int(std::floor((a.x[d] * L[d] - far) / w)), many[d] = std::min(int(std::floor((a.x[d] * L[d] + far) / w)) - from[d] + 1, cells_[d]);
+            }
+            const auto wrap = [](int c, int n) { return (c % n + n) % n; };
+            for (int x = 0; x < many[0]; ++x)
+                for (int y = 0; y < many[1]; ++y)
+                    for (int z = 0; z < many[2]; ++z)
+                    {
+                        const int c = (wrap(from[0] + x, cells_[0]) * cells_[1] + wrap(from[1] + y, cells_[1])) * cells_[2] + wrap(from[2] + z, cells_[2]);
+                        for (int q = start[c]; q < start[c + 1]; ++q)
+                        {
+                            const int j = some[q];
+                            if (j > k && ((u_.fix[k].want & u_.fix[j].own) || (u_.fix[j].want & u_.fix[k].own)) && !excluded(k, j)) add(a, item_[j]);
+                        }
+                    }
+        }
+    }
+
+    // The largest number of them in a brick
+    int64_t mostSpecial() const
+    {
+        const AaNbView&      v = view;
+        const uint32_t *     px = planes.data(), *py = px + v.nx + 1, *pz = py + v.nx * (v.ny + 1);
+        std::vector<int64_t> many(size_t(v.nBricks), 0);
+        for (const auto& m : special_)
+        {
+            const int i = aaNbPart(m[0], px, v.nx), j = i * v.ny + aaNbPart(m[1], py + i * (v.ny + 1), v.ny);
+            ++many[size_t(j) * v.nz + aaNbPart(m[2], pz + j * (v.nz + 1), v.nz)];
+        }
+        return *std::max_element(many.begin(), many.end());
+    }
+
     // Counts the lists of the heavy bricks as the kernels make them, with spheres instead of the single anchors.
     void examine(AaNbLoad& l) const
     {
@@ -986,12 +1062,12 @@ public:
                             slot.push_back(t);
                         }
                     }
-            int64_t outer = 0, inner = 0, special = 0;
+            int64_t outer = 0, inner = 0;
             int     used[2] = {0, 0};
             for (size_t i = 0; i < slot.size(); ++i)
             {
                 Slot& a = slot[i];
-                if (std::fabs(a.x[0]) <= half[0] && std::fabs(a.x[1]) <= half[1] && std::fabs(a.x[2]) <= half[2]) a.used = true, special += a.unit;
+                if (std::fabs(a.x[0]) <= half[0] && std::fabs(a.x[1]) <= half[1] && std::fabs(a.x[2]) <= half[2]) a.used = true;
                 for (size_t j = i + 1; j < slot.size(); ++j)
                 {
                     Slot&       c = slot[j];
@@ -1001,12 +1077,12 @@ public:
                     if (a.unit && c.unit && r2 < 1.0f)
                         for (int q = u_.exclStart[a.item]; q < u_.exclStart[a.item + 1]; ++q) excluded = excluded || u_.excl[q].unit == c.item;
                     const bool table = excluded || (a.want & c.own), near = r2 < (in + r) * (in + r);
-                    ++(table ? special : outer), inner += near && !table ? 1 : 0;
+                    if (!table) ++outer, inner += near;
                     if (near || excluded) a.used = c.used = true;
                 }
                 if (a.used) ++used[a.unit ? 0 : 1];
             }
-            l.outer = std::max(l.outer, outer), l.inner = std::max(l.inner, inner), l.special = std::max(l.special, special);
+            l.outer = std::max(l.outer, outer), l.inner = std::max(l.inner, inner);
             l.active = std::max(l.active, used[0] + used[1]), l.activeUnits = std::max(l.activeUnits, used[0]), l.activeWaters = std::max(l.activeWaters, used[1]);
             l.activeColumns = std::max(l.activeColumns, 2 * used[0] + 3 * used[1]);
             exact_ = std::max(exact_, aaNbPoolBytes(size_t(used[0]), size_t(used[1])));
@@ -1015,33 +1091,33 @@ public:
     }
 
     // Capacities for the present grid, with room for what a run changes. False if a kernel would need too much shared memory.
-    bool size(const AaNbLoad& l, size_t shared, int bricks)
+    bool size(const AaNbLoad& l, size_t shared, int bricks, double more)
     {
         AaNbView&  v = view;
         const auto even = [](double n, int most) { return int32_t(std::min<int64_t>((int64_t(n) + 32) / 32 * 32, most)); };
         const double all = double(v.nUnits) + v.nWaters;
-        v.capSlots = even(kNbRoom * l.slots + 32, kNbMaxSlots);
-        if (1.15 * l.slots + 32 > kNbMaxSlots) return false;
-        v.capActive = even(kNbRoom * l.active + 32, 2 * kNbMaxActive);
-        if (kNbRoom * l.activeUnits > kNbMaxActive || kNbRoom * l.activeWaters > kNbMaxActive) return false;
-        const int home = even(1.5 * std::max(double(l.home), all / v.nBricks) + 48, kNbMaxHome);
-        if (1.3 * l.home > kNbMaxHome) return false;
+        v.capSlots = even(kNbRoom * more * l.slots + 32, kNbMaxSlots);
+        if (1.15 * more * l.slots + 32 > kNbMaxSlots) return false;
+        v.capActive = even(kNbRoom * more * l.active + 32, 2 * kNbMaxActive);
+        if (kNbRoom * more * l.activeUnits > kNbMaxActive || kNbRoom * more * l.activeWaters > kNbMaxActive) return false;
+        const int home = even(1.5 * more * std::max(double(l.home), all / v.nBricks) + 48, kNbMaxHome);
+        if (1.3 * more * l.home > kNbMaxHome) return false;
         v.capUnits = std::min(home, even(v.nUnits + 1.0, kNbMaxHome)), v.capWaters = std::min(home, even(v.nWaters + 1.0, kNbMaxHome));
-        v.capInner = even(1.3 * double(l.inner) + 256, 65504);
-        if (kNbRoom * double(l.inner) > 65504) return false;
-        v.capCells   = even(1.3 * double(l.outer) / kShdCell + 0.7 * v.capSlots + 64, 1 << 20);
-        v.capSpecial = v.capPick = even(1.6 * double(l.special) + 64, 65504);
-        v.capCols    = even(v.capInner / kNbRow + 0.85 * kNbRoom * l.activeColumns + 32 * kNbKinds + 64, 65504);
+        v.capInner = even(1.3 * more * double(l.inner) + 256, 65504);
+        if (kNbRoom * more * double(l.inner) > 65504) return false;
+        v.capCells   = even(1.3 * more * double(l.outer) / kShdCell + 0.7 * v.capSlots + 64, 1 << 20);
+        v.capSpecial = v.capPick = even(1.6 * more * double(l.special) + 64, 65504);
+        v.capCols    = even(v.capInner / kNbRow + 0.85 * kNbRoom * more * l.activeColumns + 32 * kNbKinds + 64, 65504);
         v.capMore    = 0;
         AaNbPruneMem m;
         const size_t pair = (size_t(v.capInner) + kNbRow) * sizeof(uint16_t), x = (size_t(v.capSlots) + 1) * sizeof(float4);
-        v.capMore = int32_t(std::min<size_t>(std::max<size_t>(size_t(1.4 * l.more) + 32, pair > x ? (pair - x) / sizeof(float4) : 0), 16383));
+        v.capMore = int32_t(std::min<size_t>(std::max<size_t>(size_t(1.4 * more * l.more) + 32, pair > x ? (pair - x) / sizeof(float4) : 0), 16383));
         pruneBytes = aaNbPruneLayout(v, nullptr, m);
         // what is left for units and waters in the force kernel, if so many bricks share a multiprocessor
         const size_t tables = size_t(aaNbMakePool(s_.nTypes, s_.water.ljOnH != 0).x) * 16, share = shared / size_t(bricks);
         if (share < tables + kNbStaticBytes + 16) return false;
         v.pool = int32_t((share - tables - kNbStaticBytes) / 16 * 16);
-        return pruneBytes + kNbStaticBytes <= shared && sizeof(AaNbSearchMem) + kNbStaticBytes <= shared && aaNbPlanBytes(v) + kNbStaticBytes <= shared && kNbRoom * double(l.pool) <= double(v.pool);
+        return pruneBytes + kNbStaticBytes <= shared && sizeof(AaNbSearchMem) + kNbStaticBytes <= shared && aaNbPlanBytes(v) + kNbStaticBytes <= shared && kNbRoom * more * double(l.pool) <= double(v.pool);
     }
 
     // Chooses the grid by the time of the force kernel, as aaShdPickGrid does: a brick costs its pairs and, for loading and storing, about as much as 2.7
@@ -1086,27 +1162,28 @@ public:
         std::sort(grids.begin(), grids.end(), [](const Grid& a, const Grid& b) { return a.cost < b.cost; });
         // The fullest brick of a membrane holds far more than the mean. A grid that doesn't fit tells how much, and what can't fit either is left out.
         const double tables = double(aaNbMakePool(s_.nTypes, s_.water.ljOnH != 0).x) * 16.0 + double(kNbStaticBytes);
+        const double more  = want.room;
         double       bytes = 0.0, most = 1.0e30; // shared memory of the force kernel per unit or water of the estimate; slots of the estimate
         int          tries = 0;
         for (const Grid& g : grids)
         {
             const double room = double(card_.sharedBytes) / g.perSm - tables;
-            if (want.grid[0] <= 0 && (0.95 * kNbRoom * bytes * g.active > room || g.slots > most)) continue;
+            if (want.grid[0] <= 0 && (0.95 * kNbRoom * more * bytes * g.active > room || g.slots > most)) continue;
             if (++tries > 200) break;
             if (!cut(g.n[0], g.n[1], g.n[2])) continue;
             weigh(g.perSm);
             if (view.costPairs == 0) settle();
             AaNbLoad   l = load();
-            const bool many = 1.15 * l.slots + 32 > kNbMaxSlots;
+            const bool many = 1.15 * more * l.slots + 32 > kNbMaxSlots;
             bytes = double(l.pool) / g.active;
-            if (kNbRoom * double(l.pool) <= 1.05 * room && !many)
+            if (kNbRoom * more * double(l.pool) <= 1.05 * room && !many)
             {
                 if (view.costPairs) settle(), l = load();
-                examine(l);
+                examine(l), special(), l.special = mostSpecial();
                 bytes = double(l.pool) / g.active, pruneBytes = 0;
-                if (size(l, card_.sharedBytes, g.perSm)) return void((perSm = g.perSm, loads = l));
+                if (size(l, card_.sharedBytes, g.perSm, more)) return void((perSm = g.perSm, loads = l));
             }
-            const double over = many ? double(l.slots) / kNbMaxSlots : std::sqrt(double(pruneBytes + kNbStaticBytes) / double(card_.sharedBytes));
+            const double over = many ? more * double(l.slots) / kNbMaxSlots : std::sqrt(double(pruneBytes + kNbStaticBytes) / double(card_.sharedBytes));
             if (many || over > 1.0) most = std::min(most, g.slots * std::min(0.995, 1.02 / over));
         }
         throw std::runtime_error("no way to cut the box into bricks that fit this card's shared memory (" + std::to_string(card_.sharedBytes / 1024) + " KB): " + std::to_string(L[0]) + " x " + std::to_string(L[1]) + " x "
@@ -1133,6 +1210,7 @@ private:
     std::vector<AaNbItem> item_;
     std::vector<int>      first_, sorted_; // items in cells of about 0.8 nm
     std::vector<uint32_t> pairs_;          // see partners()
+    std::vector<std::array<uint16_t, 3>> special_; // see special()
     int                   cells_[3];
     double                widest_[3];
     mutable size_t        exact_ = 0;

@@ -37,6 +37,9 @@ CASES = {  # name: (system, changes)
     "charmm": ("c27", {}),
     "amber-tip4p-tail": ("a99", {**SHIFT, "DispCorr": "EnerPres"}),
     "opls-tip4p": ("opl", SHIFT),
+    # fourier.py makes these two: the dihedrals of OPLS as type 5, all of them or every second one
+    "fourier": ("oplf", SHIFT),
+    "fourier-ryckaert": ("oplm", SHIFT),
     "charged": ("c27k", {}),
     "nve": ("c27", NVE),
     "groups": ("c27", {"tc-grps": "Protein Water_and_ions", "tau-t": "0.5 0.2", "ref-t": "300 300", "comm-grps": "Protein Water_and_ions"}),
@@ -144,11 +147,13 @@ def case(program, systems, root, name):
         if not value <= limit[kind]:
             bad.append(f"{what}: {value:.2e}")
 
-    a, b = oracle.read_trr(out / "us.trr"), oracle.read_trr(out / "st.trr")
+    a = oracle.read_trr(out / "us.trr")
     if ready:  # stock keeps its last state in the checkpoint only, the program always writes it to the .trr
         run(out, "last", GMX, "-quiet", "-nobackup", "trjconv", "-f", "st.cpt", "-s", tpr, "-o", "last.trr", input=b"0\n")
         a, b = a[-1:], oracle.read_trr(out / "last.trr")
         b[0]["step"] = a[0]["step"]
+    else:
+        b = oracle.read_trr(out / "st.trr")
     if [f["step"] for f in a] != [f["step"] for f in b] or len(b) < (1 if ready else 2):
         raise RuntimeError(f"frames {[f['step'] for f in a]}, stock has {[f['step'] for f in b]}")
     shorter = max(1.0, 0.002 / float((out / "ours.txt").read_text().split("time step ")[1].split()[0]))
@@ -173,6 +178,9 @@ def case(program, systems, root, name):
     e, s = oracle.read_xvg(out / "us.xvg"), oracle.read_xvg(out / "st.xvg")
     if len(e) != len(s):
         bad.append(f"{len(e)} energy frames, stock has {len(s)}")
+    for q in s:  # with both types of dihedrals the program writes one sum
+        if "Fourier Dih." in q and "Ryckaert-Bell." in q:
+            q["Ryckaert-Bell."] += q.pop("Fourier Dih.")
     volume = float(np.prod(np.diag(np.asarray(b[0]["box"], float).reshape(3, 3))))  # an .edr at constant volume doesn't have it
     skip = [k for k in s[0] if k.startswith("Lamb-") or k == "Constr. rmsd"]
     for n, (p, q) in enumerate(zip(e, s)):

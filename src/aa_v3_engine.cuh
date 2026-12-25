@@ -537,6 +537,7 @@ public:
     Mesh   mesh;
     bool   capture   = true;  // false: no graphs, every launch on its own (for tests)
     bool   followBox = false; // true: run() comes back early when boxMoved(), and the caller goes on with planAnew()
+    float  listRoom  = 1.0f;  // times the room that the pair lists get beyond what the planner has counted; for the next allocate()
 
     static constexpr bool virialKernel = AaVirialKernel<Pairs>::value;
 
@@ -551,9 +552,11 @@ public:
     void allocate(const AaSystem& s, const AaCard& card, const std::vector<int>& outputs, const gmx5x::CouplingState* restart = nullptr, int ringSize = 256)
     {
         release();
+        if (restart && restart != &restart_) restart_ = *restart;
         sys_      = &s;
         card_     = card;
         outputs_  = outputs;
+        restarted_ = restart != nullptr;
         schedule_ = AaSchedule(s.run, s.groups, Pairs::checkEvery, Pairs::rebuildEvery, outputs);
         AA_V3_CHECK(cudaStreamCreateWithFlags(&stream_, cudaStreamNonBlocking));
 
@@ -596,6 +599,7 @@ public:
         d_records_ = zeros<int64_t>(1);
 
         const AaBondedPlan plan = aaPlanBonded(s);
+        pairs.want.room = listRoom;
         pairs.allocate(s, card);
         bonded.allocate(plan, 16 * std::max(1, card.sms));
         bondedBytes_ = aaBondedDeviceBytes(plan);
@@ -608,13 +612,33 @@ public:
         AA_V3_CHECK(cudaDeviceSynchronize()); // also the parts' copies with cudaMemcpy, which don't go through this stream
     }
 
-    // First pair list. Everything after it is launches in stream order.
+    // First pair list. Everything after it is launches in stream order. A list that is full although it has just been planned: the planner has misjudged this
+    // system. Then everything again with more room, up to 3.4 times as much.
     void start()
     {
-        pairs.start(W_, S_, d_box_, d_acc_, stream_);
-        AA_V3_CHECK(cudaStreamSynchronize(stream_));
-        AA_V3_CHECK(cudaGetLastError());
-        checkFlags();
+        for (int again = 0;; ++again)
+        {
+            pairs.start(W_, S_, d_box_, d_acc_, stream_);
+            AA_V3_CHECK(cudaStreamSynchronize(stream_));
+            AA_V3_CHECK(cudaGetLastError());
+            try
+            {
+                return void(checkFlags());
+            }
+            catch (const AaStop& e)
+            {
+                if (!e.newListsHelp() || again == 3) throw;
+                listRoom *= 1.5f;
+                try
+                {
+                    allocate(*sys_, card_, std::vector<int>(outputs_), restarted_ ? &restart_ : nullptr, ringSize_);
+                }
+                catch (const std::runtime_error&) // no bricks with so much room
+                {
+                    throw e;
+                }
+            }
+        }
     }
 
     // The buffers of the lists are planned for the box at the start, with room for a density about 15 % higher, and a small box may lose 1.5 % of an edge before
@@ -999,6 +1023,8 @@ private:
     const AaSystem*  sys_ = nullptr;
     AaCard           card_{};
     std::vector<int> outputs_;
+    gmx5x::CouplingState restart_{}; // what allocate() was given, for start()
+    bool                 restarted_ = false;
     AaSchedule      schedule_;
     cudaStream_t    stream_ = nullptr;
     AaWaterArrays   W_{};

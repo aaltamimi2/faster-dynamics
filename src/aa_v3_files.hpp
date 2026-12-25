@@ -50,7 +50,7 @@ inline std::vector<AaEnergyTerm> aaEnergyTerms(const AaSystem& s, const std::vec
     one(!s.angles.empty(), "Angle", kj, &AaThermo::angle);
     one(!s.ureyBradleys.empty(), "U-B", kj, &AaThermo::ureyBradley);
     one(proper, "Proper Dih.", kj, &AaThermo::properDih);
-    one(!s.ryckaerts.empty(), "Ryckaert-Bell.", kj, &AaThermo::ryckaert);
+    one(!s.ryckaerts.empty(), size_t(s.nFourier) == s.ryckaerts.size() ? "Fourier Dih." : "Ryckaert-Bell.", kj, &AaThermo::ryckaert); // with both types their sum
     one(!s.impropers.empty(), "Improper Dih.", kj, &AaThermo::improper);
     one(periodic, "Per. Imp. Dih.", kj, &AaThermo::periodicImproper);
     one(!s.cmaps.empty(), "CMAP Dih.", kj, &AaThermo::cmap);

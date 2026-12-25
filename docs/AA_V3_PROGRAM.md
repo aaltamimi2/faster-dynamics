@@ -50,13 +50,14 @@ The `.mdp` files need `tcoupl = v-rescale` and `pcoupl = C-rescale`. Where yours
 |---|---|
 | a coordinate or energy is not finite; atoms moved further than the pair list allows; a constraint is more than 1 % off | the system blows up: minimise longer, start with a shorter time step |
 | the box is too small for the cutoff and the lists | the box has shrunk too much for the cutoff: use a larger one |
-| a list ... is full; too many atoms in one place | the program goes on from its last checkpoint by itself, with new lists. It only ends when that doesn't help |
+| a list ... is full; too many atoms in one place | the program goes on by itself, from the last checkpoint or from the start, with new lists and up to 3.4 times the room. It only ends when that doesn't help |
 
 A box that changes during equilibration needs no care: when an edge has become 1 % shorter (or 5 % longer), the program plans its lists anew, with a note in the log.
 
 ## How it was checked
-- `tests/aa_v3_stock_parity.py`: 23 systems and settings against double precision GROMACS over two steps: forces, energies, pressure tensor, box, and the same from text files.
+- `tests/aa_v3_stock_parity.py`: 32 systems and settings against double precision GROMACS over two steps: forces, energies, pressure tensor, box, and the same from text files.
+- The same comparison with files that others have made: a CHARMM-GUI membrane with maltoporin (138,195 atoms, stages 6.1, 6.3 and 7), RNase (24,040) and villin (5,006) of the public GROMACS benchmark set.
 - `tests/aa_v3_engine_test.cu`: every kernel in the step loop, graphs against single launches, pair lists of every step against a search over all pairs, up to 2,007,040 atoms.
-- `tests/aa_v3_program_test.py`: restarts, a shrinking box, lists that overflow, the seven runs of a CHARMM-GUI membrane. `tests/aa_v3_blowup_test.cu`: 14 ways to break a run; it stops within 10 steps and touches no foreign memory.
+- `tests/aa_v3_program_test.py`: restarts, a shrinking box, lists that overflow or are too small from the start, the seven runs of a CHARMM-GUI membrane. `tests/aa_v3_blowup_test.cu`: 14 ways to break a run; it stops within 10 steps and touches no foreign memory.
 
 All of them run without a GPU: `tests/cuda_on_cpu/build.sh PROGRAM.cu OUT` builds the real kernels for the CPU.

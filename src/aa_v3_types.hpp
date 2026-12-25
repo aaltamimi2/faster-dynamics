@@ -229,6 +229,7 @@ struct AaSystem
     std::vector<AaUreyBradley>       ureyBradleys;
     std::vector<AaPeriodicDih>       dihedrals;
     std::vector<AaRyckaertBellemans> ryckaerts;
+    int32_t                          nFourier = 0; // so many of them are of type 5: stock has a term of its own for these in the energy file
     std::vector<AaHarmImproper>      impropers;
     std::vector<AaCmap>              cmaps;
     std::vector<AaCmapCell>          cmapCells; // [tables * kCmapGrid * kCmapGrid]

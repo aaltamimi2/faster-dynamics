@@ -225,6 +225,8 @@ inline AaSystem aaBuildSystem(const RawSystem& raw)
            "the topology has " + std::to_string(total) + " atoms, the positions " + std::to_string(raw.x.size()));
     for (double l : raw.box) aaNeed(l > 2.0 * run.rc, "a box edge of " + std::to_string(l) + " nm is shorter than twice the cutoff");
     for (int n : run.mesh) aaNeed(n > 0, "no PME mesh is given");
+    // the pair forces have a polynomial for beta * rc up to 3.46; the margin is for the FP32 number in a .tpr
+    aaNeed(run.ewaldRtol > 0.999e-6, "ewald-rtol is below 1e-6; there the forces would get less exact, not more (the default is 1e-5)");
     aaNeed(run.run.dt > 0.0, "the time step isn't positive");
     s.run    = run.run;
     s.groups = run.groups;
@@ -434,8 +436,10 @@ inline AaSystem aaBuildSystem(const RawSystem& raw)
             for (const Term kind : { Term::Proper, Term::PerImproper })
                 for (const RawTerm& t : m[kind])
                     s.dihedrals.push_back({ at + t.atom[0], at + t.atom[1], at + t.atom[2], at + t.atom[3], f(t.p[0] * rad), f(t.p[1]), int(t.p[2]), kind == Term::PerImproper });
-            for (const RawTerm& t : m[Term::Ryckaert])
-                s.ryckaerts.push_back({ at + t.atom[0], at + t.atom[1], at + t.atom[2], at + t.atom[3], { f(t.p[0]), f(t.p[1]), f(t.p[2]), f(t.p[3]), f(t.p[4]), f(t.p[5]) } });
+            for (const Term kind : { Term::Ryckaert, Term::Fourier })
+                for (const RawTerm& t : m[kind])
+                    s.ryckaerts.push_back({ at + t.atom[0], at + t.atom[1], at + t.atom[2], at + t.atom[3], { f(t.p[0]), f(t.p[1]), f(t.p[2]), f(t.p[3]), f(t.p[4]), f(t.p[5]) } });
+            s.nFourier += int32_t(m[Term::Fourier].size());
             for (const RawTerm& t : m[Term::HarmImproper]) s.impropers.push_back({ at + t.atom[0], at + t.atom[1], at + t.atom[2], at + t.atom[3], f(t.p[0] * rad), f(t.p[1]) });
             for (const RawTerm& t : m[Term::Cmap])
             {
@@ -601,7 +605,7 @@ inline void aaWriteJson(const AaSystem& s, std::ostream& out)
     j.list("angles", s.angles, [&](const AaHarmAngle& t) { j.row(t.i, t.j, t.k, t.th0Rad, t.kt); });
     j.list("ureyBradleys", s.ureyBradleys, [&](const AaUreyBradley& t) { j.row(t.i, t.j, t.k, t.th0Rad, t.kt, t.r13, t.kub); });
     j.list("dihedrals", s.dihedrals, [&](const AaPeriodicDih& t) { j.row(t.i, t.j, t.k, t.l, t.phi0Rad, t.kd, t.mult, t.isImproper); });
-    j.list("ryckaerts", s.ryckaerts, [&](const AaRyckaertBellemans& t) { j.row(t.i, t.j, t.k, t.l, t.c[0], t.c[1], t.c[2], t.c[3], t.c[4], t.c[5]); });
+    j.list("ryckaerts", s.ryckaerts, [&](const AaRyckaertBellemans& t) { j.row(t.i, t.j, t.k, t.l, t.c[0], t.c[1], t.c[2], t.c[3], t.c[4], t.c[5]); }), j.value("nFourier", s.nFourier);
     j.list("impropers", s.impropers, [&](const AaHarmImproper& t) { j.row(t.i, t.j, t.k, t.l, t.xi0Rad, t.kxi); });
     j.list("cmaps", s.cmaps, [&](const AaCmap& t) { j.row(t.a[0], t.a[1], t.a[2], t.a[3], t.a[4], t.table); });
     j.list("cmapCells", s.cmapCells, [&](const AaCmapCell& t) {

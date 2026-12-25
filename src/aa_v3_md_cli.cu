@@ -33,6 +33,7 @@ static const char* const kUsage =
     "  -resethway     time only the second half of the run\n"
     "  -nograph       launch every kernel on its own, without CUDA graphs\n"
     "  -keepplan      never plan the pair lists anew when the box has changed (for tests)\n"
+    "  -listroom X    times the planned room for the pair lists. A list that is full gets more by itself (for tests)\n"
     "\n"
     "Exit code 0: the run is complete. 99: it stopped at a checkpoint because of a signal or -maxh and goes on with -cpi. 1: error.\n";
 
@@ -44,6 +45,7 @@ struct Options
     int64_t     nsteps = -1;
     int         nPme = 0;
     bool        resetHalfway = false, graphs = true, keepPlan = false;
+    float       room = 1.0f; // AaEngine::listRoom
     std::string why; // a second attempt: what happened to the first
 };
 
@@ -80,6 +82,7 @@ static Options parse(int argc, char** argv)
         else if (key == "-resethway") o.resetHalfway = true;
         else if (key == "-nograph") o.graphs = false;
         else if (key == "-keepplan") o.keepPlan = true;
+        else if (key == "-listroom") o.room = float(number(key, next()));
         else throw std::runtime_error("unknown option " + key + "; -h lists them all");
     }
     if (goOn && o.cpi.empty()) o.cpi = o.name + ".aacpt";
@@ -232,7 +235,8 @@ static int simulate(Options o)
     }
     else
     {
-        for (const char* e : { ".xtc", ".trr", ".edr", ".gro", ".log", ".aacpt" }) aaBackUp(o.name + e);
+        if (o.why.empty()) // else they are from the attempt before this one
+            for (const char* e : { ".xtc", ".trr", ".edr", ".gro", ".log", ".aacpt" }) aaBackUp(o.name + e);
         if (!s.run.continuation) aaPrepareStart(s);
     }
     const int64_t first = resuming ? from.step : s.run.initStep;
@@ -242,8 +246,10 @@ static int simulate(Options o)
     AaMd         md;
     md.capture   = o.graphs;
     md.followBox = !o.keepPlan;
+    md.listRoom  = o.room;
     md.allocate(s, card, Trajectories::periods(s.run), resuming ? &from.coupling : nullptr);
     md.start();
+    if (md.listRoom > o.room) s.notes.push_back("a pair list was full right after planning; all of them have " + std::to_string(md.listRoom / o.room) + " times the planned room now");
     {
         cudaDeviceProp p{};
         AA_V3_CHECK(cudaGetDeviceProperties(&p, 0));
@@ -255,6 +261,7 @@ static int simulate(Options o)
             s.params.pmeNy, s.params.pmeNz, r.nPme, r.dt, r.constraintKind == kNoConstraints ? "no constraints" : r.constraintKind == kHBonds ? "constraints on hydrogen bonds" : "constraints on all bonds",
             !r.pressureCoupling ? "constant volume" : r.semiIsotropic ? "semi-isotropic C-rescale" : "isotropic C-rescale");
         for (const std::string& note : s.notes) log("note: %s\n", note.c_str());
+        if (s.nFourier > 0 && size_t(s.nFourier) < s.ryckaerts.size()) log("note: the energy term Ryckaert-Bell. includes %d Fourier dihedrals (type 5)\n", s.nFourier);
         log("%s, sm_%d, %d SMs, %zu MB; prepared in %.1f s\n", p.name, card.arch, card.sms, md.deviceBytes() >> 20, secondsSince(started));
         log("steps %lld to %lld%s\n", static_cast<long long>(first), static_cast<long long>(last), resuming ? ", from a checkpoint" : "");
         log("%12s %12s %16s %14s %16s %10s %12s %12s\n", "step", "time/ps", "potential", "kinetic", "conserved", "T/K", "p/bar", "density");
@@ -388,11 +395,13 @@ int main(int argc, char** argv)
             catch (const AaStop& e)
             {
                 // A list overflows when some place has become much denser than at the start. The last checkpoint and lists planned for it get over that, once for
-                // every checkpoint. A system that has blown up ends the run.
-                if (!e.newListsHelp() || g_saved <= before) throw;
-                before = g_saved;
-                o.cpi  = o.name + ".aacpt";
-                o.why  = std::string(e.what()) + ". Going on from the last checkpoint with new pair lists.";
+                // every checkpoint, and then with more room. A system that has blown up ends the run.
+                if (!e.newListsHelp()) throw;
+                if (g_saved <= before && (o.room *= 1.5f) > 3.5f) throw; // no new checkpoint since the last time: more room, three times
+                before     = g_saved;
+                o.keepPlan = false; // the box has to be followed now
+                if (g_saved >= 0) o.cpi = o.name + ".aacpt";
+                o.why = std::string(e.what()) + (o.cpi.empty() ? ". Beginning again with larger pair lists." : ". Going on from the last checkpoint with new pair lists.");
             }
         }
     }

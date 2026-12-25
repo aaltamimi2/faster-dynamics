@@ -398,7 +398,7 @@ constexpr Function kFunctions[] = {
     { "dihedrals", 2, Term::HarmImproper, 4, 2, 2, false, true },
     { "dihedrals", 3, Term::Ryckaert, 4, 6, 6, false, true },
     { "dihedrals", 4, Term::PerImproper, 4, 3, 3, false, true },
-    { "dihedrals", 5, Term::Ryckaert, 4, 4, 4, false, false }, // Fourier series, turned into Ryckaert-Bellemans
+    { "dihedrals", 5, Term::Fourier, 4, 4, 4, false, false },  // turned into Ryckaert-Bellemans
     { "dihedrals", 9, Term::Proper, 4, 3, 3, false, true },    // like 1, with several terms from consecutive lines
     { "pairs", 1, Term::Pair14, 2, 2, 2, false, false },
     { "pairs", 2, Term::Pair14Q, 2, 5, 0, false, false },
@@ -1047,7 +1047,7 @@ inline void finishMolecule(Molecule& m, Constrain constrain)
     for (const RawTerm& t : m.raw[Term::VSite3]) m.raw.atoms[size_t(t.atom[0])].site = true;
 
     // terms without any effect
-    for (const Term k : { Term::Angle, Term::UreyBradley, Term::Proper, Term::PerImproper, Term::Ryckaert, Term::HarmImproper, Term::PosRes, Term::DihRes })
+    for (const Term k : { Term::Angle, Term::UreyBradley, Term::Proper, Term::PerImproper, Term::Ryckaert, Term::Fourier, Term::HarmImproper, Term::PosRes, Term::DihRes })
     {
         auto&      list     = m.raw[k];
         const bool periodic = k == Term::Proper || k == Term::PerImproper;

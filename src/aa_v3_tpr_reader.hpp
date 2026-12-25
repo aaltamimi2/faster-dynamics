@@ -324,8 +324,8 @@ inline void readTopology(Bytes& b, int version, RawSystem& s, Groups& g)
                 case fUreyBradley: term = Term::UreyBradley; break;
                 case fPropers: term = Term::Proper; break;
                 case fPerImpropers: term = Term::PerImproper; break;
-                case fRyckaert:
-                case fFourier: term = Term::Ryckaert; break;
+                case fRyckaert: term = Term::Ryckaert; break;
+                case fFourier: term = Term::Fourier; break;
                 case fImpropers: term = Term::HarmImproper; break;
                 case fCmap: term = Term::Cmap; break;
                 case fLj14: term = Term::Pair14; break;
