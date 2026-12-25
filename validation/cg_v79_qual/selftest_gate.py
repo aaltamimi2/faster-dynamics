@@ -293,6 +293,15 @@ def main():
         test(name, code == 1 and any(line.startswith("FAIL") and need in line for line in text.splitlines()), text)
     code, text = slower_box("R03")
     test("auto is slower in a box that nobody has named", code == 1 and "speed/a100/R03: 0.741 times" in text, text)
+    for name, faster, rows, end, need in (("one box 3 % faster in the loop of V78: that is noise", 1.03, 1, CLASSIC, "speed/a100/R00: noise"), ("one box 1.9 % faster in the loop of V78", 1.019, 1, CLASSIC, None),
+                                          ("one box 3 % faster in V79's own loop", 1.03, 1, END, None), ("all boxes 0.8 % faster in the loop of V78: noise", 1.008, 12, CLASSIC, "speed/a100: mean, noise"),
+                                          ("all boxes 0.4 % faster in the loop of V78", 1.004, 12, CLASSIC, None), ("all boxes 0.8 % faster, one of them in V79's own loop", 1.008, 11, CLASSIC, None)):
+        r = release()
+        for i in range(rows):
+            r["speed/a100.json"]["rows"][i]["variants"] = {"v79": timing(20.0, end), "v78": timing(20.0 * faster, CLASSIC)}
+        code, text = gate(r)
+        lines = [line for line in text.splitlines() if line.startswith("FAIL") and "GATE" not in line]
+        test(name, (code == 1 and len(lines) == 1 and need in lines[0]) if need else (code == 0 and not lines), text)
     def noisy_box(new=(20.0, 20.1), end=CLASSIC, image=IMAGE, name="a100.repeats", route=AUTO):
         """R03 was disturbed in one round of V79, 21 instead of 20 us per step, and has been timed again."""
         q = release()

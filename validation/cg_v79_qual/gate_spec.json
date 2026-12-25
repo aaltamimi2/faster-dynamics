@@ -60,7 +60,7 @@
   "searches": 5000000
  },
  "speed": {
-  "_about": "systems that the last release can run, too: speed new/old. Repeats differ by 1 to 2 %. Limits by NEON on 2026-12-25, before any timing of V79's RC1, for the 12 boxes of the V78 benchmark. card_mean: at 1.00 an equally fast engine would fail on every second card. names_loop: engines whose receipts have to show the GMX5X_ROUTE line",
+  "_about": "systems that the last release can run, too: speed new/old. Repeats differ by 1 to 2 %. Limits by NEON on 2026-12-25, before any timing of V79's RC1, for the 12 boxes of the V78 benchmark. Where this engine runs the loop of the last release, which is the same code, 1/limit is the highest value: a timing that shows more is noise, and noise can also hide a loss. card_mean: at 1.00 an equally fast engine would fail on every second card. names_loop: engines whose receipts have to show the GMX5X_ROUTE line",
   "names_loop": [
    "v79"
   ],

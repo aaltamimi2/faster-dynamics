@@ -375,7 +375,7 @@ class Gate:
             if "." in card:                                    # read together with the main receipt of the card
                 self.tell(f"speed/{card}: name", card.split(".", 1)[1] in ("classic", "repeats", "classic.repeats") and card.split(".")[0] in got, "nothing reads a receipt with this name")
                 continue
-            ratios, beside, twice = {}, "", {row["id"] for q in (f"{card}.repeats", f"{card}.classic.repeats") for row in got.get(q, {"rows": []})["rows"]}
+            ratios, beside, same, twice = {}, "", set(), {row["id"] for q in (f"{card}.repeats", f"{card}.classic.repeats") for row in got.get(q, {"rows": []})["rows"]}
             for row in r["rows"]:
                 name, where = row["id"], f"speed/{card}/{row['id']}"
                 ratio = self.timed(got, card, name, last)
@@ -388,9 +388,14 @@ class Gate:
                 if ratio:
                     ratios[name] = ratio
                     self.tell(where, ratio >= want["each_row"], f"{ratio:.3f} times the speed of {last}, at least {want['each_row']}")
+                    if self.engine in want["names_loop"] and not self.own_loop(row):          # the loop of the last release, same code: it can't be much faster either. That is noise, and noise can also hide a loss
+                        same.add(name)
+                        self.tell(f"{where}: noise", ratio <= 1 / want["each_row"], f"{ratio:.3f} times the speed of the same loop in {last}, at most {1 / want['each_row']:.3f}: too noisy, time it again")
             if self.tell(f"speed/{card}: rows compared", len(ratios) >= want["rows"], f"{len(ratios)} of {want['rows']}"):
                 mean = math.exp(sum(map(math.log, ratios.values())) / len(ratios))
                 self.tell(f"speed/{card}: mean", mean >= want["card_mean"], f"{mean:.3f}, at least {want['card_mean']}")
+                if same == set(ratios):
+                    self.tell(f"speed/{card}: mean, noise", mean <= 1 / want["card_mean"], f"{mean:.3f} with the same loop everywhere, at most {1 / want['card_mean']:.3f}: too noisy, time it again")
                 beside += f", timed again: {', '.join(sorted(twice))}" if twice else ""
                 self.lines.append(f"speed      {card:9s} {len(ratios)} systems, {mean:.3f} times {last} (slowest {min(ratios.values()):.3f}){beside}")
         self.known("speed", got, lambda r: {row["id"] for row in r["rows"]})
