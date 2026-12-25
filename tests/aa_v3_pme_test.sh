@@ -30,7 +30,8 @@ done; done; fi
 if [ -n "${MILLION:-}" ]; then echo "== 1,000,000 atoms"; run million 3 320000 40000 21.55 21.6 21.65 180 180 180 3 3; cat "$O/log"; "$R" "$O/million.bin" || bad=1; rm -f "$O/million.bin"; fi
 if [ -n "$ref" ] && part reference; then
   echo "== reference systems checked against double precision GROMACS"
-  for s in "$ref"/*/; do for way in 1 2; do
+  ls "$ref"/*/terms.json > /dev/null || bad=1
+  for s in "$ref"/*/terms.json; do s=${s%/terms.json}; for way in 1 2; do
     A=$(python3 -B -I aa_v3_pme_system.py write "$s" "$O/system") || { bad=1; continue; }
     SYSTEM=$O/system run r $A $way 1; python3 -B -I aa_v3_pme_system.py cmp "$s" "$O/r.bin" || bad=1
   done; done

@@ -62,7 +62,7 @@ struct BehindTheBlock
     explicit BehindTheBlock(const AaPmeSizes& s)
     {
         if (s.mode == AaMeshMode::CuFft) mesh = line = all;
-        else mesh = (fft::planeBytes(s.f) + 7) / 8, line = (std::max(fft::lineBytes(s.f, s.f.nx, 2), fft::lineBytes(s.f, s.f.ny, 1)) + 7) / 8;
+        else mesh = (std::max(fft::planeBytes(s.f), fft::planeBytes(fft::planBack(s.f))) + 7) / 8, line = (std::max(fft::lineBytes(s.f, s.f.nx, 2), fft::lineBytes(s.f, s.f.ny, 1)) + 7) / 8;
         visit([](uint32_t& v) { v = mark; });
     }
     bool untouched()
@@ -238,24 +238,35 @@ int main(int argc, char** argv)
     // ------------------------------------------------------------------------------------------------ what must stop a run
     if (std::getenv("OVERFLOW"))
     {
-        AaPmeLocate small = mesh.locate(W, S, d_box);
-        small.p.capacity  = (size.capacity - 256) * 3 / 8; // half of what the fullest list needs, see aaPmeCapacity
-        locate(small);
-        AaStepV3 k;
-        k.energies = true;
-        mesh.enqueue(k, W, S, d_box, d_acc, stream);
-        CHECK(cudaStreamSynchronize(stream));
-        const int full = down(d_acc, 1)[0].base.overflowFlags;
-        std::printf("%s a full list raises flags %d\n", full == kFlagListOverflow ? "ok  " : "FAIL", full);
-        clear();
-        CHECK(cudaMemset(dev.d_flags, 0, 4));
+        // 'before' and 'after' the charges are sorted: numbers of charges in the first list, at its front and, with beams, at its end
+        int        bad  = 0;
+        const auto stop = [&](const char* what, std::vector<int> before, std::vector<int> after, int wanted) {
+            const auto put = [&](const std::vector<int>& n) { CHECK(cudaMemcpy(dev.d_count, n.data(), n.size() * 4, cudaMemcpyHostToDevice)); };
+            clear();
+            CHECK(cudaMemset(dev.d_flags, 0, 4));
+            if (dev.d_count && !before.empty()) put(before);
+            locate(mesh.locate(W, S, d_box));
+            CHECK(cudaStreamSynchronize(stream));
+            if (dev.d_count && !after.empty()) put(after);
+            AaStepV3 k;
+            k.energies = true;
+            mesh.enqueue(k, W, S, d_box, d_acc, stream);
+            CHECK(cudaStreamSynchronize(stream));
+            const int flags = down(d_acc, 1)[0].base.overflowFlags;
+            std::printf("%s %s raises flags %d\n", flags == wanted ? "ok  " : "FAIL", what, flags);
+            bad += flags != wanted;
+        };
+        stop("a full list", { size.capacity - 5 }, {}, kFlagListOverflow);
+        if (size.mode == AaMeshMode::Beams) // charges that start in the beam stand at the front, those that only reach into it at the end
+        {
+            stop("a list that is full from its end", { 0, size.capacity - 5 }, {}, kFlagListOverflow);
+            stop("a list whose two parts meet", {}, { size.capacity - 2, 5 }, kFlagListOverflow);
+        }
+        stop("the same without a full list", {}, {}, 0);
         const float4 wrong = make_float4(1.0f, NAN, 1.0f, 0.5f);
         CHECK(cudaMemcpy(S.xq, &wrong, 16, cudaMemcpyHostToDevice));
-        step(true);
-        CHECK(cudaStreamSynchronize(stream));
-        const int nan = down(d_acc, 1)[0].base.overflowFlags;
-        std::printf("%s a position that is no number raises flags %d\n", nan == kFlagNonFinite ? "ok  " : "FAIL", nan);
-        return full != kFlagListOverflow || nan != kFlagNonFinite;
+        stop("a position that is no number", {}, {}, kFlagNonFinite);
+        return bad != 0;
     }
 
     // ------------------------------------------------------------------------------------- three evaluations and the result
@@ -295,12 +306,11 @@ int main(int argc, char** argv)
         }
     }
     // the energy from the potential at the charges: a second way to the same number
-    const auto part = down(dev.d_part, 4 * size.charges());
-    const auto bits = dev.d_touched ? down(dev.d_touched, size.charges()) : std::vector<uint8_t>(size.charges(), 15);
+    const auto part = down(dev.d_part, size_t(size.parts()) * size.places());
     double     sum  = 0;
-    for (size_t i = 0; i < part.size(); ++i)
+    for (const int at : down(dev.d_where, size.charges()))
     {
-        if (bits[i / 4] >> (i % 4) & 1) sum += part[i].w;
+        for (int k = 0; k < size.parts(); ++k) sum += part[size_t(k) * size.places() + size_t(at)].w;
     }
     const double energy = acc.energy[kEnerPmeRecip];
     if (std::fabs(sum / energy - 1) > 2e-6)

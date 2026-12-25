@@ -1,10 +1,11 @@
 // AA-v3: the mesh part of PME (order 4) for 48^3 to 256^3 meshes, water with 3 or 4 sites, any number of solute atoms and ions (SOLIS).
 // Same physics as stock and AA-V2 (aa_pme.cuh, aa_v2_pme_general.cuh); the mesh size comes from aaSelectPmeGrid.
 //
-//   locate     puts every charge into the list of its mesh plane. It only reads positions, so it is a guest in the launch of the bonded terms.
+//   locate     puts every charge into the list of its mesh plane and notes where it stands. It only reads positions, so it is a guest in the
+//              launch of the bonded terms.
 //   forward    charges -> mesh -> spectrum, everything in shared memory: no atomics in global memory, no mesh in memory
 //   lines      influence function, energy and virial on energy steps
-//   backward   spectrum -> potential -> forces, four partial sums for every charge
+//   backward   spectrum -> potential -> forces, in the order of the lists: four partial sums for every charge with planes, otherwise its force
 //   update     KIRA's launch adds these up through AaMeshForce; on energy steps aaPmeStoreKernel writes them to fPme first
 // The step loop uses class AaMesh at the end of this file.
 //
@@ -13,14 +14,14 @@
 //   Beams   5 launches, for larger meshes
 //   CuFft   any size; also the independent check of the other two
 //
-// Charges are added up as integers and every charge has its own places for its partial forces. So the mesh forces are the same bit for bit in
-// every run, whatever the order of the charges in the lists.
+// Charges are added up as integers, so the mesh forces are the same bit for bit in every run, whatever the order of the charges in the lists.
 #ifndef GMX5X_AA_V3_PME_SCALABLE_CUH
 #define GMX5X_AA_V3_PME_SCALABLE_CUH
 
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <numeric>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -112,12 +113,13 @@ struct AaPmeSizes
     int32_t    lists = 0, capacity = 0;
     size_t     charges() const { return 3 * size_t(nWaters) + size_t(nSolute); }
     size_t     spectrum() const { return size_t(f.nx) * size_t(f.stride); }
-    bool       touched() const { return mode != AaMeshMode::Planes; }
+    int        parts() const { return mode == AaMeshMode::Planes ? 4 : 1; } // of the force on a charge
+    size_t     entries() const { return size_t(lists) * size_t(capacity); }
+    size_t     places() const { return entries() + 8; } // for forces: at the last ones, behind the lists, it is always 0
 };
 inline size_t aaPmeDeviceBytes(const AaPmeSizes& s) // without the work area of cuFFT
 {
-    const size_t entries = size_t(s.lists) * size_t(s.capacity);
-    return entries * (sizeof(float4) + sizeof(int32_t)) + s.charges() * (4 * sizeof(float4) + (s.touched() ? 1 : 0))
+    return s.entries() * sizeof(float4) + s.charges() * sizeof(int32_t) + size_t(s.parts()) * s.places() * sizeof(float4)
            + s.spectrum() * sizeof(float2) + size_t(s.lists) * (kMeshCounterStep + 1) * sizeof(int32_t)
            + 3 * size_t(kMeshAxisMax) * (2 * sizeof(float2) + sizeof(double) + sizeof(int32_t))
            + (s.mode == AaMeshMode::CuFft ? size_t(s.f.nx) * size_t(s.f.ny) * size_t(2 * s.f.half) * sizeof(float) : 0);
@@ -157,7 +159,7 @@ inline bool aaPmeChoose(AaPmeSizes& s, const AaPmeGrid& g, size_t shared, AaMesh
     return true;
 }
 
-// The lists that a charge belongs to: one with planes, one to four with beams. Bit k of the result: list[k] counts.
+// The lists that a charge belongs to: one with planes, one to four with beams, that of its first point first. Bit k of the result: list[k] counts.
 AA_HD int aaPmeListsOf(const fft::Plan& f, uint32_t placeX, uint32_t placeY, int (&list)[4])
 {
     const int x = aaMeshFirst(placeX, f.nx);
@@ -236,12 +238,16 @@ struct AaPmeDev // every pointer is fixed for the life of the captured graphs
     fft::Plan      f{};
     int32_t        nWaters = 0, nSolute = 0;
     int32_t        lists = 0, capacity = 0;
-    int*           d_count    = nullptr; // [lists * kMeshCounterStep] charges in each list; 'lines' sets them to 0 for the next step
-    int*           d_counted  = nullptr; // [lists] the same without gaps, from 'forward' for 'backward'
-    uint4*         d_entry    = nullptr; // [lists][capacity] place in the box (aaMeshPlace) and charge; CuFft: by number of the charge
-    int*           d_charge   = nullptr; // [lists][capacity] number of the charge: 3 w + (0: O or M, 1: H1, 2: H2), then 3 nWaters + s
-    float4*        d_part     = nullptr; // [charges][4] partial forces, and in .w partial energies. Always 0 for atoms without charge
-    uint8_t*       d_touched  = nullptr; // [charges] bit k: part k counts. Null with planes, where all four do
+    int32_t        parts = 0;            // AaPmeSizes::parts
+    size_t         places = 0;           // AaPmeSizes::places
+    int*           d_count    = nullptr; // [lists * kMeshCounterStep] charges in each list; 'lines' sets them to 0 for the next step. Beams: those
+                                         // that start in the beam, then those that only reach into it
+    int*           d_counted  = nullptr; // [lists] the first number without gaps, from 'forward' for 'backward'
+    uint4*         d_entry    = nullptr; // [lists][capacity] place in the box (aaMeshPlace) and charge. Beams: those that only reach into the beam
+                                         // stand at the end, backwards. CuFft: by number of the charge
+    int*           d_where    = nullptr; // [charges] its place in d_entry and d_part. Beams: in the beam where it starts. Atoms without charge:
+                                         // behind the lists. Charges: 3 w + (0: O or M, 1: H1, 2: H2), then 3 nWaters + s
+    float4*        d_part     = nullptr; // [parts][places] force on the charge at this place of the lists, and in .w its energy
     float2*        d_spectrum = nullptr;
     float*         d_mesh     = nullptr; // CuFft only: charges, then the potential
     int*           d_flags    = nullptr; // what 'locate' has found, for overflowFlags
@@ -273,37 +279,50 @@ struct AaPmeLocate
         }
         return make_uint4(aaMeshPlace(x.x, inv.x, rest.x), aaMeshPlace(x.y, inv.y, rest.y), aaMeshPlace(x.z, inv.z, rest.z), __float_as_uint(q));
     }
+    // All threads of a warp come here, those without a charge with a number below 0: one atomic operation per warp and list.
     AA_D void enter(int charge, const uint4 e) const
     {
-        if (__uint_as_float(e.w) == 0.0f)
-        {
-            return;
-        }
+        const bool counts = charge >= 0 && __uint_as_float(e.w) != 0.0f;
         if (p.d_mesh)
         {
-            p.d_entry[charge] = e;
+            if (counts)
+            {
+                p.d_entry[charge] = e;
+            }
             return;
         }
         int       list[4];
-        const int bits = aaPmeListsOf(p.f, e.x, e.y, list);
-        if (p.d_touched)
+        const int bits = counts ? aaPmeListsOf(p.f, e.x, e.y, list) : 0, lane = threadIdx.x & 31;
+        for (int k = 0; k < (fft::beams(p.f) ? 4 : 1); ++k)
         {
-            p.d_touched[charge] = uint8_t(bits);
-        }
-        for (int k = 0; k < 4; ++k)
-        {
-            if (!(bits >> k & 1))
+            const int mine = bits >> k & 1 ? list[k] : -1;
+            if (!__any_sync(0xffffffffU, mine >= 0))
             {
                 continue;
             }
-            const int at = atomicAdd(p.d_count + size_t(list[k]) * kMeshCounterStep, 1);
+            const unsigned same = __match_any_sync(0xffffffffU, mine);
+            const int      leader = __ffs(same) - 1;
+            int            at = 0;
+            if (mine >= 0 && lane == leader)
+            {
+                at = atomicAdd(p.d_count + size_t(mine) * kMeshCounterStep + (k ? 1 : 0), __popc(same));
+            }
+            at = __shfl_sync(0xffffffffU, at, leader) + __popc(same & ((1U << lane) - 1U));
+            if (mine < 0)
+            {
+                continue;
+            }
             if (at >= p.capacity)
             {
                 atomicOr(p.d_flags, kFlagListOverflow);
                 continue;
             }
-            p.d_entry[size_t(list[k]) * p.capacity + at]  = e;
-            p.d_charge[size_t(list[k]) * p.capacity + at] = charge;
+            const size_t to = size_t(mine) * p.capacity + (k ? p.capacity - 1 - at : at);
+            p.d_entry[to] = e;
+            if (k == 0) // its force comes from the list of its first point
+            {
+                p.d_where[charge] = int(to);
+            }
         }
     }
     AA_D void operator()(int block, int /*blocks*/) const
@@ -316,10 +335,13 @@ struct AaPmeLocate
             const float4 old = *p.d_waveBox;
             *p.d_waveBox     = make_float4(box.x, box.y, box.z, old.x == box.x && old.y == box.y && old.z == box.z ? 0.0f : 1.0f);
         }
+        uint4 e[3]      = {};
+        int   charge[3] = { -1, -1, -1 };
         if (i < W.nWaters)
         {
             const float4 o = W.wO[i], h1 = W.wH1[i], h2 = W.wH2[i];
-            uint4        first = place(o, p.q0, inv, rest);
+            uint4&       first = e[0];
+            first = place(o, p.q0, inv, rest);
             if (p.a != 0.0f) // the M site, aaMSite: added to the place of O, so that its FP32 rounding in a large box does no harm
             {
                 const auto step = [&](float vO, float v1, float v2, float perEdge) {
@@ -329,14 +351,20 @@ struct AaPmeLocate
                 first.y += step(o.y, h1.y, h2.y, inv.y);
                 first.z += step(o.z, h1.z, h2.z, inv.z);
             }
-            enter(3 * i, first);
-            enter(3 * i + 1, place(h1, p.qH, inv, rest));
-            enter(3 * i + 2, place(h2, p.qH, inv, rest));
+            e[1]      = place(h1, p.qH, inv, rest);
+            e[2]      = place(h2, p.qH, inv, rest);
+            charge[0] = 3 * i, charge[1] = 3 * i + 1, charge[2] = 3 * i + 2;
         }
         else if (i < W.nWaters + S.nSolute)
         {
             const float4 x = S.xq[i - W.nWaters];
-            enter(2 * W.nWaters + i, place(x, x.w, inv, rest));
+            e[0]           = place(x, x.w, inv, rest);
+            charge[0]      = 2 * W.nWaters + i;
+        }
+#    pragma unroll
+        for (int c = 0; c < 3; ++c)
+        {
+            enter(charge[c], e[c]);
         }
     }
 };
@@ -346,36 +374,30 @@ __global__ void __launch_bounds__(kMeshGuestBlock) aaPmeLocateKernel(const AaPme
 }
 
 // ------------------------------------------------------------------------------------------------------------------- forward
-// The k-th charge of a block: its place in the lists, and which of its parts (AaPmeDev::d_part) belongs to this block. Planes: the block goes
-// through the lists of its plane and of the three before.
+// Planes: a block goes through the lists of its plane and of the three before. How many charges they have, and the k-th of them: its place in the
+// lists, and which of its parts (AaPmeDev::d_part) belongs to this block.
 struct AaPmeEntry
 {
-    int    part; // -1: there is no k-th charge
+    int    part; // 4: there is no k-th charge
     size_t at;
 };
-template<bool Beams>
-AA_D int aaPmeBlockCounts(const AaPmeDev& p, const int* d_count, int step, int block, int (&count)[4])
+AA_D int aaPmePlaneCounts(const AaPmeDev& p, const int* d_count, int step, int block, int (&count)[4])
 {
     int all = 0;
 #    pragma unroll
     for (int j = 0; j < 4; ++j)
     {
         const int list = block >= j ? block - j : block - j + p.f.nx;
-        count[j]       = Beams && j ? 0 : min(d_count[size_t(list) * step], p.capacity);
+        count[j]       = min(d_count[size_t(list) * step], p.capacity);
         all += count[j];
     }
     return all;
 }
-template<bool Beams>
-AA_D AaPmeEntry aaPmeEntry(const AaPmeDev& p, const int (&count)[4], int block, int k)
+AA_D AaPmeEntry aaPmePlaneEntry(const AaPmeDev& p, const int (&count)[4], int block, int k)
 {
-    if (Beams)
-    {
-        return { k < count[0] ? 0 : -1, size_t(block) * p.capacity + k };
-    }
     const fft::Turn t    = fft::turnOf(k, count);
     const int       list = block >= t.back ? block - t.back : block - t.back + p.f.nx;
-    return { t.back < 4 ? t.back : -1, size_t(list) * p.capacity + t.at };
+    return { t.back, size_t(list) * p.capacity + t.at };
 }
 // First plane and row of a beam, and of a charge relative to them: -3 to beamX - 1 and beamY - 1
 struct AaPmeBeam
@@ -441,18 +463,41 @@ __global__ void __launch_bounds__(fft::planeThreads, 2) aaPmeForwardKernel(const
     {
         beam = aaPmeBeam(f, block);
     }
-    const int all = aaPmeBlockCounts<Beams>(p, p.d_count, kMeshCounterStep, block, count);
+    int  all;
+    bool met = false;
+    if constexpr (Beams)
+    {
+        const int* counted = p.d_count + size_t(block) * kMeshCounterStep;
+        count[0] = min(counted[0], p.capacity), count[1] = min(counted[1], p.capacity - count[0]), all = count[0] + count[1];
+        met      = counted[0] + counted[1] > p.capacity;
+    }
+    else
+    {
+        all = aaPmePlaneCounts(p, p.d_count, kMeshCounterStep, block, count);
+    }
     if (threadIdx.x == 0)
     {
-        p.d_counted[block] = count[0];
+        if (met)
+        {
+            atomicOr(&d_acc->overflowFlags, kFlagListOverflow);
+        }
+        p.d_counted[block] = met ? 0 : count[0]; // charges of other beams have taken places: 'backward' must not look for them in this one
         aaPmePassFlags(p, block, d_acc);
     }
     work.clear(p.d_turns);
     __syncthreads();
     for (int k = threadIdx.x; k < all; k += f.threads)
     {
-        const AaPmeEntry at = aaPmeEntry<Beams>(p, count, block, k);
-        const uint4      e  = p.d_entry[at.at];
+        AaPmeEntry at;
+        if constexpr (Beams)
+        {
+            at = { 0, size_t(block) * p.capacity + (k < count[0] ? k : p.capacity - 1 - (k - count[0])) };
+        }
+        else
+        {
+            at = aaPmePlaneEntry(p, count, block, k);
+        }
+        const uint4 e = p.d_entry[at.at];
         float            x[4], y[4], z[4];
         aaMeshWeights(aaMeshRest(e.x, f.nx), x);
         aaMeshWeights(aaMeshRest(e.y, f.ny), y);
@@ -498,17 +543,30 @@ __global__ void __launch_bounds__(fft::planeThreads, 2) aaPmeForwardKernel(const
 }
 
 // --------------------------------------------------------------------------------------------------------------------- lines
-// A sum of floats that keeps its rounding errors
-struct AaPmeSum
+// A number as the sum of two floats, about 48 bits: FP64 would take most of the time of an energy step, cards for games are slow at it.
+struct AaPmePair
 {
-    float   hi = 0.0f, lo = 0.0f;
+    float hi = 0.0f, lo = 0.0f;
+};
+AA_D AaPmePair operator+(const AaPmePair& a, const AaPmePair& b)
+{
+    const float s = a.hi + b.hi, t = s - a.hi, rest = ((a.hi - (s - t)) + (b.hi - t)) + (a.lo + b.lo), sum = s + rest;
+    return { sum, rest - (sum - s) };
+}
+AA_D AaPmePair operator*(const AaPmePair& a, float c)
+{
+    const float product = __fmul_rn(a.hi, c); // not to be fused with the sum below
+    return { product, fmaf(a.hi, c, -product) + a.lo * c };
+}
+// A sum of floats that keeps its rounding errors
+struct AaPmeSum : AaPmePair
+{
     AA_D void add(float v)
     {
         const float s = hi + v, b = s - hi;
         lo += (hi - (s - b)) + (v - b);
         hi = s;
     }
-    AA_D double times(double c) const { return (double(hi) + double(lo)) * c; }
 };
 // One mode after the other of a line along x: y and z are the same for all of them, so four sums give the energy and the whole tensor.
 struct AaPmeModes
@@ -532,33 +590,44 @@ AA_D float2 aaPmeMode(const float2 v, float2 u, float across, float scale, float
     return make_float2(v.x * weight, v.y * weight);
 }
 // Energy and virial of the modes of a thread, Xi = e ((1/m^2 + pi^2/beta^2) m m - 1/2). 'share': 1/2 for modes that are their own partner at -z
-AA_D void aaPmeModeTotals(const AaPmeModes& m, float y, float z, bool edgeY, bool edgeZ, double share, double (&t)[7])
+AA_D void aaPmeModeTotals(const AaPmeModes& m, float y, float z, bool edgeY, bool edgeZ, float share, AaPmePair (&t)[8])
 {
-    const double e = m.energy.times(share), yy = edgeY ? 0.0 : double(y), zz = edgeZ ? 0.0 : double(z);
+    const AaPmePair e = m.energy * share, half = e * -0.5f, g = m.g * share, gx = m.gx * share;
+    const float     yy = edgeY ? 0.0f : y, zz = edgeZ ? 0.0f : z;
     t[0] = e;
-    t[1] = m.gxx.times(share) - 0.5 * e;
-    t[2] = m.g.times(share * y * y) - 0.5 * e;
-    t[3] = m.g.times(share * z * z) - 0.5 * e;
-    t[4] = m.gx.times(share * yy);
-    t[5] = m.gx.times(share * zz);
-    t[6] = m.g.times(share * yy * zz);
+    t[1] = m.gxx * share + half;
+    t[2] = g * y * y + half;
+    t[3] = g * z * z + half;
+    t[4] = gx * yy;
+    t[5] = gx * zz;
+    t[6] = g * yy * zz;
+    t[7] = AaPmePair{};
 }
+// Adds the totals of all threads. Two threads at a time share the numbers: after three rounds every thread of a warp has one of the eight.
 template<int Warps>
-AA_D void aaPmeAddTotals(double (&t)[7], AaAccumulators* d_acc)
+AA_D void aaPmeAddTotals(AaPmePair (&t)[8], AaAccumulators* d_acc)
 {
-    __shared__ double s_sum[Warps][7];
+    __shared__ double s_sum[Warps][8];
+    const auto        other = [](const AaPmePair& v, int off) {
+        return AaPmePair{ __shfl_xor_sync(0xffffffffU, v.hi, off), __shfl_xor_sync(0xffffffffU, v.lo, off) };
+    };
+    const int lane = threadIdx.x & 31;
 #    pragma unroll
-    for (int c = 0; c < 7; ++c)
+    for (int many = 4; many > 0; many >>= 1)
     {
+        const bool upper = lane & (4 * many);
 #    pragma unroll
-        for (int off = 16; off > 0; off >>= 1)
+        for (int c = 0; c < many; ++c)
         {
-            t[c] += __shfl_xor_sync(0xffffffffU, t[c], off);
+            const AaPmePair mine = upper ? t[c + many] : t[c], yours = upper ? t[c] : t[c + many];
+            t[c] = mine + other(yours, 4 * many);
         }
-        if ((threadIdx.x & 31) == 0)
-        {
-            s_sum[threadIdx.x >> 5][c] = t[c];
-        }
+    }
+    t[0] = t[0] + other(t[0], 2);
+    t[0] = t[0] + other(t[0], 1);
+    if ((lane & 3) == 0)
+    {
+        s_sum[threadIdx.x >> 5][lane >> 2] = double(t[0].hi) + double(t[0].lo);
     }
     __syncthreads();
     if (threadIdx.x < 7)
@@ -572,7 +641,6 @@ AA_D void aaPmeAddTotals(double (&t)[7], AaAccumulators* d_acc)
         aaAtomicAddDouble(threadIdx.x == 0 ? &d_acc->energy[kEnerPmeRecip] : &d_acc->virialPme[threadIdx.x - 1], all);
     }
 }
-
 // 3 blocks per SM instead of 4 with energies: 80 registers instead of 64, because the sums don't fit beside radix 13 (spills on sm_90)
 template<bool CalcEV>
 __global__ void __launch_bounds__(fft::lineThreads, (CalcEV ? 3 : 4)) aaPmeLinesKernel(const AaPmeDev p, AaAccumulators* __restrict__ d_acc)
@@ -595,7 +663,8 @@ __global__ void __launch_bounds__(fft::lineThreads, (CalcEV ? 3 : 4)) aaPmeLines
     }
     for (int i = blockIdx.x * fft::lineThreads + threadIdx.x; i < p.lists; i += gridDim.x * fft::lineThreads)
     {
-        p.d_count[size_t(i) * kMeshCounterStep] = 0; // 'forward' is done with the lists
+        int* counted = p.d_count + size_t(i) * kMeshCounterStep; // 'forward' is done with the lists
+        counted[0] = counted[1] = 0;
     }
     AaPmeModes sum;
     const auto solve = [&](int x, int, float2 u, float2& value) {
@@ -618,8 +687,8 @@ __global__ void __launch_bounds__(fft::lineThreads, (CalcEV ? 3 : 4)) aaPmeLines
     lines.middle<CalcEV>(solve);
     if constexpr (CalcEV) // before the way back, which needs the registers
     {
-        double t[7];
-        aaPmeModeTotals(sum, waveY, waveZ, y == f.edgeY, z == f.half, z == 0 || z == f.half ? 0.5 : 1.0, t);
+        AaPmePair t[8];
+        aaPmeModeTotals(sum, waveY, waveZ, y == f.edgeY, z == f.half, z == 0 || z == f.half ? 0.5f : 1.0f, t);
         aaPmeAddTotals<fft::lineThreads / 32>(t, d_acc);
     }
     for (int i = inner; i > 0; --i)
@@ -670,21 +739,25 @@ AA_D float4 aaPmePart(const fft::Reading& r, float q, const float3& perNm)
 {
     return make_float4(-q * perNm.x * r.alongX, -q * perNm.y * r.alongY, -q * perNm.z * r.alongZ, 0.5f * q * r.value);
 }
+// 'f': from fft::planBack. Planes: a part of the force on every charge that reaches into the plane. Beams: the force on every charge that starts there.
 template<bool Beams>
 __global__ void __launch_bounds__(fft::planeThreads, 2)
-        aaPmeBackwardKernel(const AaPmeDev p, const AaBoxState* __restrict__ d_box, AaAccumulators* __restrict__ d_acc)
+        aaPmeBackwardKernel(const AaPmeDev p, const fft::Plan f, const AaBoxState* __restrict__ d_box, AaAccumulators* __restrict__ d_acc)
 {
     extern __shared__ float2   s_mesh[];
-    const fft::Plan&           f     = p.f;
     const int                  block = blockIdx.x;
     const fft::Work<Beams>     work{ f, int(threadIdx.x), s_mesh };
     [[maybe_unused]] AaPmeBeam beam{ 0, 0 };
-    int                        count[4];
+    [[maybe_unused]] int       count[4];
     if constexpr (Beams)
     {
-        beam = aaPmeBeam(f, block);
+        beam = aaPmeBeam(p.f, block);
+        work.enter(p.d_spectrum, p.d_turns, beam.x, beam.y);
     }
-    work.enter(p.d_spectrum + size_t(Beams ? beam.x : block) * f.stride + size_t(Beams ? beam.y : 0) * f.columns, p.d_turns);
+    else
+    {
+        work.enter(p.d_spectrum + size_t(block) * f.stride, p.d_turns);
+    }
     for (int step = 1; step + 1 < work.steps(); ++step)
     {
         __syncthreads();
@@ -692,13 +765,27 @@ __global__ void __launch_bounds__(fft::planeThreads, 2)
     }
     __syncthreads();
     // The first charge is on its way while the last pass runs.
-    int        all = aaPmeBlockCounts<Beams>(p, p.d_counted, 1, block, count), k = threadIdx.x, charge = 0;
+    int        all, k = threadIdx.x;
     uint4      e  = make_uint4(0, 0, 0, 0);
     AaPmeEntry at = { 0, 0 };
+    if constexpr (Beams)
+    {
+        all = p.d_counted[block];
+    }
+    else
+    {
+        all = aaPmePlaneCounts(p, p.d_counted, 1, block, count);
+    }
     const auto request = [&] {
-        at     = aaPmeEntry<Beams>(p, count, block, k);
-        e      = p.d_entry[at.at];
-        charge = p.d_charge[at.at];
+        if constexpr (Beams)
+        {
+            at.at = size_t(block) * p.capacity + k;
+        }
+        else
+        {
+            at = aaPmePlaneEntry(p, count, block, k);
+        }
+        e = p.d_entry[at.at];
     };
     if (k < all)
     {
@@ -706,12 +793,18 @@ __global__ void __launch_bounds__(fft::planeThreads, 2)
     }
     work.fill();
     __syncthreads();
-    if constexpr (!Beams)
+    k = aaPmeAgain(int(threadIdx.x));
+    if constexpr (Beams)
     {
-        k = aaPmeAgain(int(threadIdx.x)), all = count[0] + count[1] + count[2] + count[3];
+        beam  = aaPmeBeam(p.f, aaPmeAgain(block));
+        at.at = size_t(block) * p.capacity + k;
+    }
+    else
+    {
+        all = count[0] + count[1] + count[2] + count[3];
         if (k < all)
         {
-            at = aaPmeEntry<Beams>(p, count, block, k);
+            at = aaPmePlaneEntry(p, count, block, k);
         }
     }
     const float3 inv   = d_box->invBox;
@@ -729,12 +822,10 @@ __global__ void __launch_bounds__(fft::planeThreads, 2)
         const int    firstY = aaMeshFirst(e.y, f.ny), firstZ = aaMeshFirst(e.z, 2 * f.half);
         const auto   get = [&](int point) { return reinterpret_cast<const float*>(s_mesh)[point]; };
         fft::Reading r;
-        int          part = at.part;
+        size_t       to = at.at;
         if constexpr (Beams)
         {
-            const int firstX = aaPmeRelative(aaMeshFirst(e.x, f.nx), beam.x, f.beamX, f.nx), row = aaPmeRelative(firstY, beam.y, f.beamY, f.ny);
-            part = (firstX < 0 ? 1 : 0) + (row < 0 ? 2 : 0);
-            r    = fft::readOnBeam(f, firstX, row, firstZ, x, slopeX, y, slopeY, z, slopeZ, get);
+            r = fft::readInBeam(f, aaMeshFirst(e.x, f.nx) - beam.x, firstY - beam.y, firstZ, x, slopeX, y, slopeY, z, slopeZ, get);
         }
         else
         {
@@ -742,17 +833,18 @@ __global__ void __launch_bounds__(fft::planeThreads, 2)
 #    pragma unroll
             for (int j = 1; j < 4; ++j)
             {
-                along = part == j ? x[j] : along;
-                slope = part == j ? slopeX[j] : slope;
+                along = at.part == j ? x[j] : along;
+                slope = at.part == j ? slopeX[j] : slope;
             }
-            r = fft::readOnPlane(f, firstY, firstZ, along, slope, y, slopeY, z, slopeZ, get);
+            r  = fft::readOnPlane(f, firstY, firstZ, along, slope, y, slopeY, z, slopeZ, get);
+            to += at.part * p.places;
         }
         const float4 force = aaPmePart(r, __uint_as_float(e.w), perNm);
         if (!(isfinite(force.x) && isfinite(force.y) && isfinite(force.z)))
         {
             atomicOr(&d_acc->overflowFlags, kFlagNonFinite);
         }
-        p.d_part[4 * size_t(charge) + part] = force;
+        p.d_part[to] = force;
         k += f.threads;
         if (k < all)
         {
@@ -765,23 +857,25 @@ __global__ void __launch_bounds__(fft::planeThreads, 2)
 // Mesh forces for single threads, see AaNoMesh: always the plain force. A weight for split time steps belongs into the kick.
 struct AaMeshForce
 {
-    const float4*  d_part    = nullptr;
-    const uint8_t* d_touched = nullptr;
-    int            firstSolute = 0; // 3 nWaters
-    float          a = 0.0f;       // of the M site, 0 with 3 sites
+    const float4* d_part      = nullptr; // see AaPmeDev
+    const int*    d_where     = nullptr;
+    size_t        places      = 0;
+    int           parts       = 1; // 1 or 4
+    int           firstSolute = 0; // 3 nWaters
+    float         a           = 0.0f; // of the M site, 0 with 3 sites
 
     AA_D float3 charge(int i) const
     {
-        const float4* part = d_part + 4 * size_t(i);
-        float3        f    = make_float3(0.0f, 0.0f, 0.0f);
-        const int     bits = d_touched ? d_touched[i] : 15;
-#    pragma unroll
-        for (int k = 0; k < 4; ++k)
+        const float4* at = d_part + d_where[i];
+        const float4  b  = *at;
+        float3        f  = make_float3(b.x, b.y, b.z);
+        if (parts > 1)
         {
-            if (bits >> k & 1)
+#    pragma unroll
+            for (int k = 1; k < 4; ++k)
             {
-                const float4 b = part[k];
-                f = make_float3(f.x + b.x, f.y + b.y, f.z + b.z);
+                const float4 c = at[k * places];
+                f = make_float3(f.x + c.x, f.y + c.y, f.z + c.z);
             }
         }
         return f;
@@ -883,8 +977,8 @@ __global__ void __launch_bounds__(256) aaPmeSolveKernel(const AaPmeDev p, AaAccu
     }
     if constexpr (CalcEV)
     {
-        double t[7];
-        aaPmeModeTotals(sum, v.x, w.x, y == f.edgeY, z == f.half, z == 0 || z == f.half ? 0.5 : 1.0, t);
+        AaPmePair t[8];
+        aaPmeModeTotals(sum, v.x, w.x, y == f.edgeY, z == f.half, z == 0 || z == f.half ? 0.5f : 1.0f, t);
         aaPmeAddTotals<8>(t, d_acc);
     }
 }
@@ -939,8 +1033,7 @@ __global__ void __launch_bounds__(128)
         {
             atomicOr(&d_acc->overflowFlags, kFlagNonFinite);
         }
-        p.d_part[4 * size_t(i)] = force;
-        p.d_touched[i]          = 1;
+        p.d_part[i] = force;
     }
 }
 
@@ -974,26 +1067,28 @@ public:
         d.nSolute    = size_.nSolute;
         d.lists      = size_.lists;
         d.capacity   = size_.capacity;
+        d.parts      = size_.parts();
+        d.places     = size_.places();
         d.q0         = sys.water.q0;
         d.qH         = sys.water.qH;
         d.a          = sys.water.sites == 4 ? sys.water.a : 0.0f;
         d.fc         = sys.params.fc;
         d.piBeta2    = float(kPi * kPi / (double(sys.params.ewaldBeta) * double(sys.params.ewaldBeta)));
 
-        const size_t entries = size_t(size_.lists) * size_t(size_.capacity);
         zeros(d.d_count, size_t(size_.lists) * kMeshCounterStep);
         zeros(d.d_counted, size_t(size_.lists));
-        zeros(d.d_entry, entries);
-        zeros(d.d_charge, entries);
-        zeros(d.d_part, 4 * size_.charges());
+        zeros(d.d_entry, size_.entries());
+        zeros(d.d_part, size_t(size_.parts()) * size_.places());
+        std::vector<int32_t> where(size_.charges(), int32_t(size_.entries()));
+        if (size_.mode == AaMeshMode::CuFft)
+        {
+            std::iota(where.begin(), where.end(), 0);
+        }
+        table(d.d_where, where);
         zeros(d.d_spectrum, size_.spectrum());
         zeros(d.d_wave, 3 * size_t(kMeshAxisMax));
         zeros(d.d_waveBox, 1);
         zeros(d.d_flags, 1);
-        if (size_.touched())
-        {
-            zeros(d.d_touched, size_.charges());
-        }
         std::vector<int32_t> frequency;
         std::vector<double>  modulus;
         aaPmeAxisTables(size_, frequency, modulus);
@@ -1005,11 +1100,11 @@ public:
             table(d.d_turns, fft::planeTables(f));
             table(d.d_turnsX, fft::lineTables(f.x));
             table(d.d_turnsY, fft::lineTables(f.y));
-            const size_t block = fft::planeBytes(f), x = fft::lineBytes(f, f.nx, 2), y = fft::lineBytes(f, f.ny, 1);
+            const size_t block = fft::planeBytes(f), back = fft::planeBytes(fft::planBack(f)), x = fft::lineBytes(f, f.nx, 2), y = fft::lineBytes(f, f.ny, 1);
             allow(aaPmeForwardKernel<false>, block);
             allow(aaPmeForwardKernel<true>, block);
-            allow(aaPmeBackwardKernel<false>, block);
-            allow(aaPmeBackwardKernel<true>, block);
+            allow(aaPmeBackwardKernel<false>, back);
+            allow(aaPmeBackwardKernel<true>, back);
             allow(aaPmeLinesKernel<false>, x);
             allow(aaPmeLinesKernel<true>, x);
             allow(aaPmeLinesYKernel<-1>, y);
@@ -1043,7 +1138,7 @@ public:
         g.d_box = d_box;
         return g;
     }
-    // Charges in the lists -> partial forces for forces(). Energy steps: also energy[kEnerPmeRecip], virialPme and the arrays fPme.
+    // Charges in the lists -> what forces() reads. Energy steps: also energy[kEnerPmeRecip], virialPme and the arrays fPme.
     void enqueue(const AaStepV3& k, const AaWaterArrays& W, const AaSoluteArrays& S, const AaBoxState* d_box, AaAccumulatorsV3* d_acc,
                  cudaStream_t stream) const
     {
@@ -1070,7 +1165,8 @@ public:
         else
         {
             const bool   beams = size_.mode == AaMeshMode::Beams;
-            const size_t block = fft::planeBytes(f), x = fft::lineBytes(f, f.nx, 2), y = fft::lineBytes(f, f.ny, 1);
+            const fft::Plan b = fft::planBack(f);
+            const size_t block = fft::planeBytes(f), back = fft::planeBytes(b), x = fft::lineBytes(f, f.nx, 2), y = fft::lineBytes(f, f.ny, 1);
             const int    blocksX = f.stride / f.lines, blocksY = f.nx * ((f.half + f.lines) / f.lines);
             if (beams)
             {
@@ -1092,11 +1188,11 @@ public:
             if (beams)
             {
                 aaPmeLinesYKernel<1><<<blocksY, fft::lineThreads, y, stream>>>(dev_);
-                aaPmeBackwardKernel<true><<<size_.lists, f.threads, block, stream>>>(dev_, d_box, base);
+                aaPmeBackwardKernel<true><<<size_.lists, f.threads, back, stream>>>(dev_, b, d_box, base);
             }
             else
             {
-                aaPmeBackwardKernel<false><<<size_.lists, f.threads, block, stream>>>(dev_, d_box, base);
+                aaPmeBackwardKernel<false><<<size_.lists, f.threads, back, stream>>>(dev_, b, d_box, base);
             }
         }
         if (k.energies)
@@ -1109,7 +1205,9 @@ public:
     {
         AaMeshForce m;
         m.d_part      = dev_.d_part;
-        m.d_touched   = dev_.d_touched;
+        m.d_where     = dev_.d_where;
+        m.places      = dev_.places;
+        m.parts       = dev_.parts;
         m.firstSolute = 3 * dev_.nWaters;
         m.a           = dev_.a;
         return m;
@@ -1137,8 +1235,8 @@ private:
         to = static_cast<T*>(m);
         require(cudaMemset(m, 0, size) == cudaSuccess, "the GPU reported an error");
     }
-    template<class T>
-    void table(const T*& to, const std::vector<T>& from)
+    template<class P, class T>
+    void table(P*& to, const std::vector<T>& from)
     {
         T* m = nullptr;
         zeros(m, from.size());

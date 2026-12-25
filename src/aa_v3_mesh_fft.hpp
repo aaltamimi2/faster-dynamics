@@ -7,7 +7,8 @@
 // Beams (5 launches), for larger meshes: a beam is beamX x beamY rows with the full length along z.
 //   beams forward     charges -> mesh -> spectrum along z, one block per beam
 //   lines along y, lines along x with the influence function, lines along y
-//   beams backward    spectrum -> potential along z -> forces on the charges of the beam
+//   beams backward    spectrum -> potential along z -> forces on the charges that start in the beam. The block also has the three planes and rows
+//                     behind its beam, so that it can read all points of such a charge.
 //
 // Everything stays in shared memory from the first to the last pass of a kernel. A pass replaces the points of each butterfly in place. The
 // forward passes thus leave the frequencies in digit-reversed order and the backward passes start from it: nothing is ever reordered. The sums
@@ -41,10 +42,11 @@ constexpr int lineThreads=256;
 constexpr int maxPasses=6;
 
 // The block of a plane or beam first adds up the charges on it, as integers in the rows which the transforms then work on, one thread per
-// charge. A row has room for points beyond its end, which belong to its beginning. Backward the block reads the potential for the same charges
-// in the same way.
-//   planes  Every charge stands in one list, that of the first of its 'width' planes. The block of a plane goes through 'width' lists.
-//   beams   Every charge stands in the lists of all beams it touches, one to four. The block of a beam goes through its own list.
+// charge. A row has room for points beyond its end, which belong to its beginning.
+//   planes  Every charge stands in one list, that of the first of its 'width' planes. The block of a plane goes through 'width' lists, and in the
+//           same way backward.
+//   beams   Every charge stands in the lists of all beams it touches, one to four. The block of a beam goes through its own list. Backward it takes
+//           only the charges whose first point it has.
 // The order in a list doesn't matter: sums of integers are the same in any order.
 constexpr int width=4;               // points of a charge along each axis: the order of the splines
 constexpr int spill=width/2;         // room behind a row, in pairs of points
@@ -176,23 +178,28 @@ AA_HD int planeTable(const Plan& f) { return 2*f.half+(beams(f) ? 0 : f.ny)+f.ha
 inline std::size_t planeBytes(const Plan& f) { return sizeof(float2)*std::size_t(planePoints(f)+planeTable(f)); }
 inline std::size_t lineBytes(const Plan& f,int n,int tables) { return sizeof(float2)*std::size_t(n*f.lines+tables*n); }
 
-// The beam with the least work for the charges, which touch (1+3/x)*(1+3/y) beams on average. Two beams should fit on a processor.
+// The beam with the least work: a charge touches (1+3/x)*(1+3/y) beams on average, and the way back has as many rows per row of the mesh.
 inline bool chooseBeam(Plan& f,std::size_t limit)
 {
     double least=1e30;
-    for(const std::size_t room:{limit/2,limit})
+    for(int a=width;a<=16;++a) for(int b=width;b<=16;++b)
     {
-        for(int a=width;a<=16;++a) for(int b=width;b<=16;++b)
-        {
-            const std::size_t bytes=sizeof(float2)*std::size_t(a*b*f.row+2*f.half+f.half/2+1);
-            const double cost=(1+3.0/a)*(1+3.0/b);
-            if(f.nx%a || f.ny%b || f.nx<2*a || f.ny<2*b || bytes>room || cost>=least) continue;
-            least=cost; f.beamX=a; f.beamY=b;
-        }
-        if(beams(f)) break;
+        const std::size_t bytes=sizeof(float2)*std::size_t((a+width-1)*(b+width-1)*f.row+2*f.half+f.half/2+1);
+        const double cost=(1+3.0/a)*(1+3.0/b);
+        if(f.nx%a || f.ny%b || f.nx<2*a || f.ny<2*b || bytes>limit || cost>=least) continue;
+        least=cost; f.beamX=a; f.beamY=b;
     }
     f.rows=f.beamX*f.beamY;
     return beams(f);
+}
+// The plan of the way back with beams: the same transform, but with the planes and rows behind the beam.
+inline Plan planBack(const Plan& f)
+{
+    Plan b=f;
+    if(!beams(f)) return b;
+    b.beamX=f.beamX+width-1; b.beamY=f.beamY+width-1; b.rows=b.beamX*b.beamY;
+    b.perRows=reciprocalOf(b.rows); b.perBeamX=reciprocalOf(b.beamX); b.perBeamY=reciprocalOf(b.beamY);
+    return b;
 }
 // 'limit': shared memory a block may use. Returns false if this mesh is not possible in this way.
 inline bool plan(Plan& f,int nx,int ny,int nz,std::size_t limit,bool withBeams=false,int threads=planeThreads)
@@ -730,15 +737,19 @@ struct Work
         pass<-1,shared,shared>(z ? f.z.pass[step] : f.y.pass[step-middle-1],z ? rows(f) : columns(f),s,nullptr,nullptr,0,
                                z ? turnZ() : turnY(),thread,f.threads);
     }
-    // 'spectrum': where the first row of this block begins. The turns of the passes to and from it are all 1.
+    // 'spectrum': where the plane of this block or the first row of its beam begins. The turns of the passes to and from it are all 1.
     AA_HD void leave(float2* spectrum) const
     {
-        if constexpr(Beams) copyRows([&](std::size_t at,int point) { spectrum[at]=s[point]; });
+        if constexpr(Beams) copyRows([&](int x,int y,int z,int point) { spectrum[std::size_t(x)*f.stride+y*f.columns+z]=s[point]; });
         else pass<-1,shared,memory>(f.y.pass[f.y.passes-1],columns(f),s,nullptr,spectrum,f.columns,turnY(),thread,f.threads);
     }
-    AA_HD void enter(const float2* spectrum,const float2* tables) const
+    // With beams 'spectrum' is that of the whole mesh, and the block begins at the plane firstX and the row firstY.
+    AA_HD void enter(const float2* spectrum,const float2* tables,[[maybe_unused]] int firstX=0,[[maybe_unused]] int firstY=0) const
     {
-        if constexpr(Beams) copyRows([&](std::size_t at,int point) { s[point]=spectrum[at]; });
+        if constexpr(Beams) copyRows([&](int x,int y,int z,int point) {
+            x+=firstX; y+=firstY;
+            s[point]=spectrum[std::size_t(x<f.nx ? x : x-f.nx)*f.stride+(y<f.ny ? y : y-f.ny)*f.columns+z];
+        });
         else pass<1,memory,shared>(f.y.pass[f.y.passes-1],columns(f),s,spectrum,nullptr,f.columns,turnY(),thread,f.threads);
         fetch(tables,turnZ(),planeTable(f),thread,f.threads);
     }
@@ -761,8 +772,8 @@ struct Work
     {
         for(int i=thread;i<f.rows*(f.half+1);i+=f.threads)
         {
-            const int r=quotient(i,f.perUsed),x=quotient(r,f.perBeamY);
-            copy(std::size_t(x)*f.stride+(r-x*f.beamY)*f.columns+(i-r*(f.half+1)),r*f.row+i-r*(f.half+1));
+            const int r=quotient(i,f.perUsed),x=quotient(r,f.perBeamY),z=i-r*(f.half+1);
+            copy(x,r-x*f.beamY,z,r*f.row+z);
         }
     }
 };
@@ -806,54 +817,54 @@ AA_HD void sumOnBeam(const Plan& f,float charge,int firstX,int firstY,int firstZ
 // Sums of the potential over the points of a charge: with the weights, with their derivatives along x, y and z. The derivatives are per
 // distance of two points.
 struct Reading { float value,alongX,alongY,alongZ; };
-template<class Get>
-AA_HD void readRow(Reading& r,int point,float x,float slopeX,float y,float slopeY,const float (&z)[width],const float (&slopeZ)[width],Get&& get)
+// The same on one plane, without the factor of the x axis. 'line': the number of the row in the block. 'get' reads the potential.
+struct PlaneReading { float value,alongY,alongZ; };
+template<class Line,class Get>
+AA_HD PlaneReading readRows(const Plan& f,Line&& line,int firstZ,const float (&y)[width],const float (&slopeY)[width],const float (&z)[width],
+                            const float (&slopeZ)[width],Get&& get)
 {
-    float sum=0,along=0;
+    PlaneReading r{0,0,0};
     AA_FFT_UNROLL
-    for(int k=0;k<width;++k)
+    for(int row=0;row<width;++row)
     {
-        const float v=get(point+k);
-        sum=k ? fmaf(v,z[k],sum) : v*z[k];
-        along=k ? fmaf(v,slopeZ[k],along) : v*slopeZ[k];
+        const int point=2*f.row*line(row)+firstZ;
+        float sum=0,along=0;
+        AA_FFT_UNROLL
+        for(int k=0;k<width;++k)
+        {
+            const float v=get(point+k);
+            sum=k ? fmaf(v,z[k],sum) : v*z[k];
+            along=k ? fmaf(v,slopeZ[k],along) : v*slopeZ[k];
+        }
+        r.value=fmaf(y[row],sum,r.value);
+        r.alongY=fmaf(slopeY[row],sum,r.alongY);
+        r.alongZ=fmaf(y[row],along,r.alongZ);
     }
-    const float xy=x*y;
-    r.value=fmaf(xy,sum,r.value);
-    r.alongX=fmaf(slopeX*y,sum,r.alongX);
-    r.alongY=fmaf(x*slopeY,sum,r.alongY);
-    r.alongZ=fmaf(xy,along,r.alongZ);
+    return r;
 }
-// The part of the sums that lies on one plane, where the charge has the weight x and the derivative slopeX. 'get' reads the potential.
+// The part of the sums that lies on one plane, where the charge has the weight x and the derivative slopeX
 template<class Get>
 AA_HD Reading readOnPlane(const Plan& f,int firstY,int firstZ,float x,float slopeX,const float (&y)[width],const float (&slopeY)[width],
                           const float (&z)[width],const float (&slopeZ)[width],Get&& get)
 {
-    Reading r{0,0,0,0};
-    AA_FFT_UNROLL
-    for(int row=0;row<width;++row)
-    {
-        int line=firstY+row;
-        if(line>=f.ny) line-=f.ny;
-        readRow(r,2*f.row*line+firstZ,x,slopeX,y[row],slopeY[row],z,slopeZ,get);
-    }
-    return r;
+    const PlaneReading r=readRows(f,[&](int row) { const int line=firstY+row; return line>=f.ny ? line-f.ny : line; },firstZ,y,slopeY,z,slopeZ,get);
+    return {x*r.value,slopeX*r.value,x*r.alongY,x*r.alongZ};
 }
-// The part on one beam, see sumOnBeam
+// All points of a charge that starts in the beam, in the block that has the planes and rows behind the beam too ('f' from planBack). firstX and
+// firstY count from the first plane and row of the beam.
 template<class Get>
-AA_HD Reading readOnBeam(const Plan& f,int firstX,int firstY,int firstZ,const float (&x)[width],const float (&slopeX)[width],
+AA_HD Reading readInBeam(const Plan& f,int firstX,int firstY,int firstZ,const float (&x)[width],const float (&slopeX)[width],
                          const float (&y)[width],const float (&slopeY)[width],const float (&z)[width],const float (&slopeZ)[width],Get&& get)
 {
     Reading r{0,0,0,0};
+    AA_FFT_UNROLL
     for(int i=0;i<width;++i)
     {
-        const int plane=firstX+i;
-        if(unsigned(plane)>=unsigned(f.beamX)) continue;
-        for(int row=0;row<width;++row)
-        {
-            const int line=firstY+row;
-            if(unsigned(line)>=unsigned(f.beamY)) continue;
-            readRow(r,2*f.row*(plane*f.beamY+line)+firstZ,x[i],slopeX[i],y[row],slopeY[row],z,slopeZ,get);
-        }
+        const PlaneReading t=readRows(f,[&](int row) { return (firstX+i)*f.beamY+firstY+row; },firstZ,y,slopeY,z,slopeZ,get);
+        r.value=fmaf(x[i],t.value,r.value);
+        r.alongX=fmaf(slopeX[i],t.value,r.alongX);
+        r.alongY=fmaf(x[i],t.alongY,r.alongY);
+        r.alongZ=fmaf(x[i],t.alongZ,r.alongZ);
     }
     return r;
 }
