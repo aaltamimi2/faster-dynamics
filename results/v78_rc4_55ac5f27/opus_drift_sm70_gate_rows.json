@@ -1,0 +1,135 @@
+{
+ "opus_g3": {
+  "fluid_membranes_sm_70": {
+   "sif_sha256": "59f7d948c943661c16c88e31d5c1342177d39b8baf5f0f48c701988ba14f7dbf",
+   "rows": {
+    "DOPE_rf": {
+     "verdict": "PASS",
+     "beads": 17798,
+     "electrostatics": "rf",
+     "tolerance_bar": 0.5,
+     "nvt_drift": {
+      "mean": 86.67,
+      "se": 16.33,
+      "limit": 267.0,
+      "per_1000_beads": 4.869
+     },
+     "npt_minus_nvt": {
+      "mean": 154.99,
+      "se": 26.28,
+      "limit": 1292.1,
+      "per_1000_beads": 8.708
+     }
+    },
+    "DOPE_pme": {
+     "verdict": "PASS",
+     "beads": 17798,
+     "electrostatics": "direct",
+     "tolerance_bar": 0.5,
+     "nvt_drift": {
+      "mean": 99.66,
+      "se": 15.35,
+      "limit": 267.0,
+      "per_1000_beads": 5.599
+     },
+     "npt_minus_nvt": {
+      "mean": 120.75,
+      "se": 44.05,
+      "limit": 1292.1,
+      "per_1000_beads": 6.784
+     }
+    },
+    "DOPE71k_rf": {
+     "verdict": "PASS",
+     "beads": 71192,
+     "electrostatics": "rf",
+     "tolerance_bar": 0.5,
+     "nvt_drift": {
+      "mean": 335.24,
+      "se": 24.12,
+      "limit": 1067.9,
+      "per_1000_beads": 4.709
+     },
+     "npt_minus_nvt": {
+      "mean": 125.2,
+      "se": 24.26,
+      "limit": 5168.5,
+      "per_1000_beads": 1.759
+     }
+    },
+    "DOPE71k_pme": {
+     "verdict": "PASS",
+     "beads": 71192,
+     "electrostatics": "spme",
+     "tolerance_bar": 0.5,
+     "nvt_drift": {
+      "mean": 316.94,
+      "se": 23.59,
+      "limit": 1067.9,
+      "per_1000_beads": 4.452
+     },
+     "npt_minus_nvt": {
+      "mean": 158.78,
+      "se": 36.59,
+      "limit": 5168.5,
+      "per_1000_beads": 2.23
+     }
+    },
+    "POPG_rf": {
+     "verdict": "PASS",
+     "beads": 9839,
+     "electrostatics": "rf",
+     "tolerance_bar": 0.5,
+     "nvt_drift": {
+      "mean": 62.65,
+      "se": 5.51,
+      "limit": 147.6,
+      "per_1000_beads": 6.367
+     },
+     "npt_minus_nvt": {
+      "mean": 92.35,
+      "se": 37.63,
+      "limit": 714.3,
+      "per_1000_beads": 9.386
+     }
+    },
+    "POPG_pme": {
+     "verdict": "PASS",
+     "beads": 9839,
+     "electrostatics": "direct",
+     "tolerance_bar": 0.5,
+     "nvt_drift": {
+      "mean": 73.05,
+      "se": 2.42,
+      "limit": 147.6,
+      "per_1000_beads": 7.425
+     },
+     "npt_minus_nvt": {
+      "mean": 81.74,
+      "se": 27.03,
+      "limit": 714.3,
+      "per_1000_beads": 8.308
+     }
+    },
+    "SC13": {
+     "verdict": "PASS",
+     "beads": 20540,
+     "electrostatics": "none",
+     "tolerance_bar": 0.5,
+     "nvt_drift": {
+      "mean": 95.69,
+      "se": 9.72,
+      "limit": 308.1,
+      "per_1000_beads": 4.659
+     },
+     "npt_minus_nvt": {
+      "mean": 546.3,
+      "se": 15.33,
+      "limit": 1491.2,
+      "per_1000_beads": 26.597
+     }
+    }
+   }
+  }
+ }
+}

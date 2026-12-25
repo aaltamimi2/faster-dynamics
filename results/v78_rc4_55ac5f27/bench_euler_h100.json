@@ -1,0 +1,2077 @@
+{
+  "schema": "v78_paired_bench_result/v1",
+  "site": "euler_h100",
+  "gpu": "NVIDIA H100 80GB HBM3, 580.159.04, 9.0, 700.00 W",
+  "stock_ntomp": 2,
+  "physical_cores_in_affinity": 2,
+  "gmx_hw_topology": "Running on 1 node with total 2 cores, 4 processing units, 1 compatible GPU",
+  "timestamp_utc": "2026-12-24T22:46:49Z",
+  "sifs": {
+    "v78": {
+      "path": "/srv/home/aaltamimi2/gmx5x_sif/v78_rc4_55ac5f27/gmx5x_v78_rc4_55ac5f27_sm70-90.sif",
+      "sha256": "59f7d948c943661c16c88e31d5c1342177d39b8baf5f0f48c701988ba14f7dbf"
+    },
+    "v77": {
+      "path": "/srv/home/aaltamimi2/gmx5x_sif/v77_rc2_570137fe/gmx5x_v77_rc2_570137fe_sm70-90.sif",
+      "sha256": "65c7397eff0e66ff41db72d0df850382aed2b3187b6f0424e987202d94afc01c"
+    },
+    "stock": {
+      "path": "/srv/home/aaltamimi2/gmx5x_sif/v77_rc2_570137fe/gmx5x_v77_rc2_570137fe_sm70-90.sif",
+      "sha256": "65c7397eff0e66ff41db72d0df850382aed2b3187b6f0424e987202d94afc01c"
+    }
+  },
+  "rows": [
+    {
+      "id": "W1_B_rf",
+      "workload": "W1_neutral_bulk_rf",
+      "beads_approx": 64000,
+      "dt_ps": 0.02,
+      "tpr": "/srv/home/aaltamimi2/v77_rc2_qual/kit/tprs/W1_B_rf.tpr",
+      "variants": {
+        "v78": {
+          "md_graph_us_per_step_med": 21.41,
+          "md_graph_us_per_step_legs": [
+            21.44,
+            21.37
+          ],
+          "non_graph_delta_ms_med": 19.5,
+          "wall_us_per_step_med": 21.57,
+          "wall_leg_spread_pct": 0.52,
+          "us_per_step_med": 21.57,
+          "us_per_step_legs": [
+            21.63,
+            21.52
+          ],
+          "ntomp": 1,
+          "ns_per_day": 80728.2,
+          "ns_per_day_wall": 80099.1,
+          "ns_per_day_md_graph": 80728.2,
+          "startup_ms_med": 397.2,
+          "power_w_sust": 303.2,
+          "sm_mhz_sust": 1980.0,
+          "mem_mhz_sust": 2619.0,
+          "temp_c_sust": 30.5,
+          "util_gpu_med": 100.0,
+          "power_w_med": 303.2,
+          "sm_mhz_med": 1980.0,
+          "throttle_reasons_active": [
+            "0x0000000000000000"
+          ],
+          "n_active_samples": 38,
+          "n_total_samples": 103,
+          "steady_state_ok": true,
+          "ns_day_per_w": 266.3,
+          "path_status": "OK(4/4 0x0)",
+          "leg_metas": [
+            {
+              "round": 0,
+              "leg": "short",
+              "path_line": "GMX5X_PATH lj=shd charge=none bonded=update_molecules update=bulk bricks=132 sms=132 tier=none mesh=0x0x0 order=0 inner=1.27999997 outer=1.84200001 renew=10 search=50 graph_nodes=0 graph_edges=0 mode=graph serial=1 strips=5x5",
+              "path_resume_lines": [],
+              "path_end": "GMX5X_PATH_END renewals=401 searches=81 inner_min=1.27999997 inner_max=1.27999997 bricks_max=132 regrown=0 flags=0x0 graph_nodes=133 graph_edges=132 captures=3 all_serial=1 reimports=0 fallbacks=0 tier=none mesh=0x0x0 order=0",
+              "summary": "GMX5X_SUMMARY steps=4001 failure_flags=0x0",
+              "v74_fallback": false,
+              "flags": "0x0",
+              "all_serial": 1
+            },
+            {
+              "round": 0,
+              "leg": "long",
+              "path_line": "GMX5X_PATH lj=shd charge=none bonded=update_molecules update=bulk bricks=132 sms=132 tier=none mesh=0x0x0 order=0 inner=1.27999997 outer=1.84200001 renew=10 search=50 graph_nodes=0 graph_edges=0 mode=graph serial=1 strips=5x5",
+              "path_resume_lines": [],
+              "path_end": "GMX5X_PATH_END renewals=12001 searches=2401 inner_min=1.27999997 inner_max=1.27999997 bricks_max=132 regrown=0 flags=0x0 graph_nodes=133 graph_edges=132 captures=3 all_serial=1 reimports=0 fallbacks=0 tier=none mesh=0x0x0 order=0",
+              "summary": "GMX5X_SUMMARY steps=120001 failure_flags=0x0",
+              "v74_fallback": false,
+              "flags": "0x0",
+              "all_serial": 1
+            },
+            {
+              "round": 1,
+              "leg": "short",
+              "path_line": "GMX5X_PATH lj=shd charge=none bonded=update_molecules update=bulk bricks=132 sms=132 tier=none mesh=0x0x0 order=0 inner=1.27999997 outer=1.84200001 renew=10 search=50 graph_nodes=0 graph_edges=0 mode=graph serial=1 strips=5x5",
+              "path_resume_lines": [],
+              "path_end": "GMX5X_PATH_END renewals=401 searches=81 inner_min=1.27999997 inner_max=1.27999997 bricks_max=132 regrown=0 flags=0x0 graph_nodes=133 graph_edges=132 captures=3 all_serial=1 reimports=0 fallbacks=0 tier=none mesh=0x0x0 order=0",
+              "summary": "GMX5X_SUMMARY steps=4001 failure_flags=0x0",
+              "v74_fallback": false,
+              "flags": "0x0",
+              "all_serial": 1
+            },
+            {
+              "round": 1,
+              "leg": "long",
+              "path_line": "GMX5X_PATH lj=shd charge=none bonded=update_molecules update=bulk bricks=132 sms=132 tier=none mesh=0x0x0 order=0 inner=1.27999997 outer=1.84200001 renew=10 search=50 graph_nodes=0 graph_edges=0 mode=graph serial=1 strips=5x5",
+              "path_resume_lines": [],
+              "path_end": "GMX5X_PATH_END renewals=12001 searches=2401 inner_min=1.27999997 inner_max=1.27999997 bricks_max=132 regrown=0 flags=0x0 graph_nodes=133 graph_edges=132 captures=3 all_serial=1 reimports=0 fallbacks=0 tier=none mesh=0x0x0 order=0",
+              "summary": "GMX5X_SUMMARY steps=120001 failure_flags=0x0",
+              "v74_fallback": false,
+              "flags": "0x0",
+              "all_serial": 1
+            }
+          ]
+        },
+        "v77": {
+          "md_graph_us_per_step_med": 22.66,
+          "md_graph_us_per_step_legs": [
+            22.65,
+            22.66
+          ],
+          "non_graph_delta_ms_med": 452.5,
+          "wall_us_per_step_med": 26.56,
+          "wall_leg_spread_pct": 27.5,
+          "us_per_step_med": 26.56,
+          "us_per_step_legs": [
+            30.21,
+            22.91
+          ],
+          "ntomp": 1,
+          "ns_per_day": 76274.0,
+          "ns_per_day_wall": 65070.0,
+          "ns_per_day_md_graph": 76274.0,
+          "startup_ms_med": 430.3,
+          "power_w_sust": 293.9,
+          "sm_mhz_sust": 1980.0,
+          "mem_mhz_sust": 2619.0,
+          "temp_c_sust": 30.0,
+          "util_gpu_med": 99.8,
+          "power_w_med": 293.9,
+          "sm_mhz_med": 1980.0,
+          "throttle_reasons_active": [
+            "0x0000000000000000"
+          ],
+          "n_active_samples": 45,
+          "n_total_samples": 102,
+          "steady_state_ok": true,
+          "ns_day_per_w": 259.5,
+          "path_status": "OK(4/4 0x0)",
+          "leg_metas": [
+            {
+              "round": 0,
+              "leg": "short",
+              "path_line": "GMX5X_PATH lj=shd charge=none bonded=update_molecules update=bulk bricks=132 sms=132 tier=none mesh=0x0x0 order=0 inner=1.27999997 outer=1.84200001 renew=10 search=50 graph_nodes=0 graph_edges=0 mode=graph serial=1 strips=5x5",
+              "path_resume_lines": [],
+              "path_end": "GMX5X_PATH_END renewals=401 searches=81 inner_min=1.27999997 inner_max=1.27999997 bricks_max=132 regrown=0 flags=0x0 graph_nodes=133 graph_edges=132 captures=3 all_serial=1 reimports=0 fallbacks=0 tier=none mesh=0x0x0 order=0",
+              "summary": "GMX5X_SUMMARY steps=4001 failure_flags=0x0",
+              "v74_fallback": false,
+              "flags": "0x0",
+              "all_serial": 1
+            },
+            {
+              "round": 0,
+              "leg": "long",
+              "path_line": "GMX5X_PATH lj=shd charge=none bonded=update_molecules update=bulk bricks=132 sms=132 tier=none mesh=0x0x0 order=0 inner=1.27999997 outer=1.84200001 renew=10 search=50 graph_nodes=0 graph_edges=0 mode=graph serial=1 strips=5x5",
+              "path_resume_lines": [],
+              "path_end": "GMX5X_PATH_END renewals=12001 searches=2401 inner_min=1.27999997 inner_max=1.27999997 bricks_max=132 regrown=0 flags=0x0 graph_nodes=133 graph_edges=132 captures=3 all_serial=1 reimports=0 fallbacks=0 tier=none mesh=0x0x0 order=0",
+              "summary": "GMX5X_SUMMARY steps=120001 failure_flags=0x0",
+              "v74_fallback": false,
+              "flags": "0x0",
+              "all_serial": 1
+            },
+            {
+              "round": 1,
+              "leg": "short",
+              "path_line": "GMX5X_PATH lj=shd charge=none bonded=update_molecules update=bulk bricks=132 sms=132 tier=none mesh=0x0x0 order=0 inner=1.27999997 outer=1.84200001 renew=10 search=50 graph_nodes=0 graph_edges=0 mode=graph serial=1 strips=5x5",
+              "path_resume_lines": [],
+              "path_end": "GMX5X_PATH_END renewals=401 searches=81 inner_min=1.27999997 inner_max=1.27999997 bricks_max=132 regrown=0 flags=0x0 graph_nodes=133 graph_edges=132 captures=3 all_serial=1 reimports=0 fallbacks=0 tier=none mesh=0x0x0 order=0",
+              "summary": "GMX5X_SUMMARY steps=4001 failure_flags=0x0",
+              "v74_fallback": false,
+              "flags": "0x0",
+              "all_serial": 1
+            },
+            {
+              "round": 1,
+              "leg": "long",
+              "path_line": "GMX5X_PATH lj=shd charge=none bonded=update_molecules update=bulk bricks=132 sms=132 tier=none mesh=0x0x0 order=0 inner=1.27999997 outer=1.84200001 renew=10 search=50 graph_nodes=0 graph_edges=0 mode=graph serial=1 strips=5x5",
+              "path_resume_lines": [],
+              "path_end": "GMX5X_PATH_END renewals=12001 searches=2401 inner_min=1.27999997 inner_max=1.27999997 bricks_max=132 regrown=0 flags=0x0 graph_nodes=133 graph_edges=132 captures=3 all_serial=1 reimports=0 fallbacks=0 tier=none mesh=0x0x0 order=0",
+              "summary": "GMX5X_SUMMARY steps=120001 failure_flags=0x0",
+              "v74_fallback": false,
+              "flags": "0x0",
+              "all_serial": 1
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "W1_SURF1149_rf",
+      "workload": "W1_neutral_bulk_rf",
+      "beads_approx": 64000,
+      "dt_ps": 0.02,
+      "tpr": "/srv/home/aaltamimi2/v77_rc2_qual/kit/tprs/W1_SURF1149_rf.tpr",
+      "variants": {
+        "v78": {
+          "md_graph_us_per_step_med": 25.56,
+          "md_graph_us_per_step_legs": [
+            25.55,
+            25.56
+          ],
+          "non_graph_delta_ms_med": 21.5,
+          "wall_us_per_step_med": 25.78,
+          "wall_leg_spread_pct": 0.4,
+          "us_per_step_med": 25.78,
+          "us_per_step_legs": [
+            25.73,
+            25.83
+          ],
+          "ntomp": 1,
+          "ns_per_day": 67612.8,
+          "ns_per_day_wall": 67025.5,
+          "ns_per_day_md_graph": 67612.8,
+          "startup_ms_med": 400.9,
+          "power_w_sust": 277.4,
+          "sm_mhz_sust": 1980.0,
+          "mem_mhz_sust": 2619.0,
+          "temp_c_sust": 29.2,
+          "util_gpu_med": 100.0,
+          "power_w_med": 277.4,
+          "sm_mhz_med": 1980.0,
+          "throttle_reasons_active": [
+            "0x0000000000000000"
+          ],
+          "n_active_samples": 44,
+          "n_total_samples": 108,
+          "steady_state_ok": true,
+          "ns_day_per_w": 243.7,
+          "path_status": "OK(4/4 0x0)",
+          "leg_metas": [
+            {
+              "round": 0,
+              "leg": "short",
+              "path_line": "GMX5X_PATH lj=shd charge=none bonded=update_molecules update=triangles_v72+fast bricks=132 sms=132 tier=none mesh=0x0x0 order=0 inner=1.27999997 outer=1.84000003 renew=10 search=50 graph_nodes=0 graph_edges=0 mode=graph serial=1 strips=5x5",
+              "path_resume_lines": [],
+              "path_end": "GMX5X_PATH_END renewals=401 searches=81 inner_min=1.27999997 inner_max=1.27999997 bricks_max=132 regrown=0 flags=0x0 graph_nodes=136 graph_edges=135 captures=3 all_serial=1 reimports=0 fallbacks=0 tier=none mesh=0x0x0 order=0",
+              "summary": "GMX5X_SUMMARY steps=4001 failure_flags=0x0",
+              "v74_fallback": false,
+              "flags": "0x0",
+              "all_serial": 1
+            },
+            {
+              "round": 0,
+              "leg": "long",
+              "path_line": "GMX5X_PATH lj=shd charge=none bonded=update_molecules update=triangles_v72+fast bricks=132 sms=132 tier=none mesh=0x0x0 order=0 inner=1.27999997 outer=1.84000003 renew=10 search=50 graph_nodes=0 graph_edges=0 mode=graph serial=1 strips=5x5",
+              "path_resume_lines": [],
+              "path_end": "GMX5X_PATH_END renewals=10001 searches=2001 inner_min=1.27999997 inner_max=1.27999997 bricks_max=132 regrown=0 flags=0x0 graph_nodes=136 graph_edges=135 captures=3 all_serial=1 reimports=0 fallbacks=0 tier=none mesh=0x0x0 order=0",
+              "summary": "GMX5X_SUMMARY steps=100001 failure_flags=0x0",
+              "v74_fallback": false,
+              "flags": "0x0",
+              "all_serial": 1
+            },
+            {
+              "round": 1,
+              "leg": "short",
+              "path_line": "GMX5X_PATH lj=shd charge=none bonded=update_molecules update=triangles_v72+fast bricks=132 sms=132 tier=none mesh=0x0x0 order=0 inner=1.27999997 outer=1.84000003 renew=10 search=50 graph_nodes=0 graph_edges=0 mode=graph serial=1 strips=5x5",
+              "path_resume_lines": [],
+              "path_end": "GMX5X_PATH_END renewals=401 searches=81 inner_min=1.27999997 inner_max=1.27999997 bricks_max=132 regrown=0 flags=0x0 graph_nodes=136 graph_edges=135 captures=3 all_serial=1 reimports=0 fallbacks=0 tier=none mesh=0x0x0 order=0",
+              "summary": "GMX5X_SUMMARY steps=4001 failure_flags=0x0",
+              "v74_fallback": false,
+              "flags": "0x0",
+              "all_serial": 1
+            },
+            {
+              "round": 1,
+              "leg": "long",
+              "path_line": "GMX5X_PATH lj=shd charge=none bonded=update_molecules update=triangles_v72+fast bricks=132 sms=132 tier=none mesh=0x0x0 order=0 inner=1.27999997 outer=1.84000003 renew=10 search=50 graph_nodes=0 graph_edges=0 mode=graph serial=1 strips=5x5",
+              "path_resume_lines": [],
+              "path_end": "GMX5X_PATH_END renewals=10001 searches=2001 inner_min=1.27999997 inner_max=1.27999997 bricks_max=132 regrown=0 flags=0x0 graph_nodes=136 graph_edges=135 captures=3 all_serial=1 reimports=0 fallbacks=0 tier=none mesh=0x0x0 order=0",
+              "summary": "GMX5X_SUMMARY steps=100001 failure_flags=0x0",
+              "v74_fallback": false,
+              "flags": "0x0",
+              "all_serial": 1
+            }
+          ]
+        },
+        "v77": {
+          "md_graph_us_per_step_med": 29.52,
+          "md_graph_us_per_step_legs": [
+            29.51,
+            29.52
+          ],
+          "non_graph_delta_ms_med": 21.5,
+          "wall_us_per_step_med": 29.74,
+          "wall_leg_spread_pct": 0.07,
+          "us_per_step_med": 29.74,
+          "us_per_step_legs": [
+            29.73,
+            29.75
+          ],
+          "ntomp": 1,
+          "ns_per_day": 58545.3,
+          "ns_per_day_wall": 58104.4,
+          "ns_per_day_md_graph": 58545.3,
+          "startup_ms_med": 454.0,
+          "power_w_sust": 261.5,
+          "sm_mhz_sust": 1980.0,
+          "mem_mhz_sust": 2619.0,
+          "temp_c_sust": 29.0,
+          "util_gpu_med": 100.0,
+          "power_w_med": 261.5,
+          "sm_mhz_med": 1980.0,
+          "throttle_reasons_active": [
+            "0x0000000000000000"
+          ],
+          "n_active_samples": 50,
+          "n_total_samples": 110,
+          "steady_state_ok": true,
+          "ns_day_per_w": 223.9,
+          "path_status": "OK(4/4 0x0)",
+          "leg_metas": [
+            {
+              "round": 0,
+              "leg": "short",
+              "path_line": "GMX5X_PATH lj=shd charge=none bonded=own_molecules update=triangles_v72+fast bricks=132 sms=132 tier=none mesh=0x0x0 order=0 inner=1.27999997 outer=1.84000003 renew=10 search=50 graph_nodes=0 graph_edges=0 mode=graph serial=1 strips=5x5",
+              "path_resume_lines": [],
+              "path_end": "GMX5X_PATH_END renewals=401 searches=81 inner_min=1.27999997 inner_max=1.27999997 bricks_max=132 regrown=0 flags=0x0 graph_nodes=203 graph_edges=202 captures=3 all_serial=1 reimports=0 fallbacks=0 tier=none mesh=0x0x0 order=0",
+              "summary": "GMX5X_SUMMARY steps=4001 failure_flags=0x0",
+              "v74_fallback": false,
+              "flags": "0x0",
+              "all_serial": 1
+            },
+            {
+              "round": 0,
+              "leg": "long",
+              "path_line": "GMX5X_PATH lj=shd charge=none bonded=own_molecules update=triangles_v72+fast bricks=132 sms=132 tier=none mesh=0x0x0 order=0 inner=1.27999997 outer=1.84000003 renew=10 search=50 graph_nodes=0 graph_edges=0 mode=graph serial=1 strips=5x5",
+              "path_resume_lines": [],
+              "path_end": "GMX5X_PATH_END renewals=10001 searches=2001 inner_min=1.27999997 inner_max=1.27999997 bricks_max=132 regrown=0 flags=0x0 graph_nodes=203 graph_edges=202 captures=3 all_serial=1 reimports=0 fallbacks=0 tier=none mesh=0x0x0 order=0",
+              "summary": "GMX5X_SUMMARY steps=100001 failure_flags=0x0",
+              "v74_fallback": false,
+              "flags": "0x0",
+              "all_serial": 1
+            },
+            {
+              "round": 1,
+              "leg": "short",
+              "path_line": "GMX5X_PATH lj=shd charge=none bonded=own_molecules update=triangles_v72+fast bricks=132 sms=132 tier=none mesh=0x0x0 order=0 inner=1.27999997 outer=1.84000003 renew=10 search=50 graph_nodes=0 graph_edges=0 mode=graph serial=1 strips=5x5",
+              "path_resume_lines": [],
+              "path_end": "GMX5X_PATH_END renewals=401 searches=81 inner_min=1.27999997 inner_max=1.27999997 bricks_max=132 regrown=0 flags=0x0 graph_nodes=203 graph_edges=202 captures=3 all_serial=1 reimports=0 fallbacks=0 tier=none mesh=0x0x0 order=0",
+              "summary": "GMX5X_SUMMARY steps=4001 failure_flags=0x0",
+              "v74_fallback": false,
+              "flags": "0x0",
+              "all_serial": 1
+            },
+            {
+              "round": 1,
+              "leg": "long",
+              "path_line": "GMX5X_PATH lj=shd charge=none bonded=own_molecules update=triangles_v72+fast bricks=132 sms=132 tier=none mesh=0x0x0 order=0 inner=1.27999997 outer=1.84000003 renew=10 search=50 graph_nodes=0 graph_edges=0 mode=graph serial=1 strips=5x5",
+              "path_resume_lines": [],
+              "path_end": "GMX5X_PATH_END renewals=10001 searches=2001 inner_min=1.27999997 inner_max=1.27999997 bricks_max=132 regrown=0 flags=0x0 graph_nodes=203 graph_edges=202 captures=3 all_serial=1 reimports=0 fallbacks=0 tier=none mesh=0x0x0 order=0",
+              "summary": "GMX5X_SUMMARY steps=100001 failure_flags=0x0",
+              "v74_fallback": false,
+              "flags": "0x0",
+              "all_serial": 1
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "W2_SURF102_pme",
+      "workload": "W2_charged_bulk_direct_ewald",
+      "beads_approx": 68000,
+      "dt_ps": 0.02,
+      "tpr": "/srv/home/aaltamimi2/v77_rc2_qual/kit/tprs/W2_SURF102_pme.tpr",
+      "variants": {
+        "v78": {
+          "md_graph_us_per_step_med": 29.72,
+          "md_graph_us_per_step_legs": [
+            29.72,
+            29.73
+          ],
+          "non_graph_delta_ms_med": 17.0,
+          "wall_us_per_step_med": 29.98,
+          "wall_leg_spread_pct": 0.05,
+          "us_per_step_med": 29.98,
+          "us_per_step_legs": [
+            29.99,
+            29.97
+          ],
+          "ntomp": 1,
+          "ns_per_day": 58135.1,
+          "ns_per_day_wall": 57643.0,
+          "ns_per_day_md_graph": 58135.1,
+          "startup_ms_med": 405.6,
+          "power_w_sust": 274.1,
+          "sm_mhz_sust": 1980.0,
+          "mem_mhz_sust": 2619.0,
+          "temp_c_sust": 29.0,
+          "util_gpu_med": 100.0,
+          "power_w_med": 274.1,
+          "sm_mhz_med": 1980.0,
+          "throttle_reasons_active": [
+            "0x0000000000000000"
+          ],
+          "n_active_samples": 35,
+          "n_total_samples": 112,
+          "steady_state_ok": true,
+          "ns_day_per_w": 212.1,
+          "path_status": "OK(4/4 0x0)",
+          "leg_metas": [
+            {
+              "round": 0,
+              "leg": "short",
+              "path_line": "GMX5X_PATH lj=shd charge=direct bonded=joined_molecules update=triangles_v72+fast bricks=132 sms=132 tier=direct mesh=0x0x0 order=0 inner=1.28100002 outer=1.84300005 renew=10 search=50 graph_nodes=0 graph_edges=0 mode=graph serial=1 strips=5x5",
+              "path_resume_lines": [],
+              "path_end": "GMX5X_PATH_END renewals=301 searches=61 inner_min=1.28100002 inner_max=1.28100002 bricks_max=132 regrown=0 flags=0x0 graph_nodes=190 graph_edges=189 captures=3 all_serial=1 reimports=0 fallbacks=0 tier=direct mesh=0x0x0 order=0",
+              "summary": "GMX5X_SUMMARY steps=3001 failure_flags=0x0",
+              "v74_fallback": false,
+              "flags": "0x0",
+              "all_serial": 1
+            },
+            {
+              "round": 0,
+              "leg": "long",
+              "path_line": "GMX5X_PATH lj=shd charge=direct bonded=joined_molecules update=triangles_v72+fast bricks=132 sms=132 tier=direct mesh=0x0x0 order=0 inner=1.28100002 outer=1.84300005 renew=10 search=50 graph_nodes=0 graph_edges=0 mode=graph serial=1 strips=5x5",
+              "path_resume_lines": [],
+              "path_end": "GMX5X_PATH_END renewals=7001 searches=1401 inner_min=1.28100002 inner_max=1.28100002 bricks_max=132 regrown=0 flags=0x0 graph_nodes=190 graph_edges=189 captures=3 all_serial=1 reimports=0 fallbacks=0 tier=direct mesh=0x0x0 order=0",
+              "summary": "GMX5X_SUMMARY steps=70001 failure_flags=0x0",
+              "v74_fallback": false,
+              "flags": "0x0",
+              "all_serial": 1
+            },
+            {
+              "round": 1,
+              "leg": "short",
+              "path_line": "GMX5X_PATH lj=shd charge=direct bonded=joined_molecules update=triangles_v72+fast bricks=132 sms=132 tier=direct mesh=0x0x0 order=0 inner=1.28100002 outer=1.84300005 renew=10 search=50 graph_nodes=0 graph_edges=0 mode=graph serial=1 strips=5x5",
+              "path_resume_lines": [],
+              "path_end": "GMX5X_PATH_END renewals=301 searches=61 inner_min=1.28100002 inner_max=1.28100002 bricks_max=132 regrown=0 flags=0x0 graph_nodes=190 graph_edges=189 captures=3 all_serial=1 reimports=0 fallbacks=0 tier=direct mesh=0x0x0 order=0",
+              "summary": "GMX5X_SUMMARY steps=3001 failure_flags=0x0",
+              "v74_fallback": false,
+              "flags": "0x0",
+              "all_serial": 1
+            },
+            {
+              "round": 1,
+              "leg": "long",
+              "path_line": "GMX5X_PATH lj=shd charge=direct bonded=joined_molecules update=triangles_v72+fast bricks=132 sms=132 tier=direct mesh=0x0x0 order=0 inner=1.28100002 outer=1.84300005 renew=10 search=50 graph_nodes=0 graph_edges=0 mode=graph serial=1 strips=5x5",
+              "path_resume_lines": [],
+              "path_end": "GMX5X_PATH_END renewals=7001 searches=1401 inner_min=1.28100002 inner_max=1.28100002 bricks_max=132 regrown=0 flags=0x0 graph_nodes=190 graph_edges=189 captures=3 all_serial=1 reimports=0 fallbacks=0 tier=direct mesh=0x0x0 order=0",
+              "summary": "GMX5X_SUMMARY steps=70001 failure_flags=0x0",
+              "v74_fallback": false,
+              "flags": "0x0",
+              "all_serial": 1
+            }
+          ]
+        },
+        "v77": {
+          "md_graph_us_per_step_med": 47.66,
+          "md_graph_us_per_step_legs": [
+            47.67,
+            47.64
+          ],
+          "non_graph_delta_ms_med": 20.0,
+          "wall_us_per_step_med": 47.96,
+          "wall_leg_spread_pct": 0.0,
+          "us_per_step_med": 47.96,
+          "us_per_step_legs": [
+            47.96,
+            47.96
+          ],
+          "ntomp": 1,
+          "ns_per_day": 36259.3,
+          "ns_per_day_wall": 36033.6,
+          "ns_per_day_md_graph": 36259.3,
+          "startup_ms_med": 462.1,
+          "power_w_sust": 220.4,
+          "sm_mhz_sust": 1980.0,
+          "mem_mhz_sust": 2619.0,
+          "temp_c_sust": 28.0,
+          "util_gpu_med": 100.0,
+          "power_w_med": 220.4,
+          "sm_mhz_med": 1980.0,
+          "throttle_reasons_active": [
+            "0x0000000000000000"
+          ],
+          "n_active_samples": 56,
+          "n_total_samples": 126,
+          "steady_state_ok": true,
+          "ns_day_per_w": 164.5,
+          "path_status": "OK(4/4 0x0)",
+          "leg_metas": [
+            {
+              "round": 0,
+              "leg": "short",
+              "path_line": "GMX5X_PATH lj=shd charge=direct bonded=joined_molecules update=triangles_v72+fast bricks=132 sms=132 tier=direct mesh=0x0x0 order=0 inner=1.28100002 outer=1.84300005 renew=10 search=50 graph_nodes=0 graph_edges=0 mode=graph serial=1 strips=5x5",
+              "path_resume_lines": [],
+              "path_end": "GMX5X_PATH_END renewals=301 searches=61 inner_min=1.28100002 inner_max=1.28100002 bricks_max=132 regrown=0 flags=0x0 graph_nodes=404 graph_edges=403 captures=3 all_serial=1 reimports=0 fallbacks=0 tier=direct mesh=0x0x0 order=0",
+              "summary": "GMX5X_SUMMARY steps=3001 failure_flags=0x0",
+              "v74_fallback": false,
+              "flags": "0x0",
+              "all_serial": 1
+            },
+            {
+              "round": 0,
+              "leg": "long",
+              "path_line": "GMX5X_PATH lj=shd charge=direct bonded=joined_molecules update=triangles_v72+fast bricks=132 sms=132 tier=direct mesh=0x0x0 order=0 inner=1.28100002 outer=1.84300005 renew=10 search=50 graph_nodes=0 graph_edges=0 mode=graph serial=1 strips=5x5",
+              "path_resume_lines": [],
+              "path_end": "GMX5X_PATH_END renewals=7001 searches=1401 inner_min=1.28100002 inner_max=1.28100002 bricks_max=132 regrown=0 flags=0x0 graph_nodes=404 graph_edges=403 captures=3 all_serial=1 reimports=0 fallbacks=0 tier=direct mesh=0x0x0 order=0",
+              "summary": "GMX5X_SUMMARY steps=70001 failure_flags=0x0",
+              "v74_fallback": false,
+              "flags": "0x0",
+              "all_serial": 1
+            },
+            {
+              "round": 1,
+              "leg": "short",
+              "path_line": "GMX5X_PATH lj=shd charge=direct bonded=joined_molecules update=triangles_v72+fast bricks=132 sms=132 tier=direct mesh=0x0x0 order=0 inner=1.28100002 outer=1.84300005 renew=10 search=50 graph_nodes=0 graph_edges=0 mode=graph serial=1 strips=5x5",
+              "path_resume_lines": [],
+              "path_end": "GMX5X_PATH_END renewals=301 searches=61 inner_min=1.28100002 inner_max=1.28100002 bricks_max=132 regrown=0 flags=0x0 graph_nodes=404 graph_edges=403 captures=3 all_serial=1 reimports=0 fallbacks=0 tier=direct mesh=0x0x0 order=0",
+              "summary": "GMX5X_SUMMARY steps=3001 failure_flags=0x0",
+              "v74_fallback": false,
+              "flags": "0x0",
+              "all_serial": 1
+            },
+            {
+              "round": 1,
+              "leg": "long",
+              "path_line": "GMX5X_PATH lj=shd charge=direct bonded=joined_molecules update=triangles_v72+fast bricks=132 sms=132 tier=direct mesh=0x0x0 order=0 inner=1.28100002 outer=1.84300005 renew=10 search=50 graph_nodes=0 graph_edges=0 mode=graph serial=1 strips=5x5",
+              "path_resume_lines": [],
+              "path_end": "GMX5X_PATH_END renewals=7001 searches=1401 inner_min=1.28100002 inner_max=1.28100002 bricks_max=132 regrown=0 flags=0x0 graph_nodes=404 graph_edges=403 captures=3 all_serial=1 reimports=0 fallbacks=0 tier=direct mesh=0x0x0 order=0",
+              "summary": "GMX5X_SUMMARY steps=70001 failure_flags=0x0",
+              "v74_fallback": false,
+              "flags": "0x0",
+              "all_serial": 1
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "W2_SURF674_pme",
+      "workload": "W2_charged_bulk_spme",
+      "beads_approx": 90000,
+      "dt_ps": 0.02,
+      "tpr": "/srv/home/aaltamimi2/v77_rc2_qual/kit/tprs/W2_SURF674_pme.tpr",
+      "variants": {
+        "v78": {
+          "md_graph_us_per_step_med": 41.38,
+          "md_graph_us_per_step_legs": [
+            41.38,
+            41.38
+          ],
+          "non_graph_delta_ms_med": 14.0,
+          "wall_us_per_step_med": 41.65,
+          "wall_leg_spread_pct": 0.0,
+          "us_per_step_med": 41.65,
+          "us_per_step_legs": [
+            41.65,
+            41.65
+          ],
+          "ntomp": 1,
+          "ns_per_day": 41754.6,
+          "ns_per_day_wall": 41484.8,
+          "ns_per_day_md_graph": 41754.6,
+          "startup_ms_med": 524.5,
+          "power_w_sust": 296.4,
+          "sm_mhz_sust": 1980.0,
+          "mem_mhz_sust": 2619.0,
+          "temp_c_sust": 30.0,
+          "util_gpu_med": 100.0,
+          "power_w_med": 296.4,
+          "sm_mhz_med": 1980.0,
+          "throttle_reasons_active": [
+            "0x0000000000000000"
+          ],
+          "n_active_samples": 38,
+          "n_total_samples": 124,
+          "steady_state_ok": true,
+          "ns_day_per_w": 140.9,
+          "path_status": "OK(4/4 0x0)",
+          "leg_metas": [
+            {
+              "round": 0,
+              "leg": "short",
+              "path_line": "GMX5X_PATH lj=shd charge=direct bonded=joined_molecules update=triangles_v72+fast bricks=132 sms=132 tier=direct mesh=0x0x0 order=0 inner=1.28299999 outer=1.85000002 renew=10 search=50 graph_nodes=0 graph_edges=0 mode=graph serial=1 strips=5x5",
+              "path_resume_lines": [],
+              "path_end": "GMX5X_PATH_END renewals=301 searches=61 inner_min=1.28299999 inner_max=1.28299999 bricks_max=132 regrown=0 flags=0x0 graph_nodes=190 graph_edges=189 captures=3 all_serial=1 reimports=0 fallbacks=0 tier=direct mesh=0x0x0 order=0",
+              "summary": "GMX5X_SUMMARY steps=3001 failure_flags=0x0",
+              "v74_fallback": false,
+              "flags": "0x0",
+              "all_serial": 1
+            },
+            {
+              "round": 0,
+              "leg": "long",
+              "path_line": "GMX5X_PATH lj=shd charge=direct bonded=joined_molecules update=triangles_v72+fast bricks=132 sms=132 tier=direct mesh=0x0x0 order=0 inner=1.28299999 outer=1.85000002 renew=10 search=50 graph_nodes=0 graph_edges=0 mode=graph serial=1 strips=5x5",
+              "path_resume_lines": [],
+              "path_end": "GMX5X_PATH_END renewals=5501 searches=1101 inner_min=1.28299999 inner_max=1.28299999 bricks_max=132 regrown=0 flags=0x0 graph_nodes=190 graph_edges=189 captures=3 all_serial=1 reimports=0 fallbacks=0 tier=direct mesh=0x0x0 order=0",
+              "summary": "GMX5X_SUMMARY steps=55001 failure_flags=0x0",
+              "v74_fallback": false,
+              "flags": "0x0",
+              "all_serial": 1
+            },
+            {
+              "round": 1,
+              "leg": "short",
+              "path_line": "GMX5X_PATH lj=shd charge=direct bonded=joined_molecules update=triangles_v72+fast bricks=132 sms=132 tier=direct mesh=0x0x0 order=0 inner=1.28299999 outer=1.85000002 renew=10 search=50 graph_nodes=0 graph_edges=0 mode=graph serial=1 strips=5x5",
+              "path_resume_lines": [],
+              "path_end": "GMX5X_PATH_END renewals=301 searches=61 inner_min=1.28299999 inner_max=1.28299999 bricks_max=132 regrown=0 flags=0x0 graph_nodes=190 graph_edges=189 captures=3 all_serial=1 reimports=0 fallbacks=0 tier=direct mesh=0x0x0 order=0",
+              "summary": "GMX5X_SUMMARY steps=3001 failure_flags=0x0",
+              "v74_fallback": false,
+              "flags": "0x0",
+              "all_serial": 1
+            },
+            {
+              "round": 1,
+              "leg": "long",
+              "path_line": "GMX5X_PATH lj=shd charge=direct bonded=joined_molecules update=triangles_v72+fast bricks=132 sms=132 tier=direct mesh=0x0x0 order=0 inner=1.28299999 outer=1.85000002 renew=10 search=50 graph_nodes=0 graph_edges=0 mode=graph serial=1 strips=5x5",
+              "path_resume_lines": [],
+              "path_end": "GMX5X_PATH_END renewals=5501 searches=1101 inner_min=1.28299999 inner_max=1.28299999 bricks_max=132 regrown=0 flags=0x0 graph_nodes=190 graph_edges=189 captures=3 all_serial=1 reimports=0 fallbacks=0 tier=direct mesh=0x0x0 order=0",
+              "summary": "GMX5X_SUMMARY steps=55001 failure_flags=0x0",
+              "v74_fallback": false,
+              "flags": "0x0",
+              "all_serial": 1
+            }
+          ]
+        },
+        "v77": {
+          "md_graph_us_per_step_med": 62.0,
+          "md_graph_us_per_step_legs": [
+            61.94,
+            62.06
+          ],
+          "non_graph_delta_ms_med": 17.5,
+          "wall_us_per_step_med": 62.34,
+          "wall_leg_spread_pct": 0.22,
+          "us_per_step_med": 62.34,
+          "us_per_step_legs": [
+            62.27,
+            62.4
+          ],
+          "ntomp": 1,
+          "ns_per_day": 27871.0,
+          "ns_per_day_wall": 27720.5,
+          "ns_per_day_md_graph": 27871.0,
+          "startup_ms_med": 607.0,
+          "power_w_sust": 242.1,
+          "sm_mhz_sust": 1980.0,
+          "mem_mhz_sust": 2619.0,
+          "temp_c_sust": 28.0,
+          "util_gpu_med": 100.0,
+          "power_w_med": 242.1,
+          "sm_mhz_med": 1980.0,
+          "throttle_reasons_active": [
+            "0x0000000000000000"
+          ],
+          "n_active_samples": 57,
+          "n_total_samples": 138,
+          "steady_state_ok": true,
+          "ns_day_per_w": 115.1,
+          "path_status": "OK(4/4 0x0)",
+          "leg_metas": [
+            {
+              "round": 0,
+              "leg": "short",
+              "path_line": "GMX5X_PATH lj=shd charge=spme_bricks bonded=joined_molecules update=triangles_v72+fast bricks=132 sms=132 tier=spme mesh=40x40x40 order=6 charge_bricks=132 inner=1.28299999 outer=1.85000002 renew=10 search=50 graph_nodes=0 graph_edges=0 mode=graph serial=1 strips=5x5",
+              "path_resume_lines": [],
+              "path_end": "GMX5X_PATH_END renewals=301 searches=61 inner_min=1.28299999 inner_max=1.28299999 bricks_max=132 regrown=0 flags=0x0 graph_nodes=416 graph_edges=415 captures=3 all_serial=1 reimports=0 fallbacks=0 tier=spme mesh=40x40x40 order=6 charge_bricks=132",
+              "summary": "GMX5X_SUMMARY steps=3001 failure_flags=0x0",
+              "v74_fallback": false,
+              "flags": "0x0",
+              "all_serial": 1
+            },
+            {
+              "round": 0,
+              "leg": "long",
+              "path_line": "GMX5X_PATH lj=shd charge=spme_bricks bonded=joined_molecules update=triangles_v72+fast bricks=132 sms=132 tier=spme mesh=40x40x40 order=6 charge_bricks=132 inner=1.28299999 outer=1.85000002 renew=10 search=50 graph_nodes=0 graph_edges=0 mode=graph serial=1 strips=5x5",
+              "path_resume_lines": [],
+              "path_end": "GMX5X_PATH_END renewals=5501 searches=1101 inner_min=1.28299999 inner_max=1.28299999 bricks_max=132 regrown=0 flags=0x0 graph_nodes=416 graph_edges=415 captures=3 all_serial=1 reimports=0 fallbacks=0 tier=spme mesh=40x40x40 order=6 charge_bricks=132",
+              "summary": "GMX5X_SUMMARY steps=55001 failure_flags=0x0",
+              "v74_fallback": false,
+              "flags": "0x0",
+              "all_serial": 1
+            },
+            {
+              "round": 1,
+              "leg": "short",
+              "path_line": "GMX5X_PATH lj=shd charge=spme_bricks bonded=joined_molecules update=triangles_v72+fast bricks=132 sms=132 tier=spme mesh=40x40x40 order=6 charge_bricks=132 inner=1.28299999 outer=1.85000002 renew=10 search=50 graph_nodes=0 graph_edges=0 mode=graph serial=1 strips=5x5",
+              "path_resume_lines": [],
+              "path_end": "GMX5X_PATH_END renewals=301 searches=61 inner_min=1.28299999 inner_max=1.28299999 bricks_max=132 regrown=0 flags=0x0 graph_nodes=416 graph_edges=415 captures=3 all_serial=1 reimports=0 fallbacks=0 tier=spme mesh=40x40x40 order=6 charge_bricks=132",
+              "summary": "GMX5X_SUMMARY steps=3001 failure_flags=0x0",
+              "v74_fallback": false,
+              "flags": "0x0",
+              "all_serial": 1
+            },
+            {
+              "round": 1,
+              "leg": "long",
+              "path_line": "GMX5X_PATH lj=shd charge=spme_bricks bonded=joined_molecules update=triangles_v72+fast bricks=132 sms=132 tier=spme mesh=40x40x40 order=6 charge_bricks=132 inner=1.28299999 outer=1.85000002 renew=10 search=50 graph_nodes=0 graph_edges=0 mode=graph serial=1 strips=5x5",
+              "path_resume_lines": [],
+              "path_end": "GMX5X_PATH_END renewals=5501 searches=1101 inner_min=1.28299999 inner_max=1.28299999 bricks_max=132 regrown=0 flags=0x0 graph_nodes=416 graph_edges=415 captures=3 all_serial=1 reimports=0 fallbacks=0 tier=spme mesh=40x40x40 order=6 charge_bricks=132",
+              "summary": "GMX5X_SUMMARY steps=55001 failure_flags=0x0",
+              "v74_fallback": false,
+              "flags": "0x0",
+              "all_serial": 1
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "W2_SURF1033x2_180k",
+      "workload": "W2_charged_bulk_spme",
+      "beads_approx": 180476,
+      "dt_ps": 0.01,
+      "tpr": "/srv/home/aaltamimi2/v77_rc2_qual/kit/tprs/W2_SURF1033x2_180k.tpr",
+      "variants": {
+        "v78": {
+          "md_graph_us_per_step_med": 94.77,
+          "md_graph_us_per_step_legs": [
+            95.09,
+            94.45
+          ],
+          "non_graph_delta_ms_med": 11.5,
+          "wall_us_per_step_med": 95.12,
+          "wall_leg_spread_pct": 1.34,
+          "us_per_step_med": 95.12,
+          "us_per_step_legs": [
+            95.76,
+            94.48
+          ],
+          "ntomp": 1,
+          "ns_per_day": 9116.5,
+          "ns_per_day_wall": 9083.1,
+          "ns_per_day_md_graph": 9116.5,
+          "startup_ms_med": 893.3,
+          "power_w_sust": 292.4,
+          "sm_mhz_sust": 1980.0,
+          "mem_mhz_sust": 2619.0,
+          "temp_c_sust": 29.0,
+          "util_gpu_med": 100.0,
+          "power_w_med": 292.4,
+          "sm_mhz_med": 1980.0,
+          "throttle_reasons_active": [
+            "0x0000000000000000"
+          ],
+          "n_active_samples": 50,
+          "n_total_samples": 164,
+          "steady_state_ok": true,
+          "ns_day_per_w": 31.2,
+          "path_status": "OK(4/4 0x0)",
+          "leg_metas": [
+            {
+              "round": 0,
+              "leg": "short",
+              "path_line": "GMX5X_PATH lj=shd charge=spme_bricks bonded=joined_molecules update=triangles_v72+fast bricks=264 sms=132 tier=spme mesh=40x40x80 order=6 charge_bricks=132 inner=1.18700004 outer=1.42000008 renew=10 search=50 graph_nodes=0 graph_edges=0 mode=graph serial=1 strips=5x5",
+              "path_resume_lines": [],
+              "path_end": "GMX5X_PATH_END renewals=201 searches=41 inner_min=1.18700004 inner_max=1.18700004 bricks_max=264 regrown=0 flags=0x0 graph_nodes=432 graph_edges=431 captures=3 all_serial=1 reimports=0 fallbacks=0 tier=spme mesh=40x40x80 order=6 charge_bricks=132",
+              "summary": "GMX5X_SUMMARY steps=2001 failure_flags=0x0",
+              "v74_fallback": false,
+              "flags": "0x0",
+              "all_serial": 1
+            },
+            {
+              "round": 0,
+              "leg": "long",
+              "path_line": "GMX5X_PATH lj=shd charge=spme_bricks bonded=joined_molecules update=triangles_v72+fast bricks=264 sms=132 tier=spme mesh=40x40x80 order=6 charge_bricks=132 inner=1.18700004 outer=1.42000008 renew=10 search=50 graph_nodes=0 graph_edges=0 mode=graph serial=1 strips=5x5",
+              "path_resume_lines": [],
+              "path_end": "GMX5X_PATH_END renewals=3501 searches=701 inner_min=1.18700004 inner_max=1.18700004 bricks_max=264 regrown=0 flags=0x0 graph_nodes=432 graph_edges=431 captures=3 all_serial=1 reimports=0 fallbacks=0 tier=spme mesh=40x40x80 order=6 charge_bricks=132",
+              "summary": "GMX5X_SUMMARY steps=35001 failure_flags=0x0",
+              "v74_fallback": false,
+              "flags": "0x0",
+              "all_serial": 1
+            },
+            {
+              "round": 1,
+              "leg": "short",
+              "path_line": "GMX5X_PATH lj=shd charge=spme_bricks bonded=joined_molecules update=triangles_v72+fast bricks=264 sms=132 tier=spme mesh=40x40x80 order=6 charge_bricks=132 inner=1.18700004 outer=1.42000008 renew=10 search=50 graph_nodes=0 graph_edges=0 mode=graph serial=1 strips=5x5",
+              "path_resume_lines": [],
+              "path_end": "GMX5X_PATH_END renewals=201 searches=41 inner_min=1.18700004 inner_max=1.18700004 bricks_max=264 regrown=0 flags=0x0 graph_nodes=432 graph_edges=431 captures=3 all_serial=1 reimports=0 fallbacks=0 tier=spme mesh=40x40x80 order=6 charge_bricks=132",
+              "summary": "GMX5X_SUMMARY steps=2001 failure_flags=0x0",
+              "v74_fallback": false,
+              "flags": "0x0",
+              "all_serial": 1
+            },
+            {
+              "round": 1,
+              "leg": "long",
+              "path_line": "GMX5X_PATH lj=shd charge=spme_bricks bonded=joined_molecules update=triangles_v72+fast bricks=264 sms=132 tier=spme mesh=40x40x80 order=6 charge_bricks=132 inner=1.18700004 outer=1.42000008 renew=10 search=50 graph_nodes=0 graph_edges=0 mode=graph serial=1 strips=5x5",
+              "path_resume_lines": [],
+              "path_end": "GMX5X_PATH_END renewals=3501 searches=701 inner_min=1.18700004 inner_max=1.18700004 bricks_max=264 regrown=0 flags=0x0 graph_nodes=432 graph_edges=431 captures=3 all_serial=1 reimports=0 fallbacks=0 tier=spme mesh=40x40x80 order=6 charge_bricks=132",
+              "summary": "GMX5X_SUMMARY steps=35001 failure_flags=0x0",
+              "v74_fallback": false,
+              "flags": "0x0",
+              "all_serial": 1
+            }
+          ]
+        },
+        "v77": {
+          "md_graph_us_per_step_med": 97.7,
+          "md_graph_us_per_step_legs": [
+            97.67,
+            97.73
+          ],
+          "non_graph_delta_ms_med": 26.5,
+          "wall_us_per_step_med": 98.5,
+          "wall_leg_spread_pct": 0.34,
+          "us_per_step_med": 98.5,
+          "us_per_step_legs": [
+            98.67,
+            98.33
+          ],
+          "ntomp": 1,
+          "ns_per_day": 8843.7,
+          "ns_per_day_wall": 8771.6,
+          "ns_per_day_md_graph": 8843.7,
+          "startup_ms_med": 1119.5,
+          "power_w_sust": 288.2,
+          "sm_mhz_sust": 1980.0,
+          "mem_mhz_sust": 2619.0,
+          "temp_c_sust": 29.0,
+          "util_gpu_med": 100.0,
+          "power_w_med": 288.2,
+          "sm_mhz_med": 1980.0,
+          "throttle_reasons_active": [
+            "0x0000000000000000"
+          ],
+          "n_active_samples": 56,
+          "n_total_samples": 159,
+          "steady_state_ok": true,
+          "ns_day_per_w": 30.7,
+          "path_status": "OK(4/4 0x0)",
+          "leg_metas": [
+            {
+              "round": 0,
+              "leg": "short",
+              "path_line": "GMX5X_PATH lj=shd charge=spme_bricks bonded=joined_molecules update=triangles_v72+fast bricks=264 sms=132 tier=spme mesh=40x40x80 order=6 charge_bricks=132 inner=1.18700004 outer=1.42000008 renew=10 search=50 graph_nodes=0 graph_edges=0 mode=graph serial=1 strips=5x5",
+              "path_resume_lines": [],
+              "path_end": "GMX5X_PATH_END renewals=201 searches=41 inner_min=1.18700004 inner_max=1.18700004 bricks_max=264 regrown=0 flags=0x0 graph_nodes=445 graph_edges=444 captures=3 all_serial=1 reimports=0 fallbacks=0 tier=spme mesh=40x40x80 order=6 charge_bricks=132",
+              "summary": "GMX5X_SUMMARY steps=2001 failure_flags=0x0",
+              "v74_fallback": false,
+              "flags": "0x0",
+              "all_serial": 1
+            },
+            {
+              "round": 0,
+              "leg": "long",
+              "path_line": "GMX5X_PATH lj=shd charge=spme_bricks bonded=joined_molecules update=triangles_v72+fast bricks=264 sms=132 tier=spme mesh=40x40x80 order=6 charge_bricks=132 inner=1.18700004 outer=1.42000008 renew=10 search=50 graph_nodes=0 graph_edges=0 mode=graph serial=1 strips=5x5",
+              "path_resume_lines": [],
+              "path_end": "GMX5X_PATH_END renewals=3501 searches=701 inner_min=1.18700004 inner_max=1.18700004 bricks_max=264 regrown=0 flags=0x0 graph_nodes=445 graph_edges=444 captures=3 all_serial=1 reimports=0 fallbacks=0 tier=spme mesh=40x40x80 order=6 charge_bricks=132",
+              "summary": "GMX5X_SUMMARY steps=35001 failure_flags=0x0",
+              "v74_fallback": false,
+              "flags": "0x0",
+              "all_serial": 1
+            },
+            {
+              "round": 1,
+              "leg": "short",
+              "path_line": "GMX5X_PATH lj=shd charge=spme_bricks bonded=joined_molecules update=triangles_v72+fast bricks=264 sms=132 tier=spme mesh=40x40x80 order=6 charge_bricks=132 inner=1.18700004 outer=1.42000008 renew=10 search=50 graph_nodes=0 graph_edges=0 mode=graph serial=1 strips=5x5",
+              "path_resume_lines": [],
+              "path_end": "GMX5X_PATH_END renewals=201 searches=41 inner_min=1.18700004 inner_max=1.18700004 bricks_max=264 regrown=0 flags=0x0 graph_nodes=445 graph_edges=444 captures=3 all_serial=1 reimports=0 fallbacks=0 tier=spme mesh=40x40x80 order=6 charge_bricks=132",
+              "summary": "GMX5X_SUMMARY steps=2001 failure_flags=0x0",
+              "v74_fallback": false,
+              "flags": "0x0",
+              "all_serial": 1
+            },
+            {
+              "round": 1,
+              "leg": "long",
+              "path_line": "GMX5X_PATH lj=shd charge=spme_bricks bonded=joined_molecules update=triangles_v72+fast bricks=264 sms=132 tier=spme mesh=40x40x80 order=6 charge_bricks=132 inner=1.18700004 outer=1.42000008 renew=10 search=50 graph_nodes=0 graph_edges=0 mode=graph serial=1 strips=5x5",
+              "path_resume_lines": [],
+              "path_end": "GMX5X_PATH_END renewals=3501 searches=701 inner_min=1.18700004 inner_max=1.18700004 bricks_max=264 regrown=0 flags=0x0 graph_nodes=445 graph_edges=444 captures=3 all_serial=1 reimports=0 fallbacks=0 tier=spme mesh=40x40x80 order=6 charge_bricks=132",
+              "summary": "GMX5X_SUMMARY steps=35001 failure_flags=0x0",
+              "v74_fallback": false,
+              "flags": "0x0",
+              "all_serial": 1
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "W3_SC_SURF1319_23k",
+      "workload": "W3_small_1x1_membrane",
+      "beads_approx": 23210,
+      "dt_ps": 0.02,
+      "tpr": "/srv/home/aaltamimi2/v77_rc2_qual/kit/tprs/W3_SC_SURF1319_23k.tpr",
+      "variants": {
+        "v78": {
+          "md_graph_us_per_step_med": 22.92,
+          "md_graph_us_per_step_legs": [
+            22.96,
+            22.88
+          ],
+          "non_graph_delta_ms_med": 20.0,
+          "wall_us_per_step_med": 23.06,
+          "wall_leg_spread_pct": 0.41,
+          "us_per_step_med": 23.06,
+          "us_per_step_legs": [
+            23.11,
+            23.01
+          ],
+          "ntomp": 1,
+          "ns_per_day": 75407.7,
+          "ns_per_day_wall": 74926.8,
+          "ns_per_day_md_graph": 75407.7,
+          "startup_ms_med": 167.2,
+          "power_w_sust": 225.8,
+          "sm_mhz_sust": 1980.0,
+          "mem_mhz_sust": 2619.0,
+          "temp_c_sust": 28.0,
+          "util_gpu_med": 100.0,
+          "power_w_med": 225.8,
+          "sm_mhz_med": 1980.0,
+          "throttle_reasons_active": [
+            "0x0000000000000000"
+          ],
+          "n_active_samples": 53,
+          "n_total_samples": 114,
+          "steady_state_ok": true,
+          "ns_day_per_w": 334.0,
+          "path_status": "OK(4/4 0x0)",
+          "leg_metas": [
+            {
+              "round": 0,
+              "leg": "short",
+              "path_line": "GMX5X_PATH lj=shd charge=none bonded=update_molecules update=early_triangles+fast bricks=132 sms=132 tier=none mesh=0x0x0 order=0 inner=1.28299999 outer=1.84300005 renew=10 search=50 graph_nodes=0 graph_edges=0 mode=graph serial=1 strips=6x6",
+              "path_resume_lines": [],
+              "path_end": "GMX5X_PATH_END renewals=401 searches=81 inner_min=1.28299999 inner_max=1.28299999 bricks_max=132 regrown=0 flags=0x0 graph_nodes=139 graph_edges=138 captures=2 all_serial=1 reimports=0 fallbacks=0 tier=none mesh=0x0x0 order=0",
+              "summary": "GMX5X_SUMMARY steps=4001 failure_flags=0x0",
+              "v74_fallback": false,
+              "flags": "0x0",
+              "all_serial": 1
+            },
+            {
+              "round": 0,
+              "leg": "long",
+              "path_line": "GMX5X_PATH lj=shd charge=none bonded=update_molecules update=early_triangles+fast bricks=132 sms=132 tier=none mesh=0x0x0 order=0 inner=1.28299999 outer=1.84300005 renew=10 search=50 graph_nodes=0 graph_edges=0 mode=graph serial=1 strips=6x6",
+              "path_resume_lines": [],
+              "path_end": "GMX5X_PATH_END renewals=14001 searches=2801 inner_min=1.28299999 inner_max=1.28299999 bricks_max=132 regrown=0 flags=0x0 graph_nodes=139 graph_edges=138 captures=2 all_serial=1 reimports=0 fallbacks=0 tier=none mesh=0x0x0 order=0",
+              "summary": "GMX5X_SUMMARY steps=140001 failure_flags=0x0",
+              "v74_fallback": false,
+              "flags": "0x0",
+              "all_serial": 1
+            },
+            {
+              "round": 1,
+              "leg": "short",
+              "path_line": "GMX5X_PATH lj=shd charge=none bonded=update_molecules update=early_triangles+fast bricks=132 sms=132 tier=none mesh=0x0x0 order=0 inner=1.28299999 outer=1.84300005 renew=10 search=50 graph_nodes=0 graph_edges=0 mode=graph serial=1 strips=6x6",
+              "path_resume_lines": [],
+              "path_end": "GMX5X_PATH_END renewals=401 searches=81 inner_min=1.28299999 inner_max=1.28299999 bricks_max=132 regrown=0 flags=0x0 graph_nodes=139 graph_edges=138 captures=2 all_serial=1 reimports=0 fallbacks=0 tier=none mesh=0x0x0 order=0",
+              "summary": "GMX5X_SUMMARY steps=4001 failure_flags=0x0",
+              "v74_fallback": false,
+              "flags": "0x0",
+              "all_serial": 1
+            },
+            {
+              "round": 1,
+              "leg": "long",
+              "path_line": "GMX5X_PATH lj=shd charge=none bonded=update_molecules update=early_triangles+fast bricks=132 sms=132 tier=none mesh=0x0x0 order=0 inner=1.28299999 outer=1.84300005 renew=10 search=50 graph_nodes=0 graph_edges=0 mode=graph serial=1 strips=6x6",
+              "path_resume_lines": [],
+              "path_end": "GMX5X_PATH_END renewals=14001 searches=2801 inner_min=1.28299999 inner_max=1.28299999 bricks_max=132 regrown=0 flags=0x0 graph_nodes=139 graph_edges=138 captures=2 all_serial=1 reimports=0 fallbacks=0 tier=none mesh=0x0x0 order=0",
+              "summary": "GMX5X_SUMMARY steps=140001 failure_flags=0x0",
+              "v74_fallback": false,
+              "flags": "0x0",
+              "all_serial": 1
+            }
+          ]
+        },
+        "v77": {
+          "md_graph_us_per_step_med": 26.42,
+          "md_graph_us_per_step_legs": [
+            26.4,
+            26.44
+          ],
+          "non_graph_delta_ms_med": 19.0,
+          "wall_us_per_step_med": 26.56,
+          "wall_leg_spread_pct": 0.06,
+          "us_per_step_med": 26.56,
+          "us_per_step_legs": [
+            26.55,
+            26.57
+          ],
+          "ntomp": 1,
+          "ns_per_day": 65407.2,
+          "ns_per_day_wall": 65063.1,
+          "ns_per_day_md_graph": 65407.2,
+          "startup_ms_med": 155.3,
+          "power_w_sust": 216.3,
+          "sm_mhz_sust": 1980.0,
+          "mem_mhz_sust": 2619.0,
+          "temp_c_sust": 28.0,
+          "util_gpu_med": 100.0,
+          "power_w_med": 216.3,
+          "sm_mhz_med": 1980.0,
+          "throttle_reasons_active": [
+            "0x0000000000000000"
+          ],
+          "n_active_samples": 62,
+          "n_total_samples": 118,
+          "steady_state_ok": true,
+          "ns_day_per_w": 302.4,
+          "path_status": "OK(4/4 0x0)",
+          "leg_metas": [
+            {
+              "round": 0,
+              "leg": "short",
+              "path_line": "GMX5X_PATH lj=shd charge=none bonded=own_molecules update=early_triangles+fast bricks=132 sms=132 tier=none mesh=0x0x0 order=0 inner=1.28299999 outer=1.84300005 renew=10 search=50 graph_nodes=0 graph_edges=0 mode=graph serial=1 strips=6x6",
+              "path_resume_lines": [],
+              "path_end": "GMX5X_PATH_END renewals=401 searches=81 inner_min=1.28299999 inner_max=1.28299999 bricks_max=132 regrown=0 flags=0x0 graph_nodes=224 graph_edges=223 captures=2 all_serial=1 reimports=0 fallbacks=0 tier=none mesh=0x0x0 order=0",
+              "summary": "GMX5X_SUMMARY steps=4001 failure_flags=0x0",
+              "v74_fallback": false,
+              "flags": "0x0",
+              "all_serial": 1
+            },
+            {
+              "round": 0,
+              "leg": "long",
+              "path_line": "GMX5X_PATH lj=shd charge=none bonded=own_molecules update=early_triangles+fast bricks=132 sms=132 tier=none mesh=0x0x0 order=0 inner=1.28299999 outer=1.84300005 renew=10 search=50 graph_nodes=0 graph_edges=0 mode=graph serial=1 strips=6x6",
+              "path_resume_lines": [],
+              "path_end": "GMX5X_PATH_END renewals=14001 searches=2801 inner_min=1.28299999 inner_max=1.28299999 bricks_max=132 regrown=0 flags=0x0 graph_nodes=224 graph_edges=223 captures=2 all_serial=1 reimports=0 fallbacks=0 tier=none mesh=0x0x0 order=0",
+              "summary": "GMX5X_SUMMARY steps=140001 failure_flags=0x0",
+              "v74_fallback": false,
+              "flags": "0x0",
+              "all_serial": 1
+            },
+            {
+              "round": 1,
+              "leg": "short",
+              "path_line": "GMX5X_PATH lj=shd charge=none bonded=own_molecules update=early_triangles+fast bricks=132 sms=132 tier=none mesh=0x0x0 order=0 inner=1.28299999 outer=1.84300005 renew=10 search=50 graph_nodes=0 graph_edges=0 mode=graph serial=1 strips=6x6",
+              "path_resume_lines": [],
+              "path_end": "GMX5X_PATH_END renewals=401 searches=81 inner_min=1.28299999 inner_max=1.28299999 bricks_max=132 regrown=0 flags=0x0 graph_nodes=224 graph_edges=223 captures=2 all_serial=1 reimports=0 fallbacks=0 tier=none mesh=0x0x0 order=0",
+              "summary": "GMX5X_SUMMARY steps=4001 failure_flags=0x0",
+              "v74_fallback": false,
+              "flags": "0x0",
+              "all_serial": 1
+            },
+            {
+              "round": 1,
+              "leg": "long",
+              "path_line": "GMX5X_PATH lj=shd charge=none bonded=own_molecules update=early_triangles+fast bricks=132 sms=132 tier=none mesh=0x0x0 order=0 inner=1.28299999 outer=1.84300005 renew=10 search=50 graph_nodes=0 graph_edges=0 mode=graph serial=1 strips=6x6",
+              "path_resume_lines": [],
+              "path_end": "GMX5X_PATH_END renewals=14001 searches=2801 inner_min=1.28299999 inner_max=1.28299999 bricks_max=132 regrown=0 flags=0x0 graph_nodes=224 graph_edges=223 captures=2 all_serial=1 reimports=0 fallbacks=0 tier=none mesh=0x0x0 order=0",
+              "summary": "GMX5X_SUMMARY steps=140001 failure_flags=0x0",
+              "v74_fallback": false,
+              "flags": "0x0",
+              "all_serial": 1
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "W3_DOPE_pme",
+      "workload": "W3_small_1x1_membrane",
+      "beads_approx": 17828,
+      "dt_ps": 0.02,
+      "tpr": "/srv/home/aaltamimi2/v77_rc2_qual/kit/tprs/W3_DOPE_pme.tpr",
+      "variants": {
+        "v78": {
+          "md_graph_us_per_step_med": 28.31,
+          "md_graph_us_per_step_legs": [
+            28.38,
+            28.24
+          ],
+          "non_graph_delta_ms_med": 12.5,
+          "wall_us_per_step_med": 28.46,
+          "wall_leg_spread_pct": 0.53,
+          "us_per_step_med": 28.46,
+          "us_per_step_legs": [
+            28.53,
+            28.38
+          ],
+          "ntomp": 1,
+          "ns_per_day": 61030.0,
+          "ns_per_day_wall": 60718.3,
+          "ns_per_day_md_graph": 61030.0,
+          "startup_ms_med": 196.2,
+          "power_w_sust": 238.3,
+          "sm_mhz_sust": 1980.0,
+          "mem_mhz_sust": 2619.0,
+          "temp_c_sust": 28.0,
+          "util_gpu_med": 100.0,
+          "power_w_med": 238.3,
+          "sm_mhz_med": 1980.0,
+          "throttle_reasons_active": [
+            "0x0000000000000000"
+          ],
+          "n_active_samples": 43,
+          "n_total_samples": 106,
+          "steady_state_ok": true,
+          "ns_day_per_w": 256.1,
+          "path_status": "OK(4/4 0x0)",
+          "leg_metas": [
+            {
+              "round": 0,
+              "leg": "short",
+              "path_line": "GMX5X_PATH lj=shd charge=direct bonded=joined_molecules update=free+hybrid bricks=132 sms=132 tier=direct mesh=0x0x0 order=0 inner=1.28799999 outer=1.86600006 renew=10 search=50 graph_nodes=0 graph_edges=0 mode=graph serial=1 strips=5x5",
+              "path_resume_lines": [],
+              "path_end": "GMX5X_PATH_END renewals=401 searches=81 inner_min=1.28799999 inner_max=1.28799999 bricks_max=132 regrown=0 flags=0x0 graph_nodes=192 graph_edges=191 captures=2 all_serial=1 reimports=0 fallbacks=0 tier=direct mesh=0x0x0 order=0",
+              "summary": "GMX5X_SUMMARY steps=4001 failure_flags=0x0",
+              "v74_fallback": false,
+              "flags": "0x0",
+              "all_serial": 1
+            },
+            {
+              "round": 0,
+              "leg": "long",
+              "path_line": "GMX5X_PATH lj=shd charge=direct bonded=joined_molecules update=free+hybrid bricks=132 sms=132 tier=direct mesh=0x0x0 order=0 inner=1.28799999 outer=1.86600006 renew=10 search=50 graph_nodes=0 graph_edges=0 mode=graph serial=1 strips=5x5",
+              "path_resume_lines": [],
+              "path_end": "GMX5X_PATH_END renewals=9001 searches=1801 inner_min=1.28799999 inner_max=1.28799999 bricks_max=132 regrown=0 flags=0x0 graph_nodes=192 graph_edges=191 captures=2 all_serial=1 reimports=0 fallbacks=0 tier=direct mesh=0x0x0 order=0",
+              "summary": "GMX5X_SUMMARY steps=90001 failure_flags=0x0",
+              "v74_fallback": false,
+              "flags": "0x0",
+              "all_serial": 1
+            },
+            {
+              "round": 1,
+              "leg": "short",
+              "path_line": "GMX5X_PATH lj=shd charge=direct bonded=joined_molecules update=free+hybrid bricks=132 sms=132 tier=direct mesh=0x0x0 order=0 inner=1.28799999 outer=1.86600006 renew=10 search=50 graph_nodes=0 graph_edges=0 mode=graph serial=1 strips=5x5",
+              "path_resume_lines": [],
+              "path_end": "GMX5X_PATH_END renewals=401 searches=81 inner_min=1.28799999 inner_max=1.28799999 bricks_max=132 regrown=0 flags=0x0 graph_nodes=192 graph_edges=191 captures=2 all_serial=1 reimports=0 fallbacks=0 tier=direct mesh=0x0x0 order=0",
+              "summary": "GMX5X_SUMMARY steps=4001 failure_flags=0x0",
+              "v74_fallback": false,
+              "flags": "0x0",
+              "all_serial": 1
+            },
+            {
+              "round": 1,
+              "leg": "long",
+              "path_line": "GMX5X_PATH lj=shd charge=direct bonded=joined_molecules update=free+hybrid bricks=132 sms=132 tier=direct mesh=0x0x0 order=0 inner=1.28799999 outer=1.86600006 renew=10 search=50 graph_nodes=0 graph_edges=0 mode=graph serial=1 strips=5x5",
+              "path_resume_lines": [],
+              "path_end": "GMX5X_PATH_END renewals=9001 searches=1801 inner_min=1.28799999 inner_max=1.28799999 bricks_max=132 regrown=0 flags=0x0 graph_nodes=192 graph_edges=191 captures=2 all_serial=1 reimports=0 fallbacks=0 tier=direct mesh=0x0x0 order=0",
+              "summary": "GMX5X_SUMMARY steps=90001 failure_flags=0x0",
+              "v74_fallback": false,
+              "flags": "0x0",
+              "all_serial": 1
+            }
+          ]
+        },
+        "v77": {
+          "md_graph_us_per_step_med": 45.01,
+          "md_graph_us_per_step_legs": [
+            45.03,
+            44.98
+          ],
+          "non_graph_delta_ms_med": 17.0,
+          "wall_us_per_step_med": 45.2,
+          "wall_leg_spread_pct": 0.08,
+          "us_per_step_med": 45.2,
+          "us_per_step_legs": [
+            45.22,
+            45.19
+          ],
+          "ntomp": 1,
+          "ns_per_day": 38395.0,
+          "ns_per_day_wall": 38227.1,
+          "ns_per_day_md_graph": 38395.0,
+          "startup_ms_med": 186.2,
+          "power_w_sust": 190.2,
+          "sm_mhz_sust": 1980.0,
+          "mem_mhz_sust": 2619.0,
+          "temp_c_sust": 26.5,
+          "util_gpu_med": 100.0,
+          "power_w_med": 190.2,
+          "sm_mhz_med": 1980.0,
+          "throttle_reasons_active": [
+            "0x0000000000000000"
+          ],
+          "n_active_samples": 68,
+          "n_total_samples": 128,
+          "steady_state_ok": true,
+          "ns_day_per_w": 201.9,
+          "path_status": "OK(4/4 0x0)",
+          "leg_metas": [
+            {
+              "round": 0,
+              "leg": "short",
+              "path_line": "GMX5X_PATH lj=shd charge=spme_bricks bonded=joined_molecules update=free+hybrid bricks=132 sms=132 tier=spme mesh=40x40x42 order=6 charge_bricks=132 inner=1.28799999 outer=1.86600006 renew=10 search=50 graph_nodes=0 graph_edges=0 mode=graph serial=1 strips=5x5",
+              "path_resume_lines": [],
+              "path_end": "GMX5X_PATH_END renewals=401 searches=81 inner_min=1.28799999 inner_max=1.28799999 bricks_max=132 regrown=0 flags=0x0 graph_nodes=417 graph_edges=416 captures=2 all_serial=1 reimports=0 fallbacks=0 tier=spme mesh=40x40x42 order=6 charge_bricks=132",
+              "summary": "GMX5X_SUMMARY steps=4001 failure_flags=0x0",
+              "v74_fallback": false,
+              "flags": "0x0",
+              "all_serial": 1
+            },
+            {
+              "round": 0,
+              "leg": "long",
+              "path_line": "GMX5X_PATH lj=shd charge=spme_bricks bonded=joined_molecules update=free+hybrid bricks=132 sms=132 tier=spme mesh=40x40x42 order=6 charge_bricks=132 inner=1.28799999 outer=1.86600006 renew=10 search=50 graph_nodes=0 graph_edges=0 mode=graph serial=1 strips=5x5",
+              "path_resume_lines": [],
+              "path_end": "GMX5X_PATH_END renewals=9001 searches=1801 inner_min=1.28799999 inner_max=1.28799999 bricks_max=132 regrown=0 flags=0x0 graph_nodes=417 graph_edges=416 captures=2 all_serial=1 reimports=0 fallbacks=0 tier=spme mesh=40x40x42 order=6 charge_bricks=132",
+              "summary": "GMX5X_SUMMARY steps=90001 failure_flags=0x0",
+              "v74_fallback": false,
+              "flags": "0x0",
+              "all_serial": 1
+            },
+            {
+              "round": 1,
+              "leg": "short",
+              "path_line": "GMX5X_PATH lj=shd charge=spme_bricks bonded=joined_molecules update=free+hybrid bricks=132 sms=132 tier=spme mesh=40x40x42 order=6 charge_bricks=132 inner=1.28799999 outer=1.86600006 renew=10 search=50 graph_nodes=0 graph_edges=0 mode=graph serial=1 strips=5x5",
+              "path_resume_lines": [],
+              "path_end": "GMX5X_PATH_END renewals=401 searches=81 inner_min=1.28799999 inner_max=1.28799999 bricks_max=132 regrown=0 flags=0x0 graph_nodes=417 graph_edges=416 captures=2 all_serial=1 reimports=0 fallbacks=0 tier=spme mesh=40x40x42 order=6 charge_bricks=132",
+              "summary": "GMX5X_SUMMARY steps=4001 failure_flags=0x0",
+              "v74_fallback": false,
+              "flags": "0x0",
+              "all_serial": 1
+            },
+            {
+              "round": 1,
+              "leg": "long",
+              "path_line": "GMX5X_PATH lj=shd charge=spme_bricks bonded=joined_molecules update=free+hybrid bricks=132 sms=132 tier=spme mesh=40x40x42 order=6 charge_bricks=132 inner=1.28799999 outer=1.86600006 renew=10 search=50 graph_nodes=0 graph_edges=0 mode=graph serial=1 strips=5x5",
+              "path_resume_lines": [],
+              "path_end": "GMX5X_PATH_END renewals=9001 searches=1801 inner_min=1.28799999 inner_max=1.28799999 bricks_max=132 regrown=0 flags=0x0 graph_nodes=417 graph_edges=416 captures=2 all_serial=1 reimports=0 fallbacks=0 tier=spme mesh=40x40x42 order=6 charge_bricks=132",
+              "summary": "GMX5X_SUMMARY steps=90001 failure_flags=0x0",
+              "v74_fallback": false,
+              "flags": "0x0",
+              "all_serial": 1
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "W3_POPG_pme",
+      "workload": "W3_small_1x1_membrane",
+      "beads_approx": 10500,
+      "dt_ps": 0.02,
+      "tpr": "/srv/home/aaltamimi2/v77_rc2_qual/kit/tprs/W3_POPG_pme.tpr",
+      "variants": {
+        "v78": {
+          "md_graph_us_per_step_med": 26.73,
+          "md_graph_us_per_step_legs": [
+            26.72,
+            26.74
+          ],
+          "non_graph_delta_ms_med": 9.5,
+          "wall_us_per_step_med": 26.84,
+          "wall_leg_spread_pct": 0.04,
+          "us_per_step_med": 26.84,
+          "us_per_step_legs": [
+            26.84,
+            26.85
+          ],
+          "ntomp": 1,
+          "ns_per_day": 64640.3,
+          "ns_per_day_wall": 64374.3,
+          "ns_per_day_md_graph": 64640.3,
+          "startup_ms_med": 84.6,
+          "power_w_sust": 210.7,
+          "sm_mhz_sust": 1980.0,
+          "mem_mhz_sust": 2619.0,
+          "temp_c_sust": 27.0,
+          "util_gpu_med": 100.0,
+          "power_w_med": 210.7,
+          "sm_mhz_med": 1980.0,
+          "throttle_reasons_active": [
+            "0x0000000000000000"
+          ],
+          "n_active_samples": 40,
+          "n_total_samples": 104,
+          "steady_state_ok": true,
+          "ns_day_per_w": 306.8,
+          "path_status": "OK(4/4 0x0)",
+          "leg_metas": [
+            {
+              "round": 0,
+              "leg": "short",
+              "path_line": "GMX5X_PATH lj=shd charge=direct bonded=joined_molecules update=early_triangles+fast bricks=132 sms=132 tier=direct mesh=0x0x0 order=0 inner=1.28100002 outer=1.83899999 renew=10 search=50 graph_nodes=0 graph_edges=0 mode=graph serial=1 strips=6x4",
+              "path_resume_lines": [],
+              "path_end": "GMX5X_PATH_END renewals=401 searches=81 inner_min=1.28100002 inner_max=1.28100002 bricks_max=132 regrown=0 flags=0x0 graph_nodes=195 graph_edges=194 captures=2 all_serial=1 reimports=0 fallbacks=0 tier=direct mesh=0x0x0 order=0",
+              "summary": "GMX5X_SUMMARY steps=4001 failure_flags=0x0",
+              "v74_fallback": false,
+              "flags": "0x0",
+              "all_serial": 1
+            },
+            {
+              "round": 0,
+              "leg": "long",
+              "path_line": "GMX5X_PATH lj=shd charge=direct bonded=joined_molecules update=early_triangles+fast bricks=132 sms=132 tier=direct mesh=0x0x0 order=0 inner=1.28100002 outer=1.83899999 renew=10 search=50 graph_nodes=0 graph_edges=0 mode=graph serial=1 strips=6x4",
+              "path_resume_lines": [],
+              "path_end": "GMX5X_PATH_END renewals=9001 searches=1801 inner_min=1.28100002 inner_max=1.28100002 bricks_max=132 regrown=0 flags=0x0 graph_nodes=195 graph_edges=194 captures=2 all_serial=1 reimports=0 fallbacks=0 tier=direct mesh=0x0x0 order=0",
+              "summary": "GMX5X_SUMMARY steps=90001 failure_flags=0x0",
+              "v74_fallback": false,
+              "flags": "0x0",
+              "all_serial": 1
+            },
+            {
+              "round": 1,
+              "leg": "short",
+              "path_line": "GMX5X_PATH lj=shd charge=direct bonded=joined_molecules update=early_triangles+fast bricks=132 sms=132 tier=direct mesh=0x0x0 order=0 inner=1.28100002 outer=1.83899999 renew=10 search=50 graph_nodes=0 graph_edges=0 mode=graph serial=1 strips=6x4",
+              "path_resume_lines": [],
+              "path_end": "GMX5X_PATH_END renewals=401 searches=81 inner_min=1.28100002 inner_max=1.28100002 bricks_max=132 regrown=0 flags=0x0 graph_nodes=195 graph_edges=194 captures=2 all_serial=1 reimports=0 fallbacks=0 tier=direct mesh=0x0x0 order=0",
+              "summary": "GMX5X_SUMMARY steps=4001 failure_flags=0x0",
+              "v74_fallback": false,
+              "flags": "0x0",
+              "all_serial": 1
+            },
+            {
+              "round": 1,
+              "leg": "long",
+              "path_line": "GMX5X_PATH lj=shd charge=direct bonded=joined_molecules update=early_triangles+fast bricks=132 sms=132 tier=direct mesh=0x0x0 order=0 inner=1.28100002 outer=1.83899999 renew=10 search=50 graph_nodes=0 graph_edges=0 mode=graph serial=1 strips=6x4",
+              "path_resume_lines": [],
+              "path_end": "GMX5X_PATH_END renewals=9001 searches=1801 inner_min=1.28100002 inner_max=1.28100002 bricks_max=132 regrown=0 flags=0x0 graph_nodes=195 graph_edges=194 captures=2 all_serial=1 reimports=0 fallbacks=0 tier=direct mesh=0x0x0 order=0",
+              "summary": "GMX5X_SUMMARY steps=90001 failure_flags=0x0",
+              "v74_fallback": false,
+              "flags": "0x0",
+              "all_serial": 1
+            }
+          ]
+        },
+        "v77": {
+          "md_graph_us_per_step_med": 46.58,
+          "md_graph_us_per_step_legs": [
+            46.55,
+            46.6
+          ],
+          "non_graph_delta_ms_med": 10.5,
+          "wall_us_per_step_med": 46.7,
+          "wall_leg_spread_pct": 0.1,
+          "us_per_step_med": 46.7,
+          "us_per_step_legs": [
+            46.67,
+            46.72
+          ],
+          "ntomp": 1,
+          "ns_per_day": 37101.0,
+          "ns_per_day_wall": 37004.0,
+          "ns_per_day_md_graph": 37101.0,
+          "startup_ms_med": 87.7,
+          "power_w_sust": 170.7,
+          "sm_mhz_sust": 1980.0,
+          "mem_mhz_sust": 2619.0,
+          "temp_c_sust": 26.0,
+          "util_gpu_med": 100.0,
+          "power_w_med": 170.7,
+          "sm_mhz_med": 1980.0,
+          "throttle_reasons_active": [
+            "0x0000000000000000"
+          ],
+          "n_active_samples": 70,
+          "n_total_samples": 130,
+          "steady_state_ok": true,
+          "ns_day_per_w": 217.3,
+          "path_status": "OK(4/4 0x0)",
+          "leg_metas": [
+            {
+              "round": 0,
+              "leg": "short",
+              "path_line": "GMX5X_PATH lj=shd charge=spme_bricks bonded=joined_molecules update=early_triangles+fast bricks=132 sms=132 tier=spme mesh=48x32x40 order=6 charge_bricks=132 inner=1.28100002 outer=1.83899999 renew=10 search=50 graph_nodes=0 graph_edges=0 mode=graph serial=1 strips=6x4",
+              "path_resume_lines": [],
+              "path_end": "GMX5X_PATH_END renewals=401 searches=81 inner_min=1.28100002 inner_max=1.28100002 bricks_max=132 regrown=0 flags=0x0 graph_nodes=439 graph_edges=438 captures=2 all_serial=1 reimports=0 fallbacks=0 tier=spme mesh=48x32x40 order=6 charge_bricks=132",
+              "summary": "GMX5X_SUMMARY steps=4001 failure_flags=0x0",
+              "v74_fallback": false,
+              "flags": "0x0",
+              "all_serial": 1
+            },
+            {
+              "round": 0,
+              "leg": "long",
+              "path_line": "GMX5X_PATH lj=shd charge=spme_bricks bonded=joined_molecules update=early_triangles+fast bricks=132 sms=132 tier=spme mesh=48x32x40 order=6 charge_bricks=132 inner=1.28100002 outer=1.83899999 renew=10 search=50 graph_nodes=0 graph_edges=0 mode=graph serial=1 strips=6x4",
+              "path_resume_lines": [],
+              "path_end": "GMX5X_PATH_END renewals=9001 searches=1801 inner_min=1.28100002 inner_max=1.28100002 bricks_max=132 regrown=0 flags=0x0 graph_nodes=439 graph_edges=438 captures=2 all_serial=1 reimports=0 fallbacks=0 tier=spme mesh=48x32x40 order=6 charge_bricks=132",
+              "summary": "GMX5X_SUMMARY steps=90001 failure_flags=0x0",
+              "v74_fallback": false,
+              "flags": "0x0",
+              "all_serial": 1
+            },
+            {
+              "round": 1,
+              "leg": "short",
+              "path_line": "GMX5X_PATH lj=shd charge=spme_bricks bonded=joined_molecules update=early_triangles+fast bricks=132 sms=132 tier=spme mesh=48x32x40 order=6 charge_bricks=132 inner=1.28100002 outer=1.83899999 renew=10 search=50 graph_nodes=0 graph_edges=0 mode=graph serial=1 strips=6x4",
+              "path_resume_lines": [],
+              "path_end": "GMX5X_PATH_END renewals=401 searches=81 inner_min=1.28100002 inner_max=1.28100002 bricks_max=132 regrown=0 flags=0x0 graph_nodes=439 graph_edges=438 captures=2 all_serial=1 reimports=0 fallbacks=0 tier=spme mesh=48x32x40 order=6 charge_bricks=132",
+              "summary": "GMX5X_SUMMARY steps=4001 failure_flags=0x0",
+              "v74_fallback": false,
+              "flags": "0x0",
+              "all_serial": 1
+            },
+            {
+              "round": 1,
+              "leg": "long",
+              "path_line": "GMX5X_PATH lj=shd charge=spme_bricks bonded=joined_molecules update=early_triangles+fast bricks=132 sms=132 tier=spme mesh=48x32x40 order=6 charge_bricks=132 inner=1.28100002 outer=1.83899999 renew=10 search=50 graph_nodes=0 graph_edges=0 mode=graph serial=1 strips=6x4",
+              "path_resume_lines": [],
+              "path_end": "GMX5X_PATH_END renewals=9001 searches=1801 inner_min=1.28100002 inner_max=1.28100002 bricks_max=132 regrown=0 flags=0x0 graph_nodes=439 graph_edges=438 captures=2 all_serial=1 reimports=0 fallbacks=0 tier=spme mesh=48x32x40 order=6 charge_bricks=132",
+              "summary": "GMX5X_SUMMARY steps=90001 failure_flags=0x0",
+              "v74_fallback": false,
+              "flags": "0x0",
+              "all_serial": 1
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "W4_DOPE71k_pme",
+      "workload": "W4_large_spme_2x2_membrane",
+      "beads_approx": 71192,
+      "dt_ps": 0.02,
+      "tpr": "/srv/home/aaltamimi2/v77_rc2_qual/kit/tprs/W4_DOPE71k_pme.tpr",
+      "variants": {
+        "v78": {
+          "md_graph_us_per_step_med": 63.33,
+          "md_graph_us_per_step_legs": [
+            63.33,
+            63.33
+          ],
+          "non_graph_delta_ms_med": 16.5,
+          "wall_us_per_step_med": 63.71,
+          "wall_leg_spread_pct": 0.04,
+          "us_per_step_med": 63.71,
+          "us_per_step_legs": [
+            63.72,
+            63.7
+          ],
+          "ntomp": 1,
+          "ns_per_day": 27287.6,
+          "ns_per_day_wall": 27123.2,
+          "ns_per_day_md_graph": 27287.6,
+          "startup_ms_med": 558.6,
+          "power_w_sust": 261.8,
+          "sm_mhz_sust": 1980.0,
+          "mem_mhz_sust": 2619.0,
+          "temp_c_sust": 29.0,
+          "util_gpu_med": 100.0,
+          "power_w_med": 261.8,
+          "sm_mhz_med": 1980.0,
+          "throttle_reasons_active": [
+            "0x0000000000000000"
+          ],
+          "n_active_samples": 48,
+          "n_total_samples": 128,
+          "steady_state_ok": true,
+          "ns_day_per_w": 104.2,
+          "path_status": "OK(4/4 0x0)",
+          "leg_metas": [
+            {
+              "round": 0,
+              "leg": "short",
+              "path_line": "GMX5X_PATH lj=shd charge=spme_bricks bonded=joined_molecules update=free+fast bricks=132 sms=132 tier=spme mesh=80x80x42 order=6 charge_bricks=132 inner=1.28799999 outer=1.86600006 renew=10 search=50 graph_nodes=0 graph_edges=0 mode=graph serial=1 strips=6x6",
+              "path_resume_lines": [],
+              "path_end": "GMX5X_PATH_END renewals=201 searches=41 inner_min=1.28799999 inner_max=1.28799999 bricks_max=132 regrown=0 flags=0x0 graph_nodes=390 graph_edges=389 captures=2 all_serial=1 reimports=0 fallbacks=0 tier=spme mesh=80x80x42 order=6 charge_bricks=132",
+              "summary": "GMX5X_SUMMARY steps=2001 failure_flags=0x0",
+              "v74_fallback": false,
+              "flags": "0x0",
+              "all_serial": 1
+            },
+            {
+              "round": 0,
+              "leg": "long",
+              "path_line": "GMX5X_PATH lj=shd charge=spme_bricks bonded=joined_molecules update=free+fast bricks=132 sms=132 tier=spme mesh=80x80x42 order=6 charge_bricks=132 inner=1.28799999 outer=1.86600006 renew=10 search=50 graph_nodes=0 graph_edges=0 mode=graph serial=1 strips=6x6",
+              "path_resume_lines": [],
+              "path_end": "GMX5X_PATH_END renewals=4501 searches=901 inner_min=1.28799999 inner_max=1.28799999 bricks_max=132 regrown=0 flags=0x0 graph_nodes=390 graph_edges=389 captures=2 all_serial=1 reimports=0 fallbacks=0 tier=spme mesh=80x80x42 order=6 charge_bricks=132",
+              "summary": "GMX5X_SUMMARY steps=45001 failure_flags=0x0",
+              "v74_fallback": false,
+              "flags": "0x0",
+              "all_serial": 1
+            },
+            {
+              "round": 1,
+              "leg": "short",
+              "path_line": "GMX5X_PATH lj=shd charge=spme_bricks bonded=joined_molecules update=free+fast bricks=132 sms=132 tier=spme mesh=80x80x42 order=6 charge_bricks=132 inner=1.28799999 outer=1.86600006 renew=10 search=50 graph_nodes=0 graph_edges=0 mode=graph serial=1 strips=6x6",
+              "path_resume_lines": [],
+              "path_end": "GMX5X_PATH_END renewals=201 searches=41 inner_min=1.28799999 inner_max=1.28799999 bricks_max=132 regrown=0 flags=0x0 graph_nodes=390 graph_edges=389 captures=2 all_serial=1 reimports=0 fallbacks=0 tier=spme mesh=80x80x42 order=6 charge_bricks=132",
+              "summary": "GMX5X_SUMMARY steps=2001 failure_flags=0x0",
+              "v74_fallback": false,
+              "flags": "0x0",
+              "all_serial": 1
+            },
+            {
+              "round": 1,
+              "leg": "long",
+              "path_line": "GMX5X_PATH lj=shd charge=spme_bricks bonded=joined_molecules update=free+fast bricks=132 sms=132 tier=spme mesh=80x80x42 order=6 charge_bricks=132 inner=1.28799999 outer=1.86600006 renew=10 search=50 graph_nodes=0 graph_edges=0 mode=graph serial=1 strips=6x6",
+              "path_resume_lines": [],
+              "path_end": "GMX5X_PATH_END renewals=4501 searches=901 inner_min=1.28799999 inner_max=1.28799999 bricks_max=132 regrown=0 flags=0x0 graph_nodes=390 graph_edges=389 captures=2 all_serial=1 reimports=0 fallbacks=0 tier=spme mesh=80x80x42 order=6 charge_bricks=132",
+              "summary": "GMX5X_SUMMARY steps=45001 failure_flags=0x0",
+              "v74_fallback": false,
+              "flags": "0x0",
+              "all_serial": 1
+            }
+          ]
+        },
+        "v77": {
+          "md_graph_us_per_step_med": 69.85,
+          "md_graph_us_per_step_legs": [
+            69.74,
+            69.95
+          ],
+          "non_graph_delta_ms_med": 17.0,
+          "wall_us_per_step_med": 70.24,
+          "wall_leg_spread_pct": 0.3,
+          "us_per_step_med": 70.24,
+          "us_per_step_legs": [
+            70.14,
+            70.35
+          ],
+          "ntomp": 1,
+          "ns_per_day": 24739.1,
+          "ns_per_day_wall": 24599.9,
+          "ns_per_day_md_graph": 24739.1,
+          "startup_ms_med": 509.5,
+          "power_w_sust": 254.8,
+          "sm_mhz_sust": 1980.0,
+          "mem_mhz_sust": 2619.0,
+          "temp_c_sust": 29.0,
+          "util_gpu_med": 100.0,
+          "power_w_med": 254.8,
+          "sm_mhz_med": 1980.0,
+          "throttle_reasons_active": [
+            "0x0000000000000000"
+          ],
+          "n_active_samples": 53,
+          "n_total_samples": 128,
+          "steady_state_ok": true,
+          "ns_day_per_w": 97.1,
+          "path_status": "OK(4/4 0x0)",
+          "leg_metas": [
+            {
+              "round": 0,
+              "leg": "short",
+              "path_line": "GMX5X_PATH lj=shd charge=spme_bricks bonded=joined_molecules update=free+fast bricks=132 sms=132 tier=spme mesh=80x80x42 order=6 charge_bricks=132 inner=1.28799999 outer=1.86600006 renew=10 search=50 graph_nodes=0 graph_edges=0 mode=graph serial=1 strips=6x6",
+              "path_resume_lines": [],
+              "path_end": "GMX5X_PATH_END renewals=201 searches=41 inner_min=1.28799999 inner_max=1.28799999 bricks_max=132 regrown=0 flags=0x0 graph_nodes=417 graph_edges=416 captures=2 all_serial=1 reimports=0 fallbacks=0 tier=spme mesh=80x80x42 order=6 charge_bricks=132",
+              "summary": "GMX5X_SUMMARY steps=2001 failure_flags=0x0",
+              "v74_fallback": false,
+              "flags": "0x0",
+              "all_serial": 1
+            },
+            {
+              "round": 0,
+              "leg": "long",
+              "path_line": "GMX5X_PATH lj=shd charge=spme_bricks bonded=joined_molecules update=free+fast bricks=132 sms=132 tier=spme mesh=80x80x42 order=6 charge_bricks=132 inner=1.28799999 outer=1.86600006 renew=10 search=50 graph_nodes=0 graph_edges=0 mode=graph serial=1 strips=6x6",
+              "path_resume_lines": [],
+              "path_end": "GMX5X_PATH_END renewals=4501 searches=901 inner_min=1.28799999 inner_max=1.28799999 bricks_max=132 regrown=0 flags=0x0 graph_nodes=417 graph_edges=416 captures=2 all_serial=1 reimports=0 fallbacks=0 tier=spme mesh=80x80x42 order=6 charge_bricks=132",
+              "summary": "GMX5X_SUMMARY steps=45001 failure_flags=0x0",
+              "v74_fallback": false,
+              "flags": "0x0",
+              "all_serial": 1
+            },
+            {
+              "round": 1,
+              "leg": "short",
+              "path_line": "GMX5X_PATH lj=shd charge=spme_bricks bonded=joined_molecules update=free+fast bricks=132 sms=132 tier=spme mesh=80x80x42 order=6 charge_bricks=132 inner=1.28799999 outer=1.86600006 renew=10 search=50 graph_nodes=0 graph_edges=0 mode=graph serial=1 strips=6x6",
+              "path_resume_lines": [],
+              "path_end": "GMX5X_PATH_END renewals=201 searches=41 inner_min=1.28799999 inner_max=1.28799999 bricks_max=132 regrown=0 flags=0x0 graph_nodes=417 graph_edges=416 captures=2 all_serial=1 reimports=0 fallbacks=0 tier=spme mesh=80x80x42 order=6 charge_bricks=132",
+              "summary": "GMX5X_SUMMARY steps=2001 failure_flags=0x0",
+              "v74_fallback": false,
+              "flags": "0x0",
+              "all_serial": 1
+            },
+            {
+              "round": 1,
+              "leg": "long",
+              "path_line": "GMX5X_PATH lj=shd charge=spme_bricks bonded=joined_molecules update=free+fast bricks=132 sms=132 tier=spme mesh=80x80x42 order=6 charge_bricks=132 inner=1.28799999 outer=1.86600006 renew=10 search=50 graph_nodes=0 graph_edges=0 mode=graph serial=1 strips=6x6",
+              "path_resume_lines": [],
+              "path_end": "GMX5X_PATH_END renewals=4501 searches=901 inner_min=1.28799999 inner_max=1.28799999 bricks_max=132 regrown=0 flags=0x0 graph_nodes=417 graph_edges=416 captures=2 all_serial=1 reimports=0 fallbacks=0 tier=spme mesh=80x80x42 order=6 charge_bricks=132",
+              "summary": "GMX5X_SUMMARY steps=45001 failure_flags=0x0",
+              "v74_fallback": false,
+              "flags": "0x0",
+              "all_serial": 1
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "W4_POPG71k_L_pme",
+      "workload": "W4_large_spme_2x2_membrane",
+      "beads_approx": 71224,
+      "dt_ps": 0.02,
+      "tpr": "/srv/home/aaltamimi2/v77_rc2_qual/kit/tprs/W4_POPG71k_L_pme.tpr",
+      "variants": {
+        "v78": {
+          "md_graph_us_per_step_med": 66.85,
+          "md_graph_us_per_step_legs": [
+            66.93,
+            66.77
+          ],
+          "non_graph_delta_ms_med": 24.0,
+          "wall_us_per_step_med": 67.41,
+          "wall_leg_spread_pct": 0.17,
+          "us_per_step_med": 67.41,
+          "us_per_step_legs": [
+            67.35,
+            67.47
+          ],
+          "ntomp": 1,
+          "ns_per_day": 25849.4,
+          "ns_per_day_wall": 25635.3,
+          "ns_per_day_md_graph": 25849.4,
+          "startup_ms_med": 552.7,
+          "power_w_sust": 252.5,
+          "sm_mhz_sust": 1980.0,
+          "mem_mhz_sust": 2619.0,
+          "temp_c_sust": 28.5,
+          "util_gpu_med": 100.0,
+          "power_w_med": 252.5,
+          "sm_mhz_med": 1980.0,
+          "throttle_reasons_active": [
+            "0x0000000000000000"
+          ],
+          "n_active_samples": 50,
+          "n_total_samples": 134,
+          "steady_state_ok": true,
+          "ns_day_per_w": 102.4,
+          "path_status": "OK(4/4 0x0)",
+          "leg_metas": [
+            {
+              "round": 0,
+              "leg": "short",
+              "path_line": "GMX5X_PATH lj=shd charge=spme_bricks bonded=joined_molecules update=triangles_v72+fast bricks=132 sms=132 tier=spme mesh=96x64x32 order=6 charge_bricks=132 inner=1.27700007 outer=1.81700003 renew=10 search=50 graph_nodes=0 graph_edges=0 mode=graph serial=1 strips=7x6",
+              "path_resume_lines": [],
+              "path_end": "GMX5X_PATH_END renewals=201 searches=41 inner_min=1.27700007 inner_max=1.27700007 bricks_max=132 regrown=0 flags=0x0 graph_nodes=393 graph_edges=392 captures=2 all_serial=1 reimports=0 fallbacks=0 tier=spme mesh=96x64x32 order=6 charge_bricks=132",
+              "summary": "GMX5X_SUMMARY steps=2001 failure_flags=0x0",
+              "v74_fallback": false,
+              "flags": "0x0",
+              "all_serial": 1
+            },
+            {
+              "round": 0,
+              "leg": "long",
+              "path_line": "GMX5X_PATH lj=shd charge=spme_bricks bonded=joined_molecules update=triangles_v72+fast bricks=132 sms=132 tier=spme mesh=96x64x32 order=6 charge_bricks=132 inner=1.27700007 outer=1.81700003 renew=10 search=50 graph_nodes=0 graph_edges=0 mode=graph serial=1 strips=7x6",
+              "path_resume_lines": [],
+              "path_end": "GMX5X_PATH_END renewals=4501 searches=901 inner_min=1.27700007 inner_max=1.27700007 bricks_max=132 regrown=0 flags=0x0 graph_nodes=393 graph_edges=392 captures=2 all_serial=1 reimports=0 fallbacks=0 tier=spme mesh=96x64x32 order=6 charge_bricks=132",
+              "summary": "GMX5X_SUMMARY steps=45001 failure_flags=0x0",
+              "v74_fallback": false,
+              "flags": "0x0",
+              "all_serial": 1
+            },
+            {
+              "round": 1,
+              "leg": "short",
+              "path_line": "GMX5X_PATH lj=shd charge=spme_bricks bonded=joined_molecules update=triangles_v72+fast bricks=132 sms=132 tier=spme mesh=96x64x32 order=6 charge_bricks=132 inner=1.27700007 outer=1.81700003 renew=10 search=50 graph_nodes=0 graph_edges=0 mode=graph serial=1 strips=7x6",
+              "path_resume_lines": [],
+              "path_end": "GMX5X_PATH_END renewals=201 searches=41 inner_min=1.27700007 inner_max=1.27700007 bricks_max=132 regrown=0 flags=0x0 graph_nodes=393 graph_edges=392 captures=2 all_serial=1 reimports=0 fallbacks=0 tier=spme mesh=96x64x32 order=6 charge_bricks=132",
+              "summary": "GMX5X_SUMMARY steps=2001 failure_flags=0x0",
+              "v74_fallback": false,
+              "flags": "0x0",
+              "all_serial": 1
+            },
+            {
+              "round": 1,
+              "leg": "long",
+              "path_line": "GMX5X_PATH lj=shd charge=spme_bricks bonded=joined_molecules update=triangles_v72+fast bricks=132 sms=132 tier=spme mesh=96x64x32 order=6 charge_bricks=132 inner=1.27700007 outer=1.81700003 renew=10 search=50 graph_nodes=0 graph_edges=0 mode=graph serial=1 strips=7x6",
+              "path_resume_lines": [],
+              "path_end": "GMX5X_PATH_END renewals=4501 searches=901 inner_min=1.27700007 inner_max=1.27700007 bricks_max=132 regrown=0 flags=0x0 graph_nodes=393 graph_edges=392 captures=2 all_serial=1 reimports=0 fallbacks=0 tier=spme mesh=96x64x32 order=6 charge_bricks=132",
+              "summary": "GMX5X_SUMMARY steps=45001 failure_flags=0x0",
+              "v74_fallback": false,
+              "flags": "0x0",
+              "all_serial": 1
+            }
+          ]
+        },
+        "v77": {
+          "md_graph_us_per_step_med": 78.47,
+          "md_graph_us_per_step_legs": [
+            78.44,
+            78.49
+          ],
+          "non_graph_delta_ms_med": 331.5,
+          "wall_us_per_step_med": 86.17,
+          "wall_leg_spread_pct": 16.92,
+          "us_per_step_med": 86.17,
+          "us_per_step_legs": [
+            78.88,
+            93.47
+          ],
+          "ntomp": 1,
+          "ns_per_day": 22022.5,
+          "ns_per_day_wall": 20052.4,
+          "ns_per_day_md_graph": 22022.5,
+          "startup_ms_med": 492.2,
+          "power_w_sust": 243.9,
+          "sm_mhz_sust": 1980.0,
+          "mem_mhz_sust": 2619.0,
+          "temp_c_sust": 28.0,
+          "util_gpu_med": 100.0,
+          "power_w_med": 243.9,
+          "sm_mhz_med": 1980.0,
+          "throttle_reasons_active": [
+            "0x0000000000000000"
+          ],
+          "n_active_samples": 57,
+          "n_total_samples": 137,
+          "steady_state_ok": true,
+          "ns_day_per_w": 90.3,
+          "path_status": "OK(4/4 0x0)",
+          "leg_metas": [
+            {
+              "round": 0,
+              "leg": "short",
+              "path_line": "GMX5X_PATH lj=shd charge=spme_bricks bonded=joined_molecules update=triangles_v72+fast bricks=132 sms=132 tier=spme mesh=96x64x32 order=6 charge_bricks=132 inner=1.27700007 outer=1.81700003 renew=10 search=50 graph_nodes=0 graph_edges=0 mode=graph serial=1 strips=7x6",
+              "path_resume_lines": [],
+              "path_end": "GMX5X_PATH_END renewals=201 searches=41 inner_min=1.27700007 inner_max=1.27700007 bricks_max=132 regrown=0 flags=0x0 graph_nodes=439 graph_edges=438 captures=2 all_serial=1 reimports=0 fallbacks=0 tier=spme mesh=96x64x32 order=6 charge_bricks=132",
+              "summary": "GMX5X_SUMMARY steps=2001 failure_flags=0x0",
+              "v74_fallback": false,
+              "flags": "0x0",
+              "all_serial": 1
+            },
+            {
+              "round": 0,
+              "leg": "long",
+              "path_line": "GMX5X_PATH lj=shd charge=spme_bricks bonded=joined_molecules update=triangles_v72+fast bricks=132 sms=132 tier=spme mesh=96x64x32 order=6 charge_bricks=132 inner=1.27700007 outer=1.81700003 renew=10 search=50 graph_nodes=0 graph_edges=0 mode=graph serial=1 strips=7x6",
+              "path_resume_lines": [],
+              "path_end": "GMX5X_PATH_END renewals=4501 searches=901 inner_min=1.27700007 inner_max=1.27700007 bricks_max=132 regrown=0 flags=0x0 graph_nodes=439 graph_edges=438 captures=2 all_serial=1 reimports=0 fallbacks=0 tier=spme mesh=96x64x32 order=6 charge_bricks=132",
+              "summary": "GMX5X_SUMMARY steps=45001 failure_flags=0x0",
+              "v74_fallback": false,
+              "flags": "0x0",
+              "all_serial": 1
+            },
+            {
+              "round": 1,
+              "leg": "short",
+              "path_line": "GMX5X_PATH lj=shd charge=spme_bricks bonded=joined_molecules update=triangles_v72+fast bricks=132 sms=132 tier=spme mesh=96x64x32 order=6 charge_bricks=132 inner=1.27700007 outer=1.81700003 renew=10 search=50 graph_nodes=0 graph_edges=0 mode=graph serial=1 strips=7x6",
+              "path_resume_lines": [],
+              "path_end": "GMX5X_PATH_END renewals=201 searches=41 inner_min=1.27700007 inner_max=1.27700007 bricks_max=132 regrown=0 flags=0x0 graph_nodes=439 graph_edges=438 captures=2 all_serial=1 reimports=0 fallbacks=0 tier=spme mesh=96x64x32 order=6 charge_bricks=132",
+              "summary": "GMX5X_SUMMARY steps=2001 failure_flags=0x0",
+              "v74_fallback": false,
+              "flags": "0x0",
+              "all_serial": 1
+            },
+            {
+              "round": 1,
+              "leg": "long",
+              "path_line": "GMX5X_PATH lj=shd charge=spme_bricks bonded=joined_molecules update=triangles_v72+fast bricks=132 sms=132 tier=spme mesh=96x64x32 order=6 charge_bricks=132 inner=1.27700007 outer=1.81700003 renew=10 search=50 graph_nodes=0 graph_edges=0 mode=graph serial=1 strips=7x6",
+              "path_resume_lines": [],
+              "path_end": "GMX5X_PATH_END renewals=4501 searches=901 inner_min=1.27700007 inner_max=1.27700007 bricks_max=132 regrown=0 flags=0x0 graph_nodes=439 graph_edges=438 captures=2 all_serial=1 reimports=0 fallbacks=0 tier=spme mesh=96x64x32 order=6 charge_bricks=132",
+              "summary": "GMX5X_SUMMARY steps=45001 failure_flags=0x0",
+              "v74_fallback": false,
+              "flags": "0x0",
+              "all_serial": 1
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "W4_POPC_DOPE_142k_pme",
+      "workload": "W4_large_spme_2x2_membrane",
+      "beads_approx": 142384,
+      "dt_ps": 0.02,
+      "tpr": "/srv/home/aaltamimi2/v77_rc2_qual/kit/tprs/W4_POPC_DOPE_142k_pme.tpr",
+      "variants": {
+        "v78": {
+          "md_graph_us_per_step_med": 105.33,
+          "md_graph_us_per_step_legs": [
+            105.33,
+            105.33
+          ],
+          "non_graph_delta_ms_med": 45.5,
+          "wall_us_per_step_med": 106.93,
+          "wall_leg_spread_pct": 0.36,
+          "us_per_step_med": 106.93,
+          "us_per_step_legs": [
+            106.74,
+            107.12
+          ],
+          "ntomp": 1,
+          "ns_per_day": 16405.1,
+          "ns_per_day_wall": 16160.1,
+          "ns_per_day_md_graph": 16405.1,
+          "startup_ms_med": 963.1,
+          "power_w_sust": 325.2,
+          "sm_mhz_sust": 1980.0,
+          "mem_mhz_sust": 2619.0,
+          "temp_c_sust": 30.0,
+          "util_gpu_med": 100.0,
+          "power_w_med": 325.2,
+          "sm_mhz_med": 1980.0,
+          "throttle_reasons_active": [
+            "0x0000000000000000"
+          ],
+          "n_active_samples": 52,
+          "n_total_samples": 164,
+          "steady_state_ok": true,
+          "ns_day_per_w": 50.4,
+          "path_status": "OK(4/4 0x0)",
+          "leg_metas": [
+            {
+              "round": 0,
+              "leg": "short",
+              "path_line": "GMX5X_PATH lj=shd charge=spme_bricks bonded=joined_molecules update=free+fast bricks=264 sms=132 tier=spme mesh=160x80x42 order=6 charge_bricks=132 inner=1.28799999 outer=1.86699998 renew=10 search=50 graph_nodes=0 graph_edges=0 mode=graph serial=1 strips=13x6",
+              "path_resume_lines": [],
+              "path_end": "GMX5X_PATH_END renewals=151 searches=31 inner_min=1.28799999 inner_max=1.28799999 bricks_max=264 regrown=0 flags=0x0 graph_nodes=390 graph_edges=389 captures=2 all_serial=1 reimports=0 fallbacks=0 tier=spme mesh=160x80x42 order=6 charge_bricks=132",
+              "summary": "GMX5X_SUMMARY steps=1501 failure_flags=0x0",
+              "v74_fallback": false,
+              "flags": "0x0",
+              "all_serial": 1
+            },
+            {
+              "round": 0,
+              "leg": "long",
+              "path_line": "GMX5X_PATH lj=shd charge=spme_bricks bonded=joined_molecules update=free+fast bricks=264 sms=132 tier=spme mesh=160x80x42 order=6 charge_bricks=132 inner=1.28799999 outer=1.86699998 renew=10 search=50 graph_nodes=0 graph_edges=0 mode=graph serial=1 strips=13x6",
+              "path_resume_lines": [],
+              "path_end": "GMX5X_PATH_END renewals=3001 searches=601 inner_min=1.28799999 inner_max=1.28799999 bricks_max=264 regrown=0 flags=0x0 graph_nodes=390 graph_edges=389 captures=2 all_serial=1 reimports=0 fallbacks=0 tier=spme mesh=160x80x42 order=6 charge_bricks=132",
+              "summary": "GMX5X_SUMMARY steps=30001 failure_flags=0x0",
+              "v74_fallback": false,
+              "flags": "0x0",
+              "all_serial": 1
+            },
+            {
+              "round": 1,
+              "leg": "short",
+              "path_line": "GMX5X_PATH lj=shd charge=spme_bricks bonded=joined_molecules update=free+fast bricks=264 sms=132 tier=spme mesh=160x80x42 order=6 charge_bricks=132 inner=1.28799999 outer=1.86699998 renew=10 search=50 graph_nodes=0 graph_edges=0 mode=graph serial=1 strips=13x6",
+              "path_resume_lines": [],
+              "path_end": "GMX5X_PATH_END renewals=151 searches=31 inner_min=1.28799999 inner_max=1.28799999 bricks_max=264 regrown=0 flags=0x0 graph_nodes=390 graph_edges=389 captures=2 all_serial=1 reimports=0 fallbacks=0 tier=spme mesh=160x80x42 order=6 charge_bricks=132",
+              "summary": "GMX5X_SUMMARY steps=1501 failure_flags=0x0",
+              "v74_fallback": false,
+              "flags": "0x0",
+              "all_serial": 1
+            },
+            {
+              "round": 1,
+              "leg": "long",
+              "path_line": "GMX5X_PATH lj=shd charge=spme_bricks bonded=joined_molecules update=free+fast bricks=264 sms=132 tier=spme mesh=160x80x42 order=6 charge_bricks=132 inner=1.28799999 outer=1.86699998 renew=10 search=50 graph_nodes=0 graph_edges=0 mode=graph serial=1 strips=13x6",
+              "path_resume_lines": [],
+              "path_end": "GMX5X_PATH_END renewals=3001 searches=601 inner_min=1.28799999 inner_max=1.28799999 bricks_max=264 regrown=0 flags=0x0 graph_nodes=390 graph_edges=389 captures=2 all_serial=1 reimports=0 fallbacks=0 tier=spme mesh=160x80x42 order=6 charge_bricks=132",
+              "summary": "GMX5X_SUMMARY steps=30001 failure_flags=0x0",
+              "v74_fallback": false,
+              "flags": "0x0",
+              "all_serial": 1
+            }
+          ]
+        },
+        "v77": {
+          "md_graph_us_per_step_med": 108.28,
+          "md_graph_us_per_step_legs": [
+            108.25,
+            108.32
+          ],
+          "non_graph_delta_ms_med": 456.5,
+          "wall_us_per_step_med": 124.3,
+          "wall_leg_spread_pct": 24.19,
+          "us_per_step_med": 124.3,
+          "us_per_step_legs": [
+            139.33,
+            109.26
+          ],
+          "ntomp": 1,
+          "ns_per_day": 15958.5,
+          "ns_per_day_wall": 13902.0,
+          "ns_per_day_md_graph": 15958.5,
+          "startup_ms_med": 936.6,
+          "power_w_sust": 324.1,
+          "sm_mhz_sust": 1980.0,
+          "mem_mhz_sust": 2619.0,
+          "temp_c_sust": 30.0,
+          "util_gpu_med": 100.0,
+          "power_w_med": 324.1,
+          "sm_mhz_med": 1980.0,
+          "throttle_reasons_active": [
+            "0x0000000000000000"
+          ],
+          "n_active_samples": 54,
+          "n_total_samples": 152,
+          "steady_state_ok": true,
+          "ns_day_per_w": 49.2,
+          "path_status": "OK(4/4 0x0)",
+          "leg_metas": [
+            {
+              "round": 0,
+              "leg": "short",
+              "path_line": "GMX5X_PATH lj=shd charge=spme_bricks bonded=joined_molecules update=free+fast bricks=264 sms=132 tier=spme mesh=160x80x42 order=6 charge_bricks=132 inner=1.28799999 outer=1.86699998 renew=10 search=50 graph_nodes=0 graph_edges=0 mode=graph serial=1 strips=13x6",
+              "path_resume_lines": [],
+              "path_end": "GMX5X_PATH_END renewals=151 searches=31 inner_min=1.28799999 inner_max=1.28799999 bricks_max=264 regrown=0 flags=0x0 graph_nodes=417 graph_edges=416 captures=2 all_serial=1 reimports=0 fallbacks=0 tier=spme mesh=160x80x42 order=6 charge_bricks=132",
+              "summary": "GMX5X_SUMMARY steps=1501 failure_flags=0x0",
+              "v74_fallback": false,
+              "flags": "0x0",
+              "all_serial": 1
+            },
+            {
+              "round": 0,
+              "leg": "long",
+              "path_line": "GMX5X_PATH lj=shd charge=spme_bricks bonded=joined_molecules update=free+fast bricks=264 sms=132 tier=spme mesh=160x80x42 order=6 charge_bricks=132 inner=1.28799999 outer=1.86699998 renew=10 search=50 graph_nodes=0 graph_edges=0 mode=graph serial=1 strips=13x6",
+              "path_resume_lines": [],
+              "path_end": "GMX5X_PATH_END renewals=3001 searches=601 inner_min=1.28799999 inner_max=1.28799999 bricks_max=264 regrown=0 flags=0x0 graph_nodes=417 graph_edges=416 captures=2 all_serial=1 reimports=0 fallbacks=0 tier=spme mesh=160x80x42 order=6 charge_bricks=132",
+              "summary": "GMX5X_SUMMARY steps=30001 failure_flags=0x0",
+              "v74_fallback": false,
+              "flags": "0x0",
+              "all_serial": 1
+            },
+            {
+              "round": 1,
+              "leg": "short",
+              "path_line": "GMX5X_PATH lj=shd charge=spme_bricks bonded=joined_molecules update=free+fast bricks=264 sms=132 tier=spme mesh=160x80x42 order=6 charge_bricks=132 inner=1.28799999 outer=1.86699998 renew=10 search=50 graph_nodes=0 graph_edges=0 mode=graph serial=1 strips=13x6",
+              "path_resume_lines": [],
+              "path_end": "GMX5X_PATH_END renewals=151 searches=31 inner_min=1.28799999 inner_max=1.28799999 bricks_max=264 regrown=0 flags=0x0 graph_nodes=417 graph_edges=416 captures=2 all_serial=1 reimports=0 fallbacks=0 tier=spme mesh=160x80x42 order=6 charge_bricks=132",
+              "summary": "GMX5X_SUMMARY steps=1501 failure_flags=0x0",
+              "v74_fallback": false,
+              "flags": "0x0",
+              "all_serial": 1
+            },
+            {
+              "round": 1,
+              "leg": "long",
+              "path_line": "GMX5X_PATH lj=shd charge=spme_bricks bonded=joined_molecules update=free+fast bricks=264 sms=132 tier=spme mesh=160x80x42 order=6 charge_bricks=132 inner=1.28799999 outer=1.86699998 renew=10 search=50 graph_nodes=0 graph_edges=0 mode=graph serial=1 strips=13x6",
+              "path_resume_lines": [],
+              "path_end": "GMX5X_PATH_END renewals=3001 searches=601 inner_min=1.28799999 inner_max=1.28799999 bricks_max=264 regrown=0 flags=0x0 graph_nodes=417 graph_edges=416 captures=2 all_serial=1 reimports=0 fallbacks=0 tier=spme mesh=160x80x42 order=6 charge_bricks=132",
+              "summary": "GMX5X_SUMMARY steps=30001 failure_flags=0x0",
+              "v74_fallback": false,
+              "flags": "0x0",
+              "all_serial": 1
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "W4_POPC_CHOL_139k_pme",
+      "workload": "W4_large_spme_2x2_membrane",
+      "beads_approx": 139544,
+      "dt_ps": 0.02,
+      "tpr": "/srv/home/aaltamimi2/v77_rc2_qual/kit/tprs/W4_POPC_CHOL_139k_pme.tpr",
+      "variants": {
+        "v78": {
+          "md_graph_us_per_step_med": 107.42,
+          "md_graph_us_per_step_legs": [
+            107.44,
+            107.4
+          ],
+          "non_graph_delta_ms_med": 23.0,
+          "wall_us_per_step_med": 108.23,
+          "wall_leg_spread_pct": 0.16,
+          "us_per_step_med": 108.23,
+          "us_per_step_legs": [
+            108.14,
+            108.32
+          ],
+          "ntomp": 1,
+          "ns_per_day": 16086.2,
+          "ns_per_day_wall": 15966.3,
+          "ns_per_day_md_graph": 16086.2,
+          "startup_ms_med": 949.2,
+          "power_w_sust": 312.1,
+          "sm_mhz_sust": 1980.0,
+          "mem_mhz_sust": 2619.0,
+          "temp_c_sust": 30.0,
+          "util_gpu_med": 100.0,
+          "power_w_med": 312.1,
+          "sm_mhz_med": 1980.0,
+          "throttle_reasons_active": [
+            "0x0000000000000000"
+          ],
+          "n_active_samples": 53,
+          "n_total_samples": 162,
+          "steady_state_ok": true,
+          "ns_day_per_w": 51.5,
+          "path_status": "OK(4/4 0x0)",
+          "leg_metas": [
+            {
+              "round": 0,
+              "leg": "short",
+              "path_line": "GMX5X_PATH lj=shd charge=spme_bricks bonded=joined_molecules update=triangles_v72+fast bricks=264 sms=132 tier=spme mesh=144x72x48 order=6 charge_bricks=132 inner=1.28799999 outer=1.86900008 renew=10 search=50 graph_nodes=0 graph_edges=0 mode=graph serial=1 strips=12x6",
+              "path_resume_lines": [],
+              "path_end": "GMX5X_PATH_END renewals=151 searches=31 inner_min=1.28799999 inner_max=1.28799999 bricks_max=264 regrown=0 flags=0x0 graph_nodes=393 graph_edges=392 captures=2 all_serial=1 reimports=0 fallbacks=0 tier=spme mesh=144x72x48 order=6 charge_bricks=132",
+              "summary": "GMX5X_SUMMARY steps=1501 failure_flags=0x0",
+              "v74_fallback": false,
+              "flags": "0x0",
+              "all_serial": 1
+            },
+            {
+              "round": 0,
+              "leg": "long",
+              "path_line": "GMX5X_PATH lj=shd charge=spme_bricks bonded=joined_molecules update=triangles_v72+fast bricks=264 sms=132 tier=spme mesh=144x72x48 order=6 charge_bricks=132 inner=1.28799999 outer=1.86900008 renew=10 search=50 graph_nodes=0 graph_edges=0 mode=graph serial=1 strips=12x6",
+              "path_resume_lines": [],
+              "path_end": "GMX5X_PATH_END renewals=3001 searches=601 inner_min=1.28799999 inner_max=1.28799999 bricks_max=264 regrown=0 flags=0x0 graph_nodes=393 graph_edges=392 captures=2 all_serial=1 reimports=0 fallbacks=0 tier=spme mesh=144x72x48 order=6 charge_bricks=132",
+              "summary": "GMX5X_SUMMARY steps=30001 failure_flags=0x0",
+              "v74_fallback": false,
+              "flags": "0x0",
+              "all_serial": 1
+            },
+            {
+              "round": 1,
+              "leg": "short",
+              "path_line": "GMX5X_PATH lj=shd charge=spme_bricks bonded=joined_molecules update=triangles_v72+fast bricks=264 sms=132 tier=spme mesh=144x72x48 order=6 charge_bricks=132 inner=1.28799999 outer=1.86900008 renew=10 search=50 graph_nodes=0 graph_edges=0 mode=graph serial=1 strips=12x6",
+              "path_resume_lines": [],
+              "path_end": "GMX5X_PATH_END renewals=151 searches=31 inner_min=1.28799999 inner_max=1.28799999 bricks_max=264 regrown=0 flags=0x0 graph_nodes=393 graph_edges=392 captures=2 all_serial=1 reimports=0 fallbacks=0 tier=spme mesh=144x72x48 order=6 charge_bricks=132",
+              "summary": "GMX5X_SUMMARY steps=1501 failure_flags=0x0",
+              "v74_fallback": false,
+              "flags": "0x0",
+              "all_serial": 1
+            },
+            {
+              "round": 1,
+              "leg": "long",
+              "path_line": "GMX5X_PATH lj=shd charge=spme_bricks bonded=joined_molecules update=triangles_v72+fast bricks=264 sms=132 tier=spme mesh=144x72x48 order=6 charge_bricks=132 inner=1.28799999 outer=1.86900008 renew=10 search=50 graph_nodes=0 graph_edges=0 mode=graph serial=1 strips=12x6",
+              "path_resume_lines": [],
+              "path_end": "GMX5X_PATH_END renewals=3001 searches=601 inner_min=1.28799999 inner_max=1.28799999 bricks_max=264 regrown=0 flags=0x0 graph_nodes=393 graph_edges=392 captures=2 all_serial=1 reimports=0 fallbacks=0 tier=spme mesh=144x72x48 order=6 charge_bricks=132",
+              "summary": "GMX5X_SUMMARY steps=30001 failure_flags=0x0",
+              "v74_fallback": false,
+              "flags": "0x0",
+              "all_serial": 1
+            }
+          ]
+        },
+        "v77": {
+          "md_graph_us_per_step_med": 112.89,
+          "md_graph_us_per_step_legs": [
+            112.88,
+            112.91
+          ],
+          "non_graph_delta_ms_med": 21.5,
+          "wall_us_per_step_med": 113.65,
+          "wall_leg_spread_pct": 0.12,
+          "us_per_step_med": 113.65,
+          "us_per_step_legs": [
+            113.72,
+            113.58
+          ],
+          "ntomp": 1,
+          "ns_per_day": 15306.3,
+          "ns_per_day_wall": 15204.7,
+          "ns_per_day_md_graph": 15306.3,
+          "startup_ms_med": 941.0,
+          "power_w_sust": 310.0,
+          "sm_mhz_sust": 1980.0,
+          "mem_mhz_sust": 2619.0,
+          "temp_c_sust": 30.0,
+          "util_gpu_med": 100.0,
+          "power_w_med": 310.0,
+          "sm_mhz_med": 1980.0,
+          "throttle_reasons_active": [
+            "0x0000000000000000"
+          ],
+          "n_active_samples": 56,
+          "n_total_samples": 148,
+          "steady_state_ok": true,
+          "ns_day_per_w": 49.4,
+          "path_status": "OK(4/4 0x0)",
+          "leg_metas": [
+            {
+              "round": 0,
+              "leg": "short",
+              "path_line": "GMX5X_PATH lj=shd charge=spme_bricks bonded=joined_molecules update=triangles_v72+fast bricks=264 sms=132 tier=spme mesh=144x72x48 order=6 charge_bricks=132 inner=1.28799999 outer=1.86900008 renew=10 search=50 graph_nodes=0 graph_edges=0 mode=graph serial=1 strips=12x6",
+              "path_resume_lines": [],
+              "path_end": "GMX5X_PATH_END renewals=151 searches=31 inner_min=1.28799999 inner_max=1.28799999 bricks_max=264 regrown=0 flags=0x0 graph_nodes=439 graph_edges=438 captures=2 all_serial=1 reimports=0 fallbacks=0 tier=spme mesh=144x72x48 order=6 charge_bricks=132",
+              "summary": "GMX5X_SUMMARY steps=1501 failure_flags=0x0",
+              "v74_fallback": false,
+              "flags": "0x0",
+              "all_serial": 1
+            },
+            {
+              "round": 0,
+              "leg": "long",
+              "path_line": "GMX5X_PATH lj=shd charge=spme_bricks bonded=joined_molecules update=triangles_v72+fast bricks=264 sms=132 tier=spme mesh=144x72x48 order=6 charge_bricks=132 inner=1.28799999 outer=1.86900008 renew=10 search=50 graph_nodes=0 graph_edges=0 mode=graph serial=1 strips=12x6",
+              "path_resume_lines": [],
+              "path_end": "GMX5X_PATH_END renewals=3001 searches=601 inner_min=1.28799999 inner_max=1.28799999 bricks_max=264 regrown=0 flags=0x0 graph_nodes=439 graph_edges=438 captures=2 all_serial=1 reimports=0 fallbacks=0 tier=spme mesh=144x72x48 order=6 charge_bricks=132",
+              "summary": "GMX5X_SUMMARY steps=30001 failure_flags=0x0",
+              "v74_fallback": false,
+              "flags": "0x0",
+              "all_serial": 1
+            },
+            {
+              "round": 1,
+              "leg": "short",
+              "path_line": "GMX5X_PATH lj=shd charge=spme_bricks bonded=joined_molecules update=triangles_v72+fast bricks=264 sms=132 tier=spme mesh=144x72x48 order=6 charge_bricks=132 inner=1.28799999 outer=1.86900008 renew=10 search=50 graph_nodes=0 graph_edges=0 mode=graph serial=1 strips=12x6",
+              "path_resume_lines": [],
+              "path_end": "GMX5X_PATH_END renewals=151 searches=31 inner_min=1.28799999 inner_max=1.28799999 bricks_max=264 regrown=0 flags=0x0 graph_nodes=439 graph_edges=438 captures=2 all_serial=1 reimports=0 fallbacks=0 tier=spme mesh=144x72x48 order=6 charge_bricks=132",
+              "summary": "GMX5X_SUMMARY steps=1501 failure_flags=0x0",
+              "v74_fallback": false,
+              "flags": "0x0",
+              "all_serial": 1
+            },
+            {
+              "round": 1,
+              "leg": "long",
+              "path_line": "GMX5X_PATH lj=shd charge=spme_bricks bonded=joined_molecules update=triangles_v72+fast bricks=264 sms=132 tier=spme mesh=144x72x48 order=6 charge_bricks=132 inner=1.28799999 outer=1.86900008 renew=10 search=50 graph_nodes=0 graph_edges=0 mode=graph serial=1 strips=12x6",
+              "path_resume_lines": [],
+              "path_end": "GMX5X_PATH_END renewals=3001 searches=601 inner_min=1.28799999 inner_max=1.28799999 bricks_max=264 regrown=0 flags=0x0 graph_nodes=439 graph_edges=438 captures=2 all_serial=1 reimports=0 fallbacks=0 tier=spme mesh=144x72x48 order=6 charge_bricks=132",
+              "summary": "GMX5X_SUMMARY steps=30001 failure_flags=0x0",
+              "v74_fallback": false,
+              "flags": "0x0",
+              "all_serial": 1
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

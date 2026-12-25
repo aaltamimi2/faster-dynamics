@@ -1,0 +1,184 @@
+{
+  "patch_sha256": "55ac5f270aa95caac9129f1f0413342484efe3ab7b4583acad52ec82d3508bee",
+  "src_tree_sha256": "43366507fc4df4f44df85fdd28ba41bea3837a1fc046d248c23059242c58bee8",
+  "cuda_image": "nvidia/cuda:12.2.2-devel-ubuntu22.04",
+  "fast_math": "OFF",
+  "fuzz0_clean": true,
+  "arches": [
+    "sm_70",
+    "sm_75",
+    "sm_80",
+    "sm_86",
+    "sm_89",
+    "sm_90"
+  ],
+  "guard_arches": [
+    "sm_89",
+    "sm_70"
+  ],
+  "lyra_hooks": {
+    "has_gmx5x_path_log": true,
+    "has_gmx5x_path_end_log": true,
+    "has_gmx5x_spot_steps": true,
+    "has_guard_pairs": true
+  },
+  "prod_kernels_by_arch": {
+    "sm_70": 751,
+    "sm_75": 751,
+    "sm_80": 751,
+    "sm_86": 751,
+    "sm_89": 751,
+    "sm_90": 751
+  },
+  "prod_spills_by_arch": {
+    "sm_70": 0,
+    "sm_75": 0,
+    "sm_80": 0,
+    "sm_86": 0,
+    "sm_89": 0,
+    "sm_90": 0
+  },
+  "targets": {
+    "astra_md_gpu.cu": {
+      "sm_70": {
+        "kernels": 702,
+        "warnings": 0,
+        "spills": 0,
+        "max_regs": 244,
+        "max_smem_bytes": 38912,
+        "spill_details": []
+      },
+      "sm_75": {
+        "kernels": 702,
+        "warnings": 0,
+        "spills": 0,
+        "max_regs": 244,
+        "max_smem_bytes": 38912,
+        "spill_details": []
+      },
+      "sm_80": {
+        "kernels": 702,
+        "warnings": 0,
+        "spills": 0,
+        "max_regs": 243,
+        "max_smem_bytes": 38912,
+        "spill_details": []
+      },
+      "sm_86": {
+        "kernels": 702,
+        "warnings": 0,
+        "spills": 0,
+        "max_regs": 243,
+        "max_smem_bytes": 38912,
+        "spill_details": []
+      },
+      "sm_89": {
+        "kernels": 702,
+        "warnings": 0,
+        "spills": 0,
+        "max_regs": 243,
+        "max_smem_bytes": 38912,
+        "spill_details": []
+      },
+      "sm_90": {
+        "kernels": 702,
+        "warnings": 0,
+        "spills": 0,
+        "max_regs": 242,
+        "max_smem_bytes": 38912,
+        "spill_details": []
+      }
+    },
+    "astra_device_list.cu": {
+      "sm_70": {
+        "kernels": 49,
+        "warnings": 0,
+        "spills": 0,
+        "max_regs": 161,
+        "max_smem_bytes": 48128,
+        "spill_details": []
+      },
+      "sm_75": {
+        "kernels": 49,
+        "warnings": 0,
+        "spills": 0,
+        "max_regs": 160,
+        "max_smem_bytes": 48128,
+        "spill_details": []
+      },
+      "sm_80": {
+        "kernels": 49,
+        "warnings": 0,
+        "spills": 0,
+        "max_regs": 128,
+        "max_smem_bytes": 33856,
+        "spill_details": []
+      },
+      "sm_86": {
+        "kernels": 49,
+        "warnings": 0,
+        "spills": 0,
+        "max_regs": 128,
+        "max_smem_bytes": 33856,
+        "spill_details": []
+      },
+      "sm_89": {
+        "kernels": 49,
+        "warnings": 0,
+        "spills": 0,
+        "max_regs": 128,
+        "max_smem_bytes": 33856,
+        "spill_details": []
+      },
+      "sm_90": {
+        "kernels": 49,
+        "warnings": 0,
+        "spills": 0,
+        "max_regs": 131,
+        "max_smem_bytes": 36352,
+        "spill_details": []
+      }
+    }
+  },
+  "guard_targets": {
+    "astra_md_gpu.cu": {
+      "sm_89": {
+        "kernels": 702,
+        "warnings": 0,
+        "spills": 0,
+        "max_regs": 243,
+        "max_smem_bytes": 38912,
+        "spill_details": []
+      },
+      "sm_70": {
+        "kernels": 702,
+        "warnings": 0,
+        "spills": 0,
+        "max_regs": 244,
+        "max_smem_bytes": 38912,
+        "spill_details": []
+      }
+    },
+    "astra_device_list.cu": {
+      "sm_89": {
+        "kernels": 49,
+        "warnings": 0,
+        "spills": 0,
+        "max_regs": 128,
+        "max_smem_bytes": 33856,
+        "spill_details": []
+      },
+      "sm_70": {
+        "kernels": 49,
+        "warnings": 0,
+        "spills": 0,
+        "max_regs": 161,
+        "max_smem_bytes": 48128,
+        "spill_details": []
+      }
+    }
+  },
+  "total_warnings": 0,
+  "total_prod_spills": 0,
+  "pass": true
+}
