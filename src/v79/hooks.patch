@@ -206,6 +206,41 @@
  
      // We will later get the pairlist type from the device information here, for now we hard code it.
      const auto pairlistType = PairlistType::Hierarchical8x8x8;
+--- a/src/gromacs/mdrun/simulatorbuilder.cpp
++++ b/src/gromacs/mdrun/simulatorbuilder.cpp
+@@ -42,6 +42,7 @@
+ 
+ #include "simulatorbuilder.h"
+ 
++#include <cstdio>
+ #include <cstdlib>
+ 
+ #include <memory>
+@@ -57,6 +58,7 @@
+ #include "gromacs/modularsimulator/modularsimulator.h"
+ #include "gromacs/topology/topology.h"
+ #include "gromacs/utility/exceptions.h"
++#include "gromacs/utility/fatalerror.h"
+ 
+ #include "legacysimulator.h"
+ #include "membedholder.h"
+@@ -139,9 +141,16 @@
+         // It would bypass the native engine and all of its input checks.
+         if (std::getenv("GMX5X_NATIVE"))
+         {
++#ifdef GMX5X_V79
++            // No exception: on its way out stock's buffers on the card can't be freed, and the program aborts without a reason (found by LYRA).
++            constexpr const char* why = "integrator: the integrator has to be md. Velocity Verlet and other runs of GROMACS's modular simulator can't run here";
++            std::fprintf(stderr, "\nGMX5X_V79 REFUSE code=integrator %s\n", why);
++            gmx_fatal(FARGS, "GMX5X_START_REFUSED before any output: %s", why);
++#else
+             GMX_THROW(InconsistentInputError(
+                     "GMX5X_START_REFUSED before init_mdoutf: native mode does not support velocity "
+                     "Verlet or any other run of the modular simulator"));
++#endif
+         }
+         // NOLINTNEXTLINE(modernize-make-unique): make_unique does not work with private constructor
+         return std::unique_ptr<ModularSimulator>(new ModularSimulator(
 --- a/src/gromacs/mdrunutility/handlerestart.cpp
 +++ b/src/gromacs/mdrunutility/handlerestart.cpp
 @@ -51,6 +51,9 @@

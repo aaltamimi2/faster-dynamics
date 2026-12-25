@@ -315,10 +315,10 @@ def part_files(gmx, root):
 
 def part_refusals(gmx, root):
     out = system(root, "refused", change={"tcoupl": "berendsen"})
-    cases = {"tcoupl": ({}, []), "loop": ({"GMX5X_LOOP": "fast"}, [])}
-    for word, (env, options) in cases.items():
-        there = fresh(out, word)
-        code, text = mdrun(gmx, there, "log", "-s", "../md.tpr", "-deffnm", "md", *options, env=env, ok=False)
+    verlet = system(root, "refused_verlet", change={"integrator": "md-vv", "pcoupl": "no"})  # refused elsewhere, after stock has made its buffers on the card; RC1's first patches aborted there with 134
+    for word, folder, env in ("tcoupl", out, {}), ("loop", out, {"GMX5X_LOOP": "fast"}), ("integrator", verlet, {}):
+        there = fresh(folder, word)
+        code, text = mdrun(gmx, there, "log", "-s", "../md.tpr", "-deffnm", "md", env=env, ok=False)
         files = sorted(f.name for f in there.iterdir() if f.name != "log.txt")
         yield code == 1 and f"GMX5X_V79 REFUSE code={word} " in text and not files, f"refused: {word}", f"exit {code}, files {files}"
     good = system(root, "refused_restart")
