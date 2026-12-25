@@ -774,10 +774,12 @@ inline DirectPtr directFor(int kind, int mode)
 // Excluded pairs of charges, one thread each. With a reaction field they still have krf r^2 - crf within the cutoff. With Ewald the mesh has counted them like all
 // others: within the cutoff of the run input -erf(alpha r) / r takes that back, and beyond it stock knows no exclusions, so the pair gets what the lists have left out.
 // Energy: the first block also adds what every charge has with itself.
+// A pair that constraints hold can't be beyond the cutoff. If it seems to be, a table on the card is damaged, and the steps have to be repeated. After a flag of the sort
+// the distances mean nothing: the beads are in a mixed order then.
 struct ExcludedArgs
 {
     const uint4*  p;
-    const int2*   pairs;       // [n] numbers in the input order, each pair once
+    const int2*   pairs;       // [n] numbers in the input order, each pair once; the second one is ~b if constraints hold the pair
     const int*    slotOfInput;
     const float*  charge;      // [slots]
     const double* box;
@@ -798,16 +800,19 @@ __global__ void excludedKernel(const ExcludedArgs k)
     if (i < k.n)
     {
         const int2  ab = __ldg(k.pairs + i);
-        const int   sa = __ldg(k.slotOfInput + ab.x), sb = __ldg(k.slotOfInput + ab.y);
+        const bool  held = ab.y < 0;
+        const int   sa = __ldg(k.slotOfInput + ab.x), sb = __ldg(k.slotOfInput + (held ? ~ab.y : ab.y));
         const uint4 a = __ldg(k.p + sa), b = __ldg(k.p + sb);
         const float du = __int2float_rn(static_cast<int>(a.x - b.x)), dv = __int2float_rn(static_cast<int>(a.y - b.y)), dw = __int2float_rn(static_cast<int>(a.z - b.z));
         const float dx = (du + k.tilt.xy * dv + k.tilt.xz * dw) * (static_cast<float>(k.box[0]) * 0x1p-32f), dy = (dv + k.tilt.yz * dw) * (static_cast<float>(k.box[1]) * 0x1p-32f),
                     dz = dw * (static_cast<float>(k.box[2]) * 0x1p-32f);
         const float r2 = dx * dx + dy * dy + dz * dz, qq = __ldg(k.charge + sa) * __ldg(k.charge + sb);
+        const auto  tooFar = [&](uint32_t flag) { if (!(*k.flags & (kFlagsStop | kFlagsRoom))) atomicOr(k.flags, flag); };
         float       fs = 0.0f;
         if (K == Field)
         {
             if (r2 < k.e.rc2) fs = -2.0f * k.e.krf * qq, en = qq * (k.e.krf * r2 - k.e.crf);
+            else if (held) tooFar(kOrder);
         }
         else
         {
@@ -821,7 +826,7 @@ __global__ void excludedKernel(const ExcludedArgs k)
             }
             else
             {
-                atomicOr(k.flags, static_cast<uint32_t>(kWarnExcluded));
+                tooFar(held ? kOrder : kWarnExcluded);
                 if (r2 < k.e.rc2) fs = qq * (ri * ri * ri - smoothForce(k.e, r2)), en = M == Energy ? qq * erfcf(k.e.alpha * r) * ri : 0.0f;
             }
         }

@@ -47,7 +47,7 @@ struct ChargedBeads
 {
     std::vector<int>  bead;
     std::vector<int>  exclStart{ 0 }, exclCharge; // excluded partners among the charges
-    std::vector<int2> pairs;                      // the same pairs once, numbers of beads
+    std::vector<int2> pairs;                      // the same pairs once, numbers of beads; { i, ~j } if constraints hold the pair
 
     explicit ChargedBeads(const System& s)
     {
@@ -64,6 +64,45 @@ struct ChargedBeads
                 if (j > i) pairs.push_back(make_int2(i, j));
             }
             exclStart.push_back(static_cast<int>(exclCharge.size()));
+        }
+        markHeld(s);
+    }
+
+private:
+    // Two beads that hang together over constraints are never further apart than the sum of the lengths on the shortest way. Pairs for which that is well within the
+    // cutoff are marked, and the kernel takes a larger distance as a damaged table.
+    void markHeld(const System& s)
+    {
+        const std::vector<Term>& rods = s.of(Kind::Constraint);
+        if (pairs.empty() || rods.empty()) return;
+        const double                        most = 0.9 * static_cast<double>(s.el.rc);
+        std::vector<int>                    start(s.exclStart.size(), 0);
+        std::vector<std::pair<int, double>> to(2 * rods.size()), reached; // the other bead and the way to it
+        for (const Term& t : rods)
+            for (int k = 0; k < 2; ++k) ++start[static_cast<std::size_t>(t.a[static_cast<std::size_t>(k)]) + 1];
+        for (std::size_t i = 1; i < start.size(); ++i) start[i] += start[i - 1];
+        std::vector<int> next(start.begin(), start.end() - 1);
+        for (const Term& t : rods)
+            for (std::size_t k = 0; k < 2; ++k)
+                to[static_cast<std::size_t>(next[static_cast<std::size_t>(t.a[k])]++)] = { t.a[1 - k], static_cast<double>(s.types[static_cast<std::size_t>(t.type)].p[0]) };
+        int from = -1;
+        for (int2& ij : pairs)
+        {
+            if (ij.x != from)
+            {
+                from = ij.x, reached.assign(1, { from, 0.0 });
+                for (std::size_t k = 0; k < reached.size(); ++k) // a bead that is reached on a shorter way comes once more
+                {
+                    const std::pair<int, double> at = reached[k];
+                    for (int e = start[static_cast<std::size_t>(at.first)]; e < start[static_cast<std::size_t>(at.first) + 1]; ++e)
+                    {
+                        const int    j   = to[static_cast<std::size_t>(e)].first;
+                        const double way = at.second + to[static_cast<std::size_t>(e)].second;
+                        if (way < most && std::none_of(reached.begin(), reached.end(), [&](const std::pair<int, double>& r) { return r.first == j && r.second <= way; })) reached.push_back({ j, way });
+                    }
+                }
+            }
+            if (std::any_of(reached.begin(), reached.end(), [&](const std::pair<int, double>& r) { return r.first == ij.y; })) ij.y = ~ij.y;
         }
     }
 };
@@ -520,13 +559,36 @@ __global__ void ownKernel(const int* chargeOf, const int* beadOf, const int* slo
     const int i = static_cast<int>(blockIdx.x * blockDim.x + threadIdx.x);
     if (i < n) own[i] = slotOfInput[beadOf[chargeOf ? chargeOf[i] : i]]; // without lists the charges stay as they are
 }
+// Positions of the charges for new lists. Forces from charges in wrong places would look right, too, so every table that leads to them is compared with the others: the
+// numbers of the charged beads rise, each of them has a charge, and the slot of that bead is the one that the lists use. Without lists (q = nullptr) it only compares.
+struct FollowArgs
+{
+    const uint4* p;                          // [beads] by slot
+    const int *  own, *chargeOf, *placeOf;   // [n] place in the lists -> slot of the bead, -> charge, and back; without lists the place is the charge
+    const int *  beadOf, *slotOfInput;
+    const float *ofInput, *ofSlot;
+    uint4*       q;
+    uint32_t*    flags;
+    int          n, beads;
+};
 template<int = 0>
-__global__ void followKernel(const uint4* p, const int* own, uint4* q, int n)
+__global__ void followKernel(const FollowArgs k)
 {
     const int i = static_cast<int>(blockIdx.x * blockDim.x + threadIdx.x);
-    if (i >= n) return;
-    const uint4 u = p[own[i]];
-    q[i]          = make_uint4(u.x, u.y, u.z, static_cast<uint32_t>(own[i]));
+    if (i >= k.n) return;
+    const int s = k.own[i], c = k.chargeOf ? k.chargeOf[i] : i;
+    bool      right = s >= 0 && s < k.beads && c >= 0 && c < k.n;
+    if (right)
+    {
+        const int b = k.beadOf[c];
+        right       = b > (c > 0 ? k.beadOf[c - 1] : -1) && b < k.beads && (!k.placeOf || k.placeOf[c] == i);
+        if (right) right = k.slotOfInput[b] == s && k.ofSlot[s] == k.ofInput[b] && k.ofInput[b] != 0.0f;
+    }
+    // After a flag of the sort the beads are in a mixed order, which is no damage: these steps don't count anyway.
+    if (!right && !(*k.flags & (kFlagsStop | kFlagsRoom))) atomicOr(k.flags, static_cast<uint32_t>(kOrder));
+    if (!k.q) return;
+    const uint4 u = k.p[right ? s : 0];
+    k.q[i]        = make_uint4(u.x, u.y, u.z, static_cast<uint32_t>(right ? s : 0));
 }
 
 // ================================================================================================================ launches
@@ -632,10 +694,12 @@ public:
     void rows(cudaStream_t stream, const State& st, const Step& k)
     {
         if (beads_) beads_->rows(st.p, st.box, stream, report(st, *beads_, false));
-        if (charges_ && renewsCharges(k, 0))
+        if (nQ_ > 0 && (!charges_ || renewsCharges(k, 0)))
         {
-            followKernel<><<<blocks(nQ_), kCopyBlock, 0, stream>>>(st.p, own_, pQ_, nQ_);
-            charges_->rows(pQ_, st.box, stream, report(st, *charges_, true));
+            FollowArgs a{ st.p, own_, nullptr, nullptr, beadOf_, st.slotOfInput, chargeOfInput_, chargeOfSlot_, pQ_, &st.acc->flags, nQ_, st.n };
+            if (charges_) a.chargeOf = charges_->s.slotToOrig, a.placeOf = charges_->s.origToSlot;
+            followKernel<><<<blocks(nQ_), kCopyBlock, 0, stream>>>(a);
+            if (charges_) charges_->rows(pQ_, st.box, stream, report(st, *charges_, true));
         }
         check(cudaGetLastError());
     }
