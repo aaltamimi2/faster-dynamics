@@ -84,6 +84,7 @@ class Census:
         self.opts, self.groups, self.blocks, self.types = {}, {}, [], {}
         self.pull, self.pull_groups, self.pull_centres, self.in_pull = [], [], [], False      # one dict per pull coordinate; beads and reference bead of each pull group
         self.nan = False
+        self.com_none, com = 0, False                      # beads outside of all comm-grps; whether the file has a group number for every bead
         self.bead = None                                   # whose list of exclusions is being read
         kind, where, mol = None, [], None
         for line in dump(path):
@@ -101,6 +102,10 @@ class Census:
             elif kind == "grpopts":
                 key, _, value = text.partition(":")
                 self.opts[key.split("[")[0].strip()] = value.split()
+            elif kind == "grp" and text.startswith("allocated"):       # columns: T-Coupling, Energy Mon., Acceleration, Freeze, User1, User2, VCM, ...
+                com = int(text.split()[7]) > 0
+            elif kind == "grp" and com and text.startswith("groupnr["):
+                self.com_none += int(text.split("=")[1].split()[6]) >= len(self.groups["VCM"])
             elif kind == "box" and "={" in text:
                 self.matrix["box"][int(re.search(r"\[\s*(\d+)\]", text).group(1))] = vector(text)
             elif kind in ("topology", "cmap"):
@@ -337,6 +342,8 @@ class Census:
         f.add(f"com_{mode.lower()}")
         if mode == "Linear" and com > 1:
             f.add("com_groups_2_to_4" if com <= 4 else "com_groups_over_4")
+        if mode != "None" and self.com_none:
+            f.add("com_partial")
         if "Y" in self.opts.get("nfreeze", []):
             f.add("freeze")
         if any(float(a) for a in self.opts.get("acc", [])):

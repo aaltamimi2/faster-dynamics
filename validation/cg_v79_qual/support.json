@@ -129,6 +129,7 @@
     "com_groups_2_to_4",
     "com_linear",
     "com_none",
+    "com_partial",
     "constraints",
     "constraints_nc",
     "coulomb_cutoff",

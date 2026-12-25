@@ -6,7 +6,7 @@
     suite.py manifest OUT FILE.json             the rows for paired timing, in the form of the V78 benchmark
 
 NAME.json: "copies" and "twin": each of the copies feels the forces of the twin row. "map": place of every bead in the twin, if beads were reordered (NAME.map.npy).
-The boxes and the rows below contain every feature that support.json accepts for V79 (make prints what is missing).
+The boxes and the rows below contain every feature that support.json accepts for V79 (make prints what is missing), except com_partial: beads outside of all comm-grps are in three inputs of the judge.
 """
 import copy
 import json
