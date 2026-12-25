@@ -174,6 +174,8 @@ class Stepper:
         self.beta, self.pref = np.asarray(r.compress, float), np.asarray(r.ref_p, float)
         self.bv, self.pprev, self.ratio = np.zeros((3, 3)), np.zeros((3, 3)), None     # Parrinello-Rahman: box velocities, stored pressure; shape of the box
         self.given = None                                                              # box velocities of the next step, if somebody knows them better than the stored pressure
+        self.factor = None                                                              # factors of the thermostat in the next step, if somebody knows them better than the velocities tell
+        self.slip = 0.0                                                                 # bar, added to the pressure that the barostat gets: for the question what an error of that size does
         self.heard, self.unheard = None, 0                                             # pressure of this step as the run has written it, for the barostat; how many stored pressures had to be the judge's own
 
     # ---- which steps do what
@@ -340,6 +342,8 @@ class Stepper:
         r = self.forces(s, x, L) if r is None else r
         ek = self.kinetic(v) if ek is None else ek
         lam, heat = self.lambdas(s, ek)
+        if self.factor is not None:                                                    # the thermostat's factors are known from somewhere else
+            lam, self.factor = np.asarray(self.factor, float), None
         F = r["near"] + r["mesh"]
         push, move, change, long = 0.0, self.p_step(s), None, self.r.nstpcouple * dt
         if self.old and self.epc == "parrinello-rahman" and s == self.r.init_step:
@@ -372,7 +376,7 @@ class Stepper:
             xc, H = np.where(self.free, xc @ change, xc), new
             out["mu"] = change
         elif move:
-            mu = self.mu(s, out["p"] if self.heard is None else self.heard, V, H)
+            mu = self.mu(s, (out["p"] if self.heard is None else self.heard) + self.slip * np.eye(3), V, H)
             out["work"] = -2.0 * float((np.tril(mu - np.eye(3)) * (out["fvir"] + cvir)).sum())
             xc = np.where(self.free, xc @ mu, xc)
             if self.epc == "c-rescale":
@@ -380,7 +384,7 @@ class Stepper:
             H = self.keep_shape(H @ mu)
             out["mu"] = mu
         if self.epc == "parrinello-rahman" and self.p_stored(s):
-            self.pprev = out["p"].copy() if self.heard is None else self.heard
+            self.pprev = (out["p"] if self.heard is None else self.heard) + self.slip * np.eye(3)
         L = same_form(H, L)
         if self.S["sites"].any and not self.old:                                       # placed again from the new positions before anybody looks at them
             xc = self.S["sites"].place(xc, L)

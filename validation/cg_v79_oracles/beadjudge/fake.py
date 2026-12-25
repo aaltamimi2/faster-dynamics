@@ -10,6 +10,7 @@ import copy
 import numpy as np
 
 from . import files, forces as fo, judge, pull
+from .bonded import rows
 from .step import Stepper
 
 f32 = np.float32
@@ -27,7 +28,7 @@ class Engine:
         self.act("step")
         self.act("bias")
         S, self.ek, self.booked, self.s = self.S, None, 0.0, q.r.init_step
-        self.frames, self.records, self.pulls, self.memo = [], [], [], None
+        self.frames, self.records, self.pulls, self.since, self.memo = [], [], ([], []), [[], []], None        # since: values and forces of the pulling, step by step since the last line in its file
         if cpt is None:
             x, v, L = S["x"].astype(float), np.where(q.has[:, None], S["v"], 0.0).astype(float), np.asarray(S["box"], float)
             if not q.r.continuation:
@@ -39,6 +40,7 @@ class Engine:
             self.ek, q.bv, q.pprev, q.ratio = (None if cpt[k] is None else cpt[k].astype(float) for k in ("ek", "bv", "pprev", "ratio"))
             for p, a in zip(q.extras, cpt["pull"]):
                 p.seen = a
+            self.since = copy.deepcopy(cpt.get("since", [[], []]))
         self.first, self.before = (self.x.astype(float), self.L.astype(float)), None
 
     def act(self, stage, *more):
@@ -83,7 +85,14 @@ class Engine:
         self.records.append(rec)
         self.frames.append({"step": s, "t": s * q.dt, "box": self.L.copy(), "x": self.x.copy(), "v": self.v.copy(), "f": (r["near"] + r["mesh"]).astype(f32)})
         if q.extras:
-            self.pulls.append((s * q.dt, list(q.extras[0].values), list(q.extras[0].scalars)))
+            p = q.extras[0]
+            for k, now in ((0, p.columns), (1, p.scalars)):
+                self.since[k].append(list(now))
+                nst, mean = ((p.p.nstxout, p.p.xout_average), (p.p.nstfout, p.p.fout_average))[k]
+                if nst and s % nst == 0:
+                    self.act("line", k)
+                    self.pulls[k].append((s * q.dt, *(np.mean(self.since[k], axis=0) if mean else now)))
+                    self.since[k] = []
         L1 = np.asarray(o["L"]).astype(f32)
         o.update(L=L1, v=o["v"].astype(f32), x=self.placed(o["x"].astype(f32), L1))
         self.act("after", s, x, v, L, o)
@@ -93,10 +102,11 @@ class Engine:
     def checkpoint(self):
         q, r = self.q, lambda a: None if a is None else np.asarray(a).astype(f32)
         return {"x": self.x, "v": self.v, "L": self.L, "s": self.s, "booked": self.booked, "ek": r(self.ek), "bv": r(q.bv), "pprev": r(q.pprev), "ratio": q.ratio,
-                "pull": [copy.deepcopy(p.seen) for p in q.extras]}
+                "pull": [copy.deepcopy(p.seen) for p in q.extras], "since": copy.deepcopy(self.since)}
 
     def go(self, steps):
-        """Steps from the current one to the one that many later, that one included, as mdrun does, or to the first one after PLUMED has asked for the end. Returns the checkpoint of the last one."""
+        """Steps from the current one to the one that many later, that one included, as mdrun does, or to the first one after PLUMED has asked for the end. Returns the checkpoint of the last one.
+        With PLUMED the last frame and the checkpoint have all beads in the box, as with V79, though PLUMED has seen them where they were."""
         for _ in range(steps + 1):
             end = self.q.plumed is not None and self.q.plumed.stop and not self.deaf
             cpt = self.checkpoint()
@@ -105,6 +115,10 @@ class Engine:
                 break
         if self.q.plumed is not None:
             self.q.plumed.close()
+            x, L = cpt["x"].astype(float), rows(cpt["L"].astype(float))
+            for k in (2, 1, 0):
+                x -= np.floor(x[:, k : k + 1] / L[k, k]) * L[k]
+            cpt["x"] = self.frames[-1]["x"] = x.astype(f32)
         self.act("restart", cpt)
         return cpt
 
@@ -112,8 +126,8 @@ class Engine:
         """out.trr, out.edr, and for pulling out_pullx.xvg and out_pullf.xvg."""
         files.write_trr(f"{out}.trr", self.frames)
         files.write_edr(f"{out}.edr", [k for k in self.records[0] if k not in ("step", "t")], [{k: v if k in ("step", "t") else float(f32(v)) for k, v in r.items()} for r in self.records])
-        for k, name in ((1, "pullx"), (2, "pullf")) if self.pulls else ():
-            files.write_xvg(f"{out}_{name}.xvg", [str(i + 1) for i in range(len(self.pulls[0][k]))], [(p[0], *p[k]) for p in self.pulls])
+        for lines, name in zip(self.pulls, ("pullx", "pullf")) if self.q.extras else ():
+            files.write_xvg(f"{out}_{name}.xvg", [str(i) for i in range(1, len(lines[0]) if lines else 1)], lines)
 
 
 def pair_force(S, P, i, j, x, L):

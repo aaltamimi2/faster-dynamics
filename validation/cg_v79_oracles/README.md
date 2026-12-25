@@ -27,10 +27,10 @@ O=OUT bash KIT/run.sh PROGRAM                       # on the machine with the ca
 python3 -B suite.py judge OUT KIT
 ```
 
-NumPy, SciPy and g++ are needed. One thread and about 200 MB are enough for 3,500 beads. `BEAD_ROOM=4400` lets each run of `selftest.py` and `suite.py judge` wait until 4,400 MB of memory are free.
+NumPy, SciPy and g++ are needed. One thread and about 200 MB are enough for 3,500 beads. `BEAD_ROOM=4400` lets each run of `selftest.py` and `suite.py judge` wait until 4,400 MB of memory are free, and for boxes above about 700,000 beads accordingly more (the judge needs 1.4 kB for each bead).
 
 `IMAGE=SHA256` in front of `run.sh` names the container in the receipts, `LAUNCHER=.../gmx5x_hpc_run.sh` starts the runs that get a SIGTERM with that script (it has to return 99 and go on by itself).
-`suite.py receipt OUT CARD FOLDER` writes the receipts for `cg_v79_release_qual_gate.py`: every check with its value and its limit. `suite.py judge OUT KIT --like OTHER` takes over the verdict of
+`suite.py receipt OUT CARD FOLDER` writes the receipts for `cg_v79_release_qual_gate.py`: every check with its value and its limit. If a card has more than one kit, each gets a name of its own (`a4500.a`, `a4500.b_2`): the gate reads the card before the first dot, and an existing file is never replaced. `suite.py judge OUT KIT --like OTHER` takes over the verdict of
 another card for every run whose files have the same bits.
 
 PROGRAM is a `gmx` with V79, or ORION's `orion_v79_md`, which has no log and no signal, and which starts from the input as it is (in mdrun GROMACS puts the start onto the constraints).
@@ -47,11 +47,22 @@ box has become too small for V78. The state has to be as close to FP64 as after 
 
 A step that writes a frame normally gets new pair lists, so its forces say nothing about lists that have aged. Where every step is written, `GMX5X_OUTPUT_KEEPS_LISTS=1` leaves the lists alone, and the
 judge asks the log whether that has worked (`searches=`). One more run (`silent`) writes nothing at all in its first part and works in graphs, as production does. Where it stops, it has to have the same
-x, v and box as the run that was judged step by step, to the last bit. So what the judge says about each step holds for a run without output, too. The contract (section 6) promises these bits only if
-all forces are on the engine's grid. Mesh, pulling and PLUMED add forces off the grid, and a step without output may add them in another order. There the state has to be as close to FP64 as after any
-other stretch (with PLUMED: as close to the run that wrote every step).
+x, v and box as the run that was judged step by step, to the last bit; only beads that the end of a part puts back into the box are rounded once more. So what the judge says about each step holds for a
+run without output, too. The contract (section 6) promises these bits if all forces are on the engine's grid. If the bits differ, it is an error, except in the following cases, where the state has to be
+as close to FP64 as after any other stretch (with PLUMED: as close to the run that wrote every step). The first three were seen on a card on 25 December 2026:
+
+- a mesh, pulling or PLUMED: forces off the grid, which a step without output may add in another order;
+- a tilted box: in a sum of two products the compiler may fuse either one, and in the two kernels for bonded terms it chose differently (KIRA). The suite prints a NOTE;
+- a barostat: the virial is added up in single precision, block by block, and by another kernel on steps without output. In VERA's `VES_1` the box was scaled by 1 + 8.5e-9 more, and every bead with it;
+- pairs that an old list may lack: the frame of step 0 gets lists of its own, so the lists of the two runs are one step apart at first.
+
+Equal bits are only asked for because `steps` leaves the lists alone. In production a step with output sorts the beads anew, and with a thermostat or a barostat another output interval always gives other
+last bits (KIRA). A restart repeats the bits, because the kernel depends on the step alone.
+
 `orion_v79_md` also gets a list that is said to be full in step 13: it has to go back, make new plans and be right at every step again. The bits may differ from there on, because a new search adds up the forces in another order.
 Repeats, single launches and the steps after a restart are compared bit by bit on the machine with the card, equal files are deleted there.
+A repeat with other bits is an error, too, unless every bead that differs first carries a force component above 8,192 kJ/(mol nm): the engine's sums are exact only below that (contract, section 8.6). Then
+all of its steps are judged, and a NOTE names the step and the bead.
 A minimization (`refused/steep.tpr`) isn't counted if `gmx` made the run: GROMACS' own code does it, as V79's user guide says. Only `orion_v79_md` has to refuse it.
 
 One run (`later`) is 5,000 steps long and writes eleven frames (fewer above 20,000 beads). Each of them is judged by itself: forces, sites, constraints, all energies and the pressure. Some errors need
@@ -61,6 +72,16 @@ and not for the systems in `RUNS_AWAY`, whose boxes or pulled molecules run away
 The engine works in stretches of 100 steps and makes new plans in between if the box has changed. Nine systems therefore run 130 steps. In `stretch` each edge grows by
 about 2 % at every coupling, in `squeeze` and `bias_squeeze` it shrinks by 2.6 % at the first one and by less later.
 
+Four systems are far denser than any real one, because V79 once lost pairs there without a flag (25 December 2026: the number of partners that two beads share was kept in 8 bits). Beads of normal size have
+75 partners, in `dense` 200, in the grain of `grain_2` 430, where every bead has a site at its own place. `grain_3` (645) and `grain_4` (860) are more than the lists can hold. They may stop, but only with a
+word about it, and everything they have written until then has to be right.
+
+`bias_contacts` counts contacts with PLUMED in all the ways that `COORDINATION` can keep a list of neighbours, for large groups in a tilted box that changes its size. The container has a faster way to make
+these lists; the judge asks PLUMED 2.9.0 as it was.
+
+At the end of a part V79 puts all beads back into the box, after PLUMED has seen the last step; in the step of a search it does so before. A variable without periodic images (`NOPBC`) notices that, so the
+judge shows its own PLUMED the last frame where the beads were (`as_seen`, with `search=` from the log). In both cases the images are allowed ones.
+
 ## What the judge looks at
 
 - **Forces**, from the velocities and from the file, against the error that single precision and the engine's grid of 2^-11 kJ/(mol nm) have to make: rms, worst bead, the strength of every kind of force, pairs near the cutoff by age of the list, single lost pairs.
@@ -68,14 +89,21 @@ about 2 % at every coupling, in `squeeze` and `bias_squeeze` it shrinks by 2.6 %
 - **Constraints, sites, frozen beads, positions, velocities, thermostat of each group, box**, against roundings in the last place. The box has to follow from the pressure
   that the run itself has written, to the last places; in runs without energies it may be off by what the limit of the pressure explains. Positions and velocities are compared in the box that the run really has.
 - **Energies, virial (nine components), pressure, temperatures, conserved energy**, on every step that has them.
-- **Pulling and PLUMED**: their files number by number; the judge runs PLUMED itself.
+- **Pulling and PLUMED**: their files number by number; the judge runs PLUMED itself. The pull files with all they can hold: references, the parts of each vector, the centres of the groups, and means over
+  the steps since the last line (`pull-xout-average`, `pull-fout-average`), also across a restart. Checked against GROMACS' own files in `pull_prints`.
+- **The first step of a part whose past no frame tells** (`silent`, and after a SIGTERM): if the step before has scaled the velocities or taken away a common motion, nobody can know what kinetic energy the
+  thermostat has seen. The judge takes the factor of each group that fits the velocities best, asks that it isn't farther from the one of the frame than that step can explain, and judges all the rest of the
+  step as usual, except for its energies.
 - **Pair lists** that are used for several steps: a pair within the cutoff may be missing only if it was farther apart than the radius in the log (`r=`) when the list was made. The energy and the pressure
   of all missing pairs have to stay below the tolerances of the input (`verlet-buffer-tolerance`, `verlet-buffer-pressure-tolerance`).
   Above 384 charges the engine has lists of its own for them (`chargebricks=`), which it uses for up to 50 steps. The same rule holds there, with their radius and the engine's own Ewald splitting, and the
-  energy of the missing pairs has to stay below 2 % of the tolerance per charge (contract, section 8.5). A charge pair whose force is lost in the rounding counts as missing.
+  engine plans them so that the missing pairs cost 2 % of the tolerance per charge (contract, section 8.5). It goes to that limit: on a card 1.02 of it was lost in an ionic liquid of 47,000 beads. So the
+  judge allows 1.25 of it and 4 standard errors, because in a small box only a dozen pairs are missing at a time. In `melt_2` it finds a radius that is 0.04 nm too small. A charge pair whose force is lost in
+  the rounding counts as missing.
 - **Restarts**: the step across the gap, and the same state as without a stop. The structure that mdrun writes at the end has to be the last frame.
 - **Frames that are far apart**: at most 3 times as far from FP64 as the farthest of up to ten runs in single precision, each with other roundings. Beads of a pair that passes the cutoff
-  within 4e-6 nm get one step of that pair's force as extra room, because rounding decides there whether the force acts. If old lists may lack a pair, every bead gets half more than what that changes in FP64.
+  within 4e-6 nm get one step of that pair's force as extra room, because rounding decides there whether the force acts. If that isn't enough, two more FP64 paths, with the cutoff 4e-6 nm farther out and
+  farther in, show what these beads hand on to their neighbours. If old lists may lack a pair, every bead gets half more than what that changes in FP64.
 
 The engine may split an Ewald sum at a cutoff of its own. The judge finds the split from "Coul. recip." of the first record and then holds all others to it.
 

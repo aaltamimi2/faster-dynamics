@@ -23,8 +23,9 @@ BIG = 5000                                                         # beads; larg
 
 def trial(d, tag, plant=None, steps=12, stop=0, seed=1):
     """Runs the engine on the system in d and judges it. stop: ends there and starts again; -1: judged from frames 20 steps apart, each by itself and one from the other.
+    -11: stops after step 11 and starts again, and only the second part is judged: its first step couples the temperature right after one that moved the box, and no frame tells what the thermostat has seen.
     -2, -3: like 0 and -1, but the engine has pair lists that end 0.1 nm behind the cutoff and are made every ten steps, and says so. More than 384 charges have lists of their own then, made every 20 steps."""
-    lists = None
+    lists, alone, stop = None, stop == -11, abs(stop) if stop == -11 else stop
     if stop < -1:
         s, stop = judge.System(Path(d) / "run.tpr"), stop + 2
         own = (s.P["rq"] + 0.1, 20, s.P["rq"], s.P["beta"]) if len(s.S["charged"]) > 384 else None
@@ -58,18 +59,18 @@ def trial(d, tag, plant=None, steps=12, stop=0, seed=1):
             e.write(work / "b")
             parts.append(work / "b")
         lists = e.lists if e.honest else lists
+        parts = parts[1:] if alone else parts
         s = judge.System(d / "run.tpr", plumed=(lambda S: pl.Plumed(S, d / "plumed.dat", folders["judge"], shadow=judge.energy_limit(S["tpr"].ir))) if biased else None)
-        extra = [judge.start(s, next(files.read_trr(f"{parts[0]}.trr")))]
+        extra = [] if alone else [judge.start(s, next(files.read_trr(f"{parts[0]}.trr")))]
         try:
-            recs = list(judge.steps(s, [f"{p}.trr" for p in parts], [f"{p}.edr" for p in parts], lists=lists))
+            recs = list(judge.steps(s, [f"{p}.trr" for p in parts], [f"{p}.edr" for p in parts], lists=lists, search=50))
         except judge.JudgeError as err:
             return judge.Result(d.name, "", [judge.Check("files", str(err), judge.yes(False))])
-        extra.append(judge.length(s, recs, steps + stop))
+        extra.append(judge.length(s, recs, steps if alone else steps + stop))
         if biased:
             extra += judge.plumed_files(folders["judge"], folders["engine"], s.ends)
         if recs[0].get("pull"):
-            n = parts[0].name
-            extra += judge.pull_files(recs[: stop or None], work / f"{n}_pullx.xvg", work / f"{n}_pullf.xvg")
+            extra += judge.pull_files(recs, *([p.with_name(f"{p.name}_{k}.xvg") for p in parts] for k in ("pullx", "pullf")), s.t.ir.pull, s.t.box, s.t.ir.init_step)
         return judge.report(s, recs, d.name, extra=extra)
     finally:
         for k in (work, *folders.values()):
@@ -90,8 +91,9 @@ def main():
     have, jobs = {p.parent.name: p.parent for p in sorted(Path(a[0]).glob("*/run.tpr"))}, []
     if "perfect" in what:
         jobs += [(k, None, 0) for k in have if not names or k in names]
-        jobs += [(k, None, 11) for k in ("pr_semi", "sites_mesh", "bias_metad", "bias_walkers", "bias_opes", "pull_plate", "groups") if k in have and (not names or k in names)]
-        jobs += [(k, None, -1) for k in ("chains", "sites_mesh", "pr_semi", "pr_aniso", "groups", "intervals", "octahedron", "pull_plate") if k in have and (not names or k in names)]
+        jobs += [(k, None, 11) for k in ("pr_semi", "sites_mesh", "bias_metad", "bias_walkers", "bias_opes", "bias_contacts", "pull_plate", "pull_prints", "groups") if k in have and (not names or k in names)]
+        jobs += [(k, None, -11) for k in ("sites_mesh", "slab", "groups", "pull_prints") if k in have and (not names or k in names)]
+        jobs += [(k, None, -1) for k in ("chains", "sites_mesh", "pr_semi", "pr_aniso", "groups", "intervals", "octahedron", "pull_plate", "long_cable", "cables", "frozen", "skew") if k in have and (not names or k in names)]
         jobs += [(k, None, j) for k in ("plain", "salts", "sites_mesh", "prism", "pr_aniso", "types512", "held_charges", "melt_2") for j in (-2, -3) if k in have and (not names or k in names)]
         jobs += [(p.system, p, p.stop) for p in ALLOWED if not names or p.system in names]
     if "plants" in what:
@@ -102,7 +104,7 @@ def main():
             continue
         files.room()
         t = time.time()
-        title = p.name if p else "a perfect engine" + {-1: ", judged from frames 20 steps apart", -2: " with pair lists for ten steps",
+        title = p.name if p else "a perfect engine" + {-1: ", judged from frames 20 steps apart", -2: " with pair lists for ten steps", -11: ", only its second part",
                                                        -3: " with pair lists for ten steps, judged from frames 20 steps apart"}.get(stop, f", stopped after {stop} steps" if stop else "")
         if name not in have:
             print(f"??   {name}: {title}: no such system", flush=True)

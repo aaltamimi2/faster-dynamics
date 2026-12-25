@@ -61,10 +61,12 @@ class Pull:
         return out
 
     def forces(self, s, x, L, F):
-        """Adds the forces to F. Returns "pull", energy, virial. self.values, self.scalars: coordinate and force of each one, as in the files pullx and pullf."""
+        """Adds the forces to F. Returns "pull", energy, virial. self.values, self.scalars: coordinate and force of each one. self.columns: the numbers of a line of the file pullx, for every
+        coordinate its value, its reference, the parts of its vectors and the centres of its groups, as far as the input asks for them; self.what: what each of them is, "nm", "degrees", "turn" (degrees
+        that begin again after 360), or (number of the centre, axis)."""
         t, X, V, W, cs = self.t0 + s * self.dt, self.centres(s, x, L), 0.0, np.zeros((3, 3)), self.p.coords
         self.seen = {**{k: v for k, v in self.seen.items() if k == s - 1}, s: {k: v for k, v in enumerate(X) if v is not None}}
-        self.values, self.scalars = [], []
+        self.values, self.scalars, self.columns, self.what, seen = [], [], [], [], 0
 
         def push(group, f):
             if len(self.p.groups[group].atoms):
@@ -141,6 +143,19 @@ class Pull:
             V += e
             self.values.append(math.degrees(xi) if c.geometry in DEGREES else xi)
             self.scalars.append(f)
+            on = [m for m in range(3) if c.dim[m]]
+            line = [(self.values[-1], "turn" if c.geometry == "dihedral" else "degrees" if c.geometry in DEGREES else "nm")]
+            if self.p.print_ref:
+                line.append((math.degrees(ref) if c.geometry in DEGREES else ref, line[0][1]))
+            if self.p.print_components:
+                line += [((d * dim)[m], "nm") for d in vectors for m in on]
+            if self.p.print_com:                                   # of a cylinder: the centre of what it holds, on the line through the other group; a fixed point counts as a group at 0
+                for n, k in enumerate(g):
+                    y = X[k] if X[k] is not None else np.zeros(3)
+                    line += [((at(1) - vectors[0] if c.geometry == "cylinder" and n == 0 else y)[m], (seen, m)) for m in on]
+                    seen += 1
+            self.columns += [float(v) for v, _ in line]
+            self.what += [w for _, w in line]
             for k, (d, q) in enumerate(zip(vectors, slopes)):
                 if c.geometry != "direction-periodic":
                     W -= 0.5 * np.outer(f * q, d) if not (c.geometry == "direction-relative" and k == 1) else 0.0

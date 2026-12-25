@@ -53,3 +53,14 @@ Checked by numbers against 2021.7 in double precision and our own line (`05a553d
 26. **A site of type N whose first parent is itself of type N loses force.** Such a site gets past grompp (fact 8). `spreadForceForThread` (vsite.cpp) goes through the types backwards, but through the sites of one type
    in the order of the file. So the parent has already handed on its force when it gets its share from the other site, and that share moves nothing. The energies are right, the momentum isn't kept (forces off
    by 20 % of their rms in the system `nested`). The judge hands on everything; `against_stock.py` copies the order (`Sites.forward`) and then agrees to 1e-13. A first parent of any other type is fine.
+27. **A dihedral whose reference moves by more than two turns gets a wrong force.** `make_periodic_2pi` (pull.cpp) folds an angle back by one turn at most. VERA found it on 2026-12-25: one direction written as 175, 535
+   and 895 degrees gives the forces -341.4, -341.4 and +915.2. V79 copies this (NEON: parity, a line in the user guide). The judge folds completely, so beyond 720 degrees it calls both wrong; none of its systems
+   turns that far.
+28. **In a long chain of constraints a single step started from a frame doesn't have the pressure of the run.** LINCS in single precision leaves lengths that are off by about 1e-8 of themselves, all in the same
+   direction, and keeps them so. A step in FP64 that starts from such a frame corrects all of them at once. In `long_cable` (2,079 constraints in one chain) this makes -0.35 bar, for GROMACS (-0.39, -0.49) as for V79
+   (-0.28 to -0.38). FP64 that runs on by itself agrees with V79's pressure to 0.1 bar after seven steps. So nothing is wrong there; the limits know it (`System.held_pressure`).
+29. **What stands in the files of the pulling** (`pulling/output.cpp`). For each coordinate in order: its value; with `pull-print-ref-value` the reference (that of a dihedral folded once into -180 to 180
+   degrees); with `pull-print-components` the parts of each of its vectors along the axes in `dim`; with `pull-print-com` the centres of its groups along these axes. With `pull-xout-average` or
+   `pull-fout-average` every number is the mean over all steps since the last line, step 0 a mean of one. The pull files come after the checkpoint within a step, so the first step after a restart is counted
+   once, as without a stop. For a fixed point (group 0) the 2026 line prints the centre 0 0 0, GROMACS 2021.7 the point itself. The judge's numbers agree with the files of the 2026 line to the last digit written (224
+   numbers, three steps of `pull_prints`).

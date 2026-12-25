@@ -1007,6 +1007,71 @@ def _(e, cpt):
     cpt["booked"] = 0.0
 
 
+# ---------------------------------------------------------------------------------------------------------------- a part of a run whose past no frame tells
+@plant("a second part judged alone: the thermostat of its first step is 0.4 % off", "sites_mesh", "step", 6, stop=-11)
+def _(e):
+    old = e.q.lambdas
+
+    def lambdas(s, ek):
+        lam, heat = old(s, ek)
+        return lam * (1.004 if s == 11 else 1.0), heat
+    e.q.lambdas = lambdas
+
+
+@plant("a second part judged alone: one bead gets a wrong force in its first step", "sites_mesh", "force", 6, stop=-11)
+def _(e, s, x, L, r):
+    if s == 11:
+        k = np.flatnonzero(e.q.has & ~e.S["sites"].is_site)[-1]
+        r["near"][k] += (0.0, 3.0, 0.0)
+
+
+# ---------------------------------------------------------------------------------------------------------------- files of the pulling
+def turns(e):
+    """Columns with the value and the reference of the first dihedral."""
+    return [i for i, w in enumerate(e.q.extras[0].what) if w == "turn"][:2]
+
+
+@plant("a restart forgets the sums of the pull files", "pull_prints", "restart", 12, stop=11)
+def _(e, cpt):
+    cpt["since"] = [[], []]
+
+
+@plant("a mean in the pull files leaves out the step of its own line", "pull_prints", "line")
+def _(e, k):
+    if len(e.since[k]) > 1:
+        e.since[k].pop()
+
+
+@plant("the file of the pull forces holds those of the step, not the mean", "pull_prints", "line")
+def _(e, k):
+    if k == 1:
+        e.since[k] = e.since[k][-1:]
+
+
+@plant("the pull file holds the reference of the step before", "pull_prints", "line")
+def _(e, k):
+    if k == 0:
+        c = e.q.extras[0].p.coords[4]
+        for row_ in e.since[0]:
+            row_[turns(e)[1]] -= math.degrees(c.rate) * e.q.dt
+
+
+@plant("the pull file holds the centre of the wrong group", "pull_prints", "line")
+def _(e, k):
+    if k == 0:
+        what = e.q.extras[0].what
+        for row_ in e.since[0]:
+            for d in (0, 2):                                       # the first coordinate knows no y
+                row_[what.index((0, d))] = row_[what.index((1, d))]
+
+
+@plant("the pull file holds the parts of a vector with the wrong sign", "pull_prints", "line")
+def _(e, k):
+    if k == 0:
+        for row_ in e.since[0]:
+            row_[2] *= -1
+
+
 # ---------------------------------------------------------------------------------------------------------------- pair lists that are used for ten steps
 def shorter(e, by):
     e.lists = e.lists._replace(radius=e.lists.radius - by)
@@ -1029,6 +1094,23 @@ def one_pair_gone(e, s, x, L, r):
     pairs(e, r, x, L, e.memo, -1.0)
 
 
+@plant("one row of the lists lacks four partners at the densest place", "grain_2", "force")
+def row_too_short(e, s, x, L, r):
+    """V79 on 25 December 2026: a row too few where two beads share more than 255 partners, and no flag."""
+    if s < ONCE:
+        return
+    if e.memo is None:
+        rc, n = e.P["rc"], e.S["n"]
+        pr = pairs_between(e.S, r["x"], L, 0.0, rc)
+        most = np.bincount(pr.ravel(), minlength=n).argmax()
+        mine = pr[(pr == most).any(1)]
+        d = np.linalg.norm(near(r["x"][mine[:, 1]] - r["x"][mine[:, 0]], L), axis=1)
+        mine = mine[(d > 0.70 * rc) & (d < 0.95 * rc)]
+        f = np.linalg.norm(pair_force(e.S, e.P, mine[:, 0], mine[:, 1], r["x"], L), axis=1)
+        e.memo = mine[np.argsort(f)[np.linspace(0, len(f) - 1, 6).astype(int)[1:-1]]]      # neither the strongest nor the weakest
+    pairs(e, r, x, L, e.memo, -1.0)
+
+
 for stop_, how_ in ((-2, ""), (-3, ", seen from frames 20 steps apart")):
     plant(f"the pair lists end 0.03 nm earlier than the program says{how_}", "plain", "input", 30, stop=stop_)(lambda e: shorter(e, 0.03))
     plant(f"the pair lists are made every 20 steps, not every ten as the program says{how_}", "salts", "input", 30, stop=stop_)(lambda e: setattr(e, "lists", e.lists._replace(every=20)))
@@ -1037,6 +1119,12 @@ for stop_, how_ in ((-2, ""), (-3, ", seen from frames 20 steps apart")):
 
     plant(f"the lists of the charges end 0.05 nm earlier than the program says{how_}", "melt_2", "input", 30, stop=stop_)(lambda e: charge_lists(e, 0.05))
     plant(f"the lists of the charges are never made again, not every 20 steps as the program says{how_}", "melt_2", "input", 30, stop=stop_)(lambda e: charge_lists(e, every=10 ** 9))
+
+
+@plant("the lists of the charges are planned for 2.5 times the energy that they may lose, and the program says so", "melt_2", "input", 30, stop=-2)
+def _(e):
+    charge_lists(e, 0.04)
+    e.honest = True
 
 
 @plant("the lists of the charges end 0.02 nm behind the cutoff, and the program says so", "melt_2", "input", 30, stop=-2)
@@ -1083,6 +1171,31 @@ def _(e, s, rec):
 @plant("pressure from the kinetic energy of one half step, seen in single frames", "octahedron", "record", stop=-1)
 def _(e, s, rec):
     rec["Pressure"] += 0.004 * 2 * step.PRESFAC / rec["Volume"] * rec["Kinetic En."] / 3
+
+
+def barostat_off(e, bar, when=None):
+    wrap(e.q, "mu", lambda f, s, p, V, H: f(s, p + (bar if when in (None, s) else 0.0) * np.eye(3), V, H))
+
+
+# In long_cable the first FP64 step after a frame may be off by up to 3.4 bar, which is taken out of the comparison. What is wrong in a later step, or by more, has to be found all the same.
+plant("the barostat works with a pressure 2 bar off, seen from frames 20 steps apart", "long_cable", "step", stop=-1)(lambda e: barostat_off(e, 2.0))
+plant("the barostat is 6 bar off in the step of a frame, seen from frames 20 steps apart", "long_cable", "step", stop=-1)(lambda e: barostat_off(e, 6.0, 20))
+plant("the barostat is 0.2 bar off in the step of a frame, seen from frames 20 steps apart", "types512", "step", stop=-1)(lambda e: barostat_off(e, 0.2, 20))
+
+
+@plant("a free bead is 0.0003 nm off after one step, seen from frames 20 steps apart", "long_cable", "after", stop=-1)
+def _(e, s, x, v, L, o):
+    if s == 25:
+        o["x"][-1] += np.float32([0, 3e-4, 0])                     # not one of the cable: its constraints would bring it back
+
+
+@plant("a constraint of a molecule without frozen beads is 0.001 nm too long, seen in single frames", "frozen", "after", stop=-1)
+def _(e, s, x, v, L, o):
+    if s == 19:
+        c = e.q.lincs
+        k = np.flatnonzero(e.q.free[c.i].all(1) & e.q.free[c.j].all(1) & np.isin(e.sys.body[c.i], np.setdiff1d(e.sys.body, e.sys.body[~e.q.free.all(1)])))[0]
+        d = near(x[c.i[k]] - x[c.j[k]], L)
+        o["x"][c.i[k]] += (0.001 * d / np.linalg.norm(d)).astype(np.float32)
 
 
 # ---------------------------------------------------------------------------------------------------------------- split of the Ewald sum

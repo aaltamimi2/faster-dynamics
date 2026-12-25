@@ -5,14 +5,19 @@ A run passes if it is at most three times as far from the FP64 path as the farth
 the FP64 path has it. Two runs of the same input may be 3 sqrt(2) times as far from each other.
 There are up to ten twins, but more than one only if one isn't enough. The largest distance often belongs to a single pair of beads that just met, whose error grows along one direction;
 then one twin would fail a perfect program in 20 % of all cases, ten twins fail it in 0.03 %.
-Where the force jumps at the cutoff, rounding decides whether a pair that sits on it (within EDGE) counts in that step. Its beads may be as much farther away as one such step makes.
+Where the force jumps at the cutoff, rounding decides whether a pair that sits on it (within EDGE) counts in that step. Its beads may be as much farther away as one such step makes. If that isn't enough, the
+FP64 path is calculated twice more, with the cutoff EDGE farther out and EDGE farther in, so that each of these pairs is decided the other way: a bead that got such a push hands it on to its neighbours, and
+every bead and the box may be as much farther away as half more than these paths are apart there.
 A program that uses its pair lists for some steps may lack pairs that were farther apart than the radius of the list when it was made. If there are any, the FP64 path is calculated once more without
-them, and every bead and the box may be as much farther away as half more than the two paths are apart there. All other pairs have to be in the lists."""
+them, and every bead and the box may be as much farther away as half more than the two paths are apart there. All other pairs have to be in the lists.
+The first FP64 step starts from a rounded frame and corrects what rounding has left in the lengths of the constraints. Its pressure is off by that (System.held_pressure), and so is the box if that
+step couples it. A path with that much more pressure in its first step says what it does to beads and box. The pressure, within that limit, which fits the box best is taken out; everything else has to
+be right as usual. For molecules with a few constraints it is less than one rounding."""
 import math
 
 import numpy as np
 
-from .bonded import near
+from .bonded import near, rows, volume
 from .fake import Engine
 from .judge import Check, box_ulp, most, ulp
 from . import forces as fo
@@ -26,36 +31,77 @@ class Stretch:
 
     def __init__(self, sys_, start, end, lists=None):
         q, S = sys_.step, sys_.S
-        self.sys, self.start, self.end, self.twins, self.lists, self.lost = sys_, start["step"], end, 0, lists, 0
+        self.sys, self.start, self.end, self.twins, self.lists, self.lost, self.first, self.widened = sys_, start["step"], end, 0, lists, 0, start, False
         self.cpt = {"x": start["x"], "v": start["v"], "L": start["box"], "s": start["step"], "booked": 0.0, "ek": None, "bv": q.bv, "pprev": q.pprev, "ratio": q.ratio,
                     "pull": [dict(p.seen) for p in q.extras]}
         least = np.full(sys_.nb, np.inf)                                                # smallest mass of each body: constraints hand a push on to the others in it
         np.minimum.at(least, sys_.body[q.has], q.m[q.has])
+        self.least = least
         self.room = np.zeros((2, S["n"]))                                               # nm and nm/ps, for the pairs on the cutoff
         self.exact = self.path(start, least)
         self.spare = np.zeros_like(self.exact[2])                                       # nm, the same for the box
         if self.lost:
-            later = q.bv, q.pprev, q.ratio, [dict(p.seen) for p in q.extras]
-            q.bv, q.pprev, q.ratio = (self.cpt[k] for k in ("bv", "pprev", "ratio"))
-            for p, a in zip(q.extras, self.cpt["pull"]):
-                p.seen = dict(a)
-            other = self.path(start, least, without=True)
-            self.room[0] += 1.5 * np.linalg.norm(near(other[0] - self.exact[0], self.exact[2]), axis=1)
-            self.room[1] += 1.5 * np.linalg.norm(other[1] - self.exact[1], axis=1)
-            self.spare = 1.5 * np.abs(other[2] - self.exact[2])
-            q.bv, q.pprev, q.ratio = later[:3]
-            for p, a in zip(q.extras, later[3]):
-                p.seen = a
+            x, v, L = self.again(start, least, without=True)
+            self.room[0] += 1.5 * np.linalg.norm(x, axis=1)
+            self.room[1] += 1.5 * np.linalg.norm(v, axis=1)
+            self.spare = 1.5 * np.abs(L)
+        self.slip = sys_.held_pressure(volume(start["box"])) if q.p_stored(self.start) else 0.0          # bar: what the first step leaves open in the pressure
+        self.pushed = self.again(start, least, slip=self.slip) if self.slip > 1e-3 and self.moves_the_box() else None
         self.two, self.box = (0.0,) * 4, np.zeros_like(self.exact[2])
         self.another()
 
-    def path(self, start, least, without=False):
-        """FP64 from the frame to the end. without: leaves out the pairs that a list may lack, else it only counts them."""
+    def again(self, start, least, **how):
+        """The FP64 path once more, with a difference: how far it ends from the first one."""
+        q = self.sys.step
+        later = q.bv, q.pprev, q.ratio, [dict(p.seen) for p in q.extras]
+        q.bv, q.pprev, q.ratio = (self.cpt[k] for k in ("bv", "pprev", "ratio"))
+        for p, a in zip(q.extras, self.cpt["pull"]):
+            p.seen = dict(a)
+        x, v, L = self.path(start, least, **how)
+        q.bv, q.pprev, q.ratio = later[:3]
+        for p, a in zip(q.extras, later[3]):
+            p.seen = a
+        return near(x - self.exact[0], self.exact[2]), v - self.exact[1], L - self.exact[2]
+
+    def fitting(self, box):
+        """The end of the FP64 path with that pressure in its first step, within the limit, that fits the box of the frame best: one number for each part of the box that is coupled by itself."""
+        x, v, L = self.exact
+        if self.pushed is None:
+            return self.exact, None
+        dx, dv, dL = self.pushed
+        d, off = np.diag(rows(L + dL) - rows(L)), np.diag(rows(np.asarray(box, float)) - rows(L))
+        t = np.zeros(3)
+        for k in {0: [[0, 1, 2]], 1: [[0, 1], [2]], 3: [[0, 1], [2]]}.get(self.sys.step.r.epct, [[0], [1], [2]]):
+            if (d[k] ** 2).sum() > 0:
+                t[k] = np.clip((off[k] * d[k]).sum() / (d[k] ** 2).sum(), -1, 1)
+        return (x + t * dx, v + t * dv, L + t * dL), t * self.slip
+
+    def moves_the_box(self):
+        """Would that error of the pressure be seen in the box at all?"""
+        r = self.sys.step.r
+        if self.sys.step.epc == "parrinello-rahman":
+            return True
+        change = float(np.abs(np.asarray(r.compress)).max()) * r.nstpcouple * self.sys.step.dt / r.tau_p / 3 * self.slip
+        return change > 0.1 * float(ulp(np.float32(1.0)))
+
+    def widen(self):
+        """Room for what follows if every pair on the cutoff is decided the other way."""
+        q, P, self.widened = self.sys.step, self.sys.step.P, True
+        for d in (EDGE, -EDGE):
+            q.P = {**P, **{k: P[k] + d for k in ("rc", "rq", "ex_reach")}}                    # only where the forces end; the numbers of the potential shift stay
+            x, v, L = self.again(self.first, self.least, count=False)
+            self.room += 1.5 * np.stack([np.linalg.norm(x, axis=1), np.linalg.norm(v, axis=1)])
+            self.spare = self.spare + 1.5 * np.abs(L)
+        q.P = P
+
+    def path(self, start, least, without=False, slip=0.0, count=True):
+        """FP64 from the frame to the end. without: leaves out the pairs that a list may lack, else it only counts them. slip: added to the pressure of the first step. count: False if it's only one more path."""
+        count = count and not without and not slip
         q, S, dt, new, made = self.sys.step, self.sys.S, self.sys.step.dt, [[], []], [None, None]
         x, v, L, ek = start["x"].astype(float), start["v"].astype(float), np.asarray(start["box"], float), None
         for s in range(self.start, self.end):
             r = q.forces(s, x, L, edge=EDGE)
-            if r["edge"].any() and not without:
+            if r["edge"].any() and count:
                 push = (self.sys.sum(r["edge"]) * dt / least)[self.sys.body]
                 self.room += push * np.array([[(self.end - s) * dt], [1.0]])
             if self.lists is not None:
@@ -66,12 +112,15 @@ class Stretch:
                 k, _ = fo.old_pairs(S, r["x"], L, self.sys.P, self.lists, *(w if s > self.start and s % every else [] for w, every in zip(new, self.lists.periods)))
                 if len(k) and without:
                     fo.without(S, r, L, k)
-                elif len(k):
+                elif len(k) and count:
                     self.lost += len(k)
+            q.slip = slip if s == self.start else 0.0
             o = q.advance(s, x, v, L, ek, r, energies=False)
             v, L, ek = o["v"], np.asarray(o["L"], float), o["ek"]
             x = S["sites"].place(o["x"], L)
-        self.made = self.made if without else made
+            r = o = None
+        q.slip = 0.0
+        self.made = made if count else self.made
         return x, v, L
 
     def another(self):
@@ -80,6 +129,7 @@ class Stretch:
         e = Engine(self.sys, seed=self.twins, cpt=self.cpt)
         for _ in range(self.start, self.end):
             e.step()
+            e.frames, e.before, e.o = [], None, None                                     # only its last state counts; two million beads have no room for all of its steps
         self.two = tuple(map(max, self.two, self.distance((e.x.astype(float), e.v.astype(float)), self.exact)))
         self.box = np.maximum(self.box, np.abs(e.L.astype(float) - self.exact[2]))
 
@@ -90,29 +140,36 @@ class Stretch:
         return tuple(float(f(k)) for k in d for f in (lambda y: np.sqrt((y ** 2).mean()), np.max))
 
     def compare(self, run, factor, what, frame):
-        """The frame itself is one more rounding, and beads outside of the box have been rounded more coarsely than those of the twin."""
+        """run: a function that gives the four distances. The frame itself is one more rounding, and beads outside of the box have been rounded more coarsely than those of the twin."""
         u = float(ulp(max(np.abs(frame["x"]).max(), np.abs(frame["box"]).max())))
         dt = self.sys.step.dt
         slack = (0.5 * u, 2.5 * u, 0.5 * u / (10 * dt), 2.5 * u / (10 * dt))
-        far = lambda: [i for i in range(4) if not run[i] <= factor * self.two[i] + slack[i]]
-        while far() and self.twins < TWINS and np.isfinite(run).all():
+        now = run()
+        far = lambda: [i for i in range(4) if not now[i] <= factor * self.two[i] + slack[i]]
+        while far() and self.twins < TWINS and np.isfinite(now).all():
             self.another()
+        if far() and not self.widened and np.isfinite(now).all():
+            self.widen()
+            now = run()
+        run = now
         bad = [f"{NAMES[i]} {run[i]:.1e}, {self.twins} twins {self.two[i]:.1e}" for i in far()]
         worst = max(run[i] / (self.two[i] + slack[i] / factor) for i in range(4))
         return Check(f"steps {self.start} to {self.end}", f"{what} {run[0]:.1e} nm, {run[2]:.1e} nm/ps; at most {worst:.1f} times the {'twin' if self.twins == 1 else f'farthest of {self.twins} twins'}"
-                     + (f"; room for {self.lost} pairs that were outside of an old list" if self.lost else "") + ("; TOO FAR: " + "; ".join(bad) if bad else ""), {n: (run[i], factor * self.two[i] + slack[i]) for i, n in enumerate(NAMES)})
+                     + (f"; room for {self.lost} pairs that were outside of an old list" if self.lost else "") + ("; room for pairs on the cutoff that rounding may decide" if self.widened else "") + ("; TOO FAR: " + "; ".join(bad) if bad else ""), {n: (run[i], factor * self.two[i] + slack[i]) for i, n in enumerate(NAMES)})
 
     def check(self, b):
         """A run against FP64: b is its frame at the end."""
-        c = self.compare(self.distance((b["x"], b["v"]), self.exact), FACTOR, "from FP64 by", b)
-        off = np.abs(np.asarray(b["box"], float) - self.exact[2])
+        exact, open_ = self.fitting(b["box"])
+        c = self.compare(lambda: self.distance((b["x"], b["v"]), exact), FACTOR, "from FP64 by", b)
+        off = np.abs(np.asarray(b["box"], float) - exact[2])
         part = lambda: most((off / (1.5 * box_ulp(self.exact[2]) + FACTOR * self.box + self.spare)).ravel())
         while part() > 1 and self.twins < TWINS and np.isfinite(off).all():
             self.another()
         share = part()
-        return c._replace(text=c.text + f"; box {(off / ulp(np.maximum(np.abs(self.exact[2]), 1.0))).max():.1f} units in the last place" + ("" if share <= 1 else " TOO FAR"),
+        most_open = 0.0 if open_ is None else float(open_[np.abs(open_).argmax()])
+        return c._replace(text=c.text + (f"; pressure of the first step {most_open:+.2f} bar (rounding of the constraints leaves {self.slip:.2f} open)" if abs(most_open) > 0.005 else "") + f"; box {(off / ulp(np.maximum(np.abs(self.exact[2]), 1.0))).max():.1f} units in the last place" + ("" if share <= 1 else " TOO FAR"),
                           numbers={**c.numbers, "box, share of the limit": (share, 1)})
 
     def pair(self, b, c):
         """Two runs of the same input against each other."""
-        return self.compare(self.distance((b["x"], b["v"]), (c["x"], c["v"])), FACTOR * math.sqrt(2.0), "apart by", b)
+        return self.compare(lambda: self.distance((b["x"], b["v"]), (c["x"], c["v"])), FACTOR * math.sqrt(2.0), "apart by", b)

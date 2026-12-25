@@ -183,8 +183,11 @@ def write_xvg(path, names, rows):
         fh.write("".join(f'@ s{k} legend "{v}"\n' for k, v in enumerate(names)) + "".join(f"{r[0]:.4f}" + "".join(f"\t{v:g}" for v in r[1:]) + "\n" for r in rows))
 
 
-def room():
-    """For a machine that others use, too: waits until BEAD_ROOM megabytes of memory are free. Without this variable it doesn't wait."""
+def room(tpr=None):
+    """For a machine that others use, too: waits until BEAD_ROOM megabytes of memory are free. Without this variable it doesn't wait.
+    tpr: a run input. The judge needs about 56 times its size (1.4 kB for each bead); what is beyond 900 MB has to be free in addition."""
     need = int(os.environ.get("BEAD_ROOM", 0)) * 1024
+    if need and tpr is not None and Path(tpr).exists():
+        need += max(0, 56 * Path(tpr).stat().st_size // 1024 - 900 * 1024)
     while need and int(Path("/proc/meminfo").read_text().split("MemAvailable:")[1].split()[0]) < need:
         time.sleep(3)

@@ -240,6 +240,47 @@ def drop():
 
 
 @system
+def dense():
+    """Beads of 0.34 nm, 22 of them in each nm3: 200 partners for each within the list radius, 240 at the most. Real beads of this size don't get closer. In a normal box they are 75."""
+    return System("dense", np.array([5.9, 6.0, 6.1]), [], [(0.34, 3.5, 36.0)] + types(2), fill="T0", density=22.0, mdp={"pcoupl": "C-rescale", **ISO})
+
+
+def grain(name, per, expect=None, **mdp):
+    """A grain of 3 nm in an ordinary fluid: 22 places in each nm3, held by weak springs, and at every place a bead with per - 1 sites that see the other places, too. So a bead in its middle has per times 215
+    partners, one outside 80. The aggregate of rings in VERA's TERM_1 has 290, and there V79 lost pairs without a word: the number of partners that two beads share was kept in 8 bits (25 December 2026)."""
+    a = 0.5665
+    g = np.array([(i, j, k) for i in range(-6, 7) for j in range(-6, 7) for k in range(-6, 7) if (i + j + k) % 2 == 0], float) * a / 2
+    g = g[np.linalg.norm(g, axis=1) < 1.5]
+    n = len(g)
+    m = Molecule("GRAIN_1", [("T0", 0.0, 36.0)] * n + [("T0", 0.0, 0.0)] * (n * (per - 1)), np.tile(g, (per, 1)))
+    d = np.linalg.norm(g[:, None] - g[None], axis=2)
+    for i, j in np.argwhere(np.triu(d < 1.05 * a / np.sqrt(2), 1)):
+        m.add("bonds", i + 1, j + 1, 6, float(d[i, j]), 300.0)
+    for k in range(1, per):
+        for i in range(n):
+            m.add("virtual_sitesn", k * n + i + 1, 1, i + 1)
+    for i in range(n):
+        for k in range(per - 1):
+            m.add("exclusions", *(q * n + i + 1 for q in range(k, per)))
+    return System(name, np.array([7.0, 7.1, 7.2]), [(m, 1)], [(0.34, 3.5 / per ** 2, 36.0)] + types(2), fill=["T1", "T2"], mdp=mdp, expect=expect)
+
+
+@system
+def grain_2():
+    return grain("grain_2", 2, pcoupl="C-rescale", **ISO)
+
+
+@system
+def grain_3():
+    return grain("grain_3", 3, "loud")                                                      # more than the lists of V79 can hold
+
+
+@system
+def grain_4():
+    return grain("grain_4", 4, "loud")
+
+
+@system
 def torsion10():
     """Restricted torsions, which the engine refuses so far."""
     return System("torsion10", np.array([7.0, 7.4, 7.8]), [(chain_a(T12, torsions=(1, 10, 9)), 6)], types(12), fill=["T0", "T3"], ions=(20, 20))
@@ -410,8 +451,8 @@ def melt_2():
 
 
 # ---- boxes
-def tilted(name, shape, edge, mdp):
-    return System(name, BOXES[shape] * edge, [(chain_a(T12), 5), (sites_1(T12), 4), (ring_1(T12, charged=True), 5), (rod_1(T12), 4)], types(12), fill=["T0", "T3"], ions=(20, 20), mdp=mdp)
+def tilted(name, shape, edge, mdp, **more):
+    return System(name, BOXES[shape] * edge, [(chain_a(T12), 5), (sites_1(T12), 4), (ring_1(T12, charged=True), 5), (rod_1(T12), 4)], types(12), fill=["T0", "T3"], ions=(20, 20), mdp=mdp, **more)
 
 
 @system
@@ -597,6 +638,21 @@ def pull_all():
 
 
 @system
+def pull_prints():
+    """The files of the pulling with everything they can hold: references, the parts of each vector and the centres of the groups; means over the steps since the last line; lines that come together
+    neither with each other nor with a restart; a dihedral whose reference moves over 180 degrees."""
+    s = {"start": "yes"}
+    coords = [("umbrella", "distance", "1 2", {**s, "dim": "Y N Y", "init": 0.05, "rate": 0.002, "k": 300}), ("constant-force", "direction", "1 3", {**s, "vec": "1 0.3 -0.2", "k": 25}),
+              ("umbrella", "direction-periodic", "2 4", {**s, "vec": "0 0 1", "init": 0.06, "rate": -0.003, "k": 250}), ("umbrella", "angle", "1 2 3 4", {**s, "init": 5, "k": 200}),
+              ("umbrella", "dihedral", "4 3 3 1 1 2", {"init": 179.5, "rate": 2, "k": 8}), ("umbrella", "angle-axis", "2 5", {**s, "vec": "0.2 1 0.4", "init": 6, "rate": 0.5, "k": 220}),
+              ("umbrella", "distance", "0 6", {**s, "origin": "3.1 2.9 3.3", "init": 0.1, "k": 280}), ("flat-bottom-high", "distance", "3 5", {**s, "init": 0.05, "k": 330})]
+    a = tilted("pull_prints", "skew", 7.8, pulling(list(PULLED), coords, pull_nstxout=8, pull_nstfout=6, pull_print_com="yes", pull_print_ref_value="yes", pull_print_components="yes",
+                                                  pull_xout_average="yes", pull_fout_average="yes"))
+    a.groups.update(compact(a, [(1, 2), (1, 3), (2, 4), (2, 3), (3, 4), (2, 5), (3, 5)], [(6, (3.1, 2.9, 3.3))]))
+    return a
+
+
+@system
 def pull_relative():
     """Pulling along the line between two other groups. GROMACS adds a force to those two that nobody ever set (force23 of calculateVectorForces, 2021.7 and the 2026 line): whatever
     another coordinate left there. So no comparison here; the judge takes the slope of the energy (Pull.check)."""
@@ -768,6 +824,30 @@ def bias_metad():
     """Metadynamics of two variables like the lab's script: grid, reweighting factor, walls, neighbour list, whole molecules; cubic pressure coupling."""
     old = [(1.2 + 1.1 * np.sin(0.7 * k) + 0.03 * k, 0.05 + 0.2 * np.cos(0.31 * k)) for k in range(60)]
     return biased("bias_metad", METAD_2D, {"pcoupl": "C-rescale", **ISO}, start={"HILLS_METAD": hills(("az", "ncn"), old, (1.0, 0.1), 1.0, -1)})
+
+
+CONTACTS = """UNITS LENGTH=nm ENERGY=kj/mol TIME=ps
+a: GROUP NDX_FILE=../index.ndx NDX_GROUP=Molecules
+b: GROUP NDX_FILE=../index.ndx NDX_GROUP=Fluid_1
+c: GROUP NDX_FILE=../index.ndx NDX_GROUP=Fluid_2
+one: COORDINATION GROUPA=a GROUPB=b R_0=0.55 NN=6 MM=12 NLIST NL_CUTOFF=1.35 NL_STRIDE=4
+two: COORDINATION GROUPA=c R_0=0.5 D_0=0.1 NN=8 MM=16 NLIST NL_CUTOFF=1.2 NL_STRIDE=3
+three: COORDINATION GROUPA=b GROUPB=c PAIR R_0=0.7 NLIST NL_CUTOFF=2.6 NL_STRIDE=5
+four: COORDINATION GROUPA=c GROUPB=a R_0=0.6 NLIST NL_CUTOFF=0.9 NL_STRIDE=2 NOPBC
+pull: RESTRAINT ARG=one,two AT=0,0 KAPPA=0.02,0.02 SLOPE=1,-0.5
+m: METAD ARG=three,four PACE=2 HEIGHT=1.0 SIGMA=0.3,2 FILE=HILLS
+PRINT STRIDE=1 ARG=* FILE=COLVAR FMT=%14.8f
+"""
+
+
+@system
+def bias_contacts():
+    """Numbers of contacts from PLUMED's lists of neighbours, in every way that it can make them: two groups, one group, pairs, without periodic images; large groups in a tilted box that changes its size, lists
+    that are made again every few steps. The image has a faster way to make them (25 December 2026); the judge asks PLUMED as it was."""
+    a = tilted("bias_contacts", "skew", 7.8, {"pcoupl": "C-rescale", **ISO}, plumed=script(CONTACTS))
+    a.groups.update({"Molecules": lambda sp: np.concatenate([np.arange(*sp[k][:2]) for k in ("CHAIN_A", "SITES_1", "RING_1", "ROD_1")]),
+                     "Fluid_1": lambda sp: np.arange(*sp["BEAD_1"][:2])[:900], "Fluid_2": lambda sp: np.arange(*sp["BEAD_2"][:2])[:900]})
+    return a
 
 
 @system

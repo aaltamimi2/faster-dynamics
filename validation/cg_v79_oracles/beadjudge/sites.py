@@ -187,7 +187,10 @@ class Sites:
             v = s[site].copy()
             s[site] = 0.0
             if kind == "VSITEN":
-                s += np.bincount(at, p[1] ** 2 * v[p[0]] + grid ** 2 / 4, len(s)) + np.bincount(p[2], ((np.bincount(p[0]) - 1) * grid) ** 2 / 4, len(s))
+                own = np.bincount(p[0])[p[0]] > 1
+                s += np.bincount(at, own * p[1] ** 2 * v[p[0]] + grid ** 2 / 4, len(s)) + np.bincount(p[2], ((np.bincount(p[0]) - 1) * grid) ** 2 / 4, len(s))
+                if not own.all():                                                      # a site at the place of its only parent has the parent's rounding error: these add up as they are, not as independent ones
+                    s[:] = (np.sqrt(s) + np.bincount(at, ~own * np.abs(p[1]) * np.sqrt(v[p[0]]), len(s))) ** 2
                 continue
             s += np.bincount(at.ravel(), np.tile(np.r_[at.shape[1] - 1, np.ones(at.shape[1] - 1)], len(at)) * grid ** 2 / 4, len(s))
             r = [near(x[at[:, k]] - x[at[:, 0]], L) for k in range(1, at.shape[1])]

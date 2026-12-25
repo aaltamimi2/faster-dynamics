@@ -253,7 +253,7 @@ class System:
             "coulombtype": "Reaction-Field", "epsilon-r": 15, "epsilon-rf": 0, "nstxout": 1, "nstvout": 1, "nstfout": 1, "nstenergy": 1, "nstcalcenergy": 1, "nstlog": 0, "tcoupl": "v-rescale", "tc-grps": "System",
             "tau-t": 1.0, "ref-t": 300, "nsttcouple": 10, "pcoupl": "no", "gen-vel": "yes", "gen-temp": 300, "gen-seed": 1379, "ld-seed": 2468, "constraint-algorithm": "lincs", "lincs-order": 8, "lincs-iter": 2, "table-extension": 2}
 
-    def __init__(self, name, box, parts, types, fill="T0", mdp=None, seed=7, density=8.2, matrix="mixed", groups=None, gen_pairs="no", fudge=(0.6, 0.75), ions=0, comb=2, charges=(), plumed=None, start=None, where=None, keep_types=False, late=None, fold=None, swell=1.0):
+    def __init__(self, name, box, parts, types, fill="T0", mdp=None, seed=7, density=8.2, matrix="mixed", groups=None, gen_pairs="no", fudge=(0.6, 0.75), ions=0, comb=2, charges=(), plumed=None, start=None, where=None, keep_types=False, late=None, fold=None, swell=1.0, expect=None):
         self.name, self.parts, self.types, self.mdp, self.matrix, self.gen_pairs, self.fudge, self.comb = name, list(parts), types, {**self.BASE, **(mdp or {})}, matrix, gen_pairs, fudge, comb
         self.rng, self.H, self.groups = np.random.default_rng(seed), np.asarray(box, float), dict(groups or {})
         self.hollow, self.keep_types = where is not None, keep_types                             # keep_types: grompp leaves equal bead types apart (-norenum)
@@ -261,6 +261,7 @@ class System:
         if any(texts.setdefault(m.name, m.text(comb)) != m.text(comb) for m, _ in self.parts):
             raise ValueError(f"{name}: two different molecules have the same name")
         self.late, self.fold, self.swell = late or {}, fold, swell                               # settings that come after the system has settled; molecule to fold up for grompp; factor by which the settled box is blown up
+        self.expect = expect                                                                     # "loud": may stop with a word about it, but nothing it writes may be wrong (suite.py)
         self.plumed, self.start = plumed, start or {}                                            # function of the spans that gives the script; files that PLUMED finds at the start
         self.H = np.diag(self.H) if self.H.ndim == 1 else self.H
         self._place(fill, density, ions, list(charges), where or (lambda f: np.ones(len(f), bool)))
@@ -343,6 +344,8 @@ class System:
         shutil.copyfile(d / "conf.gro", d / "ref.gro")
         if self.keep_types:
             (d / "keep_types").touch()
+        if self.expect:
+            (d / "expect").write_text(self.expect + "\n")
         (d / "grompp.mdp").write_text("".join(f"{k} = {' '.join(map(str, v)) if isinstance(v, (list, tuple)) else v}\n" for k, v in self.mdp.items()))
         sp = self.spans()
         groups = {"System": np.arange(len(self.x)), **{k: np.arange(a, b) for k, (a, b, _) in sp.items()}, **{k: v(sp) if callable(v) else np.asarray(v) for k, v in self.groups.items()}}
