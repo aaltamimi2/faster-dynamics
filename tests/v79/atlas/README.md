@@ -6,6 +6,7 @@ Everything is checked against sums over all pairs in double precision that know 
 |---|---|
 | build for the CPU | `./build_cpu.sh t_pairs.cu OUT` (waits for the compiler lock and for memory) |
 | lists alone | `OUT lists cases_lists.txt` |
+| lists of a box with an empty region, moved through the box | `OUT lists - "name n=15000 box=12.48,12.48,36 slab=0.375 vapour=30 shifts=24 gap=1"`; of a run input at another frame: `tpr=FILE gro=FILE` |
 | lists, forces, energies, virials | `OUT cases_pairs.txt`, one system: `OUT cases_pairs.txt NAME`, a new one: `OUT - "name n=4000 types=40"` |
 | the same with other ways through the code | `GMX5X_PAIRS=bricks`, `GMX5X_PAIRS=all`, `GMX5X_CHARGES=bricks`, `GMX5X_CHARGES=all`, `GMX5X_TABLE=wide` and `cases_ways.txt` |
 | up to 2,097,152 beads, on a card only | `OUT cases_big.txt` |

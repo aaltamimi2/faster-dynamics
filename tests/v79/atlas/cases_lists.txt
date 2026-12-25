@@ -19,3 +19,13 @@ card60b      n=40000 shared=65536 types=8 solute=0.3 bricks=1 rin=1.10 weight=16
 card60net    n=30000 shared=65536 types=40 solute=0.8 chain=300 excl=299 tilt=0,0.5,0.5 shape=1,1,0.70710678 bricks=3
 net          n=30000 types=32 solute=0.8 chain=300 excl=299
 wide16       n=40000 rin=1.75 rows=80 types=8 solute=0.3 sms=24 raw=1024 bricks=6
+# an empty region of more than half the box, with some beads in it, moved through the box in 24 steps. gap=1: the sort starts there, as in a run
+voidslab     n=15000 box=12.48,12.48,36 slab=0.375 vapour=30 types=8 solute=0.3 rin=1.278 sms=66 bricks=1 strips=3,2 shifts=24
+voidhex      n=15000 box=13.4,13.4,36 tilt=0.5,0,0 slab=0.375 vapour=30 types=8 solute=0.3 rin=1.278 sms=66 bricks=1 shifts=24
+drop         n=12100 box=25,25,25 cluster=7.2,12000 types=8 solute=0.3 rin=1.278 sms=66 bricks=1 shifts=24
+dropdodeca   n=12100 box=27,27,27 tilt=0,0.5,0.5 cluster=7.2,12000 types=8 solute=0.3 rin=1.278 sms=66 bricks=1 shifts=24
+slabgap      n=15000 box=12.48,12.48,36 slab=0.375 vapour=30 types=8 solute=0.3 rin=1.278 sms=66 bricks=1 strips=3,2 shifts=24 gap=1
+hexgap       n=15000 box=13.4,13.4,36 tilt=0.5,0,0 slab=0.375 vapour=30 types=8 solute=0.3 rin=1.278 sms=66 bricks=1 shifts=24 gap=1
+octagap      n=14000 box=28,28,28 tilt=0.33333333,-0.33333333,0.5 cluster=7.2,13900 types=8 solute=0.3 rin=1.278 sms=66 bricks=1 shifts=8 gap=1
+rod          n=15000 box=22,22,12.5 cluster=6.8,14000 types=8 solute=0.3 rin=1.278 sms=66 bricks=1 shifts=8 gap=1
+bubble       n=30000 box=22,22,22 slab=0.45 vapour=60 types=8 solute=0.3 rin=1.278 sms=48 bricks=1 shifts=8 gap=1

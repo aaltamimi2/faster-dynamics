@@ -131,6 +131,12 @@ public:
         const double own = std::max(1.0, std::sqrt(6 * var) / 3.141592653589793), slope = least > 0 ? std::max(own, least) : 1.15 * own;
         return lists * std::exp((mean - 0.5772156649 * slope - limit) / slope);
     }
+    // The same from the largest of the trials and a given slope. For the widths of the bricks, which can have several typical values: some bricks reach into an empty region,
+    // others don't, and the spread of the trials says nothing about the tail then.
+    static double fullByMost(const std::vector<int>& most, double limit, double slope, double lists)
+    {
+        return lists / static_cast<double>(most.size()) * std::exp((*std::max_element(most.begin(), most.end()) - limit) / slope - 0.5772156649);
+    }
     // Room for a run of 500 ns, which makes 500,000 lists: at most 0.01 of them may be full. The slopes are the steepest of V78's dense boxes; `own`: those of this
     // box alone. And at most one list in a hundred may need the third pass of the prune, which takes long. A full column loses beads; its tail falls by a factor e
     // in 0.2 to 0.5 beads per brick and counts as 0.7 or more. `room`: by how much everything has to be smaller, because it has been full before. `slopes` and `spare`:
@@ -142,7 +148,9 @@ public:
     {
         constexpr double most = kMost;
         for (std::size_t d = 0; d < 3; ++d)
-            if (fullLists(n.frames[d], -1000 * spare[d], own ? 0 : 1000 * slopes[d], lists) > 1) return false; // often the only way to have lists in a small box
+            if (fullLists(n.frames[d], -1000 * spare[d], own ? 0 : 1000 * slopes[d], lists) > 1 // one list may fail: often the only way to have lists in a small box
+                && fullByMost(n.frames[d], -1000 * spare[d], 1000 * slopes[d], lists) > 1)
+                return false;
         return fullLists(n.slots, k.slotStride / room, own ? 0 : 57.3, lists) <= most && fullLists(n.raw, k.rawStride / room, own ? 0 : 26, lists) <= most
                && fullLists(n.tiles, kHaloTiles / room, own ? 0 : 7.4, lists) <= most && fullLists(n.second, k.slotStride / room, own ? 0 : 57.3, 1) <= most
                && fullLists(n.columns, 16 * 2 * kLeaf / std::min(room, 1.1), 16 * 0.7, lists) <= most
@@ -233,7 +241,7 @@ public:
         const int total = (sharedBytes - static_cast<int>(nb::sharedBytes(0, 0, raw ? nTypes : 0))) / 16;
         y.threads       = rowThreadsFor(sharedBytes), y.slotStride = std::min(slotsFor(sharedBytes), total & ~15);
         if (raw && y.slotStride + 1760 > total) y.slotStride = std::min(y.slotStride, total * 17 / 25 & ~15);
-        y.rawStride = raw ? std::min({ y.slotStride, 2560, (total - y.slotStride) & ~15 }) : y.slotStride;
+        y.rawStride = raw ? std::min({ y.slotStride, 2560, (total - y.slotStride) & ~15 }) : y.slotStride, y.from = h.from;
         if (y.slotStride < 1024 || y.rawStride < 512) throw NoRoom("a block of this card has too little shared memory for a brick");
         // Rows of a group in the trials: 0.12 for each partner of a bead, counted in many mixtures, and half as many again.
         std::vector<std::array<double, 3>> at(h.at.size());
@@ -379,6 +387,7 @@ inline lists::Points pointsOf(const System& s, const Frame& f)
     }
     for (std::size_t d = 0; d < 3; ++d) h.box[d] = f.box.edge[d];
     h.tilt = f.box.tilt, h.exclStart = &s.exclStart, h.exclAtoms = &s.exclBead;
+    findGaps(h);
     return h;
 }
 // The type of more than a third of all beads, if it is alone in its molecules or not: rows of this type alone need no table. It has to repel itself.
@@ -391,8 +400,9 @@ inline int waterTypeOf(const System& s)
     return 3 * beads[t] > s.size() && s.lj.table[t * (n + 1)][1] > 0.0f ? static_cast<int>(t) : -1;
 }
 
-// All pairs, 32 points and all their partners in a block: cycles of the kernel, and the most points that it is used for.
-inline double directCycles(int n, int sms) { return std::ceil(std::ceil(n / 32.0) / sms) * (2500.0 + 7.5 * n); }
+// All pairs, 32 points and all their partners in a block: cycles of the kernel, and the most points that it is used for. Measured with 232 to 3,000 charges on an
+// RTX 4070 Ti SUPER; up to sm_80 a multiprocessor has half as many FP32 units, and this kernel does nothing but calculate.
+inline double directCycles(int n, int sms, int arch) { return std::ceil(std::ceil(n / 32.0) / sms) * (1500.0 + (arch < 86 ? 34.0 : 17.0) * n); }
 constexpr int kDirectAlways = 1024, kDirectCharges = 384, kDirectMost = 16384;
 
 inline PairPlan planPairs(const System& s, const Frame& f, const ChargePlan& c, const Card& card, const Room& room)
@@ -433,7 +443,7 @@ inline PairPlan planPairs(const System& s, const Frame& f, const ChargePlan& c, 
         best = cost, p.beads = found.layout, p.renew = periods[i].renew, p.search = periods[i].search, p.radius = static_cast<float>(periods[i].radius);
         if (found.layout.nBricks <= card.sms || (i == 0 && found.layout.nBricks > 5 * card.sms)) break; // one round of bricks less out of many saves little
     }
-    if (ways.pairs == 0 && n <= kDirectMost && (best == 0 || directCycles(n, card.sms) < best)) return allPairs();
+    if (ways.pairs == 0 && n <= kDirectMost && (best == 0 || directCycles(n, card.sms, card.arch) < best)) return allPairs();
     if (best == 0) throw NoRoom(frame ? "the box is too small for cutoff and lists" : "no number of bricks has room for the Lennard-Jones lists");
     // ---- Charges
     if (c.form == Coulomb::None || s.charge.empty()) return p;
@@ -449,6 +459,7 @@ inline PairPlan planPairs(const System& s, const Frame& f, const ChargePlan& c, 
     for (uint4& u : e.at) u.w = 0u;
     for (std::size_t d = 0; d < 3; ++d) e.box[d] = h.box[d];
     e.tilt = h.tilt, e.waterType = -1, e.exclStart = &q.exclStart, e.exclAtoms = &q.exclCharge;
+    findGaps(e);
     // Radii: rows grow with r^2, about. A new list costs as much as five force calculations.
     struct Option
     {
@@ -472,7 +483,7 @@ inline PairPlan planPairs(const System& s, const Frame& f, const ChargePlan& c, 
         if (at.nBricks > card.sms) at.nBricks = (at.nBricks + card.sms - 1) / card.sms * card.sms;
         const auto found = Planner::choose(e, o.radius, at, at.nBricks < card.sms ? std::max(1, card.sms / 4) : card.sms, card.sms, static_cast<double>(room.charges), frameRoom, true);
         if (found.cycles == 0) continue;
-        if (ways.charges == 0 && nQ <= kDirectMost && directCycles(nQ, card.sms) < static_cast<double>(found.cycles) / Planner::rated() * (1 + 5.0 / o.renew)) break;
+        if (ways.charges == 0 && nQ <= kDirectMost && directCycles(nQ, card.sms, card.arch) < static_cast<double>(found.cycles) / Planner::rated() * (1 + 5.0 / o.renew)) break;
         p.charges = found.layout, p.renewCharges = o.renew, p.chargeRadius = static_cast<float>(o.radius);
         return p;
     }

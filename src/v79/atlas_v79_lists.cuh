@@ -115,6 +115,7 @@ __host__ __device__ __forceinline__ float3 heightsOf(const double* box, const Ti
 struct Grid
 {
     Tilt tilt;
+    uint3 from;             // the sort and the boxes of the bricks count from here, see Points::gap
     int n;                  // atoms
     int nx, ny, nCols;      // intervals; column = 4 * strip + 2 * (iy & 1) + (ix & 1), strip = (ix / 2) * (ny / 2) + iy / 2
     int nLeaf, nBrick;
@@ -214,9 +215,9 @@ __global__ void nsHistKernel(const Grid g, const NsBuffers s, const uint4* pIn)
     if (i < g.n)
     {
         const uint4    u = __ldg(pIn + i);
-        const uint32_t v = isWater(u.w, g.waterType) ? 1u : 0x10001u;
-        atomicAdd(x + (u.x >> 24), v);
-        atomicAdd(s.hist + kXBins + (u.x >> (32 - g.rowBits)) * kYBins + (u.y >> 24), v);
+        const uint32_t v = isWater(u.w, g.waterType) ? 1u : 0x10001u, ux = u.x - g.from.x, uy = u.y - g.from.y;
+        atomicAdd(x + (ux >> 24), v);
+        atomicAdd(s.hist + kXBins + (ux >> (32 - g.rowBits)) * kYBins + (uy >> 24), v);
     }
     __syncthreads();
     if (t < kXBins && x[t]) atomicAdd(s.hist + t, x[t]);
@@ -311,7 +312,8 @@ __global__ void nsBinKernel(const Grid g, const NsBuffers s, const uint4* pIn)
     const int i = static_cast<int>(blockIdx.x * blockDim.x + threadIdx.x), all = static_cast<int>(gridDim.x * blockDim.x);
     for (int q = i; q < kXBins + (kYBins << g.rowBits); q += all) s.hist[q] = 0u;
     if (i >= g.n) return;
-    const uint4    u     = __ldg(pIn + i);
+    uint4 u = __ldg(pIn + i);
+    u.x -= g.from.x, u.y -= g.from.y, u.z -= g.from.z;
     const bool     water = isWater(u.w, g.waterType);
     const uint32_t mark  = !water || __ldg(&s.exclHdrOf[i].y) != 0u ? kSpecial : 0u;
     const int      ix = planeOf(s.xPl, g.nx, u.x), iy = planeOf(s.yPl + ix * (g.ny + 1), g.ny, u.y);
@@ -452,7 +454,7 @@ __global__ void nsLeafKernel(const Grid g, const NsBuffers s, const double* box)
         return z;
     };
     const int zA = cellOf(from), zB = cellOf(from + n - 1), base = below[zA], many = min(below[zB + 1] - base, 2 * kLeaf);
-    if (t == 0) s.leafMid[l] = make_uint4(x0 + (x1 - x0) / 2u, y0 + (y1 - y0) / 2u, (static_cast<uint32_t>(zA) << 24) + (static_cast<uint32_t>(zB - zA + 1) << 23), 0u);
+    if (t == 0) s.leafMid[l] = make_uint4(g.from.x + x0 + (x1 - x0) / 2u, g.from.y + y0 + (y1 - y0) / 2u, g.from.z + (static_cast<uint32_t>(zA) << 24) + (static_cast<uint32_t>(zB - zA + 1) << 23), 0u);
     int       lo[2] = { 0, 0 }, hi[2] = { 0, 0 }; // entries of the cell
 #pragma unroll
     for (int k = 0; k < 2; ++k)
@@ -608,6 +610,7 @@ struct Rows
     const int*      order;    // [nBrick] the bricks in the order of the launch
     const int2*     leaf;     // (first slot, atoms)
     const uint4*    leafMid;  // origin of the offsets in a leaf
+    uint3           from;     // where the sort has started: counted from there, no brick wraps
     const uint32_t* tileFlag; // 1 exclusions, 2 other atoms than water
     uint4 *         boxC, *leafC; // U32 centre; .w = first slot
     float4 *        boxH, *leafH; // half extents in list units; .w = atoms | tileFlag << 8
@@ -1133,10 +1136,19 @@ __global__ void __launch_bounds__(T) brickRowsKernel(const Rows k)
     uint4  cen;
     float3 H, W, reach; // half widths of the brick in list units and in fractions; reach: how far from the centre a halo atom may be
     {
-        const uint4  c0 = __ldg(k.leafC + leaf0), c = __ldg(k.leafC + leaf0 + (lane & 7));
-        const float4 q  = __ldg(k.leafH + leaf0 + (lane & 7));
-        const int    n  = static_cast<int>(__float_as_uint(q.w));
-        const float3 r  = f.at(c, c0);
+        // The leaves are put together from the middle of all that they were cut from, for the same reason as the atoms of a leaf in boxKernel: a brick at the end of
+        // a strip reaches across an empty region, and a leaf beyond it can be more than half a box away from the first one.
+        const uint4  c = __ldg(k.leafC + leaf0 + (lane & 7)), cut = __ldg(k.leafMid + leaf0 + (lane & 7));
+        const float4 q = __ldg(k.leafH + leaf0 + (lane & 7));
+        const int    n = static_cast<int>(__float_as_uint(q.w));
+        const uint32_t s[3] = { cut.x - k.from.x, cut.y - k.from.y, cut.z - k.from.z };
+        uint32_t     least[3] = { n ? s[0] : ~0u, n ? s[1] : ~0u, n ? s[2] : ~0u }, most[3] = { n ? s[0] : 0u, n ? s[1] : 0u, n ? s[2] : 0u };
+#pragma unroll
+        for (int o = 1; o < 8; o <<= 1)
+#pragma unroll
+            for (int d = 0; d < 3; ++d) least[d] = min(least[d], __shfl_xor_sync(0xffffffffu, least[d], o)), most[d] = max(most[d], __shfl_xor_sync(0xffffffffu, most[d], o));
+        const uint4  mid = make_uint4(k.from.x + least[0] + (most[0] - least[0]) / 2u, k.from.y + least[1] + (most[1] - least[1]) / 2u, k.from.z + least[2] + (most[2] - least[2]) / 2u, 0u);
+        const float3 far = turns(cut, mid), moved = turns(c, cut), r = f.at(make_float3(far.x + moved.x, far.y + moved.y, far.z + moved.z));
         float        lo[3] = { r.x - q.x, r.y - q.y, r.z - q.z }, hi[3] = { r.x + q.x, r.y + q.y, r.z + q.z };
         leafTiles = (n + 15) >> 4;
         int sum   = n | (leafTiles << 16);
@@ -1152,10 +1164,27 @@ __global__ void __launch_bounds__(T) brickRowsKernel(const Rows k)
             if (lane & o) tilesBefore += y >> 16;
             sum += y;
         }
-        s0 = static_cast<int>(c0.w), nOwn = sum & 0xffff, nGroups = sum >> 16;
-        cen = f.from(c0, make_float3(0.5f * (lo[0] + hi[0]), 0.5f * (lo[1] + hi[1]), 0.5f * (lo[2] + hi[2])));
+        s0 = static_cast<int>(__shfl_sync(0xffffffffu, c.w, 0)), nOwn = sum & 0xffff, nGroups = sum >> 16;
+        cen = f.from(mid, make_float3(0.5f * (lo[0] + hi[0]), 0.5f * (lo[1] + hi[1]), 0.5f * (lo[2] + hi[2])));
         H   = make_float3(0.5f * (hi[0] - lo[0]) + 3e-6f, 0.5f * (hi[1] - lo[1]) + 3e-6f, 0.5f * (hi[2] - lo[2]) + 3e-6f);
-        const uint4  a = __ldg(k.leafLo + leaf0 + (lane & 7)), b = __ldg(k.leafSpan + leaf0 + (lane & 7));
+        const uint4 a = __ldg(k.leafLo + leaf0 + (lane & 7)), b = __ldg(k.leafSpan + leaf0 + (lane & 7));
+        if constexpr (Tilted)
+        {
+            // The frame counts fractions, so its centre has to be the middle of the brick in fractions. In a rectangular box that is the middle in nm as well.
+            const float3 low = turns(a, cut);
+            float        v[3] = { low.x + far.x, low.y + far.y, low.z + far.z }, w[3] = { v[0] + static_cast<float>(b.x), v[1] + static_cast<float>(b.y), v[2] + static_cast<float>(b.z) };
+#pragma unroll
+            for (int d = 0; d < 3; ++d)
+                if (n == 0) v[d] = 1e30f, w[d] = -1e30f;
+#pragma unroll
+            for (int o = 1; o < 8; o <<= 1)
+#pragma unroll
+                for (int d = 0; d < 3; ++d) v[d] = fminf(v[d], __shfl_xor_sync(0xffffffffu, v[d], o)), w[d] = fmaxf(w[d], __shfl_xor_sync(0xffffffffu, w[d], o));
+            const float3 middle = make_float3(0.5f * (v[0] + w[0]), 0.5f * (v[1] + w[1]), 0.5f * (v[2] + w[2])), p = f.at(middle);
+            const auto   whole  = [](float u) __attribute__((always_inline)) { return static_cast<uint32_t>(__float2ll_rn(u)); };
+            cen = make_uint4(mid.x + whole(middle.x), mid.y + whole(middle.y), mid.z + whole(middle.z), 0u);
+            H   = make_float3(fmaxf(hi[0] - p.x, p.x - lo[0]) + 3e-6f, fmaxf(hi[1] - p.y, p.y - lo[1]) + 3e-6f, fmaxf(hi[2] - p.z, p.z - lo[2]) + 3e-6f);
+        }
         const float3 x = turns(a, cen);
         const auto   ends = [n](float from, uint32_t span) { return n ? fmaxf(-from, from + static_cast<float>(span)) : 0.0f; };
         W = make_float3(ends(x.x, b.x), ends(x.y, b.y), ends(x.z, b.z));
@@ -1842,6 +1871,9 @@ struct Points
     int                waterType = -1; // type of the beads that count as water: lighter, and with rows of their own
     const std::vector<int>* exclStart = nullptr; // excluded partners of every one
     const std::vector<int>* exclAtoms = nullptr;
+    // Along each box vector: the longest region that is empty or nearly so, if it takes an eighth of the box or more, else 0; and its middle. In 1/256 of the box.
+    // The sort starts there. A brick that reached across the region would be as wide as the region, and might not find room in its frame.
+    std::array<int, 3> gap{}, from{};
     int                size() const { return static_cast<int>(at.size()); }
     bool               water(std::size_t i) const { return isWater(at[i].w, waterType); }
     std::array<double, 3> heights() const
@@ -1851,6 +1883,33 @@ struct Points
         return { h.x, h.y, h.z };
     }
 };
+
+// Fills in Points::gap and Points::from. Nearly empty: a 32nd of the box has less than an eighth of the beads that the fullest one has.
+inline void findGaps(Points& h)
+{
+    constexpr int bins = 256, wide = 8, least = 32;
+    for (std::size_t d = 0; d < 3; ++d)
+    {
+        std::array<int, bins>  count{};
+        std::array<bool, bins> bare{};
+        for (const uint4& u : h.at) ++count[(d == 0 ? u.x : d == 1 ? u.y : u.z) >> 24];
+        const auto within = [&count](int i) {
+            int c = 0;
+            for (int k = 0; k < wide; ++k) c += count[static_cast<std::size_t>((i + k) % bins)];
+            return c;
+        };
+        int most = 0, best = 0, start = 0;
+        for (int i = 0; i < bins; ++i) most = std::max(most, within(i));
+        for (int i = 0; i < bins; ++i) bare[static_cast<std::size_t>(i)] = 8ll * within(i) < most;
+        for (int i = 0, run = 0; i < 2 * bins; ++i)
+        {
+            run = bare[static_cast<std::size_t>(i % bins)] ? run + 1 : 0;
+            if (run > best && run < bins) best = run, start = i - run + 1;
+        }
+        const int length = best > 0 ? best + wide - 1 : 0;
+        h.gap[d] = length >= least ? std::min(length, bins) : 0, h.from[d] = h.gap[d] ? (start + length / 2) % bins : 0;
+    }
+}
 
 struct Layout
 {
@@ -1862,12 +1921,13 @@ struct Layout
     int groupRows  = 32; // rows of a group of 16 beads: dense boxes need up to 23 at 1.28 nm and 28 at 1.40 nm, whatever the number of bricks
     int threads    = 512; // of the prune, see rowThreadsFor
     int first      = 0;   // pass that the prune begins with
+    std::array<int, 3> from{}; // where the sort starts along the box vectors, in 1/256 of them: see Points::from
     std::vector<int> launch; // the bricks in the order of their launch; empty: as they are
 
     bool operator==(const Layout& o) const
     {
         return nBricks == o.nBricks && kx == o.kx && ky == o.ky && even == o.even && other == o.other && slotStride == o.slotStride && rawStride == o.rawStride && haloStride == o.haloStride
-               && groupRows == o.groupRows && threads == o.threads && first == o.first && launch == o.launch;
+               && groupRows == o.groupRows && threads == o.threads && first == o.first && from == o.from && launch == o.launch;
     }
 };
 constexpr int kGoodFill = 118; // beads of water alone that a leaf may get, of its 128 places
@@ -1932,7 +1992,7 @@ public:
             throw std::runtime_error("brick lists: strides");
         const Shape cut = y.kx > 0 ? Shape{ y.kx, y.ky, y.even } : stripsFor(h.heights(), rin, n, nB)[0];
         const int   kx = cut.kx, ky = cut.ky;
-        g.tilt = h.tilt;
+        g.tilt = h.tilt, g.from = make_uint3(static_cast<uint32_t>(y.from[0]) << 24, static_cast<uint32_t>(y.from[1]) << 24, static_cast<uint32_t>(y.from[2]) << 24);
         g.n = n, g.nx = 2 * kx, g.ny = 2 * ky, g.nCols = g.nx * g.ny, g.nBrick = nB, g.nLeaf = nB * kBrickLeaf, g.other = y.other, g.waterType = h.waterType, g.even = cut.even;
         g.grain = g.even || n < kFewBeads * nB ? 1 : kTile;
         g.halves = !g.even && 2 * n > kLeaf * g.nLeaf, g.rowBits = g.halves ? 9 : 7; // half empty leaves never run full. Common planes keep the bricks of small boxes narrower.
@@ -2005,7 +2065,7 @@ public:
     {
         Rows q = k;
         q.say  = say;
-        q.p = p, q.box = box;
+        q.p = p, q.box = box, q.from = g.from;
         if (tilted_) boxKernel<true><<<g.nLeaf, kLeaf, 0, stream>>>(q);
         else boxKernel<false><<<g.nLeaf, kLeaf, 0, stream>>>(q);
         const auto kernel = rowsKernel();
@@ -2014,7 +2074,8 @@ public:
     }
 
     // Whether the lists for these points fit, with `leafRoom` percent to spare in the leaves.
-    // `origin` moves the system through the box, so that the bricks cut it elsewhere. `spread` moves the beads after the sort by a random distance, in nm rms along
+    // `origin` moves the system through the box, so that the bricks cut it elsewhere; along an axis with an empty region only so far that the sort still starts
+    // there, as it will in the run. `spread` moves the beads after the sort by a random distance, in nm rms along
     // each box vector. Both are fixed numbers: the answer depends on the points alone, as a bitwise restart needs it. `frameRoom`, in nm: how far half the width of a
     // brick has to stay below the limit of its frame, which matters in small boxes. With `need` the prune takes all its passes and tells what every brick needs.
     // For constructors: waits for the device and clears the status, whose bits are in `lastStatus` afterwards. All trials of a builder have the same points.
@@ -2027,8 +2088,9 @@ public:
             trialIn_ = array<uint4>(h.at.size()), trialSlot_ = array<uint4>(h.at.size());
             ok(cudaStreamSynchronize(nullptr), "upload");
         }
-        const uint32_t o  = static_cast<uint32_t>(origin);
-        const uint3    by = make_uint3(3518319155u * o, 2882110345u * o, 2360945575u * o); // 0.819, 0.671, 0.550
+        const uint32_t o    = static_cast<uint32_t>(origin);
+        const auto     move = [&h](uint32_t all, std::size_t d) { return h.gap[d] ? static_cast<uint32_t>((static_cast<long long>(static_cast<int>(all)) * h.gap[d]) >> 11) : all; };
+        const uint3    by   = make_uint3(move(3518319155u * o, 0), move(2882110345u * o, 1), move(2360945575u * o, 2)); // 0.819, 0.671, 0.550
         const auto     fraction = [&](double edge) { return static_cast<float>(spread / edge * 4294967296.0 / 53510.2); }; // 53510.2: see trialMoveKernel
         const float3   step     = make_float3(fraction(L[0]), fraction(L[1]), fraction(L[2]));
         const int      blocks   = (g.n + kSortBlock - 1) / kSortBlock;

@@ -35,7 +35,7 @@ int main(int argc, char** argv)
                         p.direct ? "all pairs" : (std::to_string(p.beads.nBricks) + " bricks, r " + std::to_string(p.radius) + ", every " + std::to_string(p.renew)).c_str());
             if (nQ)
                 std::printf("; charges %s; all pairs would be %.0f cycles", p.directCharges ? "all pairs" : (std::to_string(p.charges.nBricks) + " bricks, r " + std::to_string(p.chargeRadius) + ", every " + std::to_string(p.renewCharges)).c_str(),
-                            directCycles(nQ, card.sms));
+                            directCycles(nQ, card.sms, card.arch));
             long excluded = 0;
             for (int i = 0; nQ && i < s.size(); ++i)
                 for (int e = s.exclStart[size_t(i)]; e < s.exclStart[size_t(i) + 1]; ++e) excluded += s.exclBead[size_t(e)] > i && s.charge[size_t(i)] != 0 && s.charge[size_t(s.exclBead[size_t(e)])] != 0;

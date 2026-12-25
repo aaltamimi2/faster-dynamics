@@ -84,7 +84,7 @@ inline uint32_t u32(double f) { return uint32_t(uint64_t(std::floor((f - std::fl
 constexpr double kUnit = 1.0 / 4294967296.0;
 
 // n beads with a smallest distance, bulk or where `where` says. Neighbours are joined to molecules of M beads until `solute` of all beads are in one; the rest is water.
-//   n=20000 box=AX,BY,CZ tilt=XY,XZ,YZ or rho=8.3 with shape=X,Y,Z   apart=0.40   slab=0.4 (part of c that is filled)   cluster=RADIUS,NUMBER of beads in it
+//   n=20000 box=AX,BY,CZ tilt=XY,XZ,YZ or rho=8.3 with shape=X,Y,Z   apart=0.40   slab=0.4 (part of c that is filled)   vapour=30 (more beads anywhere)   cluster=RADIUS,NUMBER of beads in it
 //   types=8 solute=0.3 chain=12 excl=2 (partners along the chain)   charged=0.05 (part of the beads) net=0   seed=1   copies=1,1,1 of all this along the box vectors
 //   sites=0.02: so many beads more, for each bead one, exactly on top of others and of a type without Lennard-Jones forces. Every second one is excluded from its bead
 //   and may have a charge.
@@ -181,6 +181,7 @@ struct Mix
         const int inCluster = int(f.size());
         for (tries = 0; int(f.size()) < want && tries < 400ll * want; ++tries) put(V3{ r.even(), r.even(), 0.5 + slab * (r.even() - 0.5) });
         if (int(f.size()) < want) std::printf("only %zu of %d beads fit in\n", f.size(), want);
+        for (int k = 0; k < o.whole("vapour", 0) && tries < 800ll * want; ++tries) k += put(V3{ r.even(), r.even(), r.even() });
         want = int(f.size());
         // Molecules: from a start bead to its nearest free neighbours, one after the other. Beads of the cluster come first.
         types            = std::max(1, o.whole("types", 8));
@@ -272,6 +273,12 @@ struct Mix
         box.a = float(box.a * c[0]), box.b = float(box.b * c[1]), box.c = float(box.c * c[2]);
         box.xy = float(box.xy * c[1] / c[0]), box.xz = float(box.xz * c[2] / c[0]), box.yz = float(box.yz * c[2] / c[1]);
         p.box[0] = box.a, p.box[1] = box.b, p.box[2] = box.c, p.tilt = { float(box.xy), float(box.xz), float(box.yz) };
+    }
+    // All beads moved together, in fractions of the box vectors.
+    static std::vector<uint4> shifted(std::vector<uint4> v, const V3& by)
+    {
+        for (uint4& u : v) u.x += u32(by.x), u.y += u32(by.y), u.z += u32(by.z);
+        return v;
     }
     // Every bead moved by a random step, in nm rms per axis.
     std::vector<uint4> moved(double rms, uint64_t seed) const
