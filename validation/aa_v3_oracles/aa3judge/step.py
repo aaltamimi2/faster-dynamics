@@ -169,8 +169,8 @@ class Stepper:
             raise PhysicsError("pressure coupling has to be isotropic or semi-isotropic")
         if r.comm_mode not in (0, 2):
             raise PhysicsError(f"comm-mode {r.comm_mode}")
-        self.ngt, self.ngc = len(r.nrdf), int(S["com"].max()) + 1
-        self.gm = np.bincount(S["com"], weights=self.m, minlength=self.ngc)
+        self.ngt, self.ngc = len(r.nrdf), len(S["tpr"].groupnames["com"])                # atoms with a higher number belong to no group: nothing corrects their motion
+        self.gm = np.bincount(S["com"], weights=self.m, minlength=self.ngc + 1)[: self.ngc]
         self.compress, self.pref = np.diag(r.compress), np.diag(r.ref_p)
         self.group = None
 
@@ -188,6 +188,12 @@ class Stepper:
         return s % self.every == 0
 
     # ---- parts
+    def drift(self, v):
+        """Velocity of the centre of mass of each group, and what every atom loses with it."""
+        g = self.S["com"]
+        u = np.stack([np.bincount(g, weights=self.m * v[:, a], minlength=self.ngc + 1)[: self.ngc] for a in range(3)], 1) / self.gm[:, None]
+        return u, np.r_[u, np.zeros((1, 3))][np.minimum(g, self.ngc)] * self.has[:, None]
+
     def kinetic(self, v):
         """Tensor of the kinetic energy of each temperature group."""
         out = np.zeros((self.ngt, 3, 3))
@@ -242,8 +248,7 @@ class Stepper:
         back = x - self.dt * v
         v = v - (self.constrain(x, back, L)[0] - back) / self.dt
         if self.r.comm_mode == 0:
-            g = self.S["com"]
-            v = v - (np.stack([np.bincount(g, weights=self.m * v[:, a], minlength=self.ngc) for a in range(3)], 1) / self.gm[:, None])[g] * self.has[:, None]
+            v = v - self.drift(v)[1]
         return x, np.where(self.has[:, None], v, 0.0)
 
     def mu(self, s, p, V):
@@ -268,7 +273,7 @@ class Stepper:
     def advance(self, s, x, v, L, ek=None, r=None, energies=True):
         """From x(t), v(t - dt/2), box to the next step. ek: kinetic energies (g, 3, 3) at t - dt/2 as the step before left them; without it they come from v.
         r: result of evaluate(). Returns a dict with x, v, L, ek of the next step and everything in between."""
-        L, m = np.asarray(L, float), self.m
+        L = np.asarray(L, float)
         r = self.forces(s, x, L) if r is None else r
         ek = self.kinetic(v) if ek is None else ek
         lam, heat = self.lambdas(s, ek)
@@ -293,9 +298,8 @@ class Stepper:
             out.update(kin=kin, cvir=cvir, fvir=fvir, p=2.0 * PRESFAC / V * (kin - cvir - fvir), V=V)
         out["vcm"] = np.zeros((self.ngc, 3))
         if self.com_step(s):
-            g = self.S["com"]
-            out["vcm"] = np.stack([np.bincount(g, weights=m * vc[:, a], minlength=self.ngc) for a in range(3)], 1) / self.gm[:, None]
-            vc = vc - out["vcm"][g] * self.has[:, None]
+            out["vcm"], less = self.drift(vc)
+            vc = vc - less
         out["mu"], out["work"] = np.ones(3), 0.0
         if self.p_step(s):
             mu = self.mu(s, out["p"], V)

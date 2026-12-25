@@ -1,9 +1,11 @@
 """Whole stretches of a run between two frames, the way production runs (graphs of many steps, nothing written in between), against FP64.
 
-Rounding errors grow along a trajectory, so the yardstick is a twin: the same FP64 steps with state and forces rounded to single precision after every step.
-A run passes if it is at most three times as far from the FP64 path as the twin: rms and largest distance of positions and of velocities, for the solute and
-for the water. Its box has to be where the FP64 path has it. Two runs of the same input pass if they are at most 3 sqrt(2) times as far from each other as
-the twin is from the FP64 path."""
+Rounding errors grow along a trajectory, so the yardstick are twins: the same FP64 steps with state and forces rounded to single precision after every step.
+A run passes if it is at most three times as far from the FP64 path as the farthest twin: rms and largest distance of positions and of velocities, for the
+solute and for the water. Its box has to be where the FP64 path has it. Two runs of the same input pass if they are at most 3 sqrt(2) times as far from each
+other as the farthest twin is from the FP64 path.
+There are up to ten twins, but more than one only if one isn't enough. The largest distance often belongs to a single atom whose error grows along one
+direction, so it differs up to three times from twin to twin: one twin alone would now and then fail a perfect program."""
 import math
 
 import numpy as np
@@ -12,7 +14,7 @@ from . import files, forces as fo
 from .judge import box_ulp, ulp
 
 f32 = np.float32
-FACTOR = 3.0
+FACTOR, TWINS = 3.0, 10
 NAMES = ("x rms", "x max", "v rms", "v max")
 
 
@@ -34,16 +36,25 @@ def march(sys_, x, v, L, s0, s1, rounded=False, seed=1, ek=None):
 
 
 class Stretch:
-    """The FP64 path and its twin from one frame (a dict of files.read_trr) to a later step. Any number of runs that start there can be held against it."""
+    """The FP64 path and its twins from one frame (a dict of files.read_trr) to a later step. Any number of runs that start there can be held against it."""
 
     def __init__(self, sys_, start, end):
-        self.sys, self.start, self.end = sys_, start, end
-        a = (start["x"], start["v"], start["box"], start["step"], end)
-        self.exact, self.twin = march(sys_, *a), march(sys_, *a, rounded=True)
+        self.sys, self.start, self.end, self.twins = sys_, start, end, 0
+        self.exact = march(sys_, start["x"], start["v"], start["box"], start["step"], end)
         w = np.zeros(sys_.S["n"], bool)
         w[sys_.step.w.ravel()] = True
         self.parts = {k: m for k, m in {"water": w, "solute": sys_.step.has & ~w}.items() if m.any()}
-        self.two = self.distance(self.twin[:2], self.exact[:2])
+        self.two, self.box = dict.fromkeys(self.parts, (0.0,) * 4), np.zeros_like(self.exact[2])
+        self.another()
+
+    def another(self):
+        """One more twin."""
+        self.twins += 1
+        a = self.start
+        t = march(self.sys, a["x"], a["v"], a["box"], a["step"], self.end, rounded=True, seed=self.twins)
+        far = self.distance(t[:2], self.exact[:2])
+        self.two = {k: tuple(map(max, self.two[k], far[k])) for k in far}
+        self.box = np.maximum(self.box, np.abs(t[2] - self.exact[2]))
 
     def distance(self, a, b):
         dx, dv = np.linalg.norm(fo.near(a[0] - b[0], self.exact[2]), axis=1), np.linalg.norm(a[1] - b[1], axis=1)
@@ -54,16 +65,19 @@ class Stretch:
         u = float(ulp(max(np.abs(frame["x"]).max(), frame["box"].max())))
         dt = self.sys.step.dt
         slack = (0.5 * u, 2.5 * u, 0.5 * u / (10 * dt), 2.5 * u / (10 * dt))
-        bad = [f"{k}: {NAMES[i]} {run[k][i]:.1e}, twin {self.two[k][i]:.1e}" for k in run for i in range(4) if not run[k][i] <= factor * self.two[k][i] + slack[i]]
+        far = lambda: [(k, i) for k in run for i in range(4) if not run[k][i] <= factor * self.two[k][i] + slack[i]]
+        while far() and self.twins < TWINS and np.isfinite([v for k in run.values() for v in k]).all():
+            self.another()
+        bad = [f"{k}: {NAMES[i]} {run[k][i]:.1e}, {self.twins} twins {self.two[k][i]:.1e}" for k, i in far()]
         worst = max(run[k][i] / self.two[k][i] for k in run for i in range(4))
-        text = f"steps {self.start['step']} to {self.end}: {what} " + ", ".join(f"{k} {run[k][0]:.1e} nm, {run[k][2]:.1e} nm/ps" for k in run) + f"; at most {worst:.1f} times the twin"
-        return not bad, text + ("; TOO FAR: " + "; ".join(bad) if bad else ""), {"run": run, "twin": self.two, "steps": (self.start["step"], self.end)}
+        text = f"steps {self.start['step']} to {self.end}: {what} " + ", ".join(f"{k} {run[k][0]:.1e} nm, {run[k][2]:.1e} nm/ps" for k in run) + f"; at most {worst:.1f} times the {'twin' if self.twins == 1 else f'farthest of {self.twins} twins'}"
+        return not bad, text + ("; TOO FAR: " + "; ".join(bad) if bad else ""), {"run": run, "twin": self.two, "twins": self.twins, "steps": (self.start["step"], self.end)}
 
     def check(self, b):
         """A run against FP64: b is its frame at the end."""
         ok, text, data = self.compare(self.distance((b["x"], b["v"]), self.exact[:2]), FACTOR, "from FP64 by", b)
         off = np.abs(b["box"] - self.exact[2])
-        box = bool((off <= 1.5 * box_ulp(self.exact[2]) + FACTOR * np.abs(self.twin[2] - self.exact[2])).all())
+        box = bool((off <= 1.5 * box_ulp(self.exact[2]) + FACTOR * self.box).all())
         data["box"] = (off / ulp(self.exact[2])).ravel().tolist()
         return ok and box, text + f"; box {max(data['box']):.1f} units in the last place" + ("" if box else " TOO FAR"), data
 

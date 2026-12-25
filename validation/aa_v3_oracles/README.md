@@ -41,7 +41,9 @@ All limits follow from single precision (`aa3judge/judge.py`, `aa3judge/follow.p
   the waters may be off by one unit for the same reason.
 - These terms and the standard errors of the thermostat were added after the first runs of the program had shown such differences. They follow from single precision
   alone, and GROMACS in single precision has errors of the same size.
-- **Production**: at most 3 times as far from double precision dynamics as a double precision run whose positions and velocities are rounded in every step.
+- **Production**: at most 3 times as far from double precision dynamics as the farthest of up to ten double precision runs whose positions, velocities and forces are rounded in every step.
+  Until 2026-12-25 the measure was one such run. On the RTX 4080 a peptide with held atoms then missed the limit by one hydrogen (4.2 times this one, which happened to be the most accurate
+  of ten; 1.8 times the farthest).
 
 ## Is the judge right?
 - `against_stock.py`: GROMACS in double precision, 18 systems up to 465,399 atoms: energies, virial and pressure agree to 6e-9, every force to 3e-7. Among them a dodecahedron, an

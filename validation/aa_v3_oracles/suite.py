@@ -19,7 +19,7 @@ The runs of a case:
   energies  the same with forces and energies in the files
   restart   like steps, but stopped in the middle and continued from the checkpoint; the step across the gap has to be as good as any other
   graph1, graph2, single   production: frames far apart, twice with the same input and once without CUDA graphs. Held against FP64 dynamics between the
-            frames, with a single-precision twin as the measure (aa3judge/follow.py), and against each other"""
+            frames, with up to ten single-precision twins as the measure (aa3judge/follow.py), and against each other"""
 import hashlib
 import json
 import os
