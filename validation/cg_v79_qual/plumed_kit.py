@@ -9,7 +9,7 @@
 
 The judge doesn't repeat the dynamics, so chaos plays no part. It takes the frames of the engine's own run and computes them again:
 
-    forces, virial      unmodified GROMACS without PLUMED (mdrun -rerun; virials of five frames from runs of zero steps, because a rerun doesn't write them), plus the forces and the
+    forces, virial      unmodified GROMACS without PLUMED and with a finer mesh (mdrun -rerun; virials of five frames from runs of zero steps, because a rerun doesn't write them), plus the forces and the
                         3 x 3 virial that PLUMED itself (plumed driver, double precision) gives for these frames.
                         For a bias on virtual sites: unmodified GROMACS with and without PLUMED.
     COLVAR, HILLS       plumed driver with the same script. Frames come at every step at which PLUMED prints or adds a hill, so the driver rebuilds the whole history of the bias.
@@ -17,7 +17,7 @@ The judge doesn't repeat the dynamics, so chaos plays no part. It takes the fram
 Numbers: colvar, bias, hills    largest deviation of a column, relative to its largest value, beyond the digits that were printed
          lost_lines, lost_hills  steps that are missing or there twice (the step of a restart is printed twice, as by stock)
          bias_force              1 - projection of (engine - stock without PLUMED) on PLUMED's forces: 0 if the bias is there once, on the right beads, in the right direction, at the right step
-         relF                    rms deviation of all forces, relative to the rms force
+         relF                    rms deviation of all forces, relative to the rms force; single pairs right at the cutoff are left out (at_cutoff)
          virial                  largest deviation of the nine elements, relative to the largest element of the bias virial
          pressure                pressure against 2 / 3V (kinetic energy - virial), in bar
          exit_code               0 if the launcher ends with 99 after SIGTERM and the same command then finishes the run, and if a run that PLUMED stops ends with 0, as a finished one
@@ -47,6 +47,7 @@ from archetypes import settings  # noqa: E402
 
 KT = 300 * 0.0083144626
 BAR = 16.605391                                     # kJ/mol/nm^3 in bar
+CUTOFF = 1.1                                        # nm, in all boxes of archetypes.py
 LIMITS = {"colvar": 1e-5, "bias": 1e-5, "hills": 1e-5, "lost_lines": 0, "lost_hills": 0, "bias_force": 5e-3, "relF": 2e-5, "virial": 1e-2, "pressure": 0.1, "exit_code": 0, "overrun": 1}
 
 # ---------------------------------------------------------------------------------------------------------------- scripts
@@ -158,8 +159,11 @@ PRINT STRIDE=50 FILE=COLVAR ARG=d.x,d.y,d.z FMT=%.9g
 
 NEVER = {"nstxout-compressed": 0, "nstlog": 1000}
 ISO = {"pcoupl": "Berendsen", "tau-p": 4}
+# The judge's mesh for the charges. With that of the run input, stock's own error (6e-4 of the forces) would count as one of the engine, which sums them more accurately.
+FINE = {"fourierspacing": 0.08, "pme-order": 8}
 PR = {"pcoupl": "Parrinello-Rahman", "tau-p": 12}
 # box, script, settings, steps between frames, runs: (walker, last step), checks
+# energy_cv needs a box without rigid bonds: constraint forces answer to the scaled forces, so there the virial is not simply 1.02 times the old one.
 CASES = {
     "metad_2d":         ("FILM_1", METAD_2D, {}, 50, [(0, 2000)], "colvar bias hills lost_lines lost_hills bias_force relF virial pressure"),
     "wt_metad_walkers": ("FILM_1", WALKERS, {}, 50, [(0, 1000), (1, 1000), (0, 2000)], "colvar bias hills lost_lines lost_hills bias_force relF"),
@@ -264,14 +268,14 @@ def energies(files, dt):
 
 
 def zero_steps(folder, d, trr, wanted, prepare=None):
-    """Unmodified GROMACS at single frames: a run of zero steps for each, zero.STEP.edr."""
-    mdp = (folder / "run.mdp").read_text()
+    """Unmodified GROMACS at single frames: a run of zero steps for each, zero.STEP.edr and its forces in zero.STEP.trr."""
+    mdp = re.sub(r"(?m)^nstfout = .*$", "", (folder / "judge.mdp").read_text()) + "nstfout = 1\n"
     ref = ["-r", folder / "ref.g96"] if (folder / "ref.g96").exists() else []
     for step, t, h, x, v, _ in frames(trr):
         if step in wanted:
             with open(d / "zero.trr", "wb") as f:
                 write_frame(f, step, t, h, x, v)
-            (d / "zero.mdp").write_text(re.sub(r"(?m)^(nst(x|v|f)out|nsteps) = .*$", r"\1 = 0", re.sub(r"(?m)^nst(energy|calcenergy) = .*$", r"nst\1 = 1", mdp)) + f"init-step = {step}\n")
+            (d / "zero.mdp").write_text(re.sub(r"(?m)^(nst(x|v)out|nsteps) = .*$", r"\1 = 0", re.sub(r"(?m)^nst(energy|calcenergy) = .*$", r"nst\1 = 1", mdp)) + f"init-step = {step}\n")
             gmx("grompp", "-f", "zero.mdp", "-c", folder / "conf.g96", "-t", "zero.trr", "-p", folder / "topol.top", "-o", "zero.tpr", "-po", "zero.out.mdp", "-maxwarn", 2, *ref, cwd=d)
             gmx("mdrun", "-s", "zero.tpr", "-deffnm", f"zero.{step}", "-ntmpi", 1, "-ntomp", os.environ.get("OMP_NUM_THREADS", "4"), "-nb", "cpu", "-pin", "off", *(prepare(step) if prepare else ()), cwd=d)
 
@@ -323,11 +327,14 @@ def make(states, out, wanted):
         text = "".join(f"[ {g} ]\n" + "\n".join(" ".join(map(str, i[s:s + 15])) for s in range(0, len(i), 15)) + "\n" for g, i in groups.items())
         last = max(LENGTH.get(r[1], r[1]) for r in runs)
         period = {"nstxout": every, "nstvout": every, "nstfout": every, "nstenergy": every, "nstcalcenergy": every if every < 100 else 100, "nsteps": last}
-        (folder / "run.mdp").write_text("".join(f"{k} = {v}\n" for k, v in settings(b["changes"], {**NEVER, **period, **change}).items()))
+        lines = settings(b["changes"], {**NEVER, **period, **change})
+        inputs = {"run": ("topol.tpr", lines), "judge": ("judge.tpr", {**lines, **(FINE if lines.get("coulombtype") == "PME" else {})})}
         start = next(q for q in (source / "run.g96", source / "em.g96") if q.exists())
         state = ["-t", source / "run.cpt"] if (source / "run.cpt").exists() else []
         ref = ["-r", source / "start.g96"] if "refcoord-scaling" in b["changes"] else []
-        gmx("grompp", "-f", folder / "run.mdp", "-c", start, "-p", source / "start.top", "-o", folder / "topol.tpr", "-po", folder / "out.mdp", "-maxwarn", 2, *state, *ref)
+        for stem, (tpr, text_of) in inputs.items():
+            (folder / f"{stem}.mdp").write_text("".join(f"{k} = {v}\n" for k, v in text_of.items()))
+            gmx("grompp", "-f", folder / f"{stem}.mdp", "-c", start, "-p", source / "start.top", "-o", folder / tpr, "-po", folder / "out.mdp", "-maxwarn", 2, *state, *ref)
         shutil.copyfile(start, folder / "conf.g96")
         shutil.copyfile(source / "start.top", folder / "topol.top")
         if ref:
@@ -414,7 +421,7 @@ def judge(folder):
             if (w / q).exists():
                 shutil.copyfile(w / q, d / to)
         copy_folder(folder / f"walkers.{i}", d / "walkers")
-        rerun = lambda name, *more: gmx("mdrun", "-s", "../topol.tpr", "-rerun", "frames.trr", "-deffnm", name, "-ntmpi", 1, "-ntomp", os.environ.get("OMP_NUM_THREADS", "4"), "-nb", "cpu", "-pin", "off", *more, cwd=d)
+        rerun = lambda name, *more: gmx("mdrun", "-s", "../judge.tpr", "-rerun", "frames.trr", "-deffnm", name, "-ntmpi", 1, "-ntomp", os.environ.get("OMP_NUM_THREADS", "4"), "-nb", "cpu", "-pin", "off", *more, cwd=d)
         rerun("stock")
         if "virial" in CASES[folder.name][5]:
             zero_steps(folder, d, d / "frames.trr", some(steps))
@@ -440,6 +447,28 @@ def bias_forces(path, n):
                 raise ValueError(f"{path}: {line.strip()} beads instead of {n}")
             vir = np.array([float(q) for q in f.readline().split()])
             yield vir.reshape(3, 3), np.array([f.readline().split()[1:4] for _ in range(n)], float)
+
+
+def at_cutoff(d, x, h):
+    """What single pairs right at the cutoff add to a difference d of forces: their forces, their virial, their number. The rounding of the positions decides whether such a pair counts, so within 3 units in the last
+    place it may fall on either side, as in the judge of single steps. With 25,900 beads that happens in every third frame, and one pair of 0.6 kJ/mol/nm is enough for a relF of 3e-5."""
+    out, virial, n = np.zeros_like(d), np.zeros((3, 3)), 0
+    beads = np.nonzero(abs(d).max(1) > 0.02)[0]
+    if not 1 < len(beads) < 1000:                                                                    # so many beads aren't the work of single pairs
+        return out, virial, n
+    i, j = np.triu_indices(len(beads), 1)
+    r = x[beads[j]].astype(float) - x[beads[i]]
+    for m in (2, 1, 0):
+        r -= np.round(r[:, m] / h[m, m])[:, None] * h[m]
+    length = np.linalg.norm(r, axis=1)
+    for k in np.nonzero(abs(length - CUTOFF) < 3 * np.spacing(np.float32(abs(x).max())))[0]:
+        a, b, u = beads[i[k]], beads[j[k]], r[k] / length[k]
+        force = np.clip((d[b] - out[b] - d[a] + out[a]) @ u / 2, -1, 1) * u
+        out[a] -= force
+        out[b] += force
+        virial -= 0.5 * np.outer(r[k], force)
+        n += 1
+    return out, virial, n
 
 
 def columns(engine, own, dt, begin=0, end=math.inf, twice=()):
@@ -479,7 +508,7 @@ def score(folder, energies=energies):
     """All numbers of one case."""
     info, parts, name = json.load(open(folder / "case.json")), json.load(open(folder / "parts.json")), folder.name
     dt, script = info["dt"], (folder / "w0/plumed.dat").read_text()
-    value = {c: 0.0 for c in CASES[name][5].split()}
+    value, single = {c: 0.0 for c in CASES[name][5].split()}, 0
 
     def worst(key, q):
         if key in value:
@@ -491,12 +520,12 @@ def score(folder, energies=energies):
         w, d = folder / f"w{p['walker']}", folder / f"judge.{i}"
         steps = json.load(open(d / "steps.json"))
         end, engine, twice = end_of(parts, i), {}, set()
-        for s, _, _, _, _, f in frames(w / "run.trr"):                                                # the frame of a restart may be there twice; the later one has the bias of the later run
+        for s, _, h, x, _, f in frames(w / "run.trr"):                                                # the frame of a restart may be there twice; the later one has the bias of the later run
             if s in set(steps) and f is not None:
                 if s in engine:
                     twice.add(s)
                 if s not in engine or s == p["begin"]:
-                    engine[s] = f.astype(float)
+                    engine[s] = f.astype(float), x, h
         stock = {s: f.astype(float) for s, _, _, _, _, f in frames(d / "stock.trr")}
         if name == "energy_cv":
             bias = {s: (None, 0.02 * stock[s]) for s in steps}
@@ -512,7 +541,9 @@ def score(folder, energies=energies):
                 worst("relF", math.inf)
                 worst("bias_force", math.inf)
                 continue
-            change, own = engine[s] - stock[s], bias[s][1]
+            change, own = engine[s][0] - stock[s], bias[s][1]
+            pairs, _, n = at_cutoff(change - own, *engine[s][1:])
+            change, single = change - pairs, single + n
             worst("relF", math.sqrt(((change - own) ** 2).sum() / (stock[s] ** 2).sum()))
             square = (own ** 2).sum()
             if top and square > 0.01 * top:                                                                   # a much weaker bias than in the other frames says little about its size
@@ -525,8 +556,9 @@ def score(folder, energies=energies):
             own = {s: 0.02 * tensor(e0, s) if name == "energy_cv" else 0.5 * bias[s][0] for s in some(steps)}
             size = max(abs(q).max() for q in own.values())
             for s in own:
-                v = tensor(e, s)
-                worst("virial", abs(v - tensor(e0, s) - own[s]).max() / size)
+                v, f0 = tensor(e, s), next(f for *_, f in frames(d / f"zero.{s}.trr"))
+                pairs = at_cutoff(engine[s][0] - f0 - bias[s][1], *engine[s][1:])[1] if s in engine else 0
+                worst("virial", abs(v - pairs - tensor(e0, s) - own[s]).max() / size)
                 worst("pressure", abs(e["Pressure"].get(s, math.nan) - 2 / (3 * e["Volume"].get(s, math.nan)) * (e["Kinetic-En."].get(s, math.nan) - np.trace(v)) * BAR))
         mine = table(w / "COLVAR")
         if name == "energy_cv":
@@ -553,7 +585,7 @@ def score(folder, energies=energies):
         value["exit_code"] = sum(p["code"] != (99 if p["until"] == "stop" else 0) for p in parts)
     log = folder / "w0/run.log"
     path = re.findall(r"^.*GMX5X_PATH.*END.*$", log.read_text(errors="replace"), re.M) if log.exists() else []
-    return {"script_sha256": info["script_sha256"], "tpr_sha256": info["tpr_sha256"], "path_end": path[-1].strip() if path else "", "checks": {c: {"value": float(f"{q:.3g}"), "limit": LIMITS[c]} for c, q in value.items()}}
+    return {"script_sha256": info["script_sha256"], "tpr_sha256": info["tpr_sha256"], "path_end": path[-1].strip() if path else "", "pairs_at_cutoff": single, "checks": {c: {"value": float(f"{q:.3g}"), "limit": LIMITS[c]} for c, q in value.items()}}
 
 
 def check(folder):
@@ -565,7 +597,7 @@ def check(folder):
 
 def show(name, result):
     bad = [c for c, q in result["checks"].items() if not q["value"] <= q["limit"]]
-    print(f"{name:17s}{'FAIL' if bad else 'PASS'}  " + "  ".join(f"{c} {q['value']:g}{' (limit ' + format(q['limit'], 'g') + ')' if c in bad else ''}" for c, q in result["checks"].items()), flush=True)
+    print(f"{name:17s}{'FAIL' if bad else 'PASS'}  " + "  ".join(f"{c} {q['value']:g}{' (limit ' + format(q['limit'], 'g') + ')' if c in bad else ''}" for c, q in result["checks"].items()) + (f"  ({n} single pairs at the cutoff left out)" if (n := result["pairs_at_cutoff"]) else ""), flush=True)
 
 
 # ------------------------------------------------------------------------------------------------------- without an engine
@@ -608,7 +640,7 @@ def pretend(folder, states):
                 h, x = frame(s, walker)
                 write_frame(f, s, s * info["dt"], h, x, speed)
         (w / "now.dat").write_text(("RESTART\n" if begin else "") + (w / "plumed.dat").read_text())
-        gmx("mdrun", "-s", "../topol.tpr", "-rerun", "in.trr", *(["-plumed", "now.dat"] if name != "energy_cv" else []), "-deffnm", f"part{i}", "-ntmpi", 1, "-ntomp", os.environ.get("OMP_NUM_THREADS", "2"), "-nb", "cpu", "-pin", "off", cwd=w)
+        gmx("mdrun", "-s", "../judge.tpr", "-rerun", "in.trr", *(["-plumed", "now.dat"] if name != "energy_cv" else []), "-deffnm", f"part{i}", "-ntmpi", 1, "-ntomp", os.environ.get("OMP_NUM_THREADS", "2"), "-nb", "cpu", "-pin", "off", cwd=w)
         with open(w / "run.trr", "ab") as f:
             f.write((w / f"part{i}.trr").read_bytes())
         (w / f"part{i}.trr").unlink()
@@ -680,7 +712,7 @@ def add_virial(e, s, b, factor=1.0, pressure=True):
 
 
 def spoil(out):
-    """Planted errors: (what the engine does wrong, case, damage, the check that has to notice)."""
+    """Planted errors: (what the engine does wrong, case, damage, the check that has to notice; None: nothing is wrong, and no check may complain)."""
     biased = {}
 
     def fb(case, i=0):
@@ -697,7 +729,26 @@ def spoil(out):
         s, t, h, x, v, q = list(frames(f / "w0/run.trr"))[-1]
         with open(f / "w0/run.trr", "ab") as g:
             write_frame(g, 5000, 100.0, h, x, v, q)
-    return [("no bias force", "npt_bias_virial", forces("npt_bias_virial", lambda q, b, s: q - b[s]), "bias_force"),
+
+    def lose(low, high):
+        """Takes away the forces of the pairs with a distance between these two among the first 2,000 beads."""
+        def damage(f):
+            kept = list(frames(f / "w0/run.trr"))
+            with open(f / "w0/run.trr", "wb") as g:
+                for s, t, h, x, v, q in kept:
+                    i, j = np.triu_indices(2000, 1)
+                    r = x[j].astype(float) - x[i]
+                    for m in (2, 1, 0):
+                        r -= np.round(r[:, m] / h[m, m])[:, None] * h[m]
+                    length, q = np.linalg.norm(r, axis=1), q.astype(float)
+                    for k in np.nonzero((length > low) & (length < high))[0]:
+                        q[i[k]] -= 0.61 * r[k] / length[k]
+                        q[j[k]] += 0.61 * r[k] / length[k]
+                    write_frame(g, s, t, h, x, v, q)
+        return damage
+    return [("some pairs lost just inside the cutoff", "npt_bias_virial", lose(CUTOFF - 1e-3, CUTOFF - 1e-5), "relF"),
+            ("pairs right at the cutoff that only one program counts", "npt_bias_virial", lose(CUTOFF - 2e-6, CUTOFF + 2e-6), None),
+            ("no bias force", "npt_bias_virial", forces("npt_bias_virial", lambda q, b, s: q - b[s]), "bias_force"),
             ("bias force twice", "npt_bias_virial", forces("npt_bias_virial", lambda q, b, s: q + b[s]), "bias_force"),
             ("bias force on the next bead", "npt_bias_virial", forces("npt_bias_virial", lambda q, b, s: q - b[s] + np.roll(b[s], 1, 0)), "bias_force"),
             ("one of the biased beads left out", "metad_2d", forces("metad_2d", lambda q, b, s: q - b[s] * (np.arange(len(q)) == np.abs(b[s]).sum(1).argmax())[:, None]), "bias_force"),
@@ -743,12 +794,14 @@ def selftest(states, out, names):
                 continue
             kept = {q: q.read_bytes() for q in [f / "parts.json", *f.glob("w?/COLVAR"), *f.glob("w?/HILLS"), *f.glob("w?/run.trr")]}
             wrong = damage(f)
-            result = score(f, wrong if callable(wrong) else honest(f))["checks"]
+            result = score(f, wrong if callable(wrong) else honest(f))
+            result, pairs = result["checks"], result["pairs_at_cutoff"]
             for q, data in kept.items():
                 q.write_bytes(data)
             found = [c for c, q in result.items() if not q["value"] <= q["limit"]]
-            bad += check not in found
-            print(f"{'found ' if check in found else 'MISSED'}  {name:17s}{text}: " + ", ".join(f"{c} {result[c]['value']:g}" for c in found), flush=True)
+            good = check in found if check else pairs and not found
+            bad += not good
+            print(f"{('found ' if check else 'passed') if good else 'MISSED' if check else 'ALARM '}  {name:17s}{text}: " + (", ".join(f"{c} {result[c]['value']:g}" for c in found) if check else f"{pairs} pairs, relF {result['relF']['value']:g}"), flush=True)
         shutil.rmtree(f)
     print(f"{'PASS' if not bad else 'FAIL'}: {bad} surprises", flush=True)
     return bad

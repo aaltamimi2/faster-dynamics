@@ -7,7 +7,7 @@
 
 STOCK/NAME/run.{tpr,edr}: input and energies of stock's own 10 ns, as the package of package.py brings them back.
 The launcher of the release gets the same command again and again, as from a queue:
-    start     stock's run input; SIGTERM after FIRST seconds has to give a checkpoint and exit code 99
+    start     stock's run input; SIGTERM, FIRST seconds after the first frame, has to give a checkpoint and exit code 99
     resume    goes on from the checkpoint until the 10 ns (UNTIL: some boxes run longer) are complete: 99 after each further SIGTERM (every SLICE seconds), 0 at the end
     extend    200 ps more with gmx convert-tpr -extend: exit code 0
     read      stock's gmx dump and gmx check read the files: no frame missing or twice, all numbers finite, no warnings, the same averages as stock
@@ -15,7 +15,7 @@ The launcher of the release gets the same command again and again, as from a que
 Averages: a difference counts if it is larger than TOLERANCE and stands out from the noise with 20, 10 and 5 blocks per run (Welch's t-test, one false alarm in 100 receipts).
 
 Environment: LAUNCHER = command of the release (".../gmx5x_hpc_run.sh" or "apptainer run --nv IMAGE.sif"), GMX = stock's gmx, ENGINE = more settings, IMAGE_SHA256,
-             FIRST (default 15) and SLICE (40) seconds, LOCK = file that stays locked during every start."""
+             FIRST (default 2: a fast card needs only 5 s for the smaller boxes) and SLICE (40) seconds, LOCK = file that stays locked during every start."""
 import collections
 import fcntl
 import json
@@ -27,6 +27,7 @@ import shlex
 import statistics
 import subprocess
 import sys
+import time
 
 import numpy as np
 
@@ -59,15 +60,17 @@ def closing(output, log):
     return path[-1].strip() if path else "", route[-1].strip() if route else ""
 
 
-def start(w, tpr, seconds):
-    """One start of the launcher, with SIGTERM after some seconds: exit code, whether it was stopped, the lines of closing()."""
+def start(w, tpr, seconds, first):
+    """One start of the launcher, with SIGTERM after some seconds, counted from the first frame of a new run: exit code, whether it was stopped, the lines of closing()."""
     n = len(list(w.glob("out.*")))
     env = {**os.environ, "GMX_MAXBACKUP": "-1", **dict(q.split("=", 1) for q in os.environ.get("ENGINE", "").split())}
     env.pop("GMX", None)
     with open(os.environ.get("LOCK", w / "lock"), "a") as lock, open(w / f"out.{n:02d}", "w") as log:
         fcntl.flock(lock, fcntl.LOCK_EX)
         p = subprocess.Popen([*shlex.split(os.environ["LAUNCHER"]), "mdrun", "--cpt-file", "run.cpt", "-s", tpr, "-deffnm", "run", "-pin", "off"], cwd=w, env=env, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
-        stopped = False
+        stopped, frames, limit = False, w / "run.xtc", time.monotonic() + 600
+        while first and p.poll() is None and time.monotonic() < limit and not (frames.exists() and frames.stat().st_size):
+            time.sleep(0.05)
         try:
             p.wait(seconds)
         except subprocess.TimeoutExpired:
@@ -87,7 +90,7 @@ def run(stock, out, name):
         print(f"{name}: there already")
         return 0
     w.mkdir(parents=True)
-    first, slice_ = float(os.environ.get("FIRST", 15)), float(os.environ.get("SLICE", 40))
+    first, slice_ = float(os.environ.get("FIRST", 2)), float(os.environ.get("SLICE", 40))
     stages, done, tpr = [], 0, (stock / name / "run.tpr").resolve()
     longer = w / "longer.tpr"
     if name in UNTIL:
@@ -98,7 +101,7 @@ def run(stock, out, name):
         sys.exit(f"{name}: gmx convert-tpr failed:\n{p.stderr[-800:]}")
     for stage, file in ("start", tpr), ("resume", tpr), ("extend", longer.resolve()):
         while True:
-            code, stopped, path, route = start(w, file, first if stage == "start" else slice_)
+            code, stopped, path, route = start(w, file, first if stage == "start" else slice_, stage == "start")
             step = step_of(w / "run.cpt") if (w / "run.cpt").exists() else 0
             stages.append({"name": stage, "exit_code": code, "expected_exit_code": 99 if stopped or stage == "start" else 0, "steps": step - done, "path_end": path, "route": route,
                            "facts": {"checkpoint_goes_on": step > done, **({"universal_loop": " loop=universal" in route} if name in SMALL else {})}})
@@ -236,7 +239,7 @@ def selftest(folder, out):
         tell((got.endswith("flags=" + want) if want else got == "") and ("loop=universal" in route) == ("ROUTE" in log), f"last line of the engine: {want or 'none'}")
     fake.write_text(f"""#!/bin/bash
 n=$(ls out.* | wc -l); f={shlex.quote(str(folder.resolve()))}
-[ "$n" = 1 ] && {{ trap 'cp "$f/eq.cpt" run.cpt; echo GMX5X_PATH_END flags=0x0; exit 99' TERM; for i in $(seq 100); do sleep 0.1; done; }}
+[ "$n" = 1 ] && {{ echo > run.xtc; trap 'cp "$f/eq.cpt" run.cpt; echo GMX5X_PATH_END flags=0x0; exit 99' TERM; for i in $(seq 100); do sleep 0.1; done; }}
 for q in edr xtc cpt log; do cp "$f/md.$q" run.$q; done; echo "GMX5X_PATH_END flags=0x0"
 """)
     fake.chmod(0o755)

@@ -25,6 +25,23 @@ from boxes import GRID, Box, Kind, grompp, groups, index, lattice, retype, tile,
 RUN = {"nsteps": 1000000, "nstlog": 50000, "nstenergy": 1000, "nstxout-compressed": 100000}
 
 
+def read_g96(path):
+    """Positions, velocities (none if the file has none) and box."""
+    part, rows = None, {"POSITION": [], "VELOCITY": [], "BOX": []}
+    for line in open(path):
+        word = line.strip()
+        if word in rows:
+            part = word
+        elif word == "END":
+            part = None
+        elif part == "BOX":
+            rows[part].append([float(q) for q in line.split()])
+        elif part:
+            rows[part].append((float(line[-46:-31]), float(line[-31:-16]), float(line[-16:-1])))
+    e = rows["BOX"][0] + [0.0] * 6
+    return np.array(rows["POSITION"]), np.array(rows["VELOCITY"]), np.array([[e[0], e[3], e[4]], [e[5], e[1], e[6]], [e[7], e[8], e[2]]])
+
+
 def load(states, name):
     """A box in its equilibrated state (or its minimized one, before the equilibration has come back)."""
     folder = pathlib.Path(states) / name
@@ -45,21 +62,9 @@ def load(states, name):
     for i, j, c6, c12 in table:
         b.c6[i, j], b.c12[i, j] = b.c6[j, i], b.c12[j, i] = c6, c12
     state = next(q for q in (folder / "run.g96", folder / "em.g96") if q.exists())
-    part, rows = None, {"POSITION": [], "VELOCITY": [], "BOX": []}
-    for line in open(state):
-        word = line.strip()
-        if word in rows:
-            part = word
-        elif word == "END":
-            part = None
-        elif part == "BOX":
-            rows[part].append([float(q) for q in line.split()])
-        elif part:
-            rows[part].append((float(line[-46:-31]), float(line[-31:-16]), float(line[-16:-1])))
-    e = rows["BOX"][0] + [0.0] * 6
-    b.h = np.round(np.array([[e[0], e[3], e[4]], [e[5], e[1], e[6]], [e[7], e[8], e[2]]]) / GRID) * GRID
-    b.x = np.round(np.array(rows["POSITION"]) / GRID) * GRID
-    b.v = np.array(rows["VELOCITY"]) if rows["VELOCITY"] else np.zeros_like(b.x)
+    x, v, h = read_g96(state)
+    b.x, b.h = np.round(x / GRID) * GRID, np.round(h / GRID) * GRID
+    b.v = v if len(v) else np.zeros_like(b.x)
     b.map, b.reference = np.arange(b.n), folder / "start.g96"
     return b, info["changes"], state.name == "run.g96"
 
@@ -161,7 +166,7 @@ def pull_angles(b):
     parts = {f"P{i}{s}": np.arange(q.start, q.stop) for i, p in enumerate(pairs, 1) for s, q in zip("AB", p)}
     g = lambda *n: {"groups": tuple(f"P{i}{s}" for i in n for s in "AB")}
     c = [{"type": "umbrella", "geometry": "angle", "k": 300, **g(1, 2)}, {"type": "umbrella", "geometry": "dihedral", "k": 200, "rate": 0.05, **g(1, 2, 3)}, {"type": "flat-bottom-high", "geometry": "angle-axis", "vec": "0 0 1", "k": 300, "start": "no", "init": 170, **g(4)},
-         {"type": "constant-force", "geometry": "direction-relative", "k": 50, **g(5, 6)}, {"type": "flat-bottom-high", "geometry": "distance", "k": 300, "start": "no", "init": 12, **g(3)},
+         {"type": "constant-force", "geometry": "direction-relative", "k": 50, **g(5, 6)}, {"type": "flat-bottom-high", "geometry": "distance", "k": 300, "init": 0.5, **g(3)},
          {"type": "umbrella", "geometry": "direction", "vec": "0 0 1", "k": 500, "groups": (0, "P4A")}]
     return b, {**pull(c, list(parts)), **{f"pull-{q}": "yes" for q in ("print-com", "print-ref-value", "print-components", "xout-average", "fout-average")}}, index(parts)
 
@@ -171,6 +176,8 @@ def frozen(b):
     slab = np.concatenate([np.arange(q.start, q.stop) for q in starts(b, "SUB_A")])
     a, m, c = np.array_split(slab, 3)
     parts = {"LAYER_M": m, "LAYER_A": a, "REST": np.setdiff1d(np.arange(b.n), slab), "SLAB": slab}
+    x, _, h = read_g96(b.reference)                      # from the box before the equilibration into that of the run, because nothing scales fixed references
+    b.fixed = x @ np.linalg.inv(h) @ b.h
     return b, {"freezegrps": "LAYER_M LAYER_A", "freezedim": "Y Y Y N N Y", "refcoord-scaling": "no", "pcoupl": "Berendsen", "pcoupltype": "anisotropic", "compressibility": "3e-4 3e-4 3e-4 0 0 0", "ref-p": "1 1 1 0 0 0",
                "tc-grps": "SLAB REST", "tau-t": "-1 1.0", "ref-t": "300 300"}, index(parts)
 
@@ -192,23 +199,29 @@ def terms_64(b):
 
 
 def charged(b):
-    """Every positive ion becomes solvent: a box with a net charge."""
-    i, s = next(k for k, kind in enumerate(b.kinds) if kind.name == "ION_P"), b.solvent()
-    b.run = [[s, c] if k == i else [k, c] for k, c in b.run]
+    """Every positive ion loses its charge, but keeps its size: a box with a net charge."""
+    ion = next(k for k in b.kinds if k.name == "ION_P")
+    ion.beads = [[a[0], a[1], 0.0] for a in ion.beads]
     return b, {"rcoulomb": 1.4, "pme-order": 6}, ""
+
+
+def alone(b, name):
+    """The first molecule of this kind becomes a kind of its own that occurs once."""
+    k = next(k for k, kind in enumerate(b.kinds) if kind.name == name)
+    new, i = copy.deepcopy(b.kinds[k]), next(i for i, (kind, _) in enumerate(b.run) if kind == k)
+    new.name += "X"
+    b.run[i:i + 1] = [[len(b.kinds), 1], [k, b.run[i][1] - 1]]
+    b.kinds.append(new)
+    return new
 
 
 def drifting(b):
     """One chain of each charge excludes pairs of its charges that are far apart along the chain, but less than 0.97 nm in space. They soon drift out of the cutoff. There stock's kernels
     no longer take off what the mesh adds for them. grompp refuses a start frame with such a pair, so only a run gets there."""
     for name in ("PELY_N", "PELY_P"):
-        k = next(k for k, kind in enumerate(b.kinds) if kind.name == name)
-        at, new = next(at for kind, at in b.starts() if kind == k), copy.deepcopy(b.kinds[k])
-        q = [i for i, a in enumerate(new.beads) if a[2]]
-        new.name, new.excluded = name + "X", new.excluded | {(i, j) for i in q for j in q if j > i + 4 and np.linalg.norm(nearest(b, b.x[at + i] - b.x[at + j])) < 0.97}
-        i = next(i for i, (kind, _) in enumerate(b.run) if kind == k)
-        b.run[i:i + 1] = [[len(b.kinds), 1], [k, b.run[i][1] - 1]]
-        b.kinds.append(new)
+        new = alone(b, name)
+        at, q = next(at for k, at in b.starts() if b.kinds[k] is new), [i for i, a in enumerate(new.beads) if a[2]]
+        new.excluded |= {(i, j) for i in q for j in q if j > i + 4 and np.linalg.norm(nearest(b, b.x[at + i] - b.x[at + j])) < 0.97}
     return b, {}, ""
 
 
@@ -222,7 +235,7 @@ ROWS = {  # name: (box that it is made from, what is done to it, what it stands 
     "MIX_T512": ("MIX_1", types(512), "512 types"),
     "MIX_T1200": ("MIX_1", types(1200), "1,200 types"),
     "TERM_T64": ("TERM_1", terms_64, "64 types"),
-    "SWITCH_1": ("BRANCH_1", change({**PR, "vdw-modifier": "Force-switch", "rvdw-switch": 0.9, "DispCorr": "EnerPres"}, 6, 3), "force switch, long-range correction, six temperature groups"),
+    "SWITCH_1": ("BRANCH_1", change({**PR, "vdw-modifier": "Force-switch", "rvdw-switch": 0.9, "DispCorr": "EnerPres", "ref-p": -780}, 6, 3), "force switch, long-range correction (balanced by the reference pressure), six temperature groups"),
     "PLAIN_1": ("POLY_1", change({"vdw-modifier": "None", "rvdw": 1.2, "rcoulomb": 1.2, "DispCorr": "Ener", "pcoupl": "Berendsen", "tau-p": 5}), "plain cutoff at 1.2 nm"),
     "FIELD_1": ("MIX_1", change({**PR, "verlet-buffer-tolerance": -1, "rlist": 1.35, "epsilon-rf": 80, "epsilon-r": 12, "pcoupltype": "semiisotropic", "compressibility": "3e-4 3e-4", "ref-p": "1.0 1.0"}), "reaction field with a finite outer constant, pair list with a fixed radius"),
     "CHARGED_1": ("PELY_1", charged, "net charge, Ewald cutoff longer than that of Lennard-Jones, mesh of order 6"),
@@ -230,6 +243,7 @@ ROWS = {  # name: (box that it is made from, what is done to it, what it stands 
     "ANISO_1": ("NANO_1", change({**PR, "pcoupltype": "anisotropic", "compressibility": "3e-4 3e-4 3e-4 0 0 0", "ref-p": "1 1 1 0 0 0"}), "three box edges on their own"),
     "TENSION_1": ("FILM_1", change({"pcoupltype": "surface-tension", "ref-p": "100 1.0", "compressibility": "3e-4 3e-4"}), "surface tension"),
     "TENSION_2": ("FILM_1", change({**PR, "tau-p": 12, "pcoupltype": "surface-tension", "ref-p": "100 1.0", "compressibility": "3e-4 3e-4"}), "surface tension with Parrinello-Rahman"),
+    "TENSION_3": ("FILM_1", change({"pcoupl": "Berendsen", "pcoupltype": "surface-tension", "ref-p": "100 1.0", "compressibility": "3e-4 3e-4"}), "surface tension with Berendsen"),
     "EXCLUDED_1": ("PELY_1", drifting, "excluded charges that drift out of the cutoff"),
     "EWALD_1": ("PELY_1", change({"coulombtype": "Ewald"}), "plain Ewald sum"),
     "CUTOFF_1": ("MIX_1", change({"coulombtype": "Cut-off", "coulomb-modifier": "None"}), "plain cutoff for the charges"),
@@ -237,7 +251,7 @@ ROWS = {  # name: (box that it is made from, what is done to it, what it stands 
     "PULL_1": ("POLY_1", pull_distances, "six pull coordinates between chains"),
     "PULL_2": ("FILM_1", pull_cylinder, "pulling against a cylinder of the substrate"),
     "PULL_3": ("POLY_1", pull_periodic, "constant energy and volume, pulling beyond half the box"),
-    "PULL_4": ("POLY_1", pull_angles, "angles, dihedrals and relative directions, a point in space as reference"),
+    "PULL_4": ("POLY_1", pull_angles, "angles, dihedrals and relative directions, a point in space as reference; stock's own run fails, it never sets one force of direction-relative"),
 }
 # rows for paired timing against the last release (if it takes them) and stock: steps of the short and the long leg, the same for stock
 TIMED = {"MIX_1": (4000, 120000, 1000, 25000), "POLY_1": (4000, 140000, 1000, 30000), "BRANCH_1": (4000, 140000, 1000, 30000), "NET_1": (4000, 150000, 1000, 32000), "RING_1": (4000, 140000, 1000, 25000), "NANO_1": (4000, 130000, 1000, 28000),
@@ -258,10 +272,13 @@ def make(states, out, wanted):
         if groups_text:
             pathlib.Path(f"{stem}.ndx").write_text(index({"System": np.arange(b.n)}) + groups_text)
             args += ["-n", f"{stem}.ndx"]
+        if hasattr(b, "fixed"):
+            b.x, b.reference = b.fixed, f"{stem}.ref.g96"
+            write(b, f"{stem}.ref", {})
         if "refcoord-scaling" in {**changes, **more}:
             args += ["-r", b.reference]
         grompp(stem, *args, warnings=3 if name == "FROZEN_1" else 2)                                # Berendsen, a group without thermostat, fixed references: all three on purpose
-        for q in ("top", "g96", "ndx"):
+        for q in ("top", "g96", "ndx", "ref.top", "ref.g96", "ref.mdp"):
             pathlib.Path(f"{stem}.{q}").unlink(missing_ok=True)
         c = census.census(f"{stem}.tpr")
         info = {"name": name, "source": source, "text": text, "beads": b.n, "tpr_sha256": c["sha256"], "equilibrated": equilibrated, "copies": b.made.get("copies", 1), "twin": source if b.made else None, "features": sorted(c["features"]),

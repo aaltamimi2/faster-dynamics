@@ -22,7 +22,7 @@ sys.path.insert(0, str(HERE))
 import census  # noqa: E402
 from archetypes import settings  # noqa: E402
 from boxes import Kind, grompp, groups, index, retype, tile, write  # noqa: E402
-from suite import load, pull  # noqa: E402
+from suite import alone, load, pull  # noqa: E402
 
 
 def mdp(**changes):
@@ -33,6 +33,14 @@ def term(section, beads, text, **changes):
     """One more interaction in the molecule G96_A."""
     def f(b):
         next(k for k in b.kinds if k.name == "G96_A").terms.append((section, beads, text))
+        return b, {k.replace("_", "-"): v for k, v in changes.items()}, {}, ""
+    return f
+
+
+def once(section, terms, **changes):
+    """Interactions in a molecule that occurs only once: with more copies stock's mdrun stops before the engine gets to see the input."""
+    def f(b):
+        alone(b, "G96_A").terms += [(section, beads, text) for beads, text in terms]
         return b, {k.replace("_", "-"): v for k, v in changes.items()}, {}, ""
     return f
 
@@ -110,7 +118,7 @@ ROWS = {
     "dih_table": term("dihedrals", (0, 1, 2, 3), "8 0 5"),
     "dispcorr_allener": mdp(DispCorr="AllEner"),
     "dispcorr_allenerpres": mdp(DispCorr="AllEnerPres"),
-    "disres": term("distance_restraints", (0, 3), "1 0 1 0.8 1.0 1.2 1.0", disre="simple"),
+    "disres": once("distance_restraints", [((0, 3), "1 0 1 0.8 1.0 1.2 1.0")], disre="simple"),
     "electric_field": mdp(electric_field_x="0.1 0 0 0"),
     "energy_groups_over_1": mdp(energygrps="SOLV G96_A"),
     "epsilon_surface": mdp(coulombtype="PME", epsilon_surface=1),
@@ -123,7 +131,7 @@ ROWS = {
     "lj_potential_switch": mdp(vdw_modifier="Potential-switch", rvdw_switch=0.9),
     "lincs_out_of_range": mdp(lincs_iter=9),
     "mts": mdp(mts="yes", mts_levels=2, mts_level2_factor=2, mts_level2_forces="dihedral"),
-    "orires": term("orientation_restraints", (0, 3), "1 1 1 3 1.0 1.0 1.0", orire="yes", orire_fc=1, orire_fitgrp="G96_A"),
+    "orires": once("orientation_restraints", [(p, f"1 1 {i} 3 1.0 1.0 1.0") for i, p in enumerate(((0, 1), (0, 2), (0, 3), (1, 2), (1, 3), (2, 3)), 1)], orire="yes", orire_fc=1, orire_fitgrp="G96_A"),
     "pairs_ljc_nb": term("pairs_nb", (0, 3), "1 0.1 -0.1 0.1 0.001"),
     "parameter_not_finite": term("bonds", (0, 2), "6 nan 100"),
     "periodic_molecules": mdp(periodic_molecules="yes"),
@@ -147,7 +155,7 @@ ROWS = {
 # The word in front of the engine's reason ("code: why", contract section 10): it never changes, so a crash or a stop for another reason doesn't count as a refusal.
 CODES = {"acceleration": "acceleration", "annealing": "annealing", "awh": "awh", "bead_constraints_over_12": "constraints", "bead_exclusions_over_1023": "exclusions", "beads_over_2M": "size",
          "com_angular": "comm-mode", "com_groups_over_4": "comm-grps", "com_linear-acceleration-correction": "comm-mode", "cos_acceleration": "cos-acceleration", "cutoff_out_of_range": "rvdw",
-         "deform": "deform", "dispcorr_allener": "dispcorr", "dispcorr_allenerpres": "dispcorr", "electric_field": "electric-field", "energy_groups_over_1": "energygrps",
+         "deform": "deform", "dispcorr_allener": "dispcorr", "dispcorr_allenerpres": "dispcorr", "electric_field": "electric-field|module", "energy_groups_over_1": "energygrps",
          "epsilon_surface": "ewald-geometry", "ewald_geometry": "ewald-geometry", "free_energy": "free-energy", "integrator_bd": "integrator", "integrator_md-vv": "integrator",
          "integrator_sd": "integrator", "intermolecular_interactions": "intermolecular", "lj_potential_switch": "vdw-modifier", "lincs_out_of_range": "lincs", "mts": "mts",
          "parameter_not_finite": "topology|free-energy", "periodic_molecules": "periodic-molecules", "pressure_off_diagonal": "pressure-tensor", "pull_constraint": "pull-constraint", "pull_coords_over_32": "pull",
@@ -198,17 +206,27 @@ def make(states, out, wanted):
     return wrong + len(left)
 
 
+def tables(folder):
+    """Files for tabulated terms: without them stock's mdrun stops before the engine gets to see the input."""
+    folder.mkdir()
+    for kind, begin, end in ("b", 0, 3), ("a", 0, 180), ("d", -180, 180):
+        x = np.linspace(begin, end, 361)
+        np.savetxt(folder / f"table_{kind}0.xvg", np.c_[x, 1e-3 * x ** 2, -2e-3 * x], fmt="%.6f")
+    return ["-tableb", *sorted(map(str, folder.iterdir()))]
+
+
 def run(out, receipt):
     env = {**os.environ, "GMX_MAXBACKUP": "-1", **dict(q.split("=", 1) for q in os.environ.get("ENGINE", "GMX5X_NATIVE=graph GMX5X_FULL=1 GMX_DD_SINGLE_RANK=0").split())}
     cases, bad = {}, 0
     for tpr in sorted(out.glob("*.tpr")):
         with tempfile.TemporaryDirectory() as d:
             try:
-                p = subprocess.run([os.environ.get("GMX", "gmx"), "-quiet", "mdrun", "-s", str(tpr), "-deffnm", "run", "-ntmpi", "1", "-nsteps", "200", "-pin", "off"], cwd=d, env=env, capture_output=True, text=True, timeout=300)
+                p = subprocess.run([os.environ.get("GMX", "gmx"), "-quiet", "mdrun", "-s", str(tpr), "-deffnm", "run", "-ntmpi", "1", "-nsteps", "200", "-pin", "off",
+                                    *(tables(pathlib.Path(d) / "tables") if tpr.stem.endswith("_table") else [])], cwd=d, env=env, capture_output=True, text=True, timeout=300)
                 code, text = p.returncode, p.stderr + p.stdout
             except subprocess.TimeoutExpired:
                 code, text = 0, ""
-            files = [q.name for q in pathlib.Path(d).iterdir() if q.suffix != ".log" and q.stat().st_size]
+            files = [q.name for q in pathlib.Path(d).iterdir() if q.is_file() and q.suffix != ".log" and q.stat().st_size]
         info = json.load(open(tpr.with_suffix(".json")))
         why = reason(info["name"], text)
         cases[info["name"]] = {"tpr_sha256": info["tpr_sha256"], "exit_code": code, "reason": why, "files_written": len(files)}

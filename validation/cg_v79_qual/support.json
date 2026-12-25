@@ -162,6 +162,7 @@
     "p_berendsen_anisotropic",
     "p_berendsen_isotropic",
     "p_berendsen_semiisotropic",
+    "p_berendsen_surface-tension",
     "p_c-rescale_isotropic",
     "p_c-rescale_semiisotropic",
     "p_c-rescale_surface-tension",
