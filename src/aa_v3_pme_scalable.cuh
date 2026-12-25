@@ -279,49 +279,57 @@ struct AaPmeLocate
         }
         return make_uint4(aaMeshPlace(x.x, inv.x, rest.x), aaMeshPlace(x.y, inv.y, rest.y), aaMeshPlace(x.z, inv.z, rest.z), __float_as_uint(q));
     }
-    // All threads of a warp come here, those without a charge with a number below 0: one atomic operation per warp and list.
-    AA_D void enter(int charge, const uint4 e) const
+    // All threads of a warp come here with up to three charges, a number below 0 means none: one atomic operation per warp, charge and list. A counter answers after
+    // about 0.5 us (RTX 4080), so all of them are asked before the warp waits for the first answer.
+    AA_D void enter(const int (&charge)[3], const uint4 (&e)[3]) const
     {
-        const bool counts = charge >= 0 && __uint_as_float(e.w) != 0.0f;
-        if (p.d_mesh)
+        int list[3][4], bits[3];
+#    pragma unroll
+        for (int c = 0; c < 3; ++c)
         {
-            if (counts)
+            const bool counts = charge[c] >= 0 && __uint_as_float(e[c].w) != 0.0f;
+            if (p.d_mesh && counts)
             {
-                p.d_entry[charge] = e;
+                p.d_entry[charge[c]] = e[c];
             }
-            return;
+            bits[c] = counts && !p.d_mesh ? aaPmeListsOf(p.f, e[c].x, e[c].y, list[c]) : 0;
         }
-        int       list[4];
-        const int bits = counts ? aaPmeListsOf(p.f, e.x, e.y, list) : 0, lane = threadIdx.x & 31;
-        for (int k = 0; k < (fft::beams(p.f) ? 4 : 1); ++k)
+        const int lane = threadIdx.x & 31;
+        for (int k = 0; !p.d_mesh && k < (fft::beams(p.f) ? 4 : 1); ++k)
         {
-            const int mine = bits >> k & 1 ? list[k] : -1;
-            if (!__any_sync(0xffffffffU, mine >= 0))
+            int      mine[3], leader[3], at[3];
+            unsigned same[3];
+#    pragma unroll
+            for (int c = 0; c < 3; ++c)
             {
-                continue;
+                mine[c]   = bits[c] >> k & 1 ? list[c][k] : -1;
+                same[c]   = __match_any_sync(0xffffffffU, mine[c]);
+                leader[c] = __ffs(same[c]) - 1;
+                at[c]     = 0;
+                if (mine[c] >= 0 && lane == leader[c])
+                {
+                    at[c] = atomicAdd(p.d_count + size_t(mine[c]) * kMeshCounterStep + (k ? 1 : 0), __popc(same[c]));
+                }
             }
-            const unsigned same = __match_any_sync(0xffffffffU, mine);
-            const int      leader = __ffs(same) - 1;
-            int            at = 0;
-            if (mine >= 0 && lane == leader)
+#    pragma unroll
+            for (int c = 0; c < 3; ++c)
             {
-                at = atomicAdd(p.d_count + size_t(mine) * kMeshCounterStep + (k ? 1 : 0), __popc(same));
-            }
-            at = __shfl_sync(0xffffffffU, at, leader) + __popc(same & ((1U << lane) - 1U));
-            if (mine < 0)
-            {
-                continue;
-            }
-            if (at >= p.capacity)
-            {
-                atomicOr(p.d_flags, kFlagListOverflow);
-                continue;
-            }
-            const size_t to = size_t(mine) * p.capacity + (k ? p.capacity - 1 - at : at);
-            p.d_entry[to] = e;
-            if (k == 0) // its force comes from the list of its first point
-            {
-                p.d_where[charge] = int(to);
+                at[c] = __shfl_sync(0xffffffffU, at[c], leader[c]) + __popc(same[c] & ((1U << lane) - 1U));
+                if (mine[c] < 0)
+                {
+                    continue;
+                }
+                if (at[c] >= p.capacity)
+                {
+                    atomicOr(p.d_flags, kFlagListOverflow);
+                    continue;
+                }
+                const size_t to = size_t(mine[c]) * p.capacity + (k ? p.capacity - 1 - at[c] : at[c]);
+                p.d_entry[to] = e[c];
+                if (k == 0) // its force comes from the list of its first point
+                {
+                    p.d_where[charge[c]] = int(to);
+                }
             }
         }
     }
@@ -361,11 +369,7 @@ struct AaPmeLocate
             e[0]           = place(x, x.w, inv, rest);
             charge[0]      = 2 * W.nWaters + i;
         }
-#    pragma unroll
-        for (int c = 0; c < 3; ++c)
-        {
-            enter(charge[c], e[c]);
-        }
+        enter(charge, e);
     }
 };
 __global__ void __launch_bounds__(kMeshGuestBlock) aaPmeLocateKernel(const AaPmeLocate locate)
