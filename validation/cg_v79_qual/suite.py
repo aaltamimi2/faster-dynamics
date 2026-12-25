@@ -172,14 +172,16 @@ def pull_angles(b):
 
 
 def frozen(b):
-    """The middle layer of the substrate is frozen, a second layer only along z. The others are held by restraints with fixed references."""
+    """The middle layer of the substrate is frozen, a second layer only along z. The others are held by restraints with fixed references.
+    Each change of the box pulls the beads away from these references, so the barostat reacts to itself. With tau-p = 12 each coupling step answers a deviation three times as strongly as it should, and the run blows up
+    after 300 steps (stable below 2). With 500 it is 0.4 times; grompp then couples every 100 steps instead of 20."""
     slab = np.concatenate([np.arange(q.start, q.stop) for q in starts(b, "SUB_A")])
     a, m, c = np.array_split(slab, 3)
     parts = {"LAYER_M": m, "LAYER_A": a, "REST": np.setdiff1d(np.arange(b.n), slab), "SLAB": slab}
     x, _, h = read_g96(b.reference)                      # from the box before the equilibration into that of the run, because nothing scales fixed references
     b.fixed = x @ np.linalg.inv(h) @ b.h
     return b, {"freezegrps": "LAYER_M LAYER_A", "freezedim": "Y Y Y N N Y", "refcoord-scaling": "no", "pcoupl": "Berendsen", "pcoupltype": "anisotropic", "compressibility": "3e-4 3e-4 3e-4 0 0 0", "ref-p": "1 1 1 0 0 0",
-               "tc-grps": "SLAB REST", "tau-t": "-1 1.0", "ref-t": "300 300"}, index(parts)
+               "tau-p": 500, "tc-grps": "SLAB REST", "tau-t": "-1 1.0", "ref-t": "300 300"}, index(parts)
 
 
 def lincs(b):
