@@ -1,0 +1,200 @@
+#!/usr/bin/env python3
+"""CG-V79: does the universal loop keep its promises? (ORION; contract sections 6 and 8)
+
+  orion_v79_loop_test.py PROGRAM OUT [PART...]      parts: bulk tilted rahman shrink race; all without a name
+
+PROGRAM   tests/v79/orion_v79_md.cu, CPU or card. Other periods for lists are only checked with the plain stand-in for the pairs.
+Same bits: graphs or every launch by itself; a run that goes on after a checkpoint and one that restarts from it.
+Same results: a list that was full in between; other periods for lists; threads in random order (CPU only).
+Also: a box that shrinks gets new plans, one that changes very fast is looked at more often, a flag of the physics stops the run with the reason. Short faults of the card are noticed and cured, at most two in one run.
+"""
+import concurrent.futures as cf, os, pathlib, re, sys
+import numpy as np
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from orion_v79_stock_parity import BOXES, ENV, REPEATED, SEMI, grompp, make_system, read_trr, run
+
+STEPS = 300
+AGAIN = REPEATED + ", to see whether it comes again"
+TABLES = "; the same steps with all tables copied to the card anew"
+FULL = {8: "the Lennard-Jones lists are full", 9: "the charge lists are full", 10: "the box has become too small or too large for the lists or the mesh", 11: "a buffer is full"}
+RUN = {"nsteps": str(STEPS), "nstlist": "10", "nsttcouple": "10", "nstpcouple": "10", "nstcomm": "10", "nstcalcenergy": "10", "nstenergy": "50", "nstlog": "100",
+       "nstxout": "70", "nstvout": "70", "nstfout": "140", "tc-grps": "NET_1 POLY_1 ION_1 ION_2", "tau-t": "0.5 0.2 1 2", "ref-t": "300 300 300 300"}
+SYSTEMS = {
+    "bulk": ("cube", {}),
+    "tilted": ("dodecahedron", {"nstcalcenergy": "7", "nstenergy": "49", "nsttcouple": "5"}),
+    "rahman": ("skewed", {**SEMI, "pcoupl": "Parrinello-Rahman", "tau-p": "5", "nstpcouple": "5", "nstcomm": "25"}),
+}
+
+
+repeated = []  # runs that went back although no flag was planted
+
+
+def frames(path):
+    return np.concatenate([np.concatenate([f[k].ravel() for k in ("x", "v", "f") if k in f]) for f in read_trr(path)])
+
+
+def go(program, out, name, *options, env=None, ok=True, again=False):
+    old = dict(ENV)
+    ENV.update(env or {})
+    try:
+        code = run(out, name, program, "-s", "md.tpr", "-deffnm", name, *options, ok=ok)
+    finally:
+        ENV.clear(), ENV.update(old)
+    text = (out / f"{name}.txt").read_text()
+    if AGAIN in text and not again and not {"-fail", "-fault"} & set(options):
+        repeated.append(f"{out.name}/{name}")
+    return code, text
+
+
+def system(program, root, name):
+    shape, change = SYSTEMS[name]
+    out, lines = root / name, []
+    out.mkdir(parents=True, exist_ok=True)
+    make_system(out, shape, True)
+    grompp(out, {**RUN, **change})
+    _, text = go(program, out, "ref")
+    ref, steps, moved = frames(out / "ref.trr"), [f["step"] for f in read_trr(out / "ref.trr")], []
+
+    def check(what, good, more=""):
+        lines.append((bool(good), f"{name:8s} {what:62s} {more}"))
+
+    def same(other):
+        return all((out / f"ref.{e}").read_bytes() == (out / f"{other}.{e}").read_bytes() for e in ("trr", "edr"))
+
+    def close(other, to="ref", limit=5e-5):  # largest difference in x up to step 70, any image. A rounding error grows by a factor of 100 in 70 steps.
+        d = 0.0
+        for f, g in zip(read_trr(out / f"{to}.trr"), read_trr(out / f"{other}.trr")):
+            e = f["x"] - g["x"]
+            for k in (2, 1, 0):
+                e -= np.rint(e[:, k] / g["box"][k, k])[:, None] * g["box"][k]
+            d = max(d, float(abs(e).max()) if f["step"] <= 70 else 0.0)
+        return d < limit, f"{d:.1e} nm"
+
+    graphs = int(re.search(r"(\d+) graphs", text).group(1))
+    check("the reference used graphs", graphs > 0, f"{graphs} graphs, {len(ref)} numbers")
+    _, text = go(program, out, "nograph", "-nograph")
+    check("every launch by itself: same bits", same("nograph") and text.count("0 graphs"))
+    for at in (50, 77, 201):
+        code, text = go(program, out, f"restart{at}", "-restart", str(at), ok=False)
+        kept = [int(s) for s in re.findall(r"goes on with the plans of step (\d+)", text)]  # not 0 if the box has changed much
+        check(f"restart in front of step {at}: same bits as the run that goes on", code == 0 and "same bits" in text and len(kept) == 1 and kept[0] <= at,
+              f"with the plans of step {kept[:1]}" if code == 0 else text.strip().splitlines()[-1][:120])
+    code, text = go(program, out, "restart_new", "-restart", "77", env={"GMX5X_PLAN_LIFE": "0"}, ok=False)
+    check("restart with new plans at every checkpoint: same bits", code == 0 and "same bits" in text and "goes on with the plans of step 77" in text, "" if code == 0 else text.strip().splitlines()[-1][:120])
+    code, text = go(program, out, "restart_room", "-restart", "77", "-fail", "60", "8", ok=False)
+    check("restart with plans that got more room at step 60: same bits", code == 0 and "same bits" in text and re.search("goes on with the plans of step [1-9]", text) and text.count("back to this step") == 1,
+          "" if code == 0 else text.strip().splitlines()[-1][:120])
+    for bit, at in ((8, 0), (8, 160), (9, 160), (10, 90), (11, 170), (8, 300)):
+        code, text = go(program, out, f"full{bit}_{at}", "-fail", str(at), str(bit), ok=False)
+        good, size = close(f"full{bit}_{at}") if code == 0 else (False, text.strip().splitlines()[-1][:120])
+        check(f"flag {bit} at step {at}: back, new plans, same results", good and text.count("back to this step with new plans") == 1 == text.count(AGAIN) == text.count(TABLES) and "CARD" not in text, size)
+        only = [re.search(rf"^step \d+: {start}in step {at}:? {FULL[bit]}[^;]*; {end}", text, re.M) for start, end in (("it has come again ", TABLES[2:]), ("", "back to this step with new plans"))]
+        check("  and the repeat knows the step, and no other reason", all(only), "" if all(only) else next((l for l in text.splitlines() if TABLES in l), "")[:160])
+        if code == 0:
+            moved.append([f["step"] for f in read_trr(out / f"full{bit}_{at}.trr")] == steps and (out / f"full{bit}_{at}.edr").stat().st_size == (out / "ref.edr").stat().st_size)
+    check("  no frame lost or written twice", moved and all(moved))
+    code, text = go(program, out, "stop", "-fail", "160", "0", ok=False)
+    check("flag 0: the run stops with the reason, after two repeats", code == 4 and "stopped: a position, force or energy is no number" in text and text.count(AGAIN) == text.count(TABLES) == 1
+          and "CARD" not in text,
+          text.strip().splitlines()[-1][:110])
+    kept = read_trr(out / "stop_stop.trr")
+    go(program, out, "upto", "-nsteps", str(kept[0]["step"]))
+    there = read_trr(out / "upto.trr")[-1]
+    check("  and leaves its last good state: same bits as a run that ends there", len(kept) == 1 and 60 <= kept[0]["step"] <= 160 and all(np.array_equal(kept[0][k], there[k]) for k in ("step", "box", "x", "v")),
+          f"step {kept[0]['step']}")
+    after = next(f for f in read_trr(out / "ref.trr") if f["step"] > kept[0]["step"])
+    code, text = go(program, out, "from", "-t", "stop_stop.trr", "-frames", "1", "-nsteps", str(after["step"] - kept[0]["step"]), ok=False)
+    path = read_trr(out / "from.trr") if code == 0 else []
+    apart = abs((path[-1]["x"] - after["x"] + np.diag(after["box"]) / 2) % np.diag(after["box"]) - np.diag(after["box"]) / 2).max() if path and shape == "cube" else 0.0
+    check("  a run from there, a frame in every step, follows the first run", len(path) == after["step"] - kept[0]["step"] + 1 and path[-1]["step"] == after["step"] and apart < 5e-5,
+          f"{len(path)} frames, {apart:.1e} nm away at the end" if code == 0 else text.strip().splitlines()[-1][:110])
+    for at, bit, times, every in ((60, 8, 2, 100), (0, 0, 1, 100), (140, 9, 2, 160)):  # the last one hits the last step, too
+        code, text = go(program, out, f"fault{bit}", "-fault", str(at), str(bit), str(times), str(every), "0", ok=False)
+        check(f"short faults of the card, {times} from step {at} on, flag {bit}: same bits", code == 0 and same(f"fault{bit}") and text.count(AGAIN) == text.count("CARD FAULT") == times
+              and "back to this step" not in text, "" if code == 0 else text.strip().splitlines()[-1][:110])
+    for bit in (8, 0):  # twice at the same step, then not any more
+        code, text = go(program, out, f"tables{bit}", "-fault", "140", str(bit), "2", "0", "0", ok=False)
+        check(f"flag {bit} comes again, but not with new tables on the card: same bits, and the log says so", code == 0 and same(f"tables{bit}") and text.count(AGAIN) == text.count(TABLES) == 1
+              and len(re.findall("CARD FAULT 1 .* one of them was damaged, at an unknown time after step 0", text)) == 1 and "back to this step" not in text, "" if code == 0 else text.strip().splitlines()[-1][:110])
+    code, text = go(program, out, "order", "-fault", "130", "5", "2", "77", "0", ok=False)
+    check("two slots with the same bead, twice: the next search finds it, same bits", code == 0 and same("order") and text.count(AGAIN) == len(re.findall("the order of the beads or charges on the card is damaged.*; the same", text)) == 2
+          == text.count("CARD FAULT") and TABLES not in text, "" if code == 0 else text.strip().splitlines()[-1][:110])
+    keep = {"GMX5X_OUTPUT_KEEPS_LISTS": "1"}
+    go(program, out, "keep", env=keep)
+    code, text = go(program, out, "keepfault", "-fault", "140", "8", "1", "100", "0", env=keep, ok=False)
+    check("a short fault in a step that is written, with old lists: same bits", code == 0 and text.count(AGAIN) == text.count("CARD FAULT") == 1
+          and all((out / f"keep.{e}").read_bytes() == (out / f"keepfault.{e}").read_bytes() for e in ("trr", "edr")), "" if code == 0 else text.strip().splitlines()[-1][:110])
+    code, text = go(program, out, "restart_fault", "-restart", "77", "-fault", "60", "8", "1", "100", "0", ok=False)
+    check("a short fault, then a restart: same bits", code == 0 and "same bits" in text and text.count("CARD FAULT") == 1, "" if code == 0 else text.strip().splitlines()[-1][:120])
+    code, text = go(program, out, "badcard", "-fault", "20", "8", "3", "100", "0", ok=False)
+    check("three short faults: the run stops because of the card", code == 4 and re.search("stopped: this card makes errors: 3 times.*another card", text) and text.count("CARD FAULT") == 2,
+          text.strip().splitlines()[-1][:110])
+    code, text = go(program, out, "blown", "-fail", "160", "0+8", ok=False)
+    check("flags 0 and 8 in every attempt: the physics is the reason", code == 4 and re.search(r"stopped: a position, force or energy is no number.*the lists were full then, too, also with more room", text)
+          and text.count("back to this step with new plans") == 4, text.strip().splitlines()[-1][:110])
+    go(program, out, "short", "-nsteps", "25")
+    for n in (5, 20):
+        code, text = go(program, out, f"search{n}", "-search", str(n), "-nsteps", "25", ok=False)
+        good, size = close(f"search{n}", "short") if code == 0 else (False, text.strip().splitlines()[-1][:120])  # one pair that crosses the cutoff a step earlier moves a bead by 2e-6 nm per step
+        orders = int(re.search(r"(\d+) searches", text).group(1)) if code == 0 else 0
+        check(f"new order every {n} steps or a little later: same results after 25 steps", good and orders > 1, f"{orders} searches, {size}")
+    if "CUDA_ON_CPU" in ENV.get("KIND", "CUDA_ON_CPU"):
+        go(program, out, "scatter", env={"CUDA_ON_CPU_SCATTER": "3"})
+        good, size = close("scatter")
+        check("threads in random order: same results", good, size)
+    return lines
+
+
+def shrinking(program, root):
+    out = root / "shrinking"
+    out.mkdir(parents=True, exist_ok=True)
+    make_system(out, "cube", True)
+    grompp(out, {**RUN, "pcoupl": "Berendsen", "tau-p": "2", "ref-p": "2500", "compressibility": "3e-4", "nsttcouple": "1"})
+    code, text = go(program, out, "us", ok=False)
+    f = read_trr(out / "us.trr") if code == 0 else [{"box": np.eye(3)}, {"box": np.eye(3)}]
+    n, change = text.count("new plans for a box"), f[-1]["box"][0, 0] / f[0]["box"][0, 0]
+    lines = [(code == 0 and n > 1 and change < 0.97, f"{'shrink':8s} {'a box that shrinks gets new plans':62s} {n} times, edge x {change:.3f}" + ("" if code == 0 else " " + text.strip().splitlines()[-1][:150]))]
+    # As LYRA's judge runs: every step is written with the lists as they are. A flag then goes back over many written steps, and a repeat has to keep the plans although the box has changed.
+    planted = {"every": [], "every_full": ["-fail", "145", "8"], "every_fault": ["-fault", "145", "8", "1", "100", "0"]}
+    logs = {name: go(program, out, name, "-frames", "1", *options, env={"GMX5X_OUTPUT_KEEPS_LISTS": "1"}, ok=False) for name, options in planted.items()}
+    for name, what, good in (("every", "every step written: new plans, too", lambda t: AGAIN not in t and t.count("new plans for a box") > 1),
+                             ("every_full", "  a list is full: no fault of the card", lambda t: t.count(AGAIN) == t.count(TABLES) == t.count("back to this step with new plans") == 1 and "CARD FAULT" not in t),
+                             ("every_fault", "  a short fault of the card: same bits", lambda t: t.count(AGAIN) == t.count("CARD FAULT") == 1 and "back to this step" not in t
+                              and all((out / f"every.{e}").read_bytes() == (out / f"every_fault.{e}").read_bytes() for e in ("trr", "edr")))):
+        code, text = logs[name]
+        lines.append((code == 0 and good(text), f"{'shrink':8s} {what:62s} {text.count('new plans for a box')} new boxes" if code == 0 else f"{'shrink':8s} {what:62s} {text.strip().splitlines()[-1][:150]}"))
+    return lines
+
+
+# A box that grows by more than a tenth within one epoch, which no plan can take: the loop goes back once and looks at it more often from then on
+def racing(program, root):
+    out = root / "racing"
+    out.mkdir(parents=True, exist_ok=True)
+    make_system(out, "cube", True)
+    never = {k: "0" for k in ("nstxout", "nstvout", "nstfout", "nstenergy", "nstlog")}
+    grompp(out, {**RUN, **never, "coulombtype": "PME", "pcoupl": "Berendsen", "compressibility": "3e-4", "tau-p": "1", "ref-p": "-1500", "nsttcouple": "1", "nsteps": "60"})
+    code, text = go(program, out, "us", ok=False, again=True)
+    change, back, n = read_trr(out / "us.trr")[-1]["box"][0, 0] / BOXES["cube"][0][0] if code == 0 else 0.0, text.count("a look at the box every 20 steps"), text.count("new plans for a box")
+    return [(code == 0 and change > 1.1 and back == text.count(AGAIN) == 1 and n >= 2 and "CARD FAULT" not in text,
+             f"{'race':8s} {'a box that grows very fast: the run gets through it':62s} edge x {change:.3f}, {n} new boxes" + ("" if code == 0 else " " + text.strip().splitlines()[-1][:150]))]
+
+
+def main():
+    parts = {**{n: lambda p, r, n=n: system(p, r, n) for n in SYSTEMS}, "shrink": shrinking, "race": racing}
+    if len(sys.argv) < 3 or not set(sys.argv[3:]) <= set(parts):
+        raise SystemExit(__doc__)
+    program, root = (pathlib.Path(a).resolve() for a in sys.argv[1:3])
+    bad = total = 0
+    with cf.ThreadPoolExecutor(1) as pool:  # ENV is shared
+        for job in [pool.submit(parts[n], program, root) for n in sys.argv[3:] or parts]:
+            for good, line in job.result():
+                print("ok  " if good else "FAIL", line, flush=True)
+                bad, total = bad + (not good), total + 1
+    print("FAIL" if repeated else "ok  ", f"{'all':8s} {'no steps repeated without a planted flag':62s} {' '.join(repeated)}")
+    bad, total = bad + bool(repeated), total + 1
+    print(f"{'FAIL' if bad else 'PASS'}: {total - bad} of {total}")
+    return bad != 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

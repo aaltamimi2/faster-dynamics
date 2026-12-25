@@ -1,0 +1,234 @@
+--- a/src/gromacs/CMakeLists.txt
++++ b/src/gromacs/CMakeLists.txt
+@@ -671,4 +671,23 @@
+     set_source_files_properties("${_cg_obj}" PROPERTIES EXTERNAL_OBJECT TRUE GENERATED TRUE)
+     target_sources(libgromacs PRIVATE "${_cg_obj}")
+ endforeach()
++
++# CG-V79: the universal loop, one more object of its own. Nothing of the objects above changes with it.
++file(GLOB _cg_headers CONFIGURE_DEPENDS "${_cg_path}/v79/*.cuh" "${_cg_path}/v79/*.hpp")
++set(_cg_obj "${CMAKE_CURRENT_BINARY_DIR}/orion_v79_engine.o")
++add_custom_command(
++    OUTPUT "${_cg_obj}"
++    COMMAND "${CMAKE_CUDA_COMPILER}" -std=c++17 -O3 ${_cg_cuda_flags} -lineinfo
++            --expt-relaxed-constexpr -Xcompiler=-fPIC,-Wall,-Wextra
++            -c "${_cg_path}/v79/orion_v79_engine.cu" -o "${_cg_obj}"
++    DEPENDS "${_cg_path}/v79/orion_v79_engine.cu" ${_cg_headers} "${_cg_config}"
++    VERBATIM)
++set_source_files_properties("${_cg_obj}" PROPERTIES EXTERNAL_OBJECT TRUE GENERATED TRUE)
++target_sources(libgromacs PRIVATE "${_cg_obj}")
++set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/mdrun/md.cpp"
++                    "${CMAKE_CURRENT_SOURCE_DIR}/mdrun/runner.cpp"
++                    "${CMAKE_CURRENT_SOURCE_DIR}/mdrunutility/handlerestart.cpp"
++                    "${CMAKE_CURRENT_SOURCE_DIR}/fileio/checkpoint.cpp"
++                    "${CMAKE_CURRENT_SOURCE_DIR}/applied_forces/plumed/plumedforceprovider.cpp"
++             APPEND PROPERTY COMPILE_DEFINITIONS GMX5X_V79)
+ endif()
+--- a/src/gromacs/applied_forces/plumed/plumedforceprovider.cpp
++++ b/src/gromacs/applied_forces/plumed/plumedforceprovider.cpp
+@@ -68,10 +68,19 @@
+ 
+ #include "external/plumed/Plumed.h"
+ 
++#ifdef GMX5X_V79
++#    include "gromacs/gmx5x/v79/orion_v79_hooks.hpp"
++#endif
++
+ namespace gmx
+ {
+ 
+-PlumedForceProvider::~PlumedForceProvider() = default;
++PlumedForceProvider::~PlumedForceProvider()
++{
++#ifdef GMX5X_V79
++    gmx5x::v79::plumedOfMdrun() = nullptr;
++#endif
++}
+ PlumedForceProvider::PlumedForceProvider(const PlumedOptions& options)
+ try : plumed_(std::make_unique<PLMD::Plumed>())
+ {
+@@ -154,6 +163,11 @@
+ 
+     plumed_->cmd("setTimestep", &options.simulationTimeStep_);
+     plumed_->cmd("init", nullptr);
++#ifdef GMX5X_V79
++    // The universal loop calls the same PLUMED object: it knows the units, the input and whether this is a restart
++    gmx5x::v79::plumedOfMdrun() = [p = plumed_.get()](const char* key, const void* value)
++    { gmx5x::v79::callPlumed(*p, key, value); };
++#endif
+ }
+ catch (const std::exception& ex)
+ {
+--- a/src/gromacs/fileio/checkpoint.cpp
++++ b/src/gromacs/fileio/checkpoint.cpp
+@@ -38,6 +38,9 @@
+ 
+ #include "checkpoint.h"
+ #include "gromacs/gmx5x/astra_import_digest.hpp"
++#ifdef GMX5X_V79
++#include "gromacs/gmx5x/v79/orion_v79_hooks.hpp"
++#endif
+ 
+ #include <cerrno>
+ #include <cinttypes>
+@@ -2276,6 +2279,20 @@
+     if (fileVersion >= CheckPointVersion::MDModules)
+     {
+         KeyValueTreeObject mdModuleCheckpointParameterTree = deserializeKeyValueTree(serializer);
++#ifdef GMX5X_V79
++        gmx5x::v79::loopOfCheckpoint() =
++                mdModuleCheckpointParameterTree.keyExists(gmx5x::v79::kLoopKey)
++                        ? mdModuleCheckpointParameterTree[gmx5x::v79::kLoopKey].cast<std::string>()
++                        : std::string();
++        gmx5x::v79::plansOfCheckpoint().clear();
++        if (mdModuleCheckpointParameterTree.keyExists(gmx5x::v79::kPlansKey))
++        {
++            for (const auto& number : mdModuleCheckpointParameterTree[gmx5x::v79::kPlansKey].asArray().values())
++            {
++                gmx5x::v79::plansOfCheckpoint().push_back(number.cast<int64_t>());
++            }
++        }
++#endif
+         if (outputFile)
+         {
+             TextWriter textWriter(outputFile);
+@@ -2507,6 +2524,17 @@
+         KeyValueTreeBuilder          builder;
+         MDModulesWriteCheckpointData mdModulesWriteCheckpoint = { builder.rootObject() };
+         mdModulesNotifiers.checkpointingNotifier_.notify(mdModulesWriteCheckpoint);
++#ifdef GMX5X_V79
++        if (gmx5x::v79::universalRun())
++        {
++            mdModulesWriteCheckpoint.builder_.addValue<std::string>(gmx5x::v79::kLoopKey, "universal");
++            auto plans = mdModulesWriteCheckpoint.builder_.addUniformArray<int64_t>(gmx5x::v79::kPlansKey);
++            for (const int64_t number : gmx5x::v79::plansForCheckpoint())
++            {
++                plans.addValue(number);
++            }
++        }
++#endif
+         auto tree = builder.build();
+         serializeKeyValueTree(tree, &serializer);
+     }
+--- a/src/gromacs/mdrun/md.cpp
++++ b/src/gromacs/mdrun/md.cpp
+@@ -179,6 +179,9 @@
+ #ifdef GMX5X_EWALD
+ #include "gromacs/gmx5x/astra_native.hpp"
+ #endif
++#ifdef GMX5X_V79
++#include "gromacs/gmx5x/v79/orion_v79_mdrun.hpp"
++#endif
+ 
+ struct gmx_mdoutf;
+ struct pme_load_balancing_t;
+@@ -329,7 +332,9 @@
+     {
+         pleaseCiteCouplingAlgorithms(fpLog_, *ir);
+     }
+-#ifdef GMX5X_EWALD
++#if defined(GMX5X_V79)
++#include "gromacs/gmx5x/v79/orion_v79_preflight.inc"
++#elif defined(GMX5X_EWALD)
+ #include "gromacs/gmx5x/astra_md_preflight.inc"
+ #else
+     if (std::getenv("GMX5X_NATIVE"))
+@@ -848,7 +853,9 @@
+     bool usedMdGpuGraphLastStep = false;
+     /* and stop now if we should */
+     bLastStep = (bLastStep || (ir->nsteps >= 0 && step_rel > ir->nsteps));
+-#ifdef GMX5X_EWALD
++#if defined(GMX5X_V79)
++#include "gromacs/gmx5x/v79/orion_v79_entry.inc"
++#elif defined(GMX5X_EWALD)
+ #include "gromacs/gmx5x/astra_md_entry.inc"
+ #endif
+     while (!bLastStep)
+--- a/src/gromacs/mdrun/runner.cpp
++++ b/src/gromacs/mdrun/runner.cpp
+@@ -203,6 +203,10 @@
+ #include "membedholder.h"
+ #include "replicaexchange.h"
+ #include "simulatorbuilder.h"
++#ifdef GMX5X_V79
++#    include "gromacs/gmx5x/astra_pending_output.hpp"
++#    include "gromacs/gmx5x/v79/orion_v79_hooks.hpp"
++#endif
+ 
+ class DeviceContext;
+ class DeviceStream;
+@@ -917,6 +921,22 @@
+          */
+         applyGlobalSimulationState(
+                 *inputHolder_.get(), partialDeserializedTpr.get(), globalState.get(), inputrec.get(), &mtop);
++#ifdef GMX5X_V79
++        if (gmx5x::v79::nativeRun() && (mdrunOptions.rerun || !EI_DYNAMICS(inputrec->eI)))
++        {
++            gmx5x::restart::acceptOutputs(); // not a run for our loops: stock does all of it
++        }
++        else if (gmx5x::v79::loopIsOpen())
++        {
++            // Our loops do all this on the card. What stock does in front of its first step needs neither a card nor several ranks.
++            nonbondedFeTarget = pmeTarget = pmeFftTarget = bondedTarget = updateTarget = TaskTarget::Cpu;
++            mdrunOptions.tunePme = FALSE;
++            if (hw_opt.nthreads_tmpi < 1)
++            {
++                hw_opt.nthreads_tmpi = 1;
++            }
++        }
++#endif
+ 
+         static_assert(sc_trrMaxAtomCount == sc_checkpointMaxAtomCount);
+         if (mtop.natoms > sc_checkpointMaxAtomCount)
+@@ -1101,6 +1121,12 @@
+     {
+         useDDWithSingleRank = std::strtol(ddSingleRankEnv, nullptr, 10);
+     }
++#ifdef GMX5X_V79
++    if (gmx5x::v79::loopIsOpen() && EI_DYNAMICS(inputrec->eI) && !mdrunOptions.rerun)
++    {
++        useDDWithSingleRank = 0; // our loops keep the beads in the order of the run input
++    }
++#endif
+ 
+     // The overhead of DD partitioning is only compensated when we have both non-bondeds and PME on the CPU
+     const bool useDomainDecomposition =
+@@ -1537,6 +1563,12 @@
+     // Get the device handle for the modules on this rank, nullptr
+     // when no task is assigned.
+     DeviceInformation* deviceInfo = gpuTaskAssignments.initDevice();
++#if defined(GMX5X_V79) && GMX_GPU_CUDA
++    if (deviceInfo == nullptr && gmx5x::v79::loopIsOpen() && !availableDevices.empty())
++    {
++        setActiveDevice(*hwinfo_->deviceInfoList[availableDevices.front()]); // the one of -gpu_id, although stock has no work for it
++    }
++#endif
+ 
+     // We will later get the pairlist type from the device information here, for now we hard code it.
+     const auto pairlistType = PairlistType::Hierarchical8x8x8;
+--- a/src/gromacs/mdrunutility/handlerestart.cpp
++++ b/src/gromacs/mdrunutility/handlerestart.cpp
+@@ -51,6 +51,9 @@
+ #include "handlerestart.h"
+ #include "gromacs/gmx5x/astra_restart_guard.hpp"
+ #include "gromacs/gmx5x/astra_pending_output.hpp"
++#ifdef GMX5X_V79
++#include "gromacs/gmx5x/v79/orion_v79_hooks.hpp"
++#endif
+ 
+ #include "config.h"
+ 
+@@ -311,7 +314,12 @@
+ 
+     if (std::getenv("GMX5X_NATIVE"))
+     {
+-        if (const char* error = gmx5x::restart::headerError(
++#ifdef GMX5X_V79
++        using gmx5x::v79::checkpointError; // up to 8 temperature groups; the preflight of V78 looks after its own limit
++#else
++        constexpr auto checkpointError = gmx5x::restart::headerError;
++#endif
++        if (const char* error = checkpointError(
+                     headerContents.step, headerContents.ngtc,
+                     headerContents.isModularSimulatorCheckpoint, headerContents.simulation_part))
+             GMX_THROW(InconsistentInputError(error));
