@@ -1,0 +1,410 @@
+#!/usr/bin/env python3
+"""Release gate of CG-V79: reads the receipts of all lanes, calculates every verdict again, and says PASS or FAIL.
+
+    cg_v79_release_qual_gate.py RELEASE --previous LAST_RELEASE [--json OUT]        exit code 0 = PASS, 1 = FAIL, 2 = can't read
+
+RELEASE is a folder:
+    release.json              {"engine": "v79", "patch": FILE, "patch_sha256", "image_sha256", "gmx_sha256", "libgromacs_sha256", "rulings": [...]}
+    SHA256SUMS.txt            of everything below
+    compiler/*.json           report of the compiler gate (six architectures)
+    census/*.json             census.py --json of every run input that was used as a test
+    judge/CARD.json           double-precision judge: cases with "tpr_sha256" and "checks" {name: {"value", "limit"}}
+    judge/CARD.NAME.json      more receipts of the same card
+    drift/CARD.json           energy drift, rows with mean and limit
+    speed/CARD.json           paired timing against the last release
+    workflow/CARD.json        qualify.py: whole workflows of all archetypes
+    plumed/CARD.json          plumed_kit.py check: "plumed" {"version", "libtorch"}, cases with "script_sha256", "path_end" and "checks" {name: {"value", "limit"}}
+    refusals/*.json           inputs that the engine has to refuse: "tpr_sha256", "exit_code", "reason", "files_written"
+    mutations/*.json          planted errors: {name: {"detected": true}}
+
+Rules
+  - A verdict in a receipt is never believed: value and limit are compared again, and a receipt that disagrees with its own numbers fails.
+  - Limits may not be wider than those in gate_spec.json.
+  - What a test covers is read from the run input or the PLUMED script itself (census), not from its name. Every feature in support.json needs evidence.
+  - Whatever the last release was tested with has to be there again (--previous).
+  - All receipts have to name this image or its libgromacs.
+  - A failed number may be accepted by a ruling in release.json: {"check": exact name, "by": who, "why": reason}. It stays visible in the verdict.
+"""
+import argparse
+import collections
+import hashlib
+import json
+import math
+import pathlib
+import re
+import sys
+
+HERE = pathlib.Path(__file__).resolve().parent
+RULED = ("judge/", "drift/", "speed/", "plumed/")                    # only measured numbers can be accepted by a ruling
+HASHES = ("image_sha256", "sif_sha256", "binary_sha256", "libgromacs_sha256")
+VERDICTS = ("pass", "passed", "verdict", "status", "ok", "all_pass", "gate_pass", "complete", "detected")
+
+
+def sha256(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for part in iter(lambda: f.read(1 << 20), b""):
+            h.update(part)
+    return h.hexdigest()
+
+
+def number(v):
+    return isinstance(v, (int, float)) and not isinstance(v, bool)
+
+
+def walk(tree, path=()):
+    """All dictionaries of a receipt with their place in it."""
+    if isinstance(tree, dict):
+        yield path, tree
+        for k, v in tree.items():
+            yield from walk(v, path + (str(k),))
+    elif isinstance(tree, list):
+        for i, v in enumerate(tree):
+            yield from walk(v, path + (str(v.get("id", i)) if isinstance(v, dict) else str(i),))
+
+
+def said(node):
+    """What a receipt itself says about a node: True, False or None."""
+    out = [v if isinstance(v, bool) else v.upper().startswith(("PASS", "OK")) for k, v in node.items() if k in VERDICTS and (isinstance(v, bool) or (isinstance(v, str) and v))]
+    return all(out) if out else None
+
+
+def cases(receipt):
+    """Test cases of a judge or workflow receipt, whichever of the known forms it has."""
+    if "cases" in receipt:
+        return receipt["cases"]
+    if "items" in receipt.get("body", {}):
+        return {i["id"]: i for i in receipt["body"]["items"]}
+    if "runs" in receipt:
+        return receipt["runs"]
+    return {k: v for k, v in receipt.items() if isinstance(v, dict) and "checks" in v}
+
+
+def path_line(text):
+    return dict(re.findall(r"(\w+)=(\S+)", text or ""))
+
+
+class Gate:
+    def __init__(self, new, old, spec, support):
+        self.new, self.old, self.spec = new, old, spec
+        self.release = json.loads((new / "release.json").read_text())
+        self.engine = self.release["engine"]
+        self.support = support["engines"][self.engine]
+        self.bad, self.good, self.lines = [], 0, []
+        self.features = {}                                 # tpr sha256 -> features
+        self.covered = collections.defaultdict(set)        # feature -> cards with a judged case
+        self.refused, self.n_refusals = set(), 0
+
+    def tell(self, name, ok, why=""):
+        if ok:
+            self.good += 1
+        else:
+            self.bad.append((name, why))
+        return bool(ok)
+
+    def receipts(self, kind, root=None):
+        root = root or self.new
+        out = {}
+        for f in sorted((root / kind).glob("*.json")):
+            try:
+                out[f.stem] = json.loads(f.read_text())
+            except ValueError as e:
+                self.tell(f"{kind}/{f.stem}", False, f"unreadable: {e}")
+        return out
+
+    def image(self, name, receipt):
+        """A receipt has to name this image, and no other."""
+        mine = {self.release["image_sha256"], self.release["libgromacs_sha256"]}
+        if "sifs" in receipt:                              # a timing receipt names several images
+            found = {receipt["sifs"].get(self.engine, {}).get("sha256")}
+        else:
+            found = {n[k] for _, n in walk(receipt) for k in HASHES if k in n}
+        return self.tell(f"{name}: image", bool(found) and found <= mine, f"names {sorted(str(f)[:12] for f in found) or 'no image'}, not {self.release['image_sha256'][:12]}")
+
+    def chain(self, name, line, need=True):
+        """No failure flag, no fallback, and one unbranched chain of kernels in every recorded graph."""
+        p = path_line(line)
+        if not p:
+            return self.tell(f"{name}: path", not need, "no GMX5X_PATH_END line")
+        ok = p.get("flags") == "0x0" and p.get("fallbacks", "0") == "0" and p.get("all_serial", "1") == "1"
+        nodes, edges = int(p.get("graph_nodes", 0)), int(p.get("graph_edges", 0))
+        return self.tell(f"{name}: path", ok and (nodes == 0 or edges + 1 == nodes), f"flags {p.get('flags')}, fallbacks {p.get('fallbacks')}, serial {p.get('all_serial')}, {nodes} nodes and {edges} edges")
+
+    # the parts
+
+    def provenance(self):
+        r = self.release
+        for k in ("patch_sha256", "image_sha256", "gmx_sha256", "libgromacs_sha256"):
+            self.tell(f"release: {k}", bool(re.fullmatch(r"[0-9a-f]{64}", str(r.get(k)))), f"{r.get(k)}")
+        patch = self.new / r.get("patch", "")
+        self.tell("release: patch file", patch.is_file() and sha256(patch) == r.get("patch_sha256"), f"{patch.name} is missing or has another checksum")
+        listed = {}
+        sums = self.new / "SHA256SUMS.txt"
+        if self.tell("release: SHA256SUMS.txt", sums.is_file(), "missing"):
+            listed = {n.strip().lstrip("*"): h for h, n in (line.split(None, 1) for line in sums.read_text().splitlines() if line.strip())}
+        for f in sorted(self.new.glob("*/*.json")):
+            n = str(f.relative_to(self.new))
+            self.tell(f"release: checksum of {n}", listed.get(n) == sha256(f), "not listed" if n not in listed else "changed after it was listed")
+        for n in listed:
+            self.tell(f"release: {n} is there", (self.new / n).is_file(), "listed, but missing")
+
+    def compiler(self):
+        want, found = self.spec["compiler"], self.receipts("compiler")
+        if not self.tell("compiler: report", len(found) == 1, f"{len(found)} reports"):
+            return
+        r = next(iter(found.values()))
+        self.tell("compiler: patch", r.get("patch_sha256") == self.release["patch_sha256"], "report of another patch")
+        self.tell("compiler: fast math", r.get("fast_math") == "OFF", f"{r.get('fast_math')}")
+        self.tell("compiler: patch applies without fuzz", r.get("fuzz0_clean") is True, f"{r.get('fuzz0_clean')}")
+        kernels = {}
+        for arch in want["arches"]:
+            for source, by in r.get("targets", {}).items():
+                t = by.get(arch, {})
+                self.tell(f"compiler: {source} {arch}", t.get("spills") == 0 and t.get("warnings") == 0 and t.get("kernels", 0) > 0, f"{t.get('kernels', 'no')} kernels, {t.get('spills')} spills, {t.get('warnings')} warnings")
+                kernels[arch] = kernels.get(arch, 0) + t.get("kernels", 0)
+        self.tell("compiler: same kernels for all", len(set(kernels.values())) == 1 and len(kernels) == len(want["arches"]), f"{kernels}")
+        self.lines.append(f"compiler   {len(kernels)} architectures, {max(kernels.values(), default=0)} kernels each")
+
+    def numbers(self, name, tree, ceilings=()):
+        """Compares every value of a receipt with its limit. Returns (number of checks, closest approach to a limit)."""
+        n, top = 0, 0.0
+        for path, node in walk(tree):
+            where = "/".join((name,) + path)
+            value, limit = node.get("value", node.get("mean")), node.get("limit")
+            if value is None or limit is None:
+                continue
+            n += 1
+            sound = number(value) and number(limit) and math.isfinite(value) and math.isfinite(limit) and limit >= 0
+            ok = sound and (value if "mean" in node else abs(value)) <= limit
+            for key, most in ceilings:
+                if path and path[-1] == key and sound and limit > most * (1 + 1e-9):
+                    self.tell(f"{where}: limit", False, f"{limit} is wider than {most}")
+            own = said(node)
+            self.tell(where, ok, f"{value} against {limit}")
+            if own is not None and own != ok:
+                self.tell(f"{where}: own verdict", False, f"the receipt says {'PASS' if own else 'FAIL'}, its numbers say {'PASS' if ok else 'FAIL'}")
+            if ok and limit > 0:
+                top = max(top, abs(value) / limit)
+        return n, top
+
+    def judge(self):
+        for f in self.receipts("census").values():
+            for c in f.values():
+                self.features[c["sha256"]] = c
+        got = self.receipts("judge")
+        ceilings = list(self.spec["judge"]["ceilings"].items())
+        for card in self.spec["cards"]:
+            mine = {k: r for k, r in got.items() if k.split(".")[0] == card}
+            self.tell(f"judge/{card}: receipts", mine, "none")
+            total, n_cases, top = 0, 0, 0.0
+            for k, r in mine.items():
+                self.image(f"judge/{k}", r)
+                for name, c in cases(r).items():
+                    if c.get("kind") == "refusal":
+                        self.refusal(f"judge/{k}/{name}", c)
+                        continue
+                    before = len(self.bad)
+                    n, t = self.numbers(f"judge/{k}/{name}", c, ceilings)
+                    self.tell(f"judge/{k}/{name}: has numbers", n > 0, "no value with a limit")
+                    for line in [c[q] for q in ("path_end",) if q in c]:
+                        self.chain(f"judge/{k}/{name}", line)
+                    if said(c) is False and len(self.bad) == before:
+                        self.tell(f"judge/{k}/{name}: own verdict", False, "the receipt says FAIL, no number shows why")
+                    total, n_cases, top = total + n, n_cases + 1, max(top, t)
+                    if len(self.bad) == before:
+                        for feature in self.features.get(c.get("tpr_sha256"), {}).get("features", []):
+                            self.covered[feature].add(card)
+            self.lines.append(f"judge      {card:9s} {n_cases} cases, {total} checks, closest to a limit {top:.0%}")
+        self.known("judge", got, lambda r: set(cases(r)))
+
+    def known(self, kind, got, names):
+        """Everything that the last release was tested with has to be there again."""
+        if not self.old:
+            return
+        for k, r in self.receipts(kind, self.old).items():
+            missing = sorted(names(r) - (names(got[k]) if k in got else set()))
+            self.tell(f"{kind}/{k}: all cases of the last release", not missing, f"missing: {', '.join(missing[:6])}{f' and {len(missing) - 6} more' if len(missing) > 6 else ''}")
+
+    def drift(self):
+        want, got = self.spec["drift"], self.receipts("drift")
+        for card in want["cards"]:
+            self.tell(f"drift/{card}: receipt", card in got, "none")
+        for card, r in got.items():
+            self.image(f"drift/{card}", r)
+            far = 0.0
+            for name, row in r["rows"].items():
+                where = f"drift/{card}/{name}"
+                row = {k: v for k, v in row.items() if not re.fullmatch(r"v\d+(_\w+)?", k)}          # values of older engines for comparison
+                per_kilo = [k for k in row if k.endswith("drift_per_1000_beads") or k == "drift_without_barostat_work_per_1000_beads"]
+                if per_kilo:                               # one number; next to a stock run that drifts upwards at most 15 more than that
+                    value, limit, stock = row[per_kilo[0]], row["limit"], row.get("stock_last_log_value")
+                    most = want["constant_volume"] if stock is None else stock + want["above_stock"]
+                    sound = (stock is None or stock > 0) and not row.get("problems") and all(row.get("checks", {}).values())
+                    ok = self.tell(where, sound and value <= limit <= most + 0.051, f"{value} against {limit}, stock {stock}, problems {row.get('problems')}")
+                    top = value / limit
+                else:
+                    n, top = self.numbers(where, row)
+                    ok = self.tell(f"{where}: both ensembles", n == 2, f"{n} of 2 numbers")
+                    for key, most in (("nvt_drift", "constant_volume"), ("npt_minus_nvt", "added_by_pressure")):
+                        limit, most = row.get(key, {}).get("limit", math.inf), want[most] * row["beads"] / 1000
+                        self.tell(f"{where}/{key}: limit", limit <= most + 0.051, f"{limit} is wider than {most:.1f}")
+                far = max(far, top)
+                if row.get("verdict") != "PASS" and ok:
+                    self.tell(f"{where}: own verdict", False, f"the receipt says {row.get('verdict')}")
+                used = row.get("paths", {})
+                self.tell(f"{where}: path", set(used.get("flags", {})) == {"0x0"} and set(used.get("fallbacks", {})) == {"0"}, f"flags {list(used.get('flags', {}))}, fallbacks {list(used.get('fallbacks', {}))}")
+            self.lines.append(f"drift      {card:9s} {len(r['rows'])} systems, closest to a limit {far:.0%}")
+        self.known("drift", got, lambda r: set(r["rows"]))
+
+    def speed(self):
+        want, got, last = self.spec["speed"], self.receipts("speed"), self.release.get("previous_engine")
+        for card in self.spec["cards"]:
+            self.tell(f"speed/{card}: receipt", card in got, "none")
+        for card, r in got.items():
+            self.image(f"speed/{card}", r)
+            ratios = {}
+            for row in r["rows"]:
+                where, new, old = f"speed/{card}/{row['id']}", row["variants"].get(self.engine), row["variants"].get(last)
+                if not self.tell(f"{where}: measured", new, "no measurement"):
+                    continue
+                for leg in new["leg_metas"]:
+                    self.chain(f"{where}/{leg['round']}-{leg['leg']}", leg["path_end"])
+                if old and row.get("compare", True):
+                    ratios[row["id"]] = old["us_per_step_med"] / new["us_per_step_med"]
+                    self.tell(where, ratios[row["id"]] >= want["each_row"], f"{ratios[row['id']]:.3f} times the speed of {last}, at least {want['each_row']}")
+            if self.tell(f"speed/{card}: rows compared", len(ratios) >= want["rows"], f"{len(ratios)} of {want['rows']}"):
+                mean = math.exp(sum(map(math.log, ratios.values())) / len(ratios))
+                self.tell(f"speed/{card}: mean", mean >= want["card_mean"], f"{mean:.3f}, at least {want['card_mean']}")
+                self.lines.append(f"speed      {card:9s} {len(ratios)} systems, {mean:.3f} times {last} (slowest {min(ratios.values()):.3f})")
+        self.known("speed", got, lambda r: {row["id"] for row in r["rows"]})
+
+    def workflow(self):
+        want, got = self.spec["workflow"], self.receipts("workflow")
+        for card in want["cards"]:
+            self.tell(f"workflow/{card}: receipt", card in got, "none")
+        for card, r in got.items():
+            self.image(f"workflow/{card}", r)
+            steps = 0
+            for name, c in cases(r).items():
+                self.tell(f"workflow/{card}/{name}: stages", c.get("stages"), "no stages")
+                for stage in c.get("stages", []):
+                    where = f"workflow/{card}/{name}/{stage['name']}"
+                    self.tell(where, stage.get("exit_code") == stage.get("expected_exit_code", 0) and all(stage.get("facts", {"none": False}).values()),
+                              f"exit code {stage.get('exit_code')}, not true: {[k for k, v in stage.get('facts', {}).items() if not v]}")
+                    if stage.get("engine", True):
+                        self.chain(where, stage.get("path_end"))
+                    steps += stage.get("steps", 0)
+            self.lines.append(f"workflow   {card:9s} {len(cases(r))} archetypes, {steps / 1e6:.1f} million steps")
+            missing = sorted(set(want["archetypes"]) - set(cases(r)))
+            self.tell(f"workflow/{card}: all archetypes", not missing, f"missing: {', '.join(missing)}")
+        self.known("workflow", got, lambda r: set(cases(r)))
+
+    def plumed(self):
+        want, got = self.spec["plumed"], self.receipts("plumed")
+        if self.engine not in want.get("engines", [self.engine]):
+            return
+        seen = set()
+        for card in want["cards"]:
+            self.tell(f"plumed/{card}: receipt", card in got, "none")
+        for card, r in got.items():
+            self.image(f"plumed/{card}", r)
+            build = r.get("plumed", {})
+            version = [int(q) for q in re.findall(r"\d+", str(build.get("version", "")))[:2]]
+            self.tell(f"plumed/{card}: build", version >= want["version"] and build.get("libtorch") is True, f"PLUMED {build.get('version')}, libtorch {build.get('libtorch')}")
+            total, top = 0, 0.0
+            for name, c in cases(r).items():
+                where, before = f"plumed/{card}/{name}", len(self.bad)
+                n, t = self.numbers(where, c, list(want["ceilings"].items()))
+                total, top = total + n, max(top, t)
+                missing = sorted(q for q in want["cases"].get(name, []) if not {"value", "limit"} <= set(c.get("checks", {}).get(q, {})))
+                self.tell(f"{where}: complete", n > 0 and not missing, f"no number for {', '.join(missing) or 'anything'}")
+                self.chain(where, c.get("path_end"))
+                if len(self.bad) == before:
+                    seen |= set(self.features.get(c.get("script_sha256"), {}).get("features", []))
+            missing = sorted(set(want["cases"]) - set(cases(r)))
+            self.tell(f"plumed/{card}: all cases", not missing, f"missing: {', '.join(missing)}")
+            self.lines.append(f"plumed     {card:9s} {len(cases(r))} cases, {total} checks, closest to a limit {top:.0%}")
+        for f in want["features"]:
+            self.tell(f"coverage: {f}", f in seen, "in no script that passed")
+        self.known("plumed", got, lambda r: set(cases(r)))
+
+    def refusal(self, where, c):
+        """An input that has to be refused: with a reason, with an exit code, and before any file is written."""
+        if "checks" in c:                                  # the judge's form: one verdict per question
+            ok, text = bool(c["checks"]) and all(said(q) for q in c["checks"].values()), f"not true: {[k for k, q in c['checks'].items() if not said(q)]}"
+        else:
+            ok, text = c.get("exit_code") not in (0, None) and c.get("reason") and c.get("files_written") == 0, f"exit code {c.get('exit_code')}, reason {c.get('reason')!r}, {c.get('files_written')} files written"
+        self.n_refusals += 1
+        if self.tell(where, ok, text):
+            out = [f for f in self.features.get(c.get("tpr_sha256"), {}).get("features", []) if f not in self.support["accept"]]
+            if len(out) == 1:                              # only then the test shows that this one is noticed
+                self.refused.add(out[0])
+
+    def refusals(self):
+        for k, r in self.receipts("refusals").items():
+            self.image(f"refusals/{k}", r)
+            for name, c in cases(r).items():
+                self.refusal(f"refusals/{k}/{name}", c)
+        self.lines.append(f"refusals   {self.n_refusals} inputs")
+
+    def mutations(self):
+        found = [(k, name, c) for k, r in self.receipts("mutations").items() for name, c in cases(r).items()] or \
+                [(k, name, c) for k, r in self.receipts("mutations").items() for name, c in r.items() if isinstance(c, dict) and "detected" in c]
+        self.tell("mutations: receipts", found, "none")
+        for k, name, c in found:
+            self.tell(f"mutations/{k}/{name}", c.get("detected") is True, "the planted error was not found")
+        self.lines.append(f"mutations  {len(found)} planted errors")
+
+    def coverage(self):
+        need = self.spec["coverage"]["cards"]
+        for f in self.support["accept"]:
+            self.tell(f"coverage: {f}", len(self.covered[f]) >= need, f"judged on {len(self.covered[f])} cards, {need} needed")
+        for f in self.support["refuse"]:
+            self.tell(f"coverage: {f} is refused", f in self.refused, "no test")
+        done = sum(len(self.covered[f]) >= need for f in self.support["accept"])
+        self.lines.append(f"coverage   {done} of {len(self.support['accept'])} features judged on {need} or more cards, {len(self.refused & set(self.support['refuse']))} of {len(self.support['refuse'])} refusals tested")
+
+    def run(self):
+        for part in (self.provenance, self.compiler, self.judge, self.drift, self.speed, self.workflow, self.plumed, self.refusals, self.mutations, self.coverage):
+            part()
+        rulings, open_, ruled = {r["check"]: r for r in self.release.get("rulings", [])}, [], []
+        for name, why in self.bad:
+            r = rulings.pop(name, None)
+            (ruled if r and name.startswith(RULED) and r.get("by") and r.get("why") else open_).append((name, why, r))
+        open_ += [(f"ruling: {name}", "nothing failed there, or the check can't be ruled", None) for name in rulings]
+        return open_, ruled
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("release", type=pathlib.Path)
+    ap.add_argument("--previous", type=pathlib.Path, help="folder of the last release in the same form")
+    ap.add_argument("--spec", type=pathlib.Path, default=HERE / "gate_spec.json")
+    ap.add_argument("--support", type=pathlib.Path, default=HERE / "support.json")
+    ap.add_argument("--json", type=pathlib.Path)
+    ap.add_argument("--all", action="store_true", help="print every failed check, not the first 40")
+    a = ap.parse_args()
+    try:
+        g = Gate(a.release, a.previous, json.loads(a.spec.read_text()), json.loads(a.support.read_text()))
+        open_, ruled = g.run()
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
+        print(f"RELEASE_QUAL_GATE_ERROR {type(e).__name__}: {e}", file=sys.stderr)
+        return 2
+    if not a.previous:
+        open_.append(("release: compared with the last one", "no --previous folder", None))
+    print("\n".join(g.lines))
+    for name, why, r in ruled:
+        print(f"RULED  {name}: {why}. Accepted by {r['by']}: {r['why']}")
+    for name, why, _ in open_ if a.all else open_[:40]:
+        print(f"FAIL   {name}: {why}")
+    if len(open_) > 40 and not a.all:
+        print(f"       and {len(open_) - 40} more, see --all")
+    verdict = f"{'FAIL' if open_ else 'PASS'} {g.engine} {g.release['image_sha256'][:12]}: {g.good} checks passed, {len(open_)} failed, {len(ruled)} accepted by a ruling; rules {sha256(a.spec)[:8]} {sha256(a.support)[:8]}"
+    print(f"RELEASE_QUAL_GATE_{verdict}")
+    if a.json:
+        a.json.write_text(json.dumps({"verdict": verdict, "summary": g.lines, "failed": [x[:2] for x in open_], "ruled": [(n, w, r["by"], r["why"]) for n, w, r in ruled]}, indent=1) + "\n")
+    return 1 if open_ else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

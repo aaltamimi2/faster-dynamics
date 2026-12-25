@@ -1,0 +1,190 @@
+#!/usr/bin/env python3
+"""Tests of the release gate: a small complete release has to pass, and every planted error has to be found by the check that is meant for it.
+
+    selftest_gate.py            about two seconds, no run input and no GPU needed"""
+import copy
+import hashlib
+import json
+import pathlib
+import subprocess
+import sys
+import tempfile
+
+HERE = pathlib.Path(__file__).resolve().parent
+SPEC, SUPPORT = json.loads((HERE / "gate_spec.json").read_text()), json.loads((HERE / "support.json").read_text())
+V79, CARDS, ARCHES = SUPPORT["engines"]["v79"], list(SPEC["cards"]), SPEC["compiler"]["arches"]
+IMAGE, OTHER = "1" * 64, "2" * 64
+END = "GMX5X_PATH_END renewals=5 flags=0x0 graph_nodes=133 graph_edges=132 all_serial=1 fallbacks=0"
+SPEC["workflow"]["archetypes"] = ["CHAIN_1", "SLAB_1"]
+
+
+def tpr(n):
+    return hashlib.sha256(str(n).encode()).hexdigest()
+
+
+def release():
+    """All receipts of a good release, as {file: content}."""
+    r = {"release.json": {"engine": "v79", "previous_engine": "v78", "patch": "engine.patch", "patch_sha256": hashlib.sha256(b"patch").hexdigest(), "image_sha256": IMAGE,
+                          "gmx_sha256": "3" * 64, "libgromacs_sha256": "4" * 64, "rulings": []}}
+    unit = {"kernels": 9, "spills": 0, "warnings": 0}
+    r["compiler/report.json"] = {"patch_sha256": r["release.json"]["patch_sha256"], "fast_math": "OFF", "fuzz0_clean": True, "targets": {"engine.cu": {a: dict(unit) for a in ARCHES}}}
+    r["census/kit.json"] = {**{f"a{i}.tpr": {"sha256": tpr(f"a{i}"), "features": V79["accept"][i::4]} for i in range(4)},
+                            **{f"r{i}.tpr": {"sha256": tpr(f"r{i}"), "features": ["types_32", f]} for i, f in enumerate(V79["refuse"])}}
+    for c in CARDS:
+        r[f"judge/{c}.json"] = {"engine": {"libgromacs_sha256": "4" * 64}, "cases": {
+            f"a{i}": {"tpr_sha256": tpr(f"a{i}"), "pass": True, "path_end": END, "checks": {"relF": {"value": 2e-6, "limit": 1e-5, "pass": True}, "energy": {"value": -0.2, "limit": 0.5, "pass": True}}} for i in range(4)}}
+        r[f"speed/{c}.json"] = {"sifs": {"v79": {"sha256": IMAGE}, "v78": {"sha256": OTHER}}, "rows": [
+            {"id": f"R{i:02d}", "variants": {"v79": {"us_per_step_med": 20.0, "leg_metas": [{"round": 0, "leg": "long", "path_end": END}]}, "v78": {"us_per_step_med": 20.4, "leg_metas": []}}} for i in range(12)]}
+    good = {"flags": {"0x0": 9}, "fallbacks": {"0": 9}}
+    for c in SPEC["drift"]["cards"]:
+        r[f"drift/{c}.json"] = {"sif_sha256": IMAGE, "rows": {
+            "bulk/a": {"verdict": "PASS", "beads": 10000, "nvt_drift": {"mean": 50.0, "limit": 150.0}, "npt_minus_nvt": {"mean": -5.0, "limit": 726.0}, "paths": good},
+            "dihedrals/b": {"verdict": "PASS", "beads": 10000, "npt_drift_per_1000_beads": 80.0, "limit": 95.0, "stock_last_log_value": 80.0, "paths": good}}}
+    for c in SPEC["workflow"]["cards"]:
+        r[f"workflow/{c}.json"] = {"image_sha256": IMAGE, "cases": {n: {"stages": [{"name": "run", "exit_code": 0, "facts": {"steps": True, "census": True}, "path_end": END, "steps": 1000}]} for n in SPEC["workflow"]["archetypes"]}}
+    r["refusals/options.json"] = {"image_sha256": IMAGE, "cases": {f: {"tpr_sha256": tpr(f"r{i}"), "exit_code": 1, "reason": f, "files_written": 0} for i, f in enumerate(V79["refuse"])}}
+    r["census/scripts.json"] = {f"s{i}.dat": {"sha256": tpr(f"s{i}"), "features": SPEC["plumed"]["features"][i::len(SPEC["plumed"]["cases"])]} for i in range(len(SPEC["plumed"]["cases"]))}
+    for c in SPEC["plumed"]["cards"]:
+        r[f"plumed/{c}.json"] = {"image_sha256": IMAGE, "plumed": {"version": "2.9.0", "libtorch": True}, "cases": {
+            n: {"script_sha256": tpr(f"s{i}"), "path_end": END, "checks": {q: {"value": 0, "limit": SPEC["plumed"]["ceilings"].get(q, 1e-3)} for q in checks}} for i, (n, checks) in enumerate(SPEC["plumed"]["cases"].items())}}
+    r["mutations/judge.json"] = {"wrong sign": {"detected": True}, "lost pair": {"detected": True}}
+    return r
+
+
+def write(root, files, patch=b"patch", unlisted=(), stale=()):
+    sums = ""
+    for name, content in files.items():
+        f = root / name
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text(json.dumps(content))
+        if "/" in name and name not in unlisted:
+            sums += f"{('0' * 64) if name in stale else hashlib.sha256(f.read_bytes()).hexdigest()}  {name}\n"
+    (root / "SHA256SUMS.txt").write_text(sums)
+    (root / "engine.patch").write_bytes(patch)
+
+
+def gate(files, previous=None, **how):
+    with tempfile.TemporaryDirectory() as d:
+        d = pathlib.Path(d)
+        write(d / "new", files, **how)
+        write(d / "old", previous or release())
+        (d / "spec.json").write_text(json.dumps(SPEC))
+        p = subprocess.run([sys.executable, "-B", "-I", str(HERE / "cg_v79_release_qual_gate.py"), str(d / "new"), "--previous", str(d / "old"), "--spec", str(d / "spec.json"), "--all"], capture_output=True, text=True)
+        return p.returncode, p.stdout + p.stderr
+
+
+def at(tree, path):
+    *way, last = path
+    for k in way:
+        tree = tree[k]
+    return tree, last
+
+
+PLANTED = [      # what is wrong, file, place in it, new value (None = delete), text that the gate has to print
+    ("spill on one architecture", "compiler/report.json", ("targets", "engine.cu", "sm_90", "spills"), 4, "compiler: engine.cu sm_90"),
+    ("warning", "compiler/report.json", ("targets", "engine.cu", "sm_70", "warnings"), 1, "compiler: engine.cu sm_70"),
+    ("architecture missing", "compiler/report.json", ("targets", "engine.cu", "sm_75"), None, "compiler: engine.cu sm_75"),
+    ("one kernel less", "compiler/report.json", ("targets", "engine.cu", "sm_86", "kernels"), 8, "compiler: same kernels"),
+    ("fast math", "compiler/report.json", ("fast_math",), "ON", "compiler: fast math"),
+    ("report of another patch", "compiler/report.json", ("patch_sha256",), OTHER, "compiler: patch"),
+    ("no image checksum", "release.json", ("image_sha256",), "latest", "release: image_sha256"),
+    ("force error too large, own verdict PASS", "judge/v100.json", ("cases", "a0", "checks", "relF", "value"), 2e-5, "judge/v100/a0/checks/relF"),
+    ("limit widened", "judge/v100.json", ("cases", "a0", "checks", "relF", "limit"), 1e-4, "is wider than"),
+    ("value is not a number", "judge/v100.json", ("cases", "a0", "checks", "energy", "value"), float("nan"), "judge/v100/a0/checks/energy"),
+    ("negative value beyond the limit", "judge/v100.json", ("cases", "a1", "checks", "energy", "value"), -0.6, "judge/v100/a1/checks/energy"),
+    ("receipt says FAIL, numbers fine", "judge/v100.json", ("cases", "a1", "pass"), False, "judge/v100/a1: own verdict"),
+    ("case without numbers", "judge/v100.json", ("cases", "a1", "checks"), {}, "judge/v100/a1: has numbers"),
+    ("case of the last release missing", "judge/v100.json", ("cases", "a3"), None, "judge/v100: all cases of the last release"),
+    ("another engine was judged", "judge/v100.json", ("engine", "libgromacs_sha256"), OTHER, "judge/v100: image"),
+    ("branched graph", "judge/v100.json", ("cases", "a0", "path_end"), END.replace("edges=132", "edges=133"), "judge/v100/a0: path"),
+    ("silent fallback", "judge/v100.json", ("cases", "a0", "path_end"), END.replace("fallbacks=0", "fallbacks=1"), "judge/v100/a0: path"),
+    ("failure flag", "speed/a100.json", ("rows", 3, "variants", "v79", "leg_metas", 0, "path_end"), END.replace("flags=0x0", "flags=0x700002"), "speed/a100/R03/0-long: path"),
+    ("one system slower", "speed/a100.json", ("rows", 3, "variants", "v79", "us_per_step_med"), 21.0, "speed/a100/R03"),
+    ("system not measured", "speed/a100.json", ("rows", 3, "variants", "v79"), None, "speed/a100/R03: measured"),
+    ("timing of another image", "speed/a100.json", ("sifs", "v79", "sha256"), OTHER, "speed/a100: image"),
+    ("drift above its limit", "drift/v100.json", ("rows", "bulk/a", "nvt_drift", "mean"), 151.0, "drift/v100/bulk/a/nvt_drift"),
+    ("drift limit widened", "drift/v100.json", ("rows", "bulk/a", "nvt_drift", "limit"), 200.0, "nvt_drift: limit"),
+    ("more than 15 above stock", "drift/v100.json", ("rows", "dihedrals/b", "npt_drift_per_1000_beads"), 96.0, "drift/v100/dihedrals/b"),
+    ("stock run drifts downwards", "drift/v100.json", ("rows", "dihedrals/b", "stock_last_log_value"), -5.0, "drift/v100/dihedrals/b"),
+    ("drift run with a flag", "drift/v100.json", ("rows", "bulk/a", "paths", "flags"), {"0x0": 8, "0x1": 1}, "drift/v100/bulk/a: path"),
+    ("only one ensemble", "drift/v100.json", ("rows", "bulk/a", "npt_minus_nvt"), None, "both ensembles"),
+    ("workflow stage failed", "workflow/v100.json", ("cases", "SLAB_1", "stages", 0, "exit_code"), 1, "workflow/v100/SLAB_1/run"),
+    ("interactions lost at the import", "workflow/v100.json", ("cases", "SLAB_1", "stages", 0, "facts", "census"), False, "workflow/v100/SLAB_1/run"),
+    ("archetype missing", "workflow/v100.json", ("cases", "SLAB_1"), None, "workflow/v100: all archetypes"),
+    ("unsupported input accepted", "refusals/options.json", ("cases", V79["refuse"][0], "exit_code"), 0, f"coverage: {V79['refuse'][0]} is refused"),
+    ("refused after writing files", "refusals/options.json", ("cases", V79["refuse"][1], "files_written"), 2, f"refusals/options/{V79['refuse'][1]}"),
+    ("refused without a reason", "refusals/options.json", ("cases", V79["refuse"][1], "reason"), "", f"refusals/options/{V79['refuse'][1]}"),
+    ("PLUMED without libtorch", "plumed/v100.json", ("plumed", "libtorch"), False, "plumed/v100: build"),
+    ("PLUMED too old", "plumed/v100.json", ("plumed", "version"), "2.8.3", "plumed/v100: build"),
+    ("PLUMED case missing", "plumed/v100.json", ("cases", "opes"), None, "plumed/v100: all cases"),
+    ("bias virial not compared", "plumed/v100.json", ("cases", "npt_bias_virial", "checks", "virial"), None, "plumed/v100/npt_bias_virial: complete"),
+    ("bias virial wrong", "plumed/v100.json", ("cases", "npt_bias_virial", "checks", "virial", "value"), 0.5, "plumed/v100/npt_bias_virial/checks/virial"),
+    ("hills lost at a restart", "plumed/v100.json", ("cases", "stop_and_resume", "checks", "lost_hills", "value"), 1, "plumed/v100/stop_and_resume/checks/lost_hills"),
+    ("limit for lost hills opened", "plumed/v100.json", ("cases", "stop_and_resume", "checks", "lost_hills", "limit"), 2, "is wider than"),
+    ("PLUMED run falls back to the CPU", "plumed/v100.json", ("cases", "ml_cv_walls", "path_end"), END.replace("fallbacks=0", "fallbacks=1"), "plumed/v100/ml_cv_walls: path"),
+    ("PLUMED action that no script has", "census/scripts.json", ("s0.dat", "features"), [], "coverage: " + SPEC["plumed"]["features"][0]),
+    ("judge blind to a planted error", "mutations/judge.json", ("lost pair", "detected"), False, "mutations/judge/lost pair"),
+    ("no mutation tests", "mutations/judge.json", ("wrong sign",), None, None),
+]
+
+
+def main():
+    bad = 0
+
+    def test(name, ok, text=""):
+        nonlocal bad
+        bad += not ok
+        print(f"{'ok  ' if ok else 'FAIL'} {name}" + ("" if ok else f"\n{text}"))
+
+    code, text = gate(release())
+    test("a complete release passes", code == 0 and "GATE_PASS" in text, text)
+    for name, file, path, value, need in PLANTED:
+        if need is None:
+            continue
+        r = copy.deepcopy(release())
+        node, last = at(r[file], path)
+        if value is None:
+            del node[last]
+        else:
+            node[last] = value
+        code, text = gate(r)
+        test(name, code == 1 and any(line.startswith("FAIL") and need in line for line in text.splitlines()), text)
+    for name, drop, need in (("card missing", f"judge/{CARDS[1]}.json", f"judge/{CARDS[1]}: receipts"), ("no drift receipt", "drift/v100.json", "drift/v100: receipt"), ("no timing", "speed/h100.json", "speed/h100: receipt"), ("no PLUMED runs", "plumed/rtx4080.json", "plumed/rtx4080: receipt"),
+                             ("no compiler report", "compiler/report.json", "compiler: report"), ("no mutation tests", "mutations/judge.json", "mutations: receipts"), ("no census", "census/kit.json", "coverage: ")):
+        r = release()
+        del r[drop]
+        code, text = gate(r)
+        test(name, code == 1 and need in text, text)
+    r = release()                                                                     # a feature that only one card has seen
+    for c in CARDS[1:]:
+        del r[f"judge/{c}.json"]["cases"]["a2"]
+    code, text = gate(r, previous=r)
+    test("feature judged on one card only", code == 1 and f"coverage: {V79['accept'][2]}" in text, text)
+    test("receipt changed after it was listed", (lambda q: q[0] == 1 and "changed after it was listed" in q[1])(gate(release(), stale=("judge/v100.json",))))
+    test("receipt that nobody listed", (lambda q: q[0] == 1 and "not listed" in q[1])(gate(release(), unlisted=("judge/v100.json",))))
+    test("another patch file", (lambda q: q[0] == 1 and "release: patch file" in q[1])(gate(release(), patch=b"other")))
+    r = release()
+    r["judge/v100.json"]["cases"]["a1"]["checks"]["energy"].update(value=0.51)
+    del r["judge/v100.json"]["cases"]["a1"]["pass"], r["judge/v100.json"]["cases"]["a1"]["checks"]["energy"]["pass"]
+    rule = {"check": "judge/v100/a1/checks/energy", "by": "NEON", "why": "measured again"}
+    r["release.json"]["rulings"] = [rule]
+    code, text = gate(r)
+    test("a ruling accepts one number and stays visible", code == 0 and "RULED" in text and "1 accepted by a ruling" in text, text)
+    r["release.json"]["rulings"] = [{**rule, "by": ""}]
+    test("a ruling without a name counts for nothing", gate(r)[0] == 1)
+    r = release()
+    r["release.json"]["rulings"] = [rule]
+    test("a ruling for something that didn't fail", (lambda q: q[0] == 1 and "ruling: judge/v100" in q[1])(gate(r)))
+    r["compiler/report.json"]["targets"]["engine.cu"]["sm_90"]["spills"] = 4
+    r["release.json"]["rulings"] = [{**rule, "check": "compiler: engine.cu sm_90"}]
+    test("spills can't be ruled away", gate(r)[0] == 1)
+    r = release()
+    del r["judge/v100.json"]["cases"]
+    r["judge/v100.json"]["engine"] = 5
+    test("a broken receipt never passes", gate(r)[0] != 0)
+    print(f"{'FAIL' if bad else 'PASS'}: {bad} tests failed")
+    return bool(bad)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

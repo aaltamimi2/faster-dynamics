@@ -1,0 +1,242 @@
+#!/usr/bin/env python3
+"""Run inputs that the engine has to refuse, one for every feature on the refusal list of support.json.
+
+    refusals.py make STATES OUT [NAME ...]      NAME.tpr: the box TERM_1 with exactly one thing that the engine doesn't support
+    refusals.py run OUT RECEIPT.json            starts the engine on each of them (GMX, ENGINE as in plumed_kit.py)
+    refusals.py importer PROGRAM OUT [TPR|FOLDER ...]   only the importer, on the CPU: these have to be refused, the others taken. PROGRAM: import_check.cu
+
+The engine has to stop before its first step with a reason and an exit code other than 0, and no trajectory, energy or checkpoint file may exist afterwards.
+An input that runs all the same would be computed wrongly without anybody noticing, so this list is as important as the one of the supported features."""
+import json
+import os
+import pathlib
+import re
+import subprocess
+import sys
+import tempfile
+
+import numpy as np
+
+HERE = pathlib.Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import census  # noqa: E402
+from archetypes import settings  # noqa: E402
+from boxes import Kind, grompp, groups, index, retype, tile, write  # noqa: E402
+from suite import load, pull  # noqa: E402
+
+
+def mdp(**changes):
+    return lambda b: (b, {k.replace("_", "-"): v for k, v in changes.items()}, {}, "")
+
+
+def term(section, beads, text, **changes):
+    """One more interaction in the molecule G96_A."""
+    def f(b):
+        next(k for k in b.kinds if k.name == "G96_A").terms.append((section, beads, text))
+        return b, {k.replace("_", "-"): v for k, v in changes.items()}, {}, ""
+    return f
+
+
+def with_groups(n_t, n_com):
+    def f(b):
+        text, change = groups(b, n_t, n_com)
+        return b, change, text, ""
+    return f
+
+
+def pulling(*coordinates, beads=3, n=2, **more):
+    """`n` groups of neighbouring beads and these pull coordinates."""
+    def f(b):
+        parts = {f"G{i + 1}": np.arange(i * beads, (i + 1) * beads) for i in range(n)}
+        return b, {**pull([{"type": "umbrella", "geometry": "distance", "groups": ("G1", "G2"), **c} for c in coordinates], list(parts)), **{k.replace("_", "-"): v for k, v in more.items()}}, index(parts), ""
+    return f
+
+
+def large(n, terms, site=False):
+    """The last n beads of the solvent become one molecule with these interactions, all close together."""
+    def f(b):
+        s = b.solvent()
+        kind = Kind("LARGE")
+        kind.beads = [list(b.kinds[s].beads[0]) for _ in range(n)]
+        if site:
+            kind.beads[-1][1] = 0.0
+        if terms == "exclusions":
+            kind.excluded = {(0, i) for i in range(1, n)}
+        else:
+            kind.terms = terms
+        last = np.array([at for k, at in b.starts() if k == s][-n:])
+        order = np.concatenate([np.setdiff1d(np.arange(b.n), last), last])
+        b.x, b.v, b.map = b.x[order], b.v[order], b.map[order]
+        b.x[-n:] = b.x[-n] + np.random.default_rng(1).uniform(-0.2, 0.2, (n, 3))
+        b.kinds.append(kind)
+        b.run = [[k, c - n if k == s else c] for k, c in b.run] + [[len(b.kinds) - 1, 1]]
+        return b, {}, "", ""
+    return f
+
+
+def cmap(b):
+    k = next(k for k in b.kinds if k.name == "G96_A")
+    k.terms.append(("cmap", (0, 1, 2, 3, 4), "1"))
+    kinds = " ".join(f"T{b_[0]:03d}" for b_ in k.beads[:5])
+    values = "\\\n".join(" ".join(f"{0.1 * ((i * j) % 5):.1f}" for j in range(24)) for i in range(24))
+    return b, {}, "", f"[ cmaptypes ]\n{kinds} 1 24 24\\\n{values}\n"
+
+
+NO_P = {"pcoupl": "no"}
+ROWS = {
+    "acceleration": mdp(acc_grps="SOLV", accelerate="0.01 0 0"),
+    "angle_cross": term("angles", (0, 1, 2), "3 0.42 0.42 100"),
+    "angle_linear": term("angles", (0, 1, 2), "9 0.5 100"),
+    "angle_quartic": term("angles", (0, 1, 2), "6 110 1 1 1 1 1"),
+    "angle_table": term("angles", (0, 1, 2), "8 0 10"),
+    "angres": term("angle_restraints", (0, 1, 2, 3), "1 60 10 1"),
+    "angresz": term("angle_restraints_z", (0, 1), "1 60 10 1"),
+    "annealing": mdp(annealing="single", annealing_npoints=2, annealing_time="0 100", annealing_temp="300 310"),
+    "awh": pulling({"type": "external-potential", "potential-provider": "awh"}, awh="yes", awh_nstout=50000, awh_nbias=1, awh1_ndim=1, awh1_dim1_coord_index=1, awh1_dim1_start=0.3, awh1_dim1_end=2.0, awh1_dim1_force_constant=1000, awh1_dim1_diffusion=1e-3, awh1_error_init=5),
+    "bead_constraints_over_12": large(14, [("constraints", (0, i), "1 0.47") for i in range(1, 14)]),
+    "bead_exclusions_over_1023": large(1030, "exclusions"),
+    "beads_over_2M": lambda b: (tile(b, 6, 6, 6), {}, "", ""),
+    "bond_cubic": term("bonds", (0, 2), "4 0.7 100 10"),
+    "bond_morse": term("bonds", (0, 2), "3 0.7 50 2"),
+    "bond_table": term("bonds", (0, 2), "8 0 100"),
+    "com_angular": mdp(comm_mode="Angular"),
+    "com_groups_over_4": with_groups(1, 5),
+    "com_linear-acceleration-correction": mdp(comm_mode="Linear-acceleration-correction"),
+    "cos_acceleration": mdp(cos_acceleration=0.01),
+    "cutoff_out_of_range": mdp(rvdw=0.7, rcoulomb=0.7),
+    "deform": mdp(deform="0 0 0 0 0.0001 0", deform_init_flow="no", **NO_P),
+    "dih_cmap": cmap,
+    "dih_restricted": term("dihedrals", (0, 1, 2, 3), "10 70 5"),
+    "dih_table": term("dihedrals", (0, 1, 2, 3), "8 0 5"),
+    "dispcorr_allener": mdp(DispCorr="AllEner"),
+    "dispcorr_allenerpres": mdp(DispCorr="AllEnerPres"),
+    "disres": term("distance_restraints", (0, 3), "1 0 1 0.8 1.0 1.2 1.0", disre="simple"),
+    "electric_field": mdp(electric_field_x="0.1 0 0 0"),
+    "energy_groups_over_1": mdp(energygrps="SOLV G96_A"),
+    "epsilon_surface": mdp(coulombtype="PME", epsilon_surface=1),
+    "ewald_geometry": mdp(coulombtype="PME", ewald_geometry="3dc"),
+    "free_energy": mdp(free_energy="yes", couple_moltype="TRI_A", couple_lambda1="none", couple_intramol="yes", init_lambda=0.5, nstdhdl=100, calc_lambda_neighbors=0),
+    "integrator_bd": mdp(integrator="bd", bd_fric=1000, tcoupl="No", **NO_P),
+    "integrator_md-vv": mdp(integrator="md-vv", **NO_P),
+    "integrator_sd": mdp(integrator="sd", tcoupl="No"),
+    "intermolecular_interactions": lambda b: (b, {}, "", "END[ intermolecular_interactions ]\n[ bonds ]\n1 7 6 1.0 10\n"),
+    "lj_potential_switch": mdp(vdw_modifier="Potential-switch", rvdw_switch=0.9),
+    "lincs_out_of_range": mdp(lincs_iter=9),
+    "mts": mdp(mts="yes", mts_levels=2, mts_level2_factor=2, mts_level2_forces="dihedral"),
+    "orires": term("orientation_restraints", (0, 3), "1 1 1 3 1.0 1.0 1.0", orire="yes", orire_fc=1, orire_fitgrp="G96_A"),
+    "pairs_ljc_nb": term("pairs_nb", (0, 3), "1 0.1 -0.1 0.1 0.001"),
+    "parameter_not_finite": term("bonds", (0, 2), "6 nan 100"),
+    "periodic_molecules": mdp(periodic_molecules="yes"),
+    "polarization": term("polarization", (0, 2), "1 0.001"),
+    "pressure_off_diagonal": mdp(pcoupl="Berendsen", tau_p=5, pcoupltype="anisotropic", ref_p="1 1 1 0 0 0", compressibility="3e-4 3e-4 3e-4 1e-5 0 0"),
+    "pull_constraint": pulling({"type": "constraint"}),
+    "pull_coords_over_32": pulling(*[{}] * 33),
+    "pull_cosine": pulling({"dim": "N N Y"}, pull_group1_pbcatom=-1),
+    "pull_groups_over_64": pulling(*[{"geometry": "angle", "groups": tuple(f"G{4 * i + k}" for k in (1, 2, 3, 4))} for i in range(17)], n=68, beads=1),
+    "pull_transformation": pulling({}, {"geometry": "transformation", "expression": "2*x1", "groups": ()}),
+    "shake": mdp(constraint_algorithm="shake"),
+    "t_berendsen": mdp(tcoupl="berendsen"),
+    "t_groups_over_8": with_groups(9, 1),
+    "t_nose-hoover": mdp(tcoupl="nose-hoover"),
+    "site_parents_over_64": large(66, [("virtual_sitesn", (65,), "1 " + " ".join(str(i) for i in range(1, 66)))], site=True),
+    "types_over_2048": lambda b: (retype(b, 2060), {}, "", ""),
+    "vdwtype_pme": mdp(vdwtype="PME", ewald_rtol_lj=0.001),
+    "walls": mdp(pbc="xy", nwall=2, wall_type="9-3", wall_r_linpot=0.5, wall_atomtype="T000 T000", wall_density="5 5", **NO_P),
+}
+
+# The word in front of the engine's reason ("code: why", contract section 10): it never changes, so a crash or a stop for another reason doesn't count as a refusal.
+CODES = {"acceleration": "acceleration", "annealing": "annealing", "awh": "awh", "bead_constraints_over_12": "constraints", "bead_exclusions_over_1023": "exclusions", "beads_over_2M": "size",
+         "com_angular": "comm-mode", "com_groups_over_4": "comm-grps", "com_linear-acceleration-correction": "comm-mode", "cos_acceleration": "cos-acceleration", "cutoff_out_of_range": "rvdw",
+         "deform": "deform", "dispcorr_allener": "dispcorr", "dispcorr_allenerpres": "dispcorr", "electric_field": "electric-field", "energy_groups_over_1": "energygrps",
+         "epsilon_surface": "ewald-geometry", "ewald_geometry": "ewald-geometry", "free_energy": "free-energy", "integrator_bd": "integrator", "integrator_md-vv": "integrator",
+         "integrator_sd": "integrator", "intermolecular_interactions": "intermolecular", "lj_potential_switch": "vdw-modifier", "lincs_out_of_range": "lincs", "mts": "mts",
+         "parameter_not_finite": "topology|free-energy", "periodic_molecules": "periodic-molecules", "pressure_off_diagonal": "pressure-tensor", "pull_constraint": "pull-constraint", "pull_coords_over_32": "pull",
+         "pull_cosine": "pull-cosine", "pull_groups_over_64": "pull", "pull_transformation": "pull-transformation", "shake": "constraint-algorithm", "site_parents_over_64": "sites",
+         "t_berendsen": "tcoupl", "t_groups_over_8": "tc-grps", "t_nose-hoover": "tcoupl", "types_over_2048": "types", "vdwtype_pme": "vdwtype", "walls": "pbc"}
+FORCE_FIELD = "interaction"                          # all others: an interaction of the topology that the engine doesn't have
+
+
+def reason(name, text):
+    """The engine's reason if it is the right one, else nothing."""
+    m = re.search(rf"(?:^|[\s:])(?:{CODES.get(name, FORCE_FIELD)}): [^\n]+", text, re.M)
+    return m.group(0).strip(" :\n")[:300] if m else ""
+
+
+def make(states, out, wanted):
+    out.mkdir(parents=True, exist_ok=True)
+    table, wrong = json.load(open(HERE / "support.json"))["engines"]["v79"], 0
+    for name in wanted:
+        b, changes, _ = load(states, "TERM_1")
+        b, more, groups_text, top = ROWS[name](b)
+        stem = out / name
+        write(b, stem, settings(changes, {"nsteps": 1000, **more}), pairs=name != "types_over_2048")
+        text = pathlib.Path(f"{stem}.top").read_text()
+        if top:
+            text = text + top[3:] if top.startswith("END") else text.replace("[ moleculetype ]", top + "[ moleculetype ]", 1)
+            pathlib.Path(f"{stem}.top").write_text(text)
+        args = []
+        if groups_text:
+            pathlib.Path(f"{stem}.ndx").write_text(index({"System": np.arange(b.n)}) + groups_text)
+            args = ["-n", f"{stem}.ndx"]
+        try:
+            grompp(stem, *args, "-r", f"{stem}.g96", warnings=9)
+        except SystemExit as e:
+            reason = [q.strip() for q in str(e).splitlines() if q.strip() and not q.startswith(("---", "For more", "website"))]
+            print(f"{name:37s}NOT MADE: {' '.join(reason[-6:])[:400]}")
+            wrong += 1
+            continue
+        for q in ("top", "g96", "mdp", "ndx"):
+            pathlib.Path(f"{stem}.{q}").unlink(missing_ok=True)
+        c = census.census(f"{stem}.tpr")
+        extra = [f for f in c["features"] if f not in table["accept"]]
+        json.dump({"name": name, "tpr_sha256": c["sha256"], "features": sorted(c["features"]), "refused": extra}, open(f"{stem}.json", "w"), indent=1)
+        good = extra == [name]
+        wrong += not good
+        print(f"{name:37s}{'ok' if good else 'has ' + ', '.join(extra)}", flush=True)
+    left = sorted(set(table["refuse"]) - set(ROWS))
+    print(f"{len(wanted) - wrong} of {len(wanted)} inputs with exactly one unsupported feature. On the list without an input: {', '.join(left) or 'none'}. Never in a .tpr: {len(table['refuse_without_test'])}")
+    return wrong + len(left)
+
+
+def run(out, receipt):
+    env = {**os.environ, "GMX_MAXBACKUP": "-1", **dict(q.split("=", 1) for q in os.environ.get("ENGINE", "GMX5X_NATIVE=graph GMX5X_FULL=1 GMX_DD_SINGLE_RANK=0").split())}
+    cases, bad = {}, 0
+    for tpr in sorted(out.glob("*.tpr")):
+        with tempfile.TemporaryDirectory() as d:
+            try:
+                p = subprocess.run([os.environ.get("GMX", "gmx"), "-quiet", "mdrun", "-s", str(tpr), "-deffnm", "run", "-ntmpi", "1", "-nsteps", "200", "-pin", "off"], cwd=d, env=env, capture_output=True, text=True, timeout=300)
+                code, text = p.returncode, p.stderr + p.stdout
+            except subprocess.TimeoutExpired:
+                code, text = 0, ""
+            files = [q.name for q in pathlib.Path(d).iterdir() if q.suffix != ".log" and q.stat().st_size]
+        info = json.load(open(tpr.with_suffix(".json")))
+        why = reason(info["name"], text)
+        cases[info["name"]] = {"tpr_sha256": info["tpr_sha256"], "exit_code": code, "reason": why, "files_written": len(files)}
+        good = code != 0 and why and not files
+        bad += not good
+        print(f"{info['name']:37s}{'refused' if good else 'WRONG'}  code {code}, {len(files)} files, {cases[info['name']]['reason'][:120]}", flush=True)
+    json.dump({"image_sha256": os.environ.get("IMAGE_SHA256", ""), "cases": cases}, open(receipt, "w"), indent=1)
+    return bad
+
+
+def importer(program, out, accepted):
+    """The host part of the engine alone (import_check.cu): every input of this file has to be refused with its code, every other .tpr has to be taken."""
+    bad = 0
+    for tpr in sorted(out.glob("*.tpr")) + sorted(q for a in accepted for q in ([a] if a.is_file() else a.glob("*.tpr"))):
+        name, wanted = tpr.stem, tpr.parent == out
+        p = subprocess.run([str(program), str(tpr)], capture_output=True, text=True)
+        said = (p.stdout + p.stderr).strip().split("\t")
+        good = bool(reason(name, said[-1])) if wanted and said[1:2] == ["refused"] else not wanted and said[1:2] == ["ok"]
+        bad += not good
+        print(f"{name:37s}{'right' if good else 'WRONG'}  {'code ' + CODES.get(name, FORCE_FIELD) if wanted else 'has to be taken'} | {' '.join(said[1:])[:200] or f'code {p.returncode}'}", flush=True)
+    return bad
+
+
+if __name__ == "__main__":
+    if sys.argv[1:2] == ["make"] and len(sys.argv) > 3:
+        sys.exit(make(pathlib.Path(sys.argv[2]), pathlib.Path(sys.argv[3]), sys.argv[4:] or list(ROWS)))
+    if sys.argv[1:2] == ["run"] and len(sys.argv) == 4:
+        sys.exit(run(pathlib.Path(sys.argv[2]).resolve(), sys.argv[3]))
+    if sys.argv[1:2] == ["importer"] and len(sys.argv) > 3:
+        sys.exit(importer(pathlib.Path(sys.argv[2]).resolve(), pathlib.Path(sys.argv[3]).resolve(), [pathlib.Path(q).resolve() for q in sys.argv[4:]]))
+    sys.exit(__doc__)

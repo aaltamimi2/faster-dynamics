@@ -1,0 +1,277 @@
+#!/usr/bin/env python3
+"""Whole workflows on one card: the boxes of archetypes.py run as a user runs them, and stock's tools read what comes out.
+
+    qualify.py run STOCK OUT [NAME ...]                  needs the card
+    qualify.py check STOCK OUT CARD.json [NAME ...]      receipt workflow/CARD.json for the gate
+    qualify.py selftest FOLDER OUT                       planted errors; FOLDER has md.{tpr,edr,xtc,cpt,log} of any finished run
+
+STOCK/NAME/run.{tpr,edr}: input and energies of stock's own 10 ns, as the package of package.py brings them back.
+The launcher of the release gets the same command again and again, as from a queue:
+    start     stock's run input; SIGTERM after FIRST seconds has to give a checkpoint and exit code 99
+    resume    goes on from the checkpoint until the 10 ns (UNTIL: some boxes run longer) are complete: 99 after each further SIGTERM (every SLICE seconds), 0 at the end
+    extend    200 ps more with gmx convert-tpr -extend: exit code 0
+    read      stock's gmx dump and gmx check read the files: no frame missing or twice, all numbers finite, no warnings, the same averages as stock
+
+Averages: a difference counts if it is larger than TOLERANCE and stands out from the noise with 20, 10 and 5 blocks per run (Welch's t-test, one false alarm in 100 receipts).
+
+Environment: LAUNCHER = command of the release (".../gmx5x_hpc_run.sh" or "apptainer run --nv IMAGE.sif"), GMX = stock's gmx, ENGINE = more settings, IMAGE_SHA256,
+             FIRST (default 15) and SLICE (40) seconds, LOCK = file that stays locked during every start."""
+import collections
+import fcntl
+import json
+import math
+import os
+import pathlib
+import re
+import shlex
+import statistics
+import subprocess
+import sys
+
+import numpy as np
+
+HERE = pathlib.Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import census  # noqa: E402
+from plumed_kit import step_of  # noqa: E402
+
+EXTRA = 200                                            # ps of the extension
+UNTIL = {"TINY_1": 200000, "TINY_2": 200000}           # ps instead of stock's 10 ns: in a box this small V78 stopped at one list in about 80,000, which a short run rarely shows
+SMALL = ("TINY_2",)                              # V78 takes this input, but its lists can overflow in a box of 5.4 nm: the program has to choose the universal loop by itself
+TOLERANCE = {"Temperature": 0.3, "Pressure": 1.0}      # K, bar
+SHARE = 0.002                                          # of stock's value, for energies, density and box
+NAMES = ["Bond", "Angle", "LJ (SR)", "Coulomb (SR)", "Potential", "Temperature", "Pressure", "Density", "Box-X", "Box-Y", "Box-Z"]
+Energies = collections.namedtuple("Energies", "steps names value mean")
+
+
+def gmx(*args):
+    return subprocess.run([os.environ.get("GMX", "gmx"), "-quiet", *map(str, args)], capture_output=True, text=True)
+
+
+# ------------------------------------------------------------------------------------------------ running
+
+def closing(output, log):
+    """The line with which the engine ends, and the one that names its loop. V78's loop ends in its output, the universal loop in the log, where lines of earlier starts can still stand."""
+    text, log = output.read_text(errors="replace"), log.read_text(errors="replace") if log.exists() else ""
+    begin = max(log.rfind("\nGMX5X_ROUTE "), 0) or max(log.rfind("\nGMX5X_PATH loop="), 0)
+    now = log[begin:] if begin else ""
+    path, route = re.findall(r"^GMX5X_PATH_END .*$", text + "\n" + now, re.M), re.findall(r"^GMX5X_ROUTE .*$", now, re.M)
+    return path[-1].strip() if path else "", route[-1].strip() if route else ""
+
+
+def start(w, tpr, seconds):
+    """One start of the launcher, with SIGTERM after some seconds: exit code, whether it was stopped, the lines of closing()."""
+    n = len(list(w.glob("out.*")))
+    env = {**os.environ, "GMX_MAXBACKUP": "-1", **dict(q.split("=", 1) for q in os.environ.get("ENGINE", "").split())}
+    env.pop("GMX", None)
+    with open(os.environ.get("LOCK", w / "lock"), "a") as lock, open(w / f"out.{n:02d}", "w") as log:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        p = subprocess.Popen([*shlex.split(os.environ["LAUNCHER"]), "mdrun", "--cpt-file", "run.cpt", "-s", tpr, "-deffnm", "run", "-pin", "off"], cwd=w, env=env, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+        stopped = False
+        try:
+            p.wait(seconds)
+        except subprocess.TimeoutExpired:
+            stopped = True
+            p.terminate()
+            try:
+                p.wait(60)
+            except subprocess.TimeoutExpired:          # a run that ignores SIGTERM
+                os.killpg(p.pid, 9)
+                p.wait()
+    return p.returncode, stopped, *closing(w / f"out.{n:02d}", w / "run.log")
+
+
+def run(stock, out, name):
+    w = out / name
+    if (w / "stages.json").exists():
+        print(f"{name}: there already")
+        return 0
+    w.mkdir(parents=True)
+    first, slice_ = float(os.environ.get("FIRST", 15)), float(os.environ.get("SLICE", 40))
+    stages, done, tpr = [], 0, (stock / name / "run.tpr").resolve()
+    longer = w / "longer.tpr"
+    if name in UNTIL:
+        given, tpr = tpr, (w / "given.tpr").resolve()
+        if (p := gmx("convert-tpr", "-s", given, "-until", UNTIL[name], "-o", tpr)).returncode:
+            sys.exit(f"{name}: gmx convert-tpr failed:\n{p.stderr[-800:]}")
+    if (p := gmx("convert-tpr", "-s", tpr, "-extend", EXTRA, "-o", longer)).returncode:
+        sys.exit(f"{name}: gmx convert-tpr failed:\n{p.stderr[-800:]}")
+    for stage, file in ("start", tpr), ("resume", tpr), ("extend", longer.resolve()):
+        while True:
+            code, stopped, path, route = start(w, file, first if stage == "start" else slice_)
+            step = step_of(w / "run.cpt") if (w / "run.cpt").exists() else 0
+            stages.append({"name": stage, "exit_code": code, "expected_exit_code": 99 if stopped or stage == "start" else 0, "steps": step - done, "path_end": path, "route": route,
+                           "facts": {"checkpoint_goes_on": step > done, **({"universal_loop": " loop=universal" in route} if name in SMALL else {})}})
+            print(f"{name:9s}{stage:7s} exit code {code}, step {done:,d} to {step:,d}", flush=True)
+            done = step
+            if stage == "start" or code != 99 or len(stages) > 60:
+                break
+        if code != stages[-1]["expected_exit_code"]:
+            break
+    json.dump(stages, open(w / "stages.json", "w"), indent=1)
+    return int(any(q["exit_code"] != q["expected_exit_code"] for q in stages))
+
+
+# ------------------------------------------------------------------------------------------------ reading
+
+def energies(edr):
+    """All frames of an energy file: the values, and the averages since the frame before."""
+    steps, sums, rows, names, row = [], [], [], [], None
+    for line in gmx("dump", "-e", edr).stdout.splitlines():
+        if m := re.search(r"time:.*step:\s+(\d+)", line):
+            steps.append(int(m.group(1)))
+            row = {}
+            rows.append(row)
+        elif m := re.search(r"sum steps:\s+(\d+)", line):
+            sums.append(int(m.group(1)))
+        elif row is not None and (m := re.match(r"\s*(\S.*?)\s\s+([-+.\deEnaif]+)(?:\s+([-+.\deEnaif]+)\s+([-+.\deEnaif]+))?$", line)) and m.group(1) != "Component":
+            row[m.group(1)] = (float(m.group(2)), float(m.group(4)) if m.group(4) else None)
+    names = [n for n in rows[0] if n in NAMES] if rows else []
+    value = np.array([[r[n][0] for n in names] for r in rows])
+    mean = np.array([[r[n][1] / k if k and r[n][1] is not None else r[n][0] for n in names] for r, k in zip(rows, sums, strict=True)])
+    return Energies(np.array(steps), names, value, mean)
+
+
+def critical(alpha, dof):
+    """|t| that chance exceeds with probability alpha (Hill's expansion, better than 2 % from 8 degrees of freedom on)."""
+    z = -statistics.NormalDist().inv_cdf(alpha / 2)
+    return z + (z ** 3 + z) / (4 * dof) + (5 * z ** 5 + 16 * z ** 3 + 3 * z) / (96 * dof ** 2) + (3 * z ** 7 + 19 * z ** 5 + 17 * z ** 3 - 15 * z) / (384 * dof ** 3)
+
+
+def compare(stock, engine, comparisons):
+    """{name: [stock, engine, standard error, how far beyond chance]}; beyond 1 at all block lengths and out of tolerance = a difference."""
+    out, wrong = {}, []
+    for name in [n for n in NAMES if n in stock.names and n in engine.names]:
+        a, b = (e.mean[1:, e.names.index(name)] for e in (stock, engine))
+        beyond, errors = [], []
+        for blocks in 20, 10, 5:
+            (ma, va), (mb, vb) = ((m.mean(), m.var(ddof=1) / blocks) for m in (np.array([q.mean() for q in np.array_split(x, blocks)]) for x in (a, b)))
+            error = math.sqrt(va + vb)
+            dof = (va + vb) ** 2 / ((va ** 2 + vb ** 2) / (blocks - 1)) if error else 1
+            errors.append(error)
+            beyond.append(abs(mb - ma) / error / critical(0.01 / comparisons, dof) if error else (0.0 if ma == mb else math.inf))
+        out[name] = [round(float(q), 6) for q in (a.mean(), b.mean(), max(errors), min(beyond))]
+        if not min(beyond) <= 1 and not abs(b.mean() - a.mean()) <= TOLERANCE.get(name, SHARE * abs(a.mean())):
+            wrong.append(name)
+    return out, wrong
+
+
+def read(stock, w, comparisons, stem="run"):
+    """The facts about the files of one finished run."""
+    ir = census.Census(w / "longer.tpr").ir
+    end, every, frames = int(ir["nsteps"]) + int(ir["init-step"]), int(ir["nstenergy"]), int(ir["nstxout-compressed"])
+    e = energies(w / f"{stem}.edr")
+    text = gmx("check", "-f", w / f"{stem}.xtc").stderr
+    coords = re.search(r"^Coords\s+(\d+)(?:\s+([\d.]+))?", text, re.M)
+    log = "".join(open(f, errors="replace").read() for f in [w / f"{stem}.log", *w.glob("out.*")])
+    n = len(stock.steps)
+    ten = Energies(e.steps[:n], e.names, e.value[:n], e.mean[:n])           # as long as stock's run
+    averages, wrong = compare(stock, ten, comparisons) if len(ten.steps) > 20 and np.isfinite(ten.mean).all() else ({}, ["too few numbers"])
+    return {"steps_reached": step_of(w / f"{stem}.cpt") == end,
+            "energies_complete": e.steps.tolist() == list(range(0, end + 1, every)),
+            "energies_finite": bool(np.isfinite(e.value).all() and np.isfinite(e.mean).all()),
+            "trajectory_complete": bool(coords) and int(coords.group(1)) == end // frames + 1 and "don't match" not in text,
+            "no_lincs_warnings": "LINCS WARNING" not in log, "no_pressure_warnings": "Pressure scaling more than" not in log,
+            "averages_like_stock": not wrong}, averages, wrong
+
+
+def check(stock, out, receipt, wanted):
+    cases, bad = {}, 0
+    comparisons = len(NAMES) * len(wanted)
+    for name in wanted:
+        w = out / name
+        stages = json.load(open(w / "stages.json"))
+        complete = stages[-1]["name"] == "extend" and stages[-1]["exit_code"] == 0
+        facts, averages, wrong = read(energies(stock / name / "run.edr"), w, comparisons) if complete else ({"all_stages_done": False}, {}, [])
+        stages.append({"name": "read", "engine": False, "exit_code": 0, "facts": facts})
+        false = [s["name"] + ": " + k for s in stages for k, v in s["facts"].items() if not v] + [f"{s['name']}: exit code {s['exit_code']}" for s in stages if s["exit_code"] != s.get("expected_exit_code", 0)]
+        ok = not false
+        bad += not ok
+        cases[name] = {"tpr_sha256": census.census(stock / name / "run.tpr")["sha256"], "stages": stages, "averages": averages}
+        top = max(averages, key=lambda k: averages[k][3], default=None)
+        print(f"{name:9s}{'PASS' if ok else 'FAIL'}  {sum(s.get('steps', 0) for s in stages):,d} steps in {len(stages) - 1} starts" + (f", largest difference {top}: {averages[top][0]:g} against {averages[top][1]:g}, {averages[top][3]:.2f} of the limit" if top else "")
+              + ("" if ok else f", not true: {', '.join(false)} {', '.join(wrong)}"), flush=True)
+    json.dump({"card": pathlib.Path(receipt).stem, "image_sha256": os.environ.get("IMAGE_SHA256", ""), "cases": cases}, open(receipt, "w"), indent=1)
+    return bad
+
+
+# ------------------------------------------------------------------------------------------------ self-test
+
+def selftest(folder, out):
+    """Two halves of a finished run have to agree, planted errors have to be found, and chance alone may not raise an alarm."""
+    e, wrong = energies(folder / "md.edr"), 0
+    n = (len(e.steps) - 1) // 2
+    part = lambda a, z, f=lambda m: m: Energies(e.steps[a:z], e.names, f(e.value[a:z].copy()), f(e.mean[a:z].copy()))
+    first = part(0, n + 1)
+
+    def tell(ok, text):
+        nonlocal wrong
+        wrong += not ok
+        print(f"{'ok    ' if ok else 'WRONG '} {text}")
+
+    def shift(name, by, factor=1.0):
+        def f(m):
+            m[:, e.names.index(name)] = m[:, e.names.index(name)] * factor + by
+            return m
+        return f
+
+    tell(not compare(first, part(n, 2 * n + 1), 143)[1], "two halves of one run agree")
+    for name, by, factor in ("Temperature", 1.0, 1), ("Density", 0, 0.996), ("LJ (SR)", 0, 1.004), ("Pressure", 30, 1), ("Box-Z", 0, 1.003):
+        tell(compare(first, part(n, 2 * n + 1, shift(name, by, factor)), 143)[1] == [name], f"found: {name} {by:+g}" if by else f"found: {name} x {factor}")
+    rng, false, trials = np.random.default_rng(3), 0, 400
+    for _ in range(trials):                                                                 # slow noise: correlated over a tenth of a block
+        a, b = (np.convolve(rng.normal(size=2100), np.ones(10) / 10, "valid")[:2001, None] * 0.01 + 1 for _ in range(2))
+        q = [Energies(None, ["Density"], x, x) for x in (a, b)]
+        false += compare(*q, 1)[0]["Density"][3] > 1
+    tell(false <= 0.03 * trials, f"noise alone: {false} of {trials} beyond the limit of a single comparison (1 % allowed for)")
+
+    # the whole way with a launcher that only copies files: SIGTERM, start again, extend; then broken files
+    fake = out / "launcher.sh"
+    out.mkdir(parents=True)
+    begin = "GMX5X_ROUTE asked=auto loop=universal code=input\n"
+    a, b, old, new = out / "a.out", out / "a.log", begin + "GMX5X_PATH loop=universal\nGMX5X_PATH_END loop=universal flags=0x0\n", begin + "GMX5X_PATH loop=universal\n"
+    for text, log, want in (("GMX5X_PATH_END flags=0x4\n", "x\n", "0x4"), ("", "x\n" + old, "0x0"), ("", "x\n" + old + new, ""), ("", "x\n" + old + begin, ""), ("", "x\n" + old + new + "GMX5X_PATH_END flags=0x2\n", "0x2"), ("", "x\n", "")):
+        a.write_text(text), b.write_text(log)
+        got, route = closing(a, b)
+        tell((got.endswith("flags=" + want) if want else got == "") and ("loop=universal" in route) == ("ROUTE" in log), f"last line of the engine: {want or 'none'}")
+    fake.write_text(f"""#!/bin/bash
+n=$(ls out.* | wc -l); f={shlex.quote(str(folder.resolve()))}
+[ "$n" = 1 ] && {{ trap 'cp "$f/eq.cpt" run.cpt; echo GMX5X_PATH_END flags=0x0; exit 99' TERM; for i in $(seq 100); do sleep 0.1; done; }}
+for q in edr xtc cpt log; do cp "$f/md.$q" run.$q; done; echo "GMX5X_PATH_END flags=0x0"
+""")
+    fake.chmod(0o755)
+    os.environ.update(LAUNCHER=str(fake), FIRST="1", SLICE="20")
+    stock = out / "stock"
+    (stock / "BOX").mkdir(parents=True)
+    for q in "tpr", "edr":
+        (stock / "BOX" / f"run.{q}").write_bytes((folder / f"md.{q}").read_bytes())
+    code = run(stock, out, "BOX")
+    stages = json.load(open(out / "BOX" / "stages.json"))
+    tell(code == 0 and [(s["name"], s["exit_code"]) for s in stages] == [("start", 99), ("resume", 0), ("extend", 0)], "stopped, resumed, extended")
+    base = energies(stock / "BOX" / "run.edr")
+    facts = lambda: {k for k, v in read(base, out / "BOX", 11)[0].items() if not v}
+    tell(facts() == {"steps_reached", "energies_complete"} | ({"trajectory_complete"} if EXTRA >= 20 else set()), "found: the extension wrote nothing")
+    (out / "BOX" / "longer.tpr").write_bytes((folder / "md.tpr").read_bytes())             # from here on as if there were no extension
+    tell(not facts(), "files of a finished run are complete")
+    log = out / "BOX" / "run.log"
+    log.write_text(log.read_text(errors="replace") + "\nStep 5, time 0.1 (ps)  LINCS WARNING\n")
+    tell(facts() == {"no_lincs_warnings"}, "found: a LINCS warning")
+    return wrong
+
+
+def main():
+    a = sys.argv[1:]
+    if len(a) > 2 and a[0] == "run":
+        stock, out = pathlib.Path(a[1]), pathlib.Path(a[2])
+        return sum(run(stock, out, n) for n in a[3:] or sorted(q.parent.name for q in stock.glob("*/run.tpr")))
+    if len(a) > 3 and a[0] == "check":
+        stock, out = pathlib.Path(a[1]), pathlib.Path(a[2])
+        return check(stock, out, a[3], a[4:] or sorted(q.parent.name for q in out.glob("*/stages.json")))
+    if len(a) == 3 and a[0] == "selftest":
+        return selftest(pathlib.Path(a[1]), pathlib.Path(a[2]))
+    print(__doc__)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

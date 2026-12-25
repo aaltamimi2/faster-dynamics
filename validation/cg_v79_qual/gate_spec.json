@@ -1,0 +1,226 @@
+{
+ "_about": "Rules of cg_v79_release_qual_gate.py. Limits are those of the V76, V77 and V78 certificates.",
+ "cards": {
+  "rtx4080": "sm_89",
+  "v100": "sm_70",
+  "sff_ada": "sm_89",
+  "a4500": "sm_86",
+  "a100": "sm_80",
+  "h100": "sm_90"
+ },
+ "compiler": {
+  "arches": [
+   "sm_70",
+   "sm_75",
+   "sm_80",
+   "sm_86",
+   "sm_89",
+   "sm_90"
+  ]
+ },
+ "judge": {
+  "ceilings": {
+   "relF": 1e-05
+  }
+ },
+ "coverage": {
+  "_about": "every supported feature: judged on at least this many cards",
+  "cards": 2
+ },
+ "drift": {
+  "_about": "kJ/mol per ns and 1000 beads",
+  "cards": [
+   "rtx4080",
+   "v100"
+  ],
+  "constant_volume": 15.0,
+  "added_by_pressure": 72.6,
+  "above_stock": 15.0
+ },
+ "speed": {
+  "_about": "systems that the last release can run, too: speed new/old. Repeats differ by 1 to 2 %. Limits confirmed by NEON on 2026-12-25, for the 12 boxes of the V78 benchmark",
+  "rows": 12,
+  "each_row": 0.98,
+  "card_mean": 1.0
+ },
+ "workflow": {
+  "cards": [
+   "rtx4080",
+   "v100"
+  ],
+  "archetypes": [
+   "BRANCH_1",
+   "FILM_1",
+   "GEL_1",
+   "ION_1",
+   "MIX_1",
+   "NANO_1",
+   "NET_1",
+   "PELY_1",
+   "POLY_1",
+   "RING_1",
+   "SLAB_1",
+   "TERM_1",
+   "TINY_1",
+   "TINY_2",
+   "VES_1"
+  ],
+  "_about": "Receipts come from qualify.py check: 10 ns of every box (200 ns of TINY_1 and TINY_2) with SIGTERM, restart and extension, averages against stock."
+ },
+ "plumed": {
+  "_about": "Engine with PLUMED. Receipts come from plumed_kit.py check. Every case needs these numbers; ceilings are the widest limits that a receipt may use.",
+  "engines": [
+   "v79"
+  ],
+  "cards": [
+   "rtx4080",
+   "v100"
+  ],
+  "version": [
+   2,
+   9
+  ],
+  "ceilings": {
+   "colvar": 1e-05,
+   "bias": 1e-05,
+   "hills": 1e-05,
+   "lost_lines": 0,
+   "lost_hills": 0,
+   "bias_force": 0.005,
+   "relF": 2e-05,
+   "virial": 0.01,
+   "pressure": 0.1,
+   "exit_code": 0,
+   "overrun": 1
+  },
+  "cases": {
+   "metad_2d": [
+    "colvar",
+    "bias",
+    "hills",
+    "lost_lines",
+    "lost_hills",
+    "bias_force",
+    "relF",
+    "virial",
+    "pressure"
+   ],
+   "wt_metad_walkers": [
+    "colvar",
+    "bias",
+    "hills",
+    "lost_lines",
+    "lost_hills",
+    "bias_force",
+    "relF"
+   ],
+   "ml_cv_walls": [
+    "colvar",
+    "bias",
+    "hills",
+    "lost_lines",
+    "lost_hills",
+    "bias_force",
+    "relF",
+    "virial"
+   ],
+   "opes": [
+    "colvar",
+    "bias",
+    "hills",
+    "lost_lines",
+    "lost_hills",
+    "bias_force",
+    "relF"
+   ],
+   "npt_bias_virial": [
+    "colvar",
+    "bias",
+    "bias_force",
+    "relF",
+    "virial",
+    "pressure"
+   ],
+   "npt_tilted": [
+    "colvar",
+    "bias",
+    "bias_force",
+    "relF",
+    "virial",
+    "pressure"
+   ],
+   "volume_bias": [
+    "colvar",
+    "bias",
+    "relF",
+    "virial",
+    "pressure"
+   ],
+   "energy_cv": [
+    "colvar",
+    "bias",
+    "bias_force",
+    "relF",
+    "virial",
+    "pressure"
+   ],
+   "sparse_steps": [
+    "colvar",
+    "bias",
+    "bias_force",
+    "relF",
+    "lost_lines"
+   ],
+   "bias_on_sites": [
+    "colvar",
+    "bias",
+    "bias_force",
+    "relF"
+   ],
+   "stop_and_resume": [
+    "colvar",
+    "bias",
+    "hills",
+    "lost_lines",
+    "lost_hills",
+    "exit_code"
+   ],
+   "stop_flag": [
+    "colvar",
+    "exit_code",
+    "overrun"
+   ]
+  },
+  "features": [
+   "plumed_COM",
+   "plumed_COMBINE",
+   "plumed_COMMITTOR",
+   "plumed_COORDINATION",
+   "plumed_COORDINATION_NLIST",
+   "plumed_CUSTOM",
+   "plumed_DISTANCE",
+   "plumed_DUMPMASSCHARGE",
+   "plumed_ENDPLUMED",
+   "plumed_ENERGY",
+   "plumed_GROUP",
+   "plumed_GYRATION",
+   "plumed_LOWER_WALLS",
+   "plumed_MATHEVAL",
+   "plumed_METAD",
+   "plumed_METAD_GRID",
+   "plumed_METAD_WALKERS",
+   "plumed_METAD_WELLTEMPERED",
+   "plumed_OPES_METAD",
+   "plumed_PRINT",
+   "plumed_PYTORCH_MODEL",
+   "plumed_RESTART",
+   "plumed_RESTRAINT",
+   "plumed_TIME",
+   "plumed_UNITS",
+   "plumed_UPPER_WALLS",
+   "plumed_VOLUME",
+   "plumed_WHOLEMOLECULES",
+   "plumed_ZDISTANCES"
+  ]
+ }
+}
