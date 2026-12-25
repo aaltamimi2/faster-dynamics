@@ -1,4 +1,5 @@
-// AA-v3: the program (ORION). Runs a GROMACS run input file on one GPU. Options and files are those of gmx mdrun where both have them.
+// AA-v3: the program (ORION). Runs a GROMACS run input file, or the files that gmx grompp makes one from, on one GPU. Options and files are those of
+// gmx mdrun and gmx grompp where they have them.
 #include "aa_trr_io.hpp"
 #include "aa_v3_files.hpp"
 #include "aa_v3_parts.cuh"
@@ -18,9 +19,12 @@ static const char* const kUsage =
     "AA-v3: all-atom molecular dynamics on one GPU\n"
     "\n"
     "  aa_v3_md -s topol.tpr -deffnm md [-cpi] [-maxh 24]\n"
+    "  aa_v3_md -f md.mdp -c conf.gro -p topol.top [-n index.ndx] [-r restraint.gro] -deffnm md ...\n"
     "\n"
     "  -s FILE        run input file from gmx grompp, GROMACS 2020 to 2026 [topol.tpr]\n"
+    "  -f -c -p -n -r the files that gmx grompp reads, instead of -s. Force fields: $GMXLIB and $GMXDATA/top\n"
     "  -deffnm NAME   name of the files: NAME.xtc .trr .edr .log .gro .aacpt [md]\n"
+    "                 The .trr always ends with the last positions and velocities, for gmx grompp -t\n"
     "  -cpi [FILE]    go on from this checkpoint if it is there, and append to the files [NAME.aacpt]\n"
     "  -cpt MINUTES   time between two checkpoints [15]\n"
     "  -maxh HOURS    write a checkpoint and stop after 0.99 of this time\n"
@@ -33,7 +37,8 @@ static const char* const kUsage =
 
 struct Options
 {
-    std::string tpr = "topol.tpr", name = "md", cpi;
+    std::string tpr, name = "md", cpi;
+    TopInput    files; // instead of tpr
     double      cptMinutes = 15.0, maxHours = 0.0;
     int64_t     nsteps = -1;
     int         nPme = 0;
@@ -59,6 +64,11 @@ static Options parse(int argc, char** argv)
             return argv[++k];
         };
         if (key == "-s") o.tpr = next();
+        else if (key == "-f") o.files.mdp = next();
+        else if (key == "-c") o.files.gro = next();
+        else if (key == "-p") o.files.top = next();
+        else if (key == "-n") o.files.ndx = next();
+        else if (key == "-r") o.files.restraint = next();
         else if (key == "-deffnm") o.name = next();
         else if (key == "-cpi") goOn = true, o.cpi = more ? next() : "";
         else if (key == "-cpt") o.cptMinutes = number(key, next());
@@ -70,6 +80,13 @@ static Options parse(int argc, char** argv)
         else throw std::runtime_error("unknown option " + key + "; -h lists them all");
     }
     if (goOn && o.cpi.empty()) o.cpi = o.name + ".aacpt";
+    const TopInput& f = o.files;
+    if (!(f.mdp + f.gro + f.top + f.ndx + f.restraint).empty())
+    {
+        if (!o.tpr.empty()) throw std::runtime_error("either -s, or -f, -c and -p");
+        if (f.mdp.empty() || f.gro.empty() || f.top.empty()) throw std::runtime_error("-f, -c and -p belong together");
+    }
+    else if (o.tpr.empty()) o.tpr = "topol.tpr";
     return o;
 }
 
@@ -175,11 +192,15 @@ static int64_t syncedLength(const std::string& path)
     return n;
 }
 
-static int simulate(const Options& o)
+static int simulate(Options o)
 {
     const Clock::time_point started = Clock::now();
-    const RawSystem         raw = tpr::read(o.tpr);
-    AaSystem                s = aaBuildSystem(raw);
+    const bool              resuming = !o.cpi.empty() && aaLength(o.cpi) >= 0;
+    if (resuming) o.files.ldSeed = aaCheckpointSeed(o.cpi);
+    std::vector<std::string> notes;
+    const RawSystem          raw = o.tpr.empty() ? top::read(o.files, notes) : tpr::read(o.tpr);
+    AaSystem                 s   = aaBuildSystem(raw);
+    s.notes.insert(s.notes.begin(), notes.begin(), notes.end());
     if (o.nsteps >= 0) s.run.nsteps = o.nsteps;
     if (o.nPme > 0) s.run.nPme = o.nPme;
 
@@ -187,7 +208,6 @@ static int simulate(const Options& o)
     const std::string            cpo = o.name + ".aacpt", gro = o.name + ".gro", edrPath = o.name + ".edr";
     const checkpoint::Digest     signature = aaSignature(s);
     const int64_t                last = s.run.initStep + s.run.nsteps;
-    const bool                   resuming = !o.cpi.empty() && aaLength(o.cpi) >= 0;
     AaCheckpoint                 from;
     if (resuming)
     {
@@ -220,7 +240,7 @@ static int simulate(const Options& o)
         cudaDeviceProp p{};
         AA_V3_CHECK(cudaGetDeviceProperties(&p, 0));
         const AaRun& r = s.run;
-        log("AA-v3, %s: %s\n", o.tpr.c_str(), raw.title.c_str());
+        log("AA-v3, %s: %s\n", (o.tpr.empty() ? o.files.top : o.tpr).c_str(), raw.title.c_str());
         log("%zu sites: %d solute atoms and %d waters with %d sites; box %.4f x %.4f x %.4f nm\n", s.inputAtom.size(), s.nSolute, s.nWaters, s.water.sites, double(s.box.box.x),
             double(s.box.box.y), double(s.box.box.z));
         log("cutoff %.3f nm%s, PME mesh %d x %d x %d every %d step(s), time step %g ps, %s, %s\n", double(s.params.rc), s.params.useForceSwitch ? " (force switch)" : "", s.params.pmeNx,
@@ -260,7 +280,7 @@ static int simulate(const Options& o)
         md.copyState(slot, step, true, false);
         AaCheckpoint c;
         final  = md.frame(slot);
-        c.step = step, c.coupling = md.coupling(), c.x = final.x, c.v = final.v;
+        c.step = step, c.ldSeed = uint32_t(s.run.ldSeed), c.coupling = md.coupling(), c.x = final.x, c.v = final.v;
         std::copy(std::begin(final.box), std::end(final.box), c.box);
         c.length[0] = syncedLength(files.xtcPath()), c.length[1] = syncedLength(files.trrPath()), c.length[2] = syncedLength(edrPath);
         aaWriteCheckpoint(cpo, c, signature);

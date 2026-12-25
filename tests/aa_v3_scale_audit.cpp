@@ -81,6 +81,7 @@ static void auditSchedule()
             if ((k.record || k.pressure) && s > first) EXPECT(plan.at(s - 1).kinetic, "kinetic energy missing before step %ld", long(s));
             // the thermostat needs the kinetic energy and the tail of the step before
             if (k.scaleV && s > first) EXPECT(plan.at(s - 1).kinetic && plan.at(s - 1).tail(), "no kinetic energy for the thermostat of step %ld", long(s));
+            EXPECT(k.virial == (k.energies && !k.record), "virial without energies at step %ld", long(s));
             EXPECT(k.meshWeight == float(r.nPme == 1 ? 1 : s % 2 == 0 ? 2 : 0), "mesh weight at step %ld", long(s));
             EXPECT(k.mesh == (k.meshWeight != 0.0f || k.energies), "mesh at step %ld", long(s));
             EXPECT(k.check == (s % 5 == 0) && k.rebuild == (s % 10 == 0), "list check at step %ld", long(s));
@@ -101,7 +102,7 @@ static void auditSchedule()
                 for (int i = 0; i < n; ++i)
                 {
                     const AaStepV3 a = at.first->second[size_t(i)], b = all[size_t(i)];
-                    EXPECT(a.check == b.check && a.rebuild == b.rebuild && a.energies == b.energies && a.mesh == b.mesh && a.meshWeight == b.meshWeight && a.scaleV == b.scaleV
+                    EXPECT(a.check == b.check && a.rebuild == b.rebuild && a.energies == b.energies && a.virial == b.virial && a.mesh == b.mesh && a.meshWeight == b.meshWeight && a.scaleV == b.scaleV
                                && a.kinetic == b.kinetic && a.stopCom == b.stopCom && a.pressure == b.pressure && a.record == b.record,
                            "two different segments have the same key");
                 }

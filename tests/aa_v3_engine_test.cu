@@ -1,12 +1,17 @@
 // The whole step loop against double precision GROMACS (ORION): AaEngine with the kernels of all lanes, on the CPU emulator or on a GPU.
 //   engine_test FOLDER one        one step from the start of the reference data
 //   engine_test FOLDER npt KIND   two steps with two temperature groups, C-rescale and removal of COM motion at every step
-//   engine_test FOLDER graphs N   N steps with thermostat, barostat and COM removal: captured graphs against single launches, bit for bit
-//   engine_test FILE.tpr lists STEPS [HEAT]   compares the pair lists of every step with a search over all pairs in FP64: every pair within the cutoff once,
-//                                             exclusions once, no pair nearer than its kernel allows. HEAT: factor for the start velocities
+//   engine_test FOLDER graphs N   N steps with thermostat, barostat and COM removal: captured graphs against single launches. Bit for bit on the CPU. A card adds
+//                                 forces in the order in which its threads come, so there the graphs may differ from single launches as much as two runs with
+//                                 single launches differ from each other
+//   engine_test FILE.tpr lists STEPS [HEAT [VX VY VZ]]   compares the pair lists of every step with a search over all pairs in FP64: every pair within the
+//                                             cutoff once, exclusions once, no pair nearer than its kernel allows. HEAT: factor for the start velocities;
+//                                             VX VY VZ: so many nm of vacuum, for slabs and droplets
 //   engine_test FILE.tpr copies X Y Z [fast]  X * Y * Z copies side by side, up to 2^21 atoms: forces, energies and virial against one copy in FP64; not `fast`:
 //                                             the lists, too
 //   engine_test FILE.tpr time STEPS [X Y Z]   speed;  profile STEPS [X Y Z]  time of every group of launches
+//   engine_test FILE.tpr energies STEPS EVERY nve|nvt|npt [WARM]   is the energy conserved? After WARM steps as the file has them.
+//   engine_test FILE.tpr fill REBUILDS [STEPS]  how full the buffers of the pair lists get while the bricks change; STEPS between two rebuilds, 0: no atom moves
 // Build and run everything on the CPU: tests/aa_v3_engine_test.sh
 #include "aa_v3_parts.cuh"
 #include "aa_v3_reference.hpp"
@@ -49,10 +54,21 @@ static int one(const std::string& folder)
     e.allocate(s, aaThisCard(), { 1 });
     e.start();
 
+    // the kernel for the virial without energies, if there is one; its numbers are compared below
+    AaFrame          fv;
+    AaAccumulatorsV3 av{};
+    if (Engine::virialKernel)
+    {
+        e.forcesOnly(0, true);
+        e.copyState(0, 0, false, true);
+        fv = e.frame(0), av = e.accumulators();
+        e.clearForces();
+    }
     // step 0 in two halves, for the forces
     e.forcesOnly(0);
     e.copyState(0, 0, true, true);
-    const AaFrame f = e.frame(0);
+    const AaFrame          f = e.frame(0);
+    const AaAccumulatorsV3 a0 = e.accumulators();
     e.finishStep(0);
     e.copyState(1, 1, true, false);
     const AaFrame g = e.frame(1);
@@ -111,6 +127,14 @@ static int one(const std::string& folder)
             worst = std::max(worst, ref::norm(V3{ f.f[a], f.f[a + 1], f.f[a + 2] } - sum));
         }
         line("force error / rms force, the same FP32 positions", worst / rms, 2e-5);
+    }
+    if (Engine::virialKernel)
+    {
+        double worst = 0.0, p = 0.0;
+        for (size_t c = 0; c < f.f.size(); ++c) worst = std::max(worst, std::abs(double(fv.f[c]) - double(f.f[c])));
+        for (int c = 0; c < 6; ++c) p = std::max(p, std::abs(av.base.virialForce[c] - a0.base.virialForce[c]) * 2.0 * 16.6053907 / (double(f.box[0]) * f.box[1] * f.box[2]));
+        line("virial without energies: force against the other kernel / rms force", worst / rms, 2e-5);
+        line("virial without energies: any element, as a pressure in bar", p, 0.1);
     }
     line("largest error of a position after the step, nm", dx, 2e-6);
     line("largest error of a velocity after the step, nm/ps", dv, 5e-4);
@@ -190,7 +214,7 @@ static int graphs(const std::string& folder, int n)
     std::vector<AaFrame>                 frames;
     std::vector<std::vector<AaRecordV3>> records;
     std::vector<gmx5x::CouplingState>    states;
-    for (int turn = 0; turn < 2; ++turn)
+    for (int turn = 0; turn < 3; ++turn)
     {
         Engine e;
         e.capture = turn == 0;
@@ -202,9 +226,35 @@ static int graphs(const std::string& folder, int n)
         e.checkFlags();
         if (turn == 0) std::printf("%s, %d steps: segments of up to %d steps, %zu graphs\n", folder.c_str(), n, e.schedule().segmentBase(), e.graphs());
     }
-    const bool same = frames[0].x == frames[1].x && frames[0].v == frames[1].v && records[0].size() == records[1].size()
-                   && std::memcmp(records[0].data(), records[1].data(), records[0].size() * sizeof(AaRecordV3)) == 0 && std::memcmp(&states[0], &states[1], sizeof(states[0])) == 0;
-    line("graphs and single launches differ (0 = same bits)", same ? 0.0 : 1.0, 0.0);
+    const auto same = [&](int a, int b) {
+        return frames[a].x == frames[b].x && frames[a].v == frames[b].v && records[a].size() == records[b].size()
+            && std::memcmp(records[a].data(), records[b].data(), records[a].size() * sizeof(AaRecordV3)) == 0 && std::memcmp(&states[a], &states[b], sizeof(states[a])) == 0;
+    };
+    const auto rms = [&](const std::vector<float>& a, const std::vector<float>& b, bool positions) {
+        double sum = 0.0;
+        for (size_t k = 0; k < a.size(); ++k)
+        {
+            double d = double(a[k]) - double(b[k]);
+            if (positions) d -= std::round(d / frames[0].box[k % 3]) * frames[0].box[k % 3];
+            sum += d * d;
+        }
+        return std::sqrt(sum / double(a.size()));
+    };
+    if (same(1, 2)) line("graphs and single launches differ (0 = same bits)", same(0, 1) ? 0.0 : 1.0, 0.0);
+    else
+    {
+        // The last bits depend on the order of additions. Energy records show the first steps, before the runs drift apart; x and v show all of them.
+        const double dx = rms(frames[1].x, frames[2].x, true), dv = rms(frames[1].v, frames[2].v, false);
+        std::printf("  two runs with single launches differ by %.2e nm and %.2e nm/ps rms\n", dx, dv);
+        line("difference of the graphs' positions, in units of that", std::max(rms(frames[0].x, frames[1].x, true), rms(frames[0].x, frames[2].x, true)) / dx, 3.0);
+        line("difference of the graphs' velocities, in units of that", std::max(rms(frames[0].v, frames[1].v, false), rms(frames[0].v, frames[2].v, false)) / dv, 3.0);
+        line("the control itself, nm/ps (more than rounding: something else is wrong)", dv, 1e-4);
+        double potential = 0.0;
+        for (size_t r = 0; r < records[0].size() && r < records[1].size(); ++r)
+            potential = std::max(potential, std::abs(aaThermo(records[0][r], s, aaTotalMass(s)).potential - aaThermo(records[1][r], s, aaTotalMass(s)).potential));
+        line("potential energy of any record, kJ/mol", potential, 0.1);
+        line("number of records", std::abs(double(records[0].size()) - double(records[1].size())), 0.0);
+    }
     line("step counter", std::abs(double(states[0].currentStep - n)), 0.0);
     double first = 0.0;
     for (const auto& r : records[0])
@@ -226,12 +276,15 @@ int main(int argc, char** argv)
     {
         const std::string what = argv[2];
         const auto        number = [&](int n, int other) { return argc > n ? std::atoi(argv[n]) : other; };
+        const auto        real = [&](int n) { return argc > n ? std::atof(argv[n]) : 0.0; };
         const int         bad  = what == "one"                  ? one(argv[1])
                                : what == "npt" && argc > 3    ? npt(argv[1], argv[3])
                                : what == "graphs"             ? graphs(argv[1], number(3, 60))
-                               : what == "lists"              ? lists(argv[1], number(3, 20), argc > 4 ? std::atof(argv[4]) : 1.0)
+                               : what == "lists"              ? lists(argv[1], number(3, 20), argc > 4 ? std::atof(argv[4]) : 1.0, { real(5), real(6), real(7) })
                                : what == "copies" && argc > 5 ? copies(argv[1], number(3, 1), number(4, 1), number(5, 1), argc < 7)
                                : what == "profile"            ? profile(argv[1], number(3, 500), number(4, 1), number(5, 1), number(6, 1))
+                               : what == "energies" && argc > 5 ? energies(argv[1], number(3, 1000), number(4, 100), argv[5], number(6, 0))
+                               : what == "fill"               ? fill(argv[1], number(3, 5), number(4, 0))
                                : what == "time"               ? timing(argv[1], number(3, 1000), number(4, 1), number(5, 1), number(6, 1))
                                                               : throw std::runtime_error("no test " + what);
         std::printf(bad ? "FAIL\n" : "PASS\n");

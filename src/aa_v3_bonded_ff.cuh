@@ -18,6 +18,7 @@
 #ifndef GMX5X_AA_V3_BONDED_FF_CUH
 #define GMX5X_AA_V3_BONDED_FF_CUH
 
+#include "aa_v3_block_sum.cuh"
 #include "aa_v3_types.hpp"
 
 #include <algorithm>
@@ -593,7 +594,7 @@ struct AaBondedDev
 #ifdef __CUDACC__
 
 // Adds the three energies of a kind that all 32 lanes have finished, and clears them.
-AA_D void aaBookBonded(int kind, double e[3], AaAccumulatorsV3* __restrict__ d_acc)
+AA_D void aaBookBonded(int kind, float (&e)[3], AaAccumulatorsV3* __restrict__ d_acc)
 {
     double* first = kind == kKindBond           ? &d_acc->base.energy[kEnerBond]
                     : kind == kKindAngle        ? &d_acc->base.energy[kEnerAngle]
@@ -607,12 +608,9 @@ AA_D void aaBookBonded(int kind, double e[3], AaAccumulatorsV3* __restrict__ d_a
 #pragma unroll
     for (int n = 0; n < 3; ++n)
     {
-        for (int off = 16; off > 0; off >>= 1) e[n] += __shfl_down_sync(0xffffffffU, e[n], off);
-        if ((threadIdx.x & 31) == 0 && e[n] != 0.0)
-        {
-            aaAtomicAddDouble(n == 0 ? first : &d_acc->base.energy[n == 1 ? kEnerLj14 : kEnerCoul14], e[n]);
-        }
-        e[n] = 0.0;
+        const float all = aaWarpSumF(e[n]);
+        if ((threadIdx.x & 31) == 0 && all != 0.0f) aaAtomicAddDouble(n == 0 ? first : &d_acc->base.energy[n == 1 ? kEnerLj14 : kEnerCoul14], double(all));
+        e[n] = 0.0f;
     }
 }
 
@@ -629,7 +627,7 @@ AA_D void aaBondedV3Block(const int                      block,
     const float3 L = d_box->box, iL = d_box->invBox;
     const float3 zero = make_float3(0.0f, 0.0f, 0.0f);
     const auto   at   = [&](int atom) { const float4 v = S.xq[atom]; return make_float3(v.x, v.y, v.z); };
-    double       e[3] = {}, vir[6] = {};
+    float        e[3] = {}, vir[6] = {};
     int          kind = 0;
     for (int row = block * 128 + int(threadIdx.x); (row & ~31) < B.rows.first[kBondedKinds]; row += blocks * 128)
     {
@@ -642,13 +640,19 @@ AA_D void aaBondedV3Block(const int                      block,
         const int  n    = row - B.rows.first[kind];
         const bool used = n < B.rows.count[kind];
         const int  safe = used ? n : 0;
-        float3     fi = zero, fj = zero, fk = zero, fl = zero;
+        float3     fi = zero, fj = zero, fk = zero, fl = zero, fm = zero;
+        float3     xi = zero, xj = zero, xk = zero, xl = zero, xm = zero;
         int        i = -1, j = -1, k = -1, l = -1;
+        double     term[3] = {}, unused[6] = {}; // the virial comes from the forces below; what isn't used costs nothing
         if (kind == kKindBond)
         {
             const AaHarmBond b = B.d_bonds[safe];
             i = b.i, j = b.j;
-            if (used) aaEvalHarmBond<CalcEV>(b, at(i), at(j), L, iL, fi, fj, e[0], vir);
+            if (used)
+            {
+                xi = at(i), xj = at(j);
+                aaEvalHarmBond<CalcEV>(b, xi, xj, L, iL, fi, fj, term[0], unused);
+            }
         }
         else if (kind <= kKindUreyBradley)
         {
@@ -657,9 +661,9 @@ AA_D void aaBondedV3Block(const int                      block,
             i = r.i, j = r.j, k = r.k;
             if (used)
             {
-                const float3 xi = at(i), xj = at(j), xk = at(k);
-                if (kind == kKindAngle) aaEvalHarmAngle<CalcEV>({ i, j, k, t.x, t.y }, xi, xj, xk, L, iL, fi, fj, fk, e[0], vir);
-                else aaEvalUreyBradley<CalcEV>({ i, j, k, t.x, t.y, t.z, t.w }, xi, xj, xk, L, iL, fi, fj, fk, e[0], vir);
+                xi = at(i), xj = at(j), xk = at(k);
+                if (kind == kKindAngle) aaEvalHarmAngle<CalcEV>({ i, j, k, t.x, t.y }, xi, xj, xk, L, iL, fi, fj, fk, term[0], unused);
+                else aaEvalUreyBradley<CalcEV>({ i, j, k, t.x, t.y, t.z, t.w }, xi, xj, xk, L, iL, fi, fj, fk, term[0], unused);
             }
         }
         else if (kind <= kKindRyckaert)
@@ -668,10 +672,10 @@ AA_D void aaBondedV3Block(const int                      block,
             i = r.i, j = r.j, k = r.k, l = r.l;
             if (used)
             {
-                const float3 xi = at(i), xl = at(l);
-                aaEvalTorsion<CalcEV>(B.d_torsionTypes[r.type], xi, at(j), at(k), xl, L, iL, fi, fj, fk, fl, e[0], vir);
+                xi = at(i), xl = at(l), xj = at(j), xk = at(k);
+                aaEvalTorsion<CalcEV>(B.d_torsionTypes[r.type], xi, xj, xk, xl, L, iL, fi, fj, fk, fl, term[0], unused);
                 float3 pi, pl;
-                aaEvalPair14<CalcEV>({ i, l, r.c6, r.c12, r.qq }, xi, xl, L, iL, pi, pl, e[1], e[2], vir);
+                aaEvalPair14<CalcEV>({ i, l, r.c6, r.c12, r.qq }, xi, xl, L, iL, pi, pl, term[1], term[2], unused);
                 fi = make_float3(fi.x + pi.x, fi.y + pi.y, fi.z + pi.z);
                 fl = make_float3(fl.x + pl.x, fl.y + pl.y, fl.z + pl.z);
             }
@@ -680,33 +684,61 @@ AA_D void aaBondedV3Block(const int                      block,
         {
             const AaHarmImproper d = B.d_impropers[safe];
             i = d.i, j = d.j, k = d.k, l = d.l;
-            if (used) aaEvalHarmImproper<CalcEV>(d, at(i), at(j), at(k), at(l), L, iL, fi, fj, fk, fl, e[0], vir);
+            if (used)
+            {
+                xi = at(i), xj = at(j), xk = at(k), xl = at(l);
+                aaEvalHarmImproper<CalcEV>(d, xi, xj, xk, xl, L, iL, fi, fj, fk, fl, term[0], unused);
+            }
         }
         else if (kind == kKindCmap)
         {
             const AaCmap c = B.d_cmaps[safe];
-            float3       f4 = zero;
             i = c.a[0], j = c.a[1], k = c.a[2], l = c.a[3];
             if (used)
             {
-                const float3 x[5] = { at(i), at(j), at(k), at(l), at(c.a[4]) };
+                xi = at(i), xj = at(j), xk = at(k), xl = at(l), xm = at(c.a[4]);
+                const float3 x[5] = { xi, xj, xk, xl, xm };
                 float3       f[5];
-                aaEvalCmap<CalcEV>(B.d_cmapCells + size_t(c.table) * (kCmapGrid * kCmapGrid), x, L, iL, f, e[0], vir);
-                fi = f[0], fj = f[1], fk = f[2], fl = f[3], f4 = f[4];
+                aaEvalCmap<CalcEV>(B.d_cmapCells + size_t(c.table) * (kCmapGrid * kCmapGrid), x, L, iL, f, term[0], unused);
+                fi = f[0], fj = f[1], fk = f[2], fl = f[3], fm = f[4];
             }
-            aaWarpAdd3(S.fNb, used ? c.a[4] : -1, f4);
+            aaWarpAdd3(S.fNb, used ? c.a[4] : -1, fm);
         }
         else if (kind == kKindPair)
         {
             const AaPair14 q = B.d_pairs[safe];
             i = q.i, j = q.j;
-            if (used) aaEvalPair14<CalcEV>(q, at(i), at(j), L, iL, fi, fj, e[1], e[2], vir);
+            if (used)
+            {
+                xi = at(i), xj = at(j);
+                aaEvalPair14<CalcEV>(q, xi, xj, L, iL, fi, fj, term[1], term[2], unused);
+            }
         }
         else
         {
             const AaPosRes r = B.d_posres[safe];
             i = r.i;
-            if (used) aaEvalPosRes<CalcEV>(r, at(i), L, iL, fi, e[0], vir);
+            if (used)
+            {
+                xi = at(i);
+                aaEvalPosRes<CalcEV>(r, xi, L, iL, fi, term[0], unused);
+                if (CalcEV)
+                {
+                    // the reference stays where it is when the box changes, so its place counts: dx + x0. Stock books the diagonal only.
+                    const float3 x0 = make_float3(r.x0[0], r.x0[1], r.x0[2]), dx = aaMinImage(xi, x0, L, iL);
+                    vir[0] = fmaf(-0.5f * (dx.x + x0.x), fi.x, vir[0]), vir[1] = fmaf(-0.5f * (dx.y + x0.y), fi.y, vir[1]), vir[2] = fmaf(-0.5f * (dx.z + x0.z), fi.z, vir[2]);
+                }
+            }
+        }
+        if (CalcEV && used)
+        {
+#pragma unroll
+            for (int n = 0; n < 3; ++n) e[n] += float(term[n]);
+            // the forces of a term add up to zero, so atom j can be the origin
+            if (kind < kKindPosRes) aaAddVirial(vir, aaMinImage(xi, xj, L, iL), fi);
+            if (kind != kKindBond && kind < kKindPair) aaAddVirial(vir, aaMinImage(xk, xj, L, iL), fk);
+            if (kind > kKindUreyBradley && kind < kKindPair) aaAddVirial(vir, aaMinImage(xl, xj, L, iL), fl);
+            if (kind == kKindCmap) aaAddVirial(vir, aaMinImage(xm, xj, L, iL), fm);
         }
         aaWarpAdd3(S.fNb, used ? i : -1, fi);
         if (kind != kKindPosRes) aaWarpAdd3(S.fNb, used ? j : -1, fj);
@@ -723,8 +755,8 @@ AA_D void aaBondedV3Block(const int                      block,
 #pragma unroll
         for (int c = 0; c < 6; ++c)
         {
-            for (int off = 16; off > 0; off >>= 1) vir[c] += __shfl_down_sync(0xffffffffU, vir[c], off);
-            if ((threadIdx.x & 31) == 0 && vir[c] != 0.0) aaAtomicAddDouble(&d_acc->base.virialForce[c], vir[c]);
+            const float all = aaWarpSumF(vir[c]);
+            if ((threadIdx.x & 31) == 0 && all != 0.0f) aaAtomicAddDouble(&d_acc->base.virialForce[c], double(all));
         }
     }
 }

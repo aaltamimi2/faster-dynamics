@@ -164,10 +164,31 @@ static double allowed(const AaPairForces& p, int kind)
     return kind == kNbUnitMiddle || kind == kNbWaterMiddle ? units : kind == kNbMiddle ? waters : 0.0;
 }
 
-static int lists(const std::string& file, int steps, double heat)
+// A slab or a droplet: whole molecules in a box that is larger by `vacuum` nm, with a mesh as fine as before.
+static AaSystem withVacuum(const std::string& file, const std::array<double, 3>& vacuum)
 {
-    AaSystem s = aaLoadTpr(file);
+    RawSystem raw = aaReplicate(tpr::read(file), 1, 1, 1, 0x1p-19);
+    for (size_t d = 0; d < 3; ++d)
+    {
+        const double before = raw.box[d];
+        raw.box[d] += vacuum[d];
+        int  n      = std::min(256, 2 * int(std::ceil(0.5 * raw.run.mesh[d] * raw.box[d] / before)));
+        auto smooth = [](int m) { for (int p : { 2, 3, 5, 7 }) while (m % p == 0) m /= p; return m == 1; };
+        while (!smooth(n)) n += 2;
+        raw.run.mesh[d] = n;
+    }
+    AaSystem s = aaBuildSystem(raw);
+    s.run.pressureCoupling = false;
+    return s;
+}
+
+static int lists(const std::string& file, int steps, double heat, const std::array<double, 3>& vacuum)
+{
+    AaSystem s = vacuum[0] + vacuum[1] + vacuum[2] > 0.0 ? withVacuum(file, vacuum) : aaLoadTpr(file);
     aaPrepareStart(s);
+    if (vacuum[0] + vacuum[1] + vacuum[2] > 0.0)
+        std::printf("  box %.2f x %.2f x %.2f nm with a vacuum of %.1f, %.1f, %.1f nm, mesh %d %d %d\n", double(s.box.box.x), double(s.box.box.y), double(s.box.box.z), vacuum[0], vacuum[1], vacuum[2],
+                    s.params.pmeNx, s.params.pmeNy, s.params.pmeNz);
     if (heat != 1.0)
         for (auto* v : { &s.solVM, &s.vO, &s.vH1, &s.vH2 })
             for (float4& q : *v) q.x *= float(heat), q.y *= float(heat), q.z *= float(heat);
@@ -316,6 +337,132 @@ static int timing(const std::string& file, int steps, int nx, int ny, int nz)
                 last.temperature, (last.conserved - first.conserved) / double(atoms));
     return 0;
 }
+
+// Is the energy conserved? A record every EVERY steps. KIND: nve or nvt switches the couplings off, npt keeps those of the file.
+// GROMACS books the potential work of C-rescale to first order, but not the kinetic energy that goes when the velocities are divided by mu. So the conserved energy
+// of a growing box falls by 2 Ekin ln(L / L0). The last column adds that; without coupling it is the conserved energy itself.
+static int energies(const std::string& file, int steps, int every, const std::string& kind, int warm)
+{
+    AaSystem s = aaLoadTpr(file);
+    aaPrepareStart(s);
+    if (warm > 0) // the run of the file first, so that the energies don't show how a prepared structure relaxes
+    {
+        const AaRun run = s.run;
+        s.run.nsteps = warm, s.run.nstenergy = s.run.nstlog = s.run.nstxout = s.run.nstvout = s.run.nstfout = s.run.nstxoutCompressed = 0;
+        AaMd w;
+        w.allocate(s, aaThisCard(), {});
+        w.start();
+        w.run(0, warm);
+        w.copyState(0, warm, true, false);
+        const AaFrame f = w.frame(0);
+        w.checkFlags();
+        aaFromInput(f.x, f.v, s);
+        s.box = makeAaBoxState(f.box[0], f.box[1], f.box[2]), s.run = run;
+    }
+    if (kind != "nve" && kind != "nvt" && kind != "npt") { std::printf("KIND is nve, nvt or npt\n"); return 2; }
+    if (kind != "npt") s.run.pressureCoupling = false;
+    if (kind == "nve") s.run.nsttcouple = 0, std::fill(s.groups.tauT, s.groups.tauT + s.groups.nTc, -1.0);
+    s.run.nsteps = steps, s.run.nstenergy = every, s.run.nstlog = 0, s.run.nstcalcenergy = every, s.run.nstcomm = 100;
+    AaMd e;
+    e.allocate(s, aaThisCard(), {});
+    e.start();
+    const double atoms = double(s.nSolute) + 3.0 * double(s.nWaters), mass = aaTotalMass(s);
+    std::printf("ENERGIES %s, %s: %.0f atoms, dt %.4f ps\n%9s %16s %14s %9s %10s %9s %16s %16s\n", file.c_str(), kind.c_str(), atoms, s.run.dt, "step", "potential", "kinetic", "T/K", "p/bar", "box x", "conserved", "with scaling");
+    double   first = 0.0, scaling = 0.0, st = 0.0, se = 0.0, stt = 0.0, ste = 0.0;
+    AaThermo before;
+    int      n = 0;
+    const auto show = [&](const AaRecordV3& r) {
+        const AaThermo t = aaThermo(r, s, mass);
+        if (n) scaling += (t.kinetic + before.kinetic) / 3.0 * (std::log(t.box[0] / before.box[0]) + std::log(t.box[1] / before.box[1]) + std::log(t.box[2] / before.box[2]));
+        const double whole = t.conserved + scaling, time = t.time;
+        if (!n) first = whole;
+        ++n, st += time, se += whole - first, stt += time * time, ste += time * (whole - first), before = t;
+        std::printf("%9lld %16.4f %14.4f %9.3f %10.2f %9.5f %16.4f %16.4f\n", (long long)t.step, t.potential, t.kinetic, t.temperature, t.pressure, t.box[0], t.conserved, whole);
+    };
+    for (int64_t k = 0; k <= steps;)
+    {
+        const int64_t to = std::min<int64_t>(int64_t(steps) + 1, k + 20 * int64_t(every));
+        e.run(k, to), k = to;
+        for (const AaRecordV3& r : e.records()) show(r);
+        std::fflush(stdout);
+        e.checkFlags();
+    }
+    if (n > 2) std::printf("ENERGIES %s: slope of the last column %+.3e kJ/mol/ns per atom\n", kind.c_str(), 1000.0 * (n * ste - st * se) / (n * stt - st * st) / atoms);
+    return 0;
+}
+
+// How full the buffers of the pair lists are. They are sized for the start structure and its planes between the bricks. Every rebuild moves the planes to balance
+// the work, so N rebuilds in a row show whether the buffers last, even without moving an atom (STEPS = 0).
+static int fill(const std::string& file, int rebuilds, int steps)
+{
+    AaSystem s = aaLoadTpr(file);
+    aaPrepareStart(s);
+    s.run.nsteps = std::max(1, 2 * rebuilds * steps), s.run.nstenergy = s.run.nstlog = 0;
+    AaMd e;
+    e.capture = false;
+    e.allocate(s, aaThisCard(), {});
+    const AaNbView& v  = e.pairs.view();
+    const size_t    nb = size_t(v.nBricks);
+    const auto      take = [&](auto* d, size_t n) {
+        std::vector<std::decay_t<decltype(*d)>> h(n);
+        AA_V3_CHECK(cudaMemcpyAsync(h.data(), d, n * sizeof(h[0]), cudaMemcpyDeviceToHost, e.stream()));
+        AA_V3_CHECK(cudaStreamSynchronize(e.stream()));
+        return h;
+    };
+    std::printf("FILL %s: %zu atoms, %d x %d x %d bricks. Fullest brick in %% of the buffer; cost: fullest brick against the mean\n", file.c_str(), size_t(s.nSolute) + 3 * size_t(s.nWaters), v.nx, v.ny, v.nz);
+    const char* names[] = { "units", "waters", "slots", "cells", "special", "active", "columns", "picked", "pool" };
+    const int   caps[]  = { v.capUnits, v.capWaters, v.capSlots, v.capCells, v.capSpecial, v.capActive, v.capCols, v.capPick, v.pool };
+    std::printf("  rebuild ");
+    for (const char* n : names) std::printf(" %8s", n);
+    std::printf(" %8s %8s\n   buffer ", "cost", "empty");
+    for (int c : caps) std::printf(" %8d", c);
+    std::printf("\n");
+    std::string stop;
+    double      worst = 0.0;
+    for (int n = 0; n <= rebuilds && stop.empty(); ++n)
+    {
+        try
+        {
+            if (n == 0) e.start();
+            else
+            {
+                if (steps > 0) e.run(int64_t(n - 1) * steps, int64_t(n) * steps);
+                else
+                {
+                    AA_V3_CHECK(cudaMemsetAsync(v.skinFlags, 1, sizeof(uint32_t), e.stream())); // "the outer list doesn't last"
+                    e.pairs.enqueueRebuild(e.stream());
+                }
+                AA_V3_CHECK(cudaStreamSynchronize(e.stream()));
+                e.checkFlags();
+            }
+        }
+        catch (const std::exception& x)
+        {
+            stop = x.what();
+        }
+        const auto home = take(v.home, nb), outer = take(v.outer, nb), inner = take(v.inner, nb);
+        const auto parts = take(v.parts, 2 * nb);
+        const auto cost  = take(v.cost, nb);
+        double     top[9] = {}, all = 0.0, high = 0.0;
+        int        empty = 0;
+        for (size_t b = 0; b < nb; ++b)
+        {
+            const uint4    p = parts[2 * b], q = parts[2 * b + 1];
+            const uint32_t cols = 32u * ((p.x & 0xffffu) + (p.y & 0xffffu) + (p.z & 0xffffu) + (p.w & 0xffffu) + (q.x & 0xffffu) + (q.y & 0xffffu) + (q.z & 0xffffu));
+            const double   now[] = { double(home[b].y), double(home[b].w), double(outer[b].y), double(outer[b].z), double(outer[b].w), double(inner[b].x + inner[b].y), double(cols), double(q.w),
+                                     double(aaNbPoolBytes(uint32_t(inner[b].x), uint32_t(inner[b].y))) };
+            for (int k = 0; k < 9; ++k) top[k] = std::max(top[k], now[k]);
+            all += cost[b], high = std::max(high, double(cost[b])), empty += inner[b].x + inner[b].y == 0;
+        }
+        std::printf("  %7d ", n);
+        for (int k = 0; k < 9; ++k) std::printf(" %7.1f%%", caps[k] > 0 ? 100.0 * top[k] / caps[k] : 0.0), worst = std::max(worst, caps[k] > 0 ? top[k] / caps[k] : 0.0);
+        std::printf(" %8.2f %8d\n", high / (all / double(nb)), empty);
+        std::fflush(stdout);
+    }
+    if (!stop.empty()) std::printf("  FAIL: %s\n", stop.c_str());
+    return !stop.empty();
+}
+
 
 // Time of every group of launches: each one alone between two waits, minus a wait without work. Plain steps, and steps with energies and coupling.
 struct Stopwatch

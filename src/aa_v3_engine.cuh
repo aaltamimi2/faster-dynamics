@@ -23,6 +23,7 @@
 #include <numeric>
 #include <stdexcept>
 #include <string>
+#include <type_traits>
 #include <vector>
 
 namespace gmx5x
@@ -88,6 +89,7 @@ public:
         k.pressure   = couples(step);
         k.record     = recorded(step);
         k.energies   = k.pressure || k.record;
+        k.virial     = k.energies && !k.record;
         k.kinetic    = k.energies || (step < lastStep() && (couples(step + 1) || recorded(step + 1))) // the pressure needs both half steps
                     || (thermostat_ && due(step, run_.nsttcouple));
         k.stopCom    = com_ && due(step, run_.nstcomm);
@@ -494,6 +496,16 @@ __global__ void aaTailKernel(const AaStepV3 k, const bool scaleNext, const AaTai
     if (blockIdx.x == 0 && threadIdx.x == 0) aaTail<Coupling>(k, scaleNext, *p, *cs, *acc, *box, *move, ring, *records);
 }
 
+// Pair forces with a kernel for the virial without energies say so: static constexpr bool virialKernel = true. Then steps with a barostat, but no record, use it.
+template<class Pairs, class = void>
+struct AaVirialKernel : std::false_type
+{
+};
+template<class Pairs>
+struct AaVirialKernel<Pairs, std::void_t<decltype(Pairs::virialKernel)>> : std::bool_constant<Pairs::virialKernel>
+{
+};
+
 // Pairs: ATLAS. Bonded and Update: KIRA. Mesh and Coupling: SOLIS. The calls are listed in .work/aa_v3/shared/engine_hooks.md.
 template<class Pairs, class Bonded, class Update, class Mesh, class Coupling>
 class AaEngine
@@ -512,6 +524,8 @@ public:
     Update update;
     Mesh   mesh;
     bool   capture = true; // false: no graphs, every launch on its own (for tests)
+
+    static constexpr bool virialKernel = AaVirialKernel<Pairs>::value;
 
     const AaSchedule&     schedule() const { return schedule_; }
     cudaStream_t          stream() const { return stream_; }
@@ -604,9 +618,10 @@ public:
     }
 
     // A step cut in two, for output of forces: the first half leaves fNb and fPme of `step`, the second goes on from there.
-    void forcesOnly(int64_t step)
+    void forcesOnly(int64_t step, bool virial = false)
     {
         AaStepV3 k = outputStep(step);
+        k.virial   = virial;
         aaRunForces(k, *this);
         AA_V3_CHECK(cudaGetLastError());
     }
@@ -694,6 +709,25 @@ public:
         return cs[0];
     }
 
+    // Forgets forces, energies and virials, as if forcesOnly() had not been called. For tests.
+    void clearForces()
+    {
+        const size_t nw = size_t(W_.nWaters) * sizeof(float4), ns = size_t(S_.nSolute) * sizeof(float4);
+        for (float4* f : { W_.fNbO, W_.fNbH1, W_.fNbH2 })
+            if (nw) AA_V3_CHECK(cudaMemsetAsync(f, 0, nw, stream_));
+        if (ns) AA_V3_CHECK(cudaMemsetAsync(S_.fNb, 0, ns, stream_));
+        AA_V3_CHECK(cudaMemsetAsync(d_acc_, 0, kAccClearBytes, stream_));
+    }
+
+    // Energies and virials as the kernels have left them, zero after every step with a tail. For tests. Waits for the device.
+    AaAccumulatorsV3 accumulators() const
+    {
+        std::vector<AaAccumulatorsV3> a(1);
+        AA_V3_CHECK(cudaMemcpyAsync(a.data(), d_acc_, sizeof(a[0]), cudaMemcpyDeviceToHost, stream_));
+        AA_V3_CHECK(cudaStreamSynchronize(stream_));
+        return a[0];
+    }
+
     // Waits for the device and stops the run if a kernel has raised a flag. Returns the number of LINCS warnings so far.
     int checkFlags() const
     {
@@ -737,7 +771,12 @@ public:
 
     // ------------------------------------------------------------------------------------------ the launches, called by aaRunStep
     void launchLists(const AaStepV3& k) { pairs.enqueueLists(k, stream_); }
-    void launchPairs(const AaStepV3& k) { pairs.enqueueForces(k, stream_); }
+    void launchPairs(const AaStepV3& k)
+    {
+        AaStepV3 q = k;
+        q.energies = k.energies && !(k.virial && virialKernel);
+        pairs.enqueueForces(q, stream_);
+    }
     void launchBonded(const AaStepV3& k)
     {
         if (k.mesh) bonded.enqueue(S_, d_box_, k.energies, d_acc_, stream_, mesh.locate(W_, S_, d_box_));
@@ -816,6 +855,7 @@ private:
     {
         AaStepV3 k = schedule_.at(s);
         k.energies = k.mesh = true; // fPme is written on steps with energies only
+        k.virial   = false;
         return k;
     }
 

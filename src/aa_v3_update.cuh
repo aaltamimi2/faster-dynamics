@@ -9,6 +9,7 @@
 #ifndef GMX5X_AA_V3_UPDATE_CUH
 #define GMX5X_AA_V3_UPDATE_CUH
 
+#include "aa_v3_block_sum.cuh"
 #include "aa_v3_lincs_general.cuh"
 #include "aa_v3_settle4.cuh"
 
@@ -97,7 +98,7 @@ struct AaMoved
     float3 v[1 + c_starMaxArms];
     float  mass[1 + c_starMaxArms];
     int    tc[1 + c_starMaxArms], com[1 + c_starMaxArms];
-    double virial[6] = {};
+    float  virial[6] = {};
 };
 
 AA_D void aaKeepWarnings(AaAccumulatorsV3* __restrict__ acc, int warnings, bool finite, bool off)
@@ -156,11 +157,12 @@ AA_D void aaMoveStar(int item, const AaStepV3& k, float weight, const AaUpdateDe
         warnings = aaStarLincs(s, U.stars.order, U.stars.iter, U.stars.warnFac, U.invdt, box, invBox, x0, xp, v, im, rc, lagrange);
         if (Full && k.energies && (pass == 0 || !twice))
         {
-            double sum[6] = {};
-            aaStarVirial(s, rc, lagrange, sum); // xx, xy, xz, yy, yz, zz
-            const double scale = double(0.5F / (U.dt * U.dt));
-            moved.virial[0] = scale * sum[0], moved.virial[1] = scale * sum[3], moved.virial[2] = scale * sum[5];
-            moved.virial[3] = scale * sum[1], moved.virial[4] = scale * sum[2], moved.virial[5] = scale * sum[4];
+#    pragma unroll
+            for (int c = 0; c < c_starMaxArms; ++c) // 1/2 len lagrange rc_a rc_b / dt^2
+            {
+                const float mult = -s.len[c] * lagrange[c] * U.invdt * U.invdt; // 0 for missing arms
+                aaAddVirial(moved.virial, rc[c], make_float3(mult * rc[c].x, mult * rc[c].y, mult * rc[c].z));
+            }
         }
     }
     bool finite = true, off = false;
@@ -213,7 +215,7 @@ AA_D void aaMoveOneWater(int w, const AaStepV3& k, float weight, const AaUpdateD
     W.fNbO[w] = W.fNbH1[w] = W.fNbH2[w] = zero;
     const float  lambda = Full && k.scaleV ? cs->lambda[G.waterTc] : 1.0f;
     const float3 f[3]   = { aaKickOf(fO, m[0], weight), aaKickOf(fH1, m[1], weight), aaKickOf(fH2, m[2], weight) };
-    double       unused[6];
+    float        unused[6];
     bool         warned;
     if (twice)
     {
@@ -268,31 +270,27 @@ __global__ void __launch_bounds__(kUpdateBlock) aaUpdateV3Kernel(const AaStepV3 
         else g.tcFirst = g.tcLast = uint8_t(G.waterTc), g.comFirst = g.comLast = uint8_t(G.waterCom);
         if (k.energies)
         {
-            aaBlockReduce<6, kUpdateBlock>(moved.virial, [&](int n, double sum) { aaAtomicAddDouble(&acc->base.virialConstraint[n], sum); });
+            aaBlockSum<6, kUpdateBlock>(moved.virial, [&](int n, double sum) { aaAtomicAddDouble(&acc->base.virialConstraint[n], sum); });
             __syncthreads();
         }
         for (int group = g.tcFirst; k.kinetic && group <= g.tcLast; ++group)
         {
-            double sum[6] = {};
+            float sum[6] = {};
             for (int a = 0; a < moved.n; ++a)
-            {
-                if (moved.tc[a] != group) continue;
-                const double h = 0.5 * double(moved.mass[a]), x = moved.v[a].x, y = moved.v[a].y, z = moved.v[a].z;
-                sum[0] += h * x * x, sum[1] += h * y * y, sum[2] += h * z * z, sum[3] += h * x * y, sum[4] += h * x * z, sum[5] += h * y * z;
-            }
-            aaBlockReduce<6, kUpdateBlock>(sum, [&](int n, double all) { aaAtomicAddDouble(&cs->ekinAccum[group][n], all); });
+                if (moved.tc[a] == group) aaAddVirial(sum, moved.v[a], make_float3(-moved.mass[a] * moved.v[a].x, -moved.mass[a] * moved.v[a].y, -moved.mass[a] * moved.v[a].z)); // 1/2 m v v
+            aaBlockSum<6, kUpdateBlock>(sum, [&](int n, double all) { aaAtomicAddDouble(&cs->ekinAccum[group][n], all); });
             __syncthreads();
         }
         for (int group = g.comFirst; k.stopCom && group <= g.comLast && group < kMaxComGroups; ++group)
         {
-            double sum[4] = {};
+            float sum[4] = {};
             for (int a = 0; a < moved.n; ++a)
             {
                 if (moved.com[a] != group) continue;
-                const double h = double(moved.mass[a]);
-                sum[0] += h * moved.v[a].x, sum[1] += h * moved.v[a].y, sum[2] += h * moved.v[a].z, sum[3] += h;
+                const float m = moved.mass[a];
+                sum[0] = fmaf(m, moved.v[a].x, sum[0]), sum[1] = fmaf(m, moved.v[a].y, sum[1]), sum[2] = fmaf(m, moved.v[a].z, sum[2]), sum[3] = sum[3] + m;
             }
-            aaBlockReduce<4, kUpdateBlock>(sum, [&](int n, double all) { aaAtomicAddDouble(&acc->com[group][n], all); });
+            aaBlockSum<4, kUpdateBlock>(sum, [&](int n, double all) { aaAtomicAddDouble(&acc->com[group][n], all); });
             __syncthreads();
         }
     }

@@ -161,9 +161,9 @@ AA_D void aaNbFromSite(float a, float (&f)[9])
 // Pairs of one water i (positions x, forces f in integer units) with water j. `site(b)` returns the position of O, H1 or H2 of water j, `give(b, near, gx,
 // gy, gz)` takes the force of i on it with the opposite sign; near: the oxygens are nearer than kShdNear. One site of j after the other: with all of them
 // at once a thread needs more than the 64 registers that it has when two blocks of 512 threads share a multiprocessor.
-// Four sites: x holds M in the place of O (aaNbToSite) and f the force on it, xo and fo are those of the oxygen.
-template<bool EV, int Model, int Kind, class Site, class Give>
-AA_D void aaNbWaterPair(const AaNbWater& c, const float (&x)[9], const float (&xo)[3], float (&f)[9], float (&fo)[3], float (&e)[3], Site&& site, Give&& give)
+// Four sites: x holds M in the place of O (aaNbToSite) and f the force on it; `oxygen()` returns the position of the oxygen of i, fo is the force on it.
+template<bool EV, int Model, int Kind, class Oxygen, class Site, class Give>
+AA_D void aaNbWaterPair(const AaNbWater& c, const float (&x)[9], float (&f)[9], float (&fo)[3], float (&e)[3], Oxygen&& oxygen, Site&& site, Give&& give)
 {
     constexpr bool Smooth = Kind != kNbNear && !EV, Four = Model == kNbFour;
     constexpr int  from = Smooth && Kind == kNbFar ? 1 : 0; // far: only the hydrogens can be within the cutoff
@@ -171,8 +171,8 @@ AA_D void aaNbWaterPair(const AaNbWater& c, const float (&x)[9], const float (&x
     float3         m = make_float3(0.0f, 0.0f, 0.0f), o = m, h = m; // position of M; forces on O and on each H from the one on M
     if (Four && from == 0)
     {
-        const float3 y0 = site(0), y1 = site(1), y2 = site(2);
-        const float  dx = xo[0] - y0.x, dy = xo[1] - y0.y, dz = xo[2] - y0.z;
+        const float3 xo = oxygen(), y0 = site(0), y1 = site(1), y2 = site(2);
+        const float  dx = xo.x - y0.x, dy = xo.y - y0.y, dz = xo.z - y0.z;
         float        s;
         if constexpr (Smooth) s = aaShdSmoothForce(c.smooth.oo, dx, dy, dz);
         else

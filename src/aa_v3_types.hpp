@@ -268,6 +268,8 @@ struct AaStepV3
     bool  check      = false; // skin check in front of the forces
     bool  rebuild    = false; // and the kernels that rebuild the list if the check asked for it
     bool  energies   = false; // energies and virials are needed, constraint virial included
+    bool  virial     = false; // of these only the virials, nobody reads the energies. Pair forces with a kernel for that get it with `energies` = false,
+                              // all others with `energies` = true: they may leave energies out, but don't have to
     bool  mesh       = true;  // the PME launches run
     float meshWeight = 1.0f;  // weight of the mesh force in this kick: 1, or nPme and 0 in turn
     bool  scaleV     = false; // V-rescale: the update multiplies old velocities by CouplingState::lambda[group]

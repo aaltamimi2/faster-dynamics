@@ -230,6 +230,7 @@ struct AaCheckpoint
     int64_t              step = 0;      // the state in front of this step
     float                box[3] = {};
     int64_t              length[kFiles] = {}; // of .xtc, .trr and .edr; -1: there was none
+    uint32_t             ldSeed = 0;    // AaRun::ldSeed: a run from .top, .gro and .mdp with ld-seed = -1 needs it to go on
     gmx5x::CouplingState coupling{};
     std::vector<float>   x, v;          // [3 * atoms] in input order
 };
@@ -260,7 +261,8 @@ struct CheckpointHead
     char               magic[8] = { 'A', 'A', 'V', '3', 'C', 'P', 'T', 0 };
     uint32_t           version = 1, stateBytes = sizeof(gmx5x::CouplingState);
     int64_t            step = 0, atoms = 0, length[AaCheckpoint::kFiles] = {};
-    float              box[3] = {}, unused = 0.0f;
+    float              box[3] = {};
+    uint32_t           ldSeed = 0;
     checkpoint::Digest signature{};
 };
 } // namespace detail
@@ -272,7 +274,7 @@ inline void aaWriteCheckpoint(const std::string& path, const AaCheckpoint& c, co
         for (float n : *a)
             if (!std::isfinite(n)) throw std::runtime_error("a coordinate or velocity is not finite; the last checkpoint stays as it is");
     detail::CheckpointHead h;
-    h.step = c.step, h.atoms = int64_t(c.x.size() / 3), h.signature = signature;
+    h.step = c.step, h.atoms = int64_t(c.x.size() / 3), h.ldSeed = c.ldSeed, h.signature = signature;
     std::copy(std::begin(c.box), std::end(c.box), h.box), std::copy(std::begin(c.length), std::end(c.length), h.length);
     checkpoint::atomicReplace(path, [&](auto put) {
         checkpoint::Sha256 sum;
@@ -281,6 +283,14 @@ inline void aaWriteCheckpoint(const std::string& path, const AaCheckpoint& c, co
         const checkpoint::Digest d = sum.digest();
         put(d.data(), d.size());
     });
+}
+// The seed alone, in front of everything else: the signature of the run depends on it. aaReadCheckpoint checks the file.
+inline int64_t aaCheckpointSeed(const std::string& path)
+{
+    detail::CheckpointHead h;
+    std::ifstream          in(path, std::ios::binary);
+    if (!in.read(reinterpret_cast<char*>(&h), sizeof(h))) throw std::runtime_error(path + ": the checkpoint is incomplete");
+    return int64_t(h.ldSeed);
 }
 inline AaCheckpoint aaReadCheckpoint(const std::string& path, const checkpoint::Digest& signature, size_t atoms)
 {
@@ -299,7 +309,7 @@ inline AaCheckpoint aaReadCheckpoint(const std::string& path, const checkpoint::
     need(std::equal(h.magic, h.magic + 8, expected.magic) && h.version == expected.version && h.stateBytes == expected.stateBytes, "this is no checkpoint of this program version");
     need(h.atoms == int64_t(atoms) && h.signature == signature, "the checkpoint belongs to another system or other run settings");
     AaCheckpoint c;
-    c.step = h.step, c.x.resize(3 * atoms), c.v.resize(3 * atoms);
+    c.step = h.step, c.ldSeed = h.ldSeed, c.x.resize(3 * atoms), c.v.resize(3 * atoms);
     std::copy(std::begin(h.box), std::end(h.box), c.box), std::copy(std::begin(h.length), std::end(h.length), c.length);
     get(&c.coupling, sizeof(c.coupling)), get(c.x.data(), c.x.size() * sizeof(float)), get(c.v.data(), c.v.size() * sizeof(float));
     const checkpoint::Digest d = sum.digest();

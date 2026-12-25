@@ -204,8 +204,7 @@ inline Param readParam(Bytes& b, int func, int version)
         case fFourier: pairs(6); break;
         case fCmap:
             q.p[0] = b.integer();
-            q.p[1] = b.integer(); // table of state B, only written since version 140
-            if (version >= 140) same(q.p[0], q.p[1]);
+            if (const double other = b.integer(); version >= 140) same(q.p[0], other); // table of state B, only written since version 140
             break;
         case fLj14: pairs(2); break;
         case fLjC14Q:

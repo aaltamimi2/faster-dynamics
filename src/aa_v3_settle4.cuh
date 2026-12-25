@@ -51,11 +51,15 @@ inline double aaDistanceOM(const AaWaterModel& w)
 
 // One step of one water with the forces f. Virial: constraint virial in the order of the contract, scaled. Returns stock's SETTLE warning.
 template<bool Virial>
-AA_HD bool aaMoveWater(const AaWaterMotion& m, float3 box, float3 invBox, float lambda, bool scaleV, float3 (&x)[3], float3 (&v)[3], const float3 (&f)[3], double (&virial)[6])
+AA_HD bool aaMoveWater(const AaWaterMotion& m, float3 box, float3 invBox, float lambda, bool scaleV, float3 (&x)[3], float3 (&v)[3], const float3 (&f)[3], float (&virial)[6])
 {
-    float      vir[6];
+    float      vir[6]; // xx, xy, xz, yy, yz, zz
     const bool warned = aaWaterStep<Virial>(m.settle, m.dt, m.invdt, m.invMO, m.invMH, lambda, scaleV, box, invBox, x, v, f, vir);
-    if (Virial) aaSettleVirToAbi(vir, double(0.5F / (m.dt * m.dt)), virial); // the factor in float, as stock has it
+    if (Virial)
+    {
+        const float s = 0.5f * m.invdt * m.invdt;
+        virial[0] = s * vir[0], virial[1] = s * vir[3], virial[2] = s * vir[5], virial[3] = s * vir[1], virial[4] = s * vir[2], virial[5] = s * vir[4];
+    }
     return warned;
 }
 

@@ -606,7 +606,7 @@ struct AaNbSearchMem
     int      next, cells, special, excluded;
 };
 
-__global__ void __launch_bounds__(512) aaNbSearchKernel(AaWaterArrays W, AaSoluteArrays S, AaNbView v, const AaBoxState* __restrict__ d_box, int conditional, AaAccumulators* __restrict__ d_acc)
+__global__ void __launch_bounds__(512, 1) aaNbSearchKernel(AaWaterArrays W, AaSoluteArrays S, AaNbView v, const AaBoxState* __restrict__ d_box, int conditional, AaAccumulators* __restrict__ d_acc)
 {
     if (conditional && v.skinFlags[0] == 0u) return;
     AaNbSearchMem& mem = *reinterpret_cast<AaNbSearchMem*>(aaShdMem);
@@ -983,7 +983,7 @@ enum AaNbWhen : int // when the prune kernel does its work
     kNbIfAny       = 2, // also if the outer list has just been renewed
 };
 
-__global__ void __launch_bounds__(512) aaNbPruneKernel(AaWaterArrays W, AaSoluteArrays S, AaNbView v, const AaBoxState* __restrict__ d_box, int when, AaAccumulators* __restrict__ d_acc)
+__global__ void __launch_bounds__(512, 1) aaNbPruneKernel(AaWaterArrays W, AaSoluteArrays S, AaNbView v, const AaBoxState* __restrict__ d_box, int when, AaAccumulators* __restrict__ d_acc)
 {
     const uint32_t rebuilt = v.skinFlags[0], asked = v.skinFlags[1];
     if ((when == kNbIfPrune && asked == 0u) || (when == kNbIfAny && (asked | rebuilt) == 0u)) return;
@@ -1070,19 +1070,20 @@ __global__ void __launch_bounds__(512) aaNbPruneKernel(AaWaterArrays W, AaSolute
         const uint32_t p[8] = {e.x & 0xffffu, e.x >> 16, e.y & 0xffffu, e.y >> 16, e.z & 0xffffu, e.z >> 16, e.w & 0xffffu, e.w >> 16};
         const float4   xi   = m.x[p[0]];
         const bool     unit = int(p[0]) < wS;
-        uint32_t       kinds = 0u, many[2] = {0u, 0u};
+        uint32_t       kinds = 0u;
+        uint64_t       many = 0u; // 16 bits per kind; as in m.len
 #pragma unroll
         for (int k = 1; k < 8; ++k)
         {
             const uint32_t q = p[k] == uint32_t(v.capSlots) ? 0u : test(p[0], xi, p[k]);
             if (!q) continue;
             const uint32_t l = q - 1u + (unit && int(p[k]) >= wS ? 2u : 0u);
-            kinds |= q << (2 * k - 2), many[l >> 1] += 1u << (16u * (l & 1u)), m.to[p[k]] = 1u;
+            kinds |= q << (2 * k - 2), many += uint64_t(1u) << (16u * l), m.to[p[k]] = 1u;
         }
         m.test[c] = uint16_t(kinds);
         if (kinds) m.to[p[0]] = 1u;
-        if (many[0]) atomicAdd(&m.len[2 * p[0]], many[0]);
-        if (many[1]) atomicAdd(&m.len[2 * p[0] + 1], many[1]);
+        if (uint32_t(many)) atomicAdd(&m.len[2 * p[0]], uint32_t(many));
+        if (uint32_t(many >> 32)) atomicAdd(&m.len[2 * p[0] + 1], uint32_t(many >> 32));
     }
     // Special pairs: all with an exclusion; the others by distance. For a moment `pick` holds places of the outer list.
     uint2* const       pick    = v.pick + size_t(brick) * v.capPick;
@@ -1152,6 +1153,7 @@ __global__ void __launch_bounds__(512) aaNbPruneKernel(AaWaterArrays W, AaSolute
 #pragma unroll
     for (int k = 0; k < kNbKinds; ++k) start[k + 1] = start[k] + (s_many[k] + 31u) / 32u * 32u;
     const uint32_t nCol = start[kNbKinds];
+    const auto     begin = [&](bool unit, int k) { return unit ? start[k] : start[kNbNear + min(k, kNbKinds - kNbNear)]; }; // no variable index, which would need the stack
     const bool     fits = s_bad == 0u && nActU + nActW <= uint32_t(v.capActive) && nActU <= uint32_t(kNbMaxActive) && nActW <= uint32_t(kNbMaxActive) && nCol <= uint32_t(v.capCols)
         && nPair <= uint32_t(v.capInner) && nPick <= uint32_t(v.capPick) && aaNbPoolBytes(nActU, nActW) <= size_t(v.pool);
     if (fits)
@@ -1174,10 +1176,10 @@ __global__ void __launch_bounds__(512) aaNbPruneKernel(AaWaterArrays W, AaSolute
                 if (first + k >= kNbKinds) break;
                 if (full)
                 {
-                    const uint32_t c = start[first + k] + atomicAdd(&s_class[first + k][0], full);
+                    const uint32_t c = begin(first == 0, k) + atomicAdd(&s_class[first + k][0], full);
                     for (uint32_t q = 0u; q < full; ++q) m.head[c + q] = (from + kNbRow * q) | me | uint32_t(kNbRow) << 26;
                 }
-                if (rest) m.head[start[first + k] + atomicAdd(&s_class[first + k][rest], 1u)] = (from + kNbRow * full) | me | rest << 26;
+                if (rest) m.head[begin(first == 0, k) + atomicAdd(&s_class[first + k][rest], 1u)] = (from + kNbRow * full) | me | rest << 26;
                 places[k >> 1] |= before << (16 * (k & 1));
                 from += n, before += n;
             }
@@ -1193,24 +1195,24 @@ __global__ void __launch_bounds__(512) aaNbPruneKernel(AaWaterArrays W, AaSolute
             const uint32_t kinds = m.test[c];
             if (!kinds) continue;
             const bool     unit = int(p[0]) < wS;
-            uint32_t       many[2] = {0u, 0u}, was[2] = {0u, 0u};
+            uint64_t       many = 0u, was = 0u; // 16 bits per kind
             const uint32_t from = m.from[p[0]];
 #pragma unroll
             for (int pass = 0; pass < 2; ++pass)
             {
                 if (pass)
                 {
-                    if (many[0]) was[0] = atomicAdd(&m.len[2 * p[0]], many[0]);
-                    if (many[1]) was[1] = atomicAdd(&m.len[2 * p[0] + 1], many[1]);
+                    const uint32_t lo = uint32_t(many) ? atomicAdd(&m.len[2 * p[0]], uint32_t(many)) : 0u, hi = uint32_t(many >> 32) ? atomicAdd(&m.len[2 * p[0] + 1], uint32_t(many >> 32)) : 0u;
+                    was = uint64_t(hi) << 32 | lo;
                 }
 #pragma unroll
                 for (int k = 1; k < 8; ++k)
                 {
                     const uint32_t q = kinds >> (2 * k - 2) & 3u;
                     if (!q) continue;
-                    const uint32_t l = q - 1u + (unit && int(p[k]) >= wS ? 2u : 0u), one = 1u << (16u * (l & 1u));
-                    if (pass) m.pair[from + (was[l >> 1] >> (16u * (l & 1u)) & 0xffffu)] = m.to[p[k]], was[l >> 1] += one;
-                    else many[l >> 1] += one;
+                    const uint32_t l = 16u * (q - 1u + (unit && int(p[k]) >= wS ? 2u : 0u));
+                    if (pass) m.pair[from + (uint32_t(was >> l) & 0xffffu)] = m.to[p[k]], was += uint64_t(1u) << l;
+                    else many += uint64_t(1u) << l;
                 }
             }
         }
@@ -1238,6 +1240,7 @@ __global__ void __launch_bounds__(512) aaNbPruneKernel(AaWaterArrays W, AaSolute
     if (t == 0)
     {
         uint32_t part[8], cost = 2u * nActU + nActW + nPick / 8u; // slots cost time as well
+#pragma unroll
         for (int k = 0; k < kNbKinds; ++k)
         {
             part[k] = fits ? (s_many[k] + 31u) / 32u | (s_long[k] + 31u) / 32u << 16 : 0u;

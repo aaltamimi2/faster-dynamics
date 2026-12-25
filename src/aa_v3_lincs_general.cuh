@@ -12,6 +12,7 @@
 #define GMX5X_AA_V3_LINCS_GENERAL_CUH
 
 #include "aa_lincs.cuh"
+#include "aa_v3_block_sum.cuh"
 #include "aa_v3_types.hpp"
 
 #include <algorithm>
@@ -389,7 +390,7 @@ __global__ void __launch_bounds__(kPatchBlock) aaCoupledConstraintsKernel(const 
     if (mine) c = aaLoadWhole(P.d_cons + h.firstCons + t);
     const float weight  = k.mesh ? k.meshWeight : 0.0f;
     const bool  twice   = Full && k.energies && weight != 1.0f;
-    double      vir[6]  = {};
+    float       vir[6]  = {};
     bool        warned  = false;
     int         slot[2] = { t, t + kPatchBlock };
 #    pragma unroll
@@ -482,9 +483,8 @@ __global__ void __launch_bounds__(kPatchBlock) aaCoupledConstraintsKernel(const 
         }
         if (Full && k.energies && (pass == 0 || !twice) && mine && c.owned)
         {
-            const float mult = c.len * lagrange;
-            vir[0] = double(mult * rc.x * rc.x), vir[1] = double(mult * rc.y * rc.y), vir[2] = double(mult * rc.z * rc.z);
-            vir[3] = double(mult * rc.x * rc.y), vir[4] = double(mult * rc.x * rc.z), vir[5] = double(mult * rc.y * rc.z);
+            const float mult = -c.len * lagrange * P.invdt * P.invdt; // 1/2 len lagrange rc_a rc_b / dt^2
+            aaAddVirial(vir, rc, make_float3(mult * rc.x, mult * rc.y, mult * rc.z));
         }
         if (pass == 1)
         {
@@ -509,13 +509,7 @@ __global__ void __launch_bounds__(kPatchBlock) aaCoupledConstraintsKernel(const 
         }
         else warned = false; // the motion itself is counted
     }
-    if (Full && k.energies)
-    {
-        const double scale = double(0.5F / (P.dt * P.dt)); // stock's float
-#    pragma unroll
-        for (double& q : vir) q *= scale;
-        aaBlockReduce<6, kPatchBlock>(vir, [&](int n, double sum) { aaAtomicAddDouble(&acc->base.virialConstraint[n], sum); });
-    }
+    if (Full && k.energies) aaBlockSum<6, kPatchBlock>(vir, [&](int n, double sum) { aaAtomicAddDouble(&acc->base.virialConstraint[n], sum); });
 }
 #endif // __CUDACC__
 

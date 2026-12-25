@@ -6,7 +6,9 @@
 PROGRAM   src/aa_v3_md_cli.cu, built for the CPU (tests/cuda_on_cpu/build.sh) or with nvcc
 SYSTEMS   folder with prepared systems, each with em.gro and topol.top (+ posre.itp); GMX_D: the gmx_d to use, 2021.7
 OUT       work folder, used again by the next run
-Every case is a small change of the run settings. Compared: positions, velocities and forces of steps 0, 1 and 2, all energies, the pressure tensor, the box.
+CASE      a name of the table below (all of them if none is given), or a ready FILE.tpr, of which both programs run two steps
+Every case of the table is a small change of the run settings. Compared: positions, velocities and forces of steps 0, 1 and 2, all energies, the pressure tensor, the box.
+Then the program runs once from a .tpr and once from the files behind it (-f -c -p -r), which has to give the same trajectory.
 Two cases at a time.
 """
 import concurrent.futures as cf, os, pathlib, subprocess, sys, time
@@ -26,6 +28,7 @@ BASE = {"integrator": "md", "dt": "0.002", "nsteps": "2", "cutoff-scheme": "Verl
         "pcoupltype": "isotropic", "compressibility": "4.5e-5", "ref-p": "1", "refcoord-scaling": "no"}
 SHIFT = {"rcoulomb": "1.0", "rvdw": "1.0", "vdw-modifier": "Potential-shift", "rvdw-switch": "0"}
 NVE = {"tcoupl": "no", "pcoupl": "no", "comm-mode": "none"}
+HEAVY = {"dt": "0.004", "lincs-order": "6", "lincs-iter": "2"}
 CASES = {  # name: (system, changes)
     "charmm": ("c27", {}),
     "amber-tip4p-tail": ("a99", {**SHIFT, "DispCorr": "EnerPres"}),
@@ -46,25 +49,53 @@ CASES = {  # name: (system, changes)
     "tail-energy": ("a99", {**SHIFT, "DispCorr": "Ener"}),
     "water-3": ("wat3", SHIFT),
     "water-4": ("wat4", {**SHIFT, "DispCorr": "EnerPres"}),
+    "water-opc": ("opc", {**SHIFT, "DispCorr": "EnerPres"}),
+    "water-tip4p-2005": ("tip4p2005", {**SHIFT, "DispCorr": "EnerPres"}),
     "no-water": ("dry", SHIFT),
+    # hydrogens with three times their mass, water too (.work/aa_v3/orion/ref/heavy_h.py makes these systems)
+    "4-fs-amber": ("a99h", {**SHIFT, "DispCorr": "EnerPres", **HEAVY}),
+    "4-fs-charmm": ("c27h", HEAVY),
 }
 # For 2 fs. Positions in single precision are good to about 1e-7 nm. A constraint turns that into a velocity (divided by dt) and a virial (divided by dt^2),
-# so the limits of v and p grow for shorter steps.
+# so the limits of v and p grow for shorter steps. The rounding of a position grows with the box: 2.4e-7 nm per unit in the last place up to 4 nm, 9.5e-7 nm
+# from 8 nm on. So the limits of x and v grow with the longest edge above 4 nm.
 LIMIT = {"x": 2e-6, "v": 1e-3, "f": 1e-3, "E": 2e-6, "p": 0.5, "box": 1e-6}
 
 
 def run(out, name, *cmd, **kw):
-    r = subprocess.run([str(c) for c in cmd], cwd=out, env=ENV, stdout=open(out / f"{name}.txt", "w"), stderr=subprocess.STDOUT, timeout=300, **kw)
+    r = subprocess.run([str(c) for c in cmd], cwd=out, env=ENV, stdout=open(out / f"{name}.txt", "w"), stderr=subprocess.STDOUT, timeout=900, **kw)
     if r.returncode:
         raise RuntimeError(f"{name} failed: " + " | ".join((out / f"{name}.txt").read_text().strip().splitlines()[-6:])[:600])
 
 
+def differences(a, b, x, v, f):
+    """Largest differences of two .trr of the same steps (nm, nm/ps, of the rms force) that are above the given limits"""
+    a, b, out = oracle.read_trr(a), oracle.read_trr(b), []
+    if [p["step"] for p in a] != [q["step"] for q in b]:
+        return ["other frames"]
+    for p, q in zip(a, b):
+        L = np.diag(np.asarray(q["box"], float).reshape(3, 3))
+        for c, limit in (("x", x), ("v", v), ("f", f)):
+            if (p.get(c) is None) != (q.get(c) is None):
+                out.append(f"{c} of step {p['step']} is only in one file")
+            elif q.get(c) is not None:
+                d = np.asarray(p[c], float) - np.asarray(q[c], float)
+                d -= L * np.rint(d / L) if c == "x" else 0.0
+                scale = np.sqrt((np.asarray(q[c], float) ** 2).sum(1).mean()) if c == "f" else 1.0
+                worst = np.linalg.norm(d, axis=1).max() / scale
+                if not worst <= limit:
+                    out.append(f"{c}, step {p['step']}: {worst:.1e}")
+    return out
+
+
 def case(program, systems, root, name):
-    system, change = CASES[name]
-    src, out = systems / system, root / name
+    ready = name.endswith(".tpr")
+    system, change = ("", {}) if ready else CASES[name]
+    src, out, tpr = systems / system, root / pathlib.Path(name).stem, pathlib.Path(name).resolve() if ready else "md.tpr"
     out.mkdir(parents=True, exist_ok=True)
-    (out / "md.mdp").write_text("".join(f"{k} = {v}\n" for k, v in {**BASE, **change}.items()))
     t = time.time()
+    if not ready:
+        (out / "md.mdp").write_text("".join(f"{k} = {v}\n" for k, v in {**BASE, **change}.items()))
     grompp = [GMX, "-quiet", "-nobackup", "grompp", "-r", src / "em.gro", "-p", src / "topol.top", "-maxwarn", "5"]
     if change.get("continuation") == "yes":
         # mdrun constrains the start of a new run with the LINCS of the run, the program does it exactly. With few LINCS iterations the two differ. So this
@@ -75,15 +106,14 @@ def case(program, systems, root, name):
         run(out, "stock0", GMX, "-quiet", "-nobackup", "mdrun", "-s", "start.tpr", "-deffnm", "start", "-ntmpi", "1", "-ntomp", "1", "-nb", "cpu")
         (out / "md.mdp").write_text("".join(f"{k} = {v}\n" for k, v in {**BASE, **change, "gen-vel": "no"}.items()))
         run(out, "grompp", *grompp, "-f", "md.mdp", "-c", "start.gro", "-t", "start.trr", "-o", "md.tpr", "-po", "out.mdp")
-    else:
+    elif not ready:
         run(out, "grompp", *grompp, "-f", "md.mdp", "-c", src / "em.gro", "-o", "md.tpr", "-po", "out.mdp")
-    run(out, "stock", GMX, "-quiet", "-nobackup", "mdrun", "-s", "md.tpr", "-deffnm", "st", "-ntmpi", "1", "-ntomp", "1", "-nb", "cpu")
-    run(out, "ours", program, "-s", "md.tpr", "-deffnm", "us")
+    steps = ("-nsteps", "2") if ready else ()
+    run(out, "stock", GMX, "-quiet", "-nobackup", "mdrun", "-s", tpr, "-deffnm", "st", "-ntmpi", "1", "-ntomp", "1", "-nb", "cpu", *steps)
+    run(out, "ours", program, "-s", tpr, "-deffnm", "us", *steps)
     for f in ("st", "us"):
         run(out, f"energy_{f}", GMX, "-quiet", "-nobackup", "energy", "-f", f"{f}.edr", "-o", f"{f}.xvg", "-dp", input=b" ".join(b"%d" % n for n in range(1, 80)))
     worst, bad = dict.fromkeys(LIMIT, 0.0), []
-    shorter = max(1.0, 0.002 / float(change.get("dt", BASE["dt"])))
-    limit = {**LIMIT, "v": LIMIT["v"] * shorter, "p": LIMIT["p"] * shorter ** 2}
 
     def take(kind, value, what):
         worst[kind] = max(worst[kind], float(value))
@@ -91,13 +121,18 @@ def case(program, systems, root, name):
             bad.append(f"{what}: {value:.2e}")
 
     a, b = oracle.read_trr(out / "us.trr"), oracle.read_trr(out / "st.trr")
-    if [f["step"] for f in a] != [f["step"] for f in b] or len(b) < 2:
+    if ready:  # stock keeps its last state in the checkpoint only, the program always writes it to the .trr
+        run(out, "last", GMX, "-quiet", "-nobackup", "trjconv", "-f", "st.cpt", "-s", tpr, "-o", "last.trr", input=b"0\n")
+        a, b = a[-1:], oracle.read_trr(out / "last.trr")
+        b[0]["step"] = a[0]["step"]
+    if [f["step"] for f in a] != [f["step"] for f in b] or len(b) < (1 if ready else 2):
         raise RuntimeError(f"frames {[f['step'] for f in a]}, stock has {[f['step'] for f in b]}")
+    shorter = max(1.0, 0.002 / float((out / "ours.txt").read_text().split("time step ")[1].split()[0]))
+    larger = max(1.0, np.asarray(b[0]["box"], float).max() / 4.0)
+    limit = {**LIMIT, "x": LIMIT["x"] * larger, "v": LIMIT["v"] * shorter * larger, "p": LIMIT["p"] * shorter ** 2}
     sites = a[0]["x"].shape[0]
-    virtual = np.zeros(sites, bool)
-    if system in ("a99", "opl", "wat4"):  # no velocity and no own force for M; stock writes its position before the last constraint
-        names = [l[10:15].strip() for l in (src / "em.gro").read_text().splitlines()[2:2 + sites]]
-        virtual = np.array([n == "MW" for n in names])
+    # M sites of water: no velocity and no own force; stock writes their position before the last constraint
+    virtual = np.array([l[10:15].strip() in ("MW", "EPW", "OM") for l in (out / "us.gro").read_text().splitlines()[2:2 + sites]])
     for f, g in zip(a, b):
         L = np.diag(np.asarray(g["box"], float).reshape(3, 3))
         take("box", abs(np.diag(np.asarray(f["box"], float).reshape(3, 3)) - L).max(), f"box, step {g['step']}")
@@ -132,6 +167,14 @@ def case(program, systems, root, name):
                 take("box", abs(mine - want), f"{k}, frame {n}")
             else:
                 take("E", abs(mine - want) / scale, f"{k}, frame {n}: {mine:.6f} instead of {want:.6f}")
+    if not ready and change.get("continuation") != "yes":
+        # From .mdp, .gro and .top instead of the .tpr. This .tpr has its parameters in double precision; the program works them out in FP32 like the usual
+        # grompp, so the last bit of some forces may differ.
+        (out / "text.mdp").write_text("".join(f"{k} = {v}\n" for k, v in {**BASE, **change, "gen-vel": "no"}.items()))
+        run(out, "grompp2", *grompp, "-f", "text.mdp", "-c", "st.gro", "-o", "text.tpr", "-po", "out2.mdp")
+        run(out, "ours_tpr", program, "-s", "text.tpr", "-deffnm", "a")
+        run(out, "ours_text", program, "-f", "text.mdp", "-c", "st.gro", "-p", src / "topol.top", "-r", src / "em.gro", "-deffnm", "b")
+        bad += [f"started from text files: {line}" for line in differences(out / "a.trr", out / "b.trr", 5e-7, 1e-5, 1e-6)]
     return worst, bad, time.time() - t
 
 
@@ -141,15 +184,15 @@ def main():
     program, systems, root = (pathlib.Path(a).resolve() for a in sys.argv[1:4])
     names, failed = sys.argv[4:] or list(CASES), 0
     print(f"{'case':18s} {'x (nm)':>9s} {'v (nm/ps)':>9s} {'f / rms':>9s} {'E / Epot':>9s} {'p (bar)':>9s} {'box (nm)':>9s}")
-    print(f"{'limit':18s} " + " ".join(f"{LIMIT[k]:9.0e}" for k in ("x", "v", "f", "E", "p", "box")))
+    print(f"{'limit (2 fs, 4 nm)':18s} " + " ".join(f"{LIMIT[k]:9.0e}" for k in ("x", "v", "f", "E", "p", "box")))
     with cf.ThreadPoolExecutor(2) as pool:
         for name, job in [(n, pool.submit(case, program, systems, root, n)) for n in names]:
             try:
                 worst, bad, seconds = job.result()
-                print(f"{name:18s} " + " ".join(f"{worst[k]:9.1e}" for k in ("x", "v", "f", "E", "p", "box")) + f"  {'FAIL' if bad else 'PASS'}")
+                print(f"{pathlib.Path(name).stem:18s} " + " ".join(f"{worst[k]:9.1e}" for k in ("x", "v", "f", "E", "p", "box")) + f"  {'FAIL' if bad else 'PASS'}")
             except Exception as e:  # noqa: BLE001: a case that can't run is a failed case
                 bad = [str(e)]
-                print(f"{name:18s} FAIL")
+                print(f"{pathlib.Path(name).stem:18s} FAIL")
             failed += bool(bad)
             for line in bad[:6]:
                 print("     ", line)

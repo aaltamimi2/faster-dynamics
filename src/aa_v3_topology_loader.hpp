@@ -1,6 +1,7 @@
 // AA-v3: from the files of a run to an AaSystem (KIRA). Host only.
 //
 //   AaSystem s = aaLoadTpr("md.tpr");                           a GROMACS run input file, 2020 to 2026
+//   AaSystem s = aaLoadTop({ "topol.top", "conf.gro", "md.mdp" });   the files that grompp reads, see aa_v3_top_reader.hpp
 //   AaSystem s = aaBuildSystem(raw);                            from a RawSystem, whoever filled it
 //   aaWriteJson(s, out);                                        everything as JSON, for comparisons
 //
@@ -10,6 +11,7 @@
 #define GMX5X_AA_V3_TOPOLOGY_LOADER_HPP
 
 #include "aa_v3_raw_topology.hpp"
+#include "aa_v3_top_reader.hpp"
 #include "aa_v3_tpr_reader.hpp"
 
 #include <algorithm>
@@ -481,6 +483,13 @@ inline AaSystem aaBuildSystem(const RawSystem& raw)
 }
 
 inline AaSystem aaLoadTpr(const std::string& path) { return aaBuildSystem(tpr::read(path)); }
+inline AaSystem aaLoadTop(const TopInput& in)
+{
+    std::vector<std::string> notes;
+    AaSystem                 s = aaBuildSystem(top::read(in, notes));
+    s.notes.insert(s.notes.begin(), notes.begin(), notes.end());
+    return s;
+}
 
 // ----------------------------------------------------------------------------------------------------------------- JSON
 // One object with a member for each member of AaSystem; an array of terms becomes an array of arrays in the order of the struct's members.
