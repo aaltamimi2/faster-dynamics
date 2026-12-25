@@ -38,7 +38,7 @@ Build **`CG-V79`** as a universal, peer-reviewed-grade Martini 3 (and standard M
 ### `SOLIS` (`:0.8`) — Scalable Custom 3D PME (`12³–256³`), Triclinic Reciprocal Lattice, Net-Charge Correction & Universal Coupling
 - Port `AA-v3`'s scalable custom multi-radix 3D PME (`12³–256³`, `0`-spill `sm_70–sm_90`, zero `cuFFT`, arbitrary `> 16,384` charges) to `CG-V79`.
 - Add **triclinic reciprocal lattice (`H^{-T}`)**, **non-zero net-charge background energy & virial**, arbitrary reaction-field `epsilon_rf`, and unified direct-vs-mesh cost planner.
-- Expand thermal/pressure/COM coupling to **`1..8` temperature groups** (`V-rescale`), **`1..4` COM groups** (`linear`/`none`), and **isotropic + semi-isotropic + anisotropic** `C-rescale` and `Parrinello-Rahman` (plus isotropic `Berendsen` for equilibration and parameter-fitting workflows).
+- Expand thermal/pressure/COM coupling to **`1..8` temperature groups** (`V-rescale`), **`1..4` COM groups** (`linear`/`none`), **isotropic + semi-isotropic** `C-rescale` (stock GROMACS `2026.4` `grompp` refuses anisotropic `C-rescale`), and **isotropic + semi-isotropic + anisotropic** `Parrinello-Rahman` and `Berendsen` (equilibration and parameter-fitting workflows).
 
 ### `KIRA` (`:0.7`) — Complete Martini 3 Bonded, `[ pairs ]`, Virtual Sites, Flexible LINCS, Restraints & Graph Partitioning
 - Add **`[ pairs ]` (`LJ-14`, funcs 1 & 2)** for native-contact / cross-linked bead networks.
