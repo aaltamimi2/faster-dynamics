@@ -328,24 +328,32 @@ constexpr int kNbWays      = 6;
 constexpr float kNbLeast   = 0.4f; // a brick counts for the planes with at least this share of the mean cost per volume,
 constexpr float kNbMost    = 4.0f; // and at most with this one
 constexpr uint32_t kNbSelfSkip = 0xf731u; // inside a unit: pairs 4 a + b with a >= b
+// The search and prune kernels run with two blocks of 512 threads on a multiprocessor or, where the shared memory of only one fits, with one of 1024.
+// That leaves 64 registers for a thread, too few on sm_70 and sm_75: these run single blocks of 512.
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 800
+constexpr int kNbListThreads = 512;
+#else
+constexpr int kNbListThreads = 1024;
+#endif
 static_assert(kNbMaxSlots < 65536 && kNbMaxActive < 1024, "places in a brick are kept in 16 bits, those of the inner list for a moment in 10");
 
 // Kinds of columns. Middle and far as for AaShdKind: no two atoms come nearer than the shortest distance of the smooth polynomials before the next prune.
 enum AaNbKind : int
 {
-    kNbUnitNear    = 0, // two units
-    kNbUnitMiddle  = 1,
-    kNbWaterNear   = 2, // a unit i and waters
-    kNbWaterMiddle = 3,
+    kNbUnits       = 0, // two units
+    kNbUnitsSmall  = 1, // two units that have at most three atoms each: 9 pairs of atoms instead of 16
+    kNbUnitWater   = 2, // a unit i and waters
+    kNbSmallWater  = 3, // the same with at most three atoms in the unit
     kNbNear        = 4, // two waters
     kNbMiddle      = 5,
     kNbFar         = 6,
     kNbKinds       = 7,
 };
-// What eight partners of a column cost in the force kernel, for the planes.
+// What eight partners of a column cost in the force kernel, for the planes: hundreds of instructions of a warp, counted on sm_89. That kernel issues
+// nearly as many as a multiprocessor can, so its time goes with them.
 AA_HD constexpr uint32_t aaNbCost(int kind)
 {
-    return kind == kNbUnitNear ? 26u : kind == kNbUnitMiddle ? 18u : kind == kNbWaterNear ? 17u : kind == kNbWaterMiddle ? 11u : kind == kNbNear ? 10u : kind == kNbMiddle ? 6u : 4u;
+    return kind == kNbUnits ? 86u : kind == kNbUnitsSmall ? 46u : kind == kNbUnitWater ? 50u : kind == kNbSmallWater ? 36u : kind == kNbNear ? 30u : kind == kNbMiddle ? 24u : 10u;
 }
 
 struct AaNbView // what the kernels get
@@ -357,8 +365,9 @@ struct AaNbView // what the kernels get
     int32_t capActive, capMore, capCols, capInner, capPick; // in the inner list: units and waters, further anchors, columns, pairs, special pairs
     int32_t pool;                            // bytes of shared memory that the force kernel has for units and waters
     int32_t exclPairs, hasFix;
+    int32_t inside;                          // near pairs of waters are of kNbInside
+    int32_t costHome[2], costSeen[2], costPairs; // what the planes balance: units and waters of a brick, those in its inner list, and its pairs (aaNbCost)
     float   rOuter, rInner;                  // cutoff and skin; the radii of the two units or the reaches of the two anchors come on top
-    float   rSmooth;                         // the same for the shortest distance of the smooth polynomials of units
     float   rWater, rWaterMiddle, rWaterFar; // two oxygens in the inner list, and where the kinds begin
     float   rMost, dOH;                      // largest radius of a unit or water
     float   skinOuter, skinInner, dt;
@@ -404,11 +413,13 @@ struct AaNbView // what the kernels get
     float4*   refInnerW;
     float4*   refOuterS; // [nSolute]
     float4*   refInnerS;
+    float4*   refBox;    // [2] the box at that time: of the last rebuild and of the last prune
     uint32_t* skinFlags; // [4]: rebuild needed, prune needed, longest way since rebuild and since prune at the last check (float bits)
     uint32_t* ways;      // [kNbWays][2]
     int32_t*  stale;     // [1]
     int32_t*  done;      // [1]
     int32_t*  found;     // [1] excluded pairs of units in the outer list, of the bricks that are through
+    int32_t*  made;      // [2] rebuilds and prunes since the start
 };
 
 AA_HD int aaNbPlaneCount(const AaNbView& v) { return v.nx + 1 + v.nx * (v.ny + 1) + v.nx * v.ny * (v.nz + 1); }
@@ -433,13 +444,45 @@ AA_HD void aaNbBrickBins(const AaNbView& v, int k, uint32_t (&lo)[3], uint32_t (
     lo[2] = v.planeZ[z], hi[2] = v.planeZ[z + 1];
 }
 
-// Puts every unit and every water into a brick. Before that each plane moves to where the bricks on both sides cost the same, as counted at the last prune:
-// a membrane costs more than twice as much per volume as water. Costs are taken as spread evenly between the planes of before. Every block finds the same
-// planes; the last one keeps them.
+// Where plane k goes, so that all parts cost the same. cost(d, row, j): that of part j between the planes of a row in direction d. Costs are taken as
+// spread evenly between the planes of before.
+#ifdef __CUDACC__
+#pragma nv_exec_check_disable // the planner calls it on the host with a function for the host
+#endif
+template<class Cost>
+AA_HD uint32_t aaNbMovedPlane(const AaNbView& v, const uint32_t* planes, int k, Cost&& cost)
+{
+    const int             kx = v.nx + 1, ky = v.nx * (v.ny + 1), d = k < kx ? 0 : k < kx + ky ? 1 : 2, parts = d == 0 ? v.nx : d == 1 ? v.ny : v.nz;
+    const int             q = k - (d > 0 ? kx : 0) - (d > 1 ? ky : 0), row = q / (parts + 1), p = q % (parts + 1);
+    const uint32_t* const old = planes + (k - p);
+    if (p == 0 || p == parts) return old[p];
+    uint32_t all = 0u;
+    for (int j = 0; j < parts; ++j) all += cost(d, row, j);
+    const float want  = float(all) * float(p) / float(parts);
+    uint32_t    below = 0u;
+    int         j     = 0;
+    for (uint32_t z; j < parts - 1 && float(below + (z = cost(d, row, j))) < want; ++j) below += z;
+    const float lo = float(old[j]), hi = float(old[j + 1]), wide = float(kShdBins) / float(parts);
+    const float x = lo + (hi - lo) * fminf((want - float(below)) / float(cost(d, row, j)), 1.0f);
+    return uint32_t(fminf(fmaxf(x, (float(p) - v.slack[d]) * wide), (float(p) + v.slack[d]) * wide) + 0.5f);
+}
+// The cost of a brick for the planes: at least and at most so many times its share of the volume, so that no brick becomes too thin or too wide.
+AA_HD uint32_t aaNbPlaneCost(const AaNbView& v, int brick, uint32_t cost, float perBin)
+{
+    uint32_t lo[3], hi[3];
+    aaNbBrickBins(v, brick, lo, hi);
+    const float even = perBin * float(hi[0] - lo[0]) * float(hi[1] - lo[1]) * float(hi[2] - lo[2]);
+    return uint32_t(fminf(fmaxf(float(cost), kNbLeast * even), kNbMost * even)) + 1u;
+}
+
+// Puts every unit and every water into a brick. Before that the planes move to where all bricks count the same, by what the last prune has written to
+// AaNbView::cost. In a large system that is what a brick holds, so that all fill the shared memory alike; in a small one it is their time in the force
+// kernel, because the slowest brick decides (a membrane costs more than twice as much per volume as water). Every block finds the same planes; the last
+// one keeps them.
 __global__ void aaNbPlanKernel(AaWaterArrays W, AaSoluteArrays S, AaNbView v, const AaBoxState* __restrict__ d_box, int conditional, AaAccumulators* __restrict__ d_acc)
 {
     if (conditional && v.skinFlags[0] == 0u) return;
-    __shared__ uint32_t s_warp[kShdBlock / 32];
+    __shared__ uint32_t s_warp[kShdMostWarps];
     __shared__ uint32_t s_last;
     __shared__ unsigned long long s_all;
     const int        t = threadIdx.x, T = blockDim.x, strips = v.nx * v.ny, nPlane = aaNbPlaneCount(v), kx = v.nx + 1, ky = v.nx * (v.ny + 1);
@@ -456,12 +499,7 @@ __global__ void aaNbPlanKernel(AaWaterArrays W, AaSoluteArrays S, AaNbView v, co
     atomicAdd(&s_all, mine);
     __syncthreads();
     const float perBin = float(s_all) / (float(kShdBins) * float(kShdBins) * float(kShdBins)); // 0: no prune yet, the planes of the host stay
-    const auto  cost   = [&](int k) {
-        uint32_t lo[3], hi[3];
-        aaNbBrickBins(v, k, lo, hi);
-        const float even = perBin * float(hi[0] - lo[0]) * float(hi[1] - lo[1]) * float(hi[2] - lo[2]);
-        return uint32_t(fminf(fmaxf(float(v.cost[k]), kNbLeast * even), kNbMost * even)) + 1u;
-    };
+    const auto  cost   = [&](int k) { return aaNbPlaneCost(v, k, v.cost[k], perBin); };
     for (int k = t; k < v.nBricks; k += T)
     {
         const uint32_t n = cost(k);
@@ -469,26 +507,7 @@ __global__ void aaNbPlanKernel(AaWaterArrays W, AaSoluteArrays S, AaNbView v, co
     }
     __syncthreads();
     for (int k = t; k < nPlane; k += T)
-    {
-        const int             d = k < kx ? 0 : k < kx + ky ? 1 : 2, parts = d == 0 ? v.nx : d == 1 ? v.ny : v.nz;
-        const int             q = k - (d > 0 ? kx : 0) - (d > 1 ? ky : 0), row = q / (parts + 1), p = q % (parts + 1);
-        const auto            n    = [&](int j) { return d == 0 ? s_slab[j] : d == 1 ? s_strip[row * parts + j] : cost(row * parts + j); };
-        const uint32_t* const old  = v.planeX + (k - p);
-        float                 x    = float(old[p]);
-        if (s_all > 0ull && p > 0 && p < parts)
-        {
-            uint32_t all = 0u;
-            for (int j = 0; j < parts; ++j) all += n(j);
-            const float want  = float(all) * float(p) / float(parts);
-            uint32_t    below = 0u;
-            int         j     = 0;
-            for (uint32_t z; j < parts - 1 && float(below + (z = n(j))) < want; ++j) below += z;
-            const float lo = float(old[j]), hi = float(old[j + 1]), wide = float(kShdBins) / float(parts);
-            x = lo + (hi - lo) * fminf((want - float(below)) / float(n(j)), 1.0f);
-            x = fminf(fmaxf(x, (float(p) - v.slack[d]) * wide), (float(p) + v.slack[d]) * wide);
-        }
-        s_plane[k] = uint32_t(x + 0.5f);
-    }
+        s_plane[k] = s_all == 0ull ? v.planeX[k] : aaNbMovedPlane(v, v.planeX, k, [&](int d, int row, int j) { return d == 0 ? s_slab[j] : d == 1 ? s_strip[row * v.ny + j] : cost(row * v.nz + j); });
     __syncthreads();
 
     const int w = int(blockIdx.x) * T + t, u = w - v.nWaters;
@@ -604,9 +623,12 @@ struct AaNbSearchMem
     uint32_t first[kNbMaxRuns], mask[kNbMaxRuns], at[kNbMaxRuns];
     uint32_t warp[kShdMostWarps];
     int      next, cells, special, excluded;
+    volatile uint32_t low[3], wide[3]; // the brick in bins
+    volatile float    inv[3];
+    volatile int      flags;
 };
 
-__global__ void __launch_bounds__(512, 1) aaNbSearchKernel(AaWaterArrays W, AaSoluteArrays S, AaNbView v, const AaBoxState* __restrict__ d_box, int conditional, AaAccumulators* __restrict__ d_acc)
+__global__ void __launch_bounds__(kNbListThreads, 1) aaNbSearchKernel(AaWaterArrays W, AaSoluteArrays S, AaNbView v, const AaBoxState* __restrict__ d_box, int conditional, AaAccumulators* __restrict__ d_acc)
 {
     if (conditional && v.skinFlags[0] == 0u) return;
     AaNbSearchMem& mem = *reinterpret_cast<AaNbSearchMem*>(aaShdMem);
@@ -616,11 +638,12 @@ __global__ void __launch_bounds__(512, 1) aaNbSearchKernel(AaWaterArrays W, AaSo
     const int        brick = blockIdx.x, t = threadIdx.x, T = blockDim.x, lane = t & 31, warp = t >> 5, nWarp = T >> 5;
     const AaBoxState b = *d_box;
     const float      box[3] = {b.box.x, b.box.y, b.box.z}, inv[3] = {b.invBox.x, b.invBox.y, b.invBox.z};
-    const int4       home = v.home[brick];
-    int              flags = 0;
+    if (t == 0) mem.flags = 0;
+    const auto       flag = [&](uint32_t f) { if (t == 0) mem.flags = mem.flags | int(f); }; // all threads find the same
 
     // sorted waters and whole units go back to their arrays; everybody else reads the copies
-    for (int k = home.z + t; k < home.z + home.w; k += T)
+    const int4 mine = v.home[brick];
+    for (int k = mine.z + t; k < mine.z + mine.w; k += T)
     {
         const float4 o = v.tmpW[0][k];
         W.wO[k] = o, v.refOuterW[k] = o;
@@ -628,7 +651,7 @@ __global__ void __launch_bounds__(512, 1) aaNbSearchKernel(AaWaterArrays W, AaSo
         W.vO[k] = v.tmpW[3][k], W.vH1[k] = v.tmpW[4][k], W.vH2[k] = v.tmpW[5][k];
         W.origIdx[k] = v.tmpId[k];
     }
-    for (int k = home.x + t; k < home.x + home.y; k += T)
+    for (int k = mine.x + t; k < mine.x + mine.y; k += T)
     {
         const int4 a = v.atom[v.unitOrder[k]];
         const int  atom[4] = {a.x, a.y, a.z, a.w};
@@ -639,30 +662,36 @@ __global__ void __launch_bounds__(512, 1) aaNbSearchKernel(AaWaterArrays W, AaSo
         }
         if (!(v.sphere[v.unitOrder[k]].w <= v.rMost)) atomicOr(&d_acc->overflowFlags, int(kFlagSoluteList)); // a molecule has come apart: the bricks don't look that far
     }
+    if (brick == 0 && t == 0) v.refBox[0] = make_float4(box[0], box[1], box[2], 0.0f);
 
     uint32_t lo[3], hi[3];
     aaNbBrickBins(v, brick, lo, hi);
     const float reachMost = v.rOuter + 2.0f * v.rMost, halo = 0.5f * reachMost + kShdMargin, halo2 = halo * halo;
     float       mid[3], half[3];
+    if (t == 0)
+    {
+#pragma unroll
+        for (int d = 0; d < 3; ++d) mem.low[d] = lo[d], mem.wide[d] = hi[d] - lo[d], mem.inv[d] = inv[d]; // for the few pairs near a face, so that they take no registers in the loops
+    }
     for (int d = 0; d < 3; ++d)
     {
         const float step = box[d] * (1.0f / kShdBins);
         mid[d]  = 0.5f * float(lo[d] + hi[d]) * step;
         half[d] = 0.5f * float(hi[d] - lo[d]) * step;
         // a unit may be near a brick in one image only, and a pair may be in range in one image only
-        if (!(2.0f * (half[d] + halo) < box[d]) || !(2.0f * reachMost < box[d])) flags |= kFlagBoxTooSmall;
+        if (!(2.0f * (half[d] + halo) < box[d]) || !(2.0f * reachMost < box[d])) flag(kFlagBoxTooSmall);
     }
 
     // Runs of units to test, then runs of waters: this brick, then the bricks nearby in the order of their numbers.
-    int nRun = 0, nUnitRun = 0, own[2][2]; // own runs: from, to
+    const int4 home = v.home[brick]; // read again: registers are scarce
+    int nRun = 0, nUnitRun = 0;
     for (int kind = 0; kind < 2; ++kind)
     {
-        const int from = kind ? home.z : home.x, many = kind ? home.w : home.y, mine = (many + 31) / 32;
+        const int from = kind ? home.z : home.x, many = kind ? home.w : home.y, whole = (many + 31) / 32;
         if (kind) nUnitRun = nRun;
-        own[kind][0] = nRun, own[kind][1] = nRun + mine;
-        for (int r = t; r < mine; r += T)
+        for (int r = t; r < whole; r += T)
             if (nRun + r < kNbMaxRuns) s_first[nRun + r] = uint32_t(from + 32 * r), s_mask[nRun + r] = uint32_t(min(32, many - 32 * r));
-        nRun += mine;
+        nRun += whole;
         for (int q = 0; q < v.nBricks; q += T)
         {
             const int k = q + t;
@@ -697,7 +726,7 @@ __global__ void __launch_bounds__(512, 1) aaNbSearchKernel(AaWaterArrays W, AaSo
             nRun += int(sum);
         }
     }
-    if (nRun > kNbMaxRuns) flags |= kFlagCellOverflow, nRun = kNbMaxRuns, nUnitRun = min(nUnitRun, kNbMaxRuns);
+    if (nRun > kNbMaxRuns) flag(kFlagCellOverflow), nRun = kNbMaxRuns, nUnitRun = min(nUnitRun, kNbMaxRuns);
     __syncthreads();
 
     // Centre and radius of an entry of a run, and its number.
@@ -715,7 +744,7 @@ __global__ void __launch_bounds__(512, 1) aaNbSearchKernel(AaWaterArrays W, AaSo
     for (int r = warp; r < nRun; r += nWarp)
     {
         bool ok = lane < int(s_mask[r]);
-        if (ok && !(r >= own[0][0] && r < own[0][1]) && !(r >= own[1][0] && r < own[1][1]))
+        if (ok && !(r < (home.y + 31) / 32) && !(r >= nUnitRun && r < nUnitRun + (home.w + 31) / 32)) // not a run of the brick itself
         {
             uint32_t     id;
             const float4 o = load(r, s_first[r] + lane, id);
@@ -750,7 +779,7 @@ __global__ void __launch_bounds__(512, 1) aaNbSearchKernel(AaWaterArrays W, AaSo
         }
         if (kind == 0) nU = ns, wS = ns = (ns + 31) / 32 * 32;
     }
-    if (ns > v.capSlots) flags |= kFlagListOverflow, ns = v.capSlots, wS = min(wS, ns), nU = min(nU, wS);
+    if (ns > v.capSlots) flag(kFlagListOverflow), ns = v.capSlots, wS = min(wS, ns), nU = min(nU, wS);
     __syncthreads();
     uint32_t* const slot = v.slot + size_t(brick) * v.capSlots;
     const float4    nowhere = make_float4(1.0e18f, 1.0e18f, 1.0e18f, 0.0f); // near nobody, and no midpoint in the brick
@@ -874,10 +903,12 @@ __global__ void __launch_bounds__(512, 1) aaNbSearchKernel(AaWaterArrays W, AaSo
                     const float4 a = centre(i), c = centre(j);
                     const float  pa[3] = {a.x, a.y, a.z}, pc[3] = {c.x, c.y, c.z};
                     bool         mine  = true;
+#pragma unroll
                     for (int d = 0; d < 3; ++d)
                     {
-                        const uint32_t ua = aaShdFraction(pa[d], inv[d]), uc = aaShdFraction(pc[d], inv[d]);
-                        mine = mine && ((ua + uint32_t(int32_t(uc - ua) >> 1)) >> kShdBinShift) - lo[d] < hi[d] - lo[d];
+                        const float    f  = mem.inv[d];
+                        const uint32_t ua = aaShdFraction(pa[d], f), uc = aaShdFraction(pc[d], f);
+                        mine = mine && ((ua + uint32_t(int32_t(uc - ua) >> 1)) >> kShdBinShift) - mem.low[d] < mem.wide[d];
                     }
                     if (!mine) continue;
                 }
@@ -916,7 +947,7 @@ __global__ void __launch_bounds__(512, 1) aaNbSearchKernel(AaWaterArrays W, AaSo
     }
     __syncthreads();
     // the atoms inside each unit of this brick, which has the first slots
-    for (int s = t; s < min(home.y, nU); s += T)
+    for (int s = t; s < min(v.home[brick].y, nU); s += T)
     {
         const int u = int(slot[s] & kShdWaterMask);
         if (v.atom[u].y < 0) continue;
@@ -924,9 +955,10 @@ __global__ void __launch_bounds__(512, 1) aaNbSearchKernel(AaWaterArrays W, AaSo
         if (at < v.capSpecial) special[at] = make_uint2(uint32_t(s) | uint32_t(s) << 16, (v.selfMask[u] & ~kNbSelfSkip) | kNbSelfSkip << 16);
     }
     __syncthreads();
-    if (mem.cells > v.capCells || mem.special > v.capSpecial) flags |= kFlagListOverflow;
+    if (mem.cells > v.capCells || mem.special > v.capSpecial) flag(kFlagListOverflow);
     if (t == 0)
     {
+        const int flags = mem.flags;
         v.outer[brick] = (flags & kFlagListOverflow) ? make_int4(min(nU, ns), ns, 0, 0) : make_int4(nU, ns, mem.cells, mem.special);
         if (flags) atomicOr(&d_acc->overflowFlags, flags);
         atomicAdd(v.found, mem.excluded);
@@ -983,7 +1015,7 @@ enum AaNbWhen : int // when the prune kernel does its work
     kNbIfAny       = 2, // also if the outer list has just been renewed
 };
 
-__global__ void __launch_bounds__(512, 1) aaNbPruneKernel(AaWaterArrays W, AaSoluteArrays S, AaNbView v, const AaBoxState* __restrict__ d_box, int when, AaAccumulators* __restrict__ d_acc)
+__global__ void __launch_bounds__(kNbListThreads, 1) aaNbPruneKernel(AaWaterArrays W, AaSoluteArrays S, AaNbView v, const AaBoxState* __restrict__ d_box, int when, AaAccumulators* __restrict__ d_acc)
 {
     const uint32_t rebuilt = v.skinFlags[0], asked = v.skinFlags[1];
     if ((when == kNbIfPrune && asked == 0u) || (when == kNbIfAny && (asked | rebuilt) == 0u)) return;
@@ -1001,6 +1033,7 @@ __global__ void __launch_bounds__(512, 1) aaNbPruneKernel(AaWaterArrays W, AaSol
 
     if (t < kNbKinds * kNbRow) s_class[t / kNbRow][t % kNbRow] = 0u;
     if (t == 0) s_bad = 0u, s_more = 0u, s_units = 0u, s_pick = 0u, m.x[v.capSlots] = make_float4(1.0e18f, 1.0e18f, 1.0e18f, 0.0f); // nobody
+    if (brick == 0 && t == 0) v.refBox[1] = make_float4(b.box.x, b.box.y, b.box.z, 0.0f);
     __syncthreads();
     for (int s = t; s < ns; s += T)
     {
@@ -1015,10 +1048,8 @@ __global__ void __launch_bounds__(512, 1) aaNbPruneKernel(AaWaterArrays W, AaSol
         }
         else if (s < nU)
         {
-            const int4   an = v.anchor[id];
-            const float4 re = v.reach[id], a = S.xq[v.atom[id].x]; // an atom of the unit tells its image, also for an anchor of another unit
-            const int    anchor[4] = {an.x, an.y, an.z, an.w};
-            const float  reach[4] = {re.x, re.y, re.z, re.w};
+            const int4   an = v.anchor[id], at4 = v.atom[id];
+            const float4 re = v.reach[id], a = S.xq[at4.x]; // an atom of the unit tells its image, also for an anchor of another unit
             const int    n = 1 + (an.y >= 0 ? 1 : 0) + (an.z >= 0 ? 1 : 0) + (an.w >= 0 ? 1 : 0);
             uint32_t     at = 0u;
             if (n > 1)
@@ -1029,12 +1060,13 @@ __global__ void __launch_bounds__(512, 1) aaNbPruneKernel(AaWaterArrays W, AaSol
             }
             for (int q = 0; q < n; ++q)
             {
-                const float4 p = S.xq[anchor[q]];
+                const int    atom = q == 0 ? an.x : q == 1 ? an.y : q == 2 ? an.z : an.w; // an array would need the stack
+                const float4 p = S.xq[atom];
                 const float4 x = make_float4(p.x - rintf((p.x - a.x) * b.invBox.x) * b.box.x + k.x, p.y - rintf((p.y - a.y) * b.invBox.y) * b.box.y + k.y,
-                                             p.z - rintf((p.z - a.z) * b.invBox.z) * b.box.z + k.z, reach[q]);
-                if (q == 0) m.x[s] = x;
+                                             p.z - rintf((p.z - a.z) * b.invBox.z) * b.box.z + k.z, q == 0 ? re.x : q == 1 ? re.y : q == 2 ? re.z : re.w);
+                if (q == 0) m.x[s] = at4.w < 0 ? make_float4(x.x, x.y, x.z, -x.w - 1.0e-6f) : x; // a negative radius: at most three atoms
                 else if (m.extra[s]) m.more[at + q - 1] = x;
-                if (s < home.y) v.refInnerS[anchor[q]] = p;
+                if (s < home.y) v.refInnerS[atom] = p;
             }
             if (s < home.y) m.to[s] = 1u;
         }
@@ -1042,13 +1074,13 @@ __global__ void __launch_bounds__(512, 1) aaNbPruneKernel(AaWaterArrays W, AaSol
     __syncthreads();
 
     const float rW2 = v.rWater * v.rWater, rM2 = v.rWaterMiddle * v.rWaterMiddle, rF2 = v.rWaterFar * v.rWaterFar;
-    // 0: out of reach, 1 near, 2 middle, 3 far. With a unit all its anchors count.
+    // 0: out of reach. Two waters: 1 near, 2 middle, 3 far. With a unit all its anchors count: 1 in reach, 2 in reach and small.
     const auto test = [&](uint32_t i, const float4& xi, uint32_t j) {
         const float4 xj = m.x[j];
         const float  dx = xi.x - xj.x, dy = xi.y - xj.y, dz = xi.z - xj.z, r2 = dx * dx + dy * dy + dz * dz;
         if (int(i) >= wS) return r2 < rW2 ? 1u + (r2 >= rM2 ? 1u : 0u) + (r2 >= rF2 ? 1u : 0u) : 0u;
-        const float q  = xi.w + xj.w, in = v.rInner + q, close = v.rSmooth + q;
-        bool        hit = r2 < in * in, near = r2 < close * close;
+        const float in  = v.rInner + fabsf(xi.w) + fabsf(xj.w);
+        bool        hit = r2 < in * in;
         const uint32_t ei = m.extra[i], ej = int(j) < wS ? m.extra[j] : 0u;
         if ((ei | ej) >> 14)
         {
@@ -1056,11 +1088,11 @@ __global__ void __launch_bounds__(512, 1) aaNbPruneKernel(AaWaterArrays W, AaSol
             {
                 const uint32_t p = k % ((ei >> 14) + 1u), o = k / ((ei >> 14) + 1u);
                 const float4   x = p ? m.more[(ei & 16383u) + p - 1u] : xi, y = o ? m.more[(ej & 16383u) + o - 1u] : xj;
-                const float    ex = x.x - y.x, ey = x.y - y.y, ez = x.z - y.z, d2 = ex * ex + ey * ey + ez * ez, z = x.w + y.w;
-                hit = hit || d2 < (v.rInner + z) * (v.rInner + z), near = near || d2 < (v.rSmooth + z) * (v.rSmooth + z);
+                const float    ex = x.x - y.x, ey = x.y - y.y, ez = x.z - y.z, d2 = ex * ex + ey * ey + ez * ez, z = v.rInner + fabsf(x.w) + fabsf(y.w);
+                hit = hit || d2 < z * z;
             }
         }
-        return hit ? (near ? 1u : 2u) : 0u;
+        return hit ? (xi.w < 0.0f && (xj.w < 0.0f || int(j) >= wS) ? 2u : 1u) : 0u;
     };
     uint4 next = cell[t < nCell ? t : 0]; // each cell is asked for one round ahead
     for (int c = t; c < nCell; c += T)
@@ -1239,16 +1271,16 @@ __global__ void __launch_bounds__(512, 1) aaNbPruneKernel(AaWaterArrays W, AaSol
     }
     if (t == 0)
     {
-        uint32_t part[8], cost = 2u * nActU + nActW + nPick / 8u; // slots cost time as well
+        uint32_t part[8], pairs = nPick / 4u; // cost of the special pairs, then of the columns
 #pragma unroll
         for (int k = 0; k < kNbKinds; ++k)
         {
             part[k] = fits ? (s_many[k] + 31u) / 32u | (s_long[k] + 31u) / 32u << 16 : 0u;
-            cost += aaNbCost(k) * ((s_many[k] + 31u) / 32u + (s_long[k] + 31u) / 32u);
+            pairs += aaNbCost(k) * ((s_many[k] + 31u) / 32u + (s_long[k] + 31u) / 32u);
         }
         part[7]          = fits ? nPick : 0u;
         v.inner[brick]   = fits ? make_int4(int(nActU), int(nActW), home.y, home.w) : make_int4(0, 0, 0, 0);
-        v.cost[brick]    = cost;
+        v.cost[brick]    = uint32_t(v.costHome[0] * home.y + v.costHome[1] * home.w + v.costSeen[0] * int(nActU) + v.costSeen[1] * int(nActW)) + uint32_t(v.costPairs) * pairs;
         v.parts[2 * brick]     = make_uint4(part[0], part[1], part[2], part[3]);
         v.parts[2 * brick + 1] = make_uint4(part[4], part[5], part[6], part[7]);
         if (!fits) atomicOr(&d_acc->overflowFlags, int(kFlagListOverflow));
@@ -1257,6 +1289,7 @@ __global__ void __launch_bounds__(512, 1) aaNbPruneKernel(AaWaterArrays W, AaSol
         {
             // the last block clears the flags: all others have read them by now
             *v.done = 0;
+            v.made[0] = when == kNbAlways ? 0 : v.made[0] + (when == kNbIfAny && rebuilt ? 1 : 0), v.made[1] = when == kNbAlways ? 0 : v.made[1] + 1;
             if (when != kNbIfPrune) v.skinFlags[0] = 0u, v.skinFlags[2] = 0u; // else the rebuild is still to come
             v.skinFlags[1] = 0u, v.skinFlags[3] = 0u;
             if (*v.stale) *v.stale = 0, atomicOr(&d_acc->overflowFlags, int(kFlagListStale));
@@ -1265,9 +1298,14 @@ __global__ void __launch_bounds__(512, 1) aaNbPruneKernel(AaWaterArrays W, AaSol
 }
 
 // Do the lists still last? The rule and its margins are those of aaShdSkinKernel (AA-V2), with one number for all anchors, water or solute: the two
-// longest ways, forecast for the last step before the next check, must not add up to the skin.
-__global__ void aaNbSkinKernel(AaWaterArrays W, AaSoluteArrays S, AaNbView v)
+// longest ways, forecast for the last step before the next check, must not add up to the skin. What the barostat does to all positions alike is no way:
+// the references are scaled with the box. In a smaller box all pairs have come nearer, though, by the same share of their distance. In a larger one they
+// are further apart, which matters for the inner list alone: pairs of kNbInside have to stay within the cutoff.
+__global__ void aaNbSkinKernel(AaWaterArrays W, AaSoluteArrays S, AaNbView v, const AaBoxState* __restrict__ d_box)
 {
+    const float3 box = d_box->box;
+    const float4 was[2] = {v.refBox[0], v.refBox[1]};
+    const float  sx[2] = {box.x / was[0].x, box.x / was[1].x}, sy[2] = {box.y / was[0].y, box.y / was[1].y}, sz[2] = {box.z / was[0].z, box.z / was[1].z};
     __shared__ float s_two[kNbWays][2][kShdBlock / 32];
     const int   t = threadIdx.x, lane = t & 31, warp = t >> 5, k = int(blockIdx.x * blockDim.x) + t;
     const float ahead[2] = {v.dt * float(kNbRebuildSteps - 1), v.dt * float(kNbCheckSteps - 1)};
@@ -1280,7 +1318,7 @@ __global__ void aaNbSkinKernel(AaWaterArrays W, AaSoluteArrays S, AaNbView v)
 #pragma unroll
         for (int q = 0; q < 2; ++q)
         {
-            const float dx = x.x - ref[q].x, dy = x.y - ref[q].y, dz = x.z - ref[q].z;
+            const float dx = x.x - ref[q].x * sx[q], dy = x.y - ref[q].y * sy[q], dz = x.z - ref[q].z * sz[q];
             way[4 + q]     = aaShdWay(dx, dy, dz);
             way[q]         = fmaxf(way[4 + q], aaShdWay(dx + u.x * ahead[q], dy + u.y * ahead[q], dz + u.z * ahead[q]));
             way[2 + q]     = aaShdWay(dx - u.x * v.dt, dy - u.y * v.dt, dz - u.z * v.dt);
@@ -1320,9 +1358,11 @@ __global__ void aaNbSkinKernel(AaWaterArrays W, AaSoluteArrays S, AaNbView v)
             first[d] = __uint_as_float(w[0]), second[d] = __uint_as_float(w[1]);
             v.ways[2 * d] = 0u, v.ways[2 * d + 1] = 0u;
         }
-        const bool late = first[2] + second[2] > v.skinOuter + kShdLate || first[3] + second[3] > v.skinInner + kShdLate;
-        if (first[0] + second[0] + 2.0f * kShdHaste * ahead[0] >= v.skinOuter) v.skinFlags[0] = 1u;
-        if (late || first[1] + second[1] + 2.0f * kShdHaste * ahead[1] >= v.skinInner) v.skinFlags[1] = 1u;
+        const float skinOuter = v.skinOuter - (v.rOuter + 2.0f * v.rMost) * fmaxf(1.0f - fminf(sx[0], fminf(sy[0], sz[0])), 0.0f);
+        const float skinInner = v.skinInner - (v.rInner + 2.0f * v.rMost) * fmaxf(1.0f - fminf(sx[1], fminf(sy[1], sz[1])), fmaxf(sx[1], fmaxf(sy[1], sz[1])) - 1.0f);
+        const bool  late = first[2] + second[2] > skinOuter + kShdLate || first[3] + second[3] > skinInner + kShdLate;
+        if (first[0] + second[0] + 2.0f * kShdHaste * ahead[0] >= skinOuter) v.skinFlags[0] = 1u;
+        if (late || first[1] + second[1] + 2.0f * kShdHaste * ahead[1] >= skinInner) v.skinFlags[1] = 1u;
         v.skinFlags[2] = __float_as_uint(first[4]), v.skinFlags[3] = __float_as_uint(first[5]);
         if (late) *v.stale = 1; // the prune that follows tells
     }

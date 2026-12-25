@@ -29,12 +29,18 @@ namespace v3
 
 constexpr float kNbPairLimit = 16384.0f * kShdForceScale;
 constexpr size_t kNbStaticBytes = 1536; // more than the __shared__ arrays of a kernel here take besides the memory asked for at launch
-// Atoms of a unit i that a thread takes at a time. With all four a thread needs more than the 64 registers that it has when two blocks of 512 threads
-// share a multiprocessor; with two it goes through its partners twice.
+enum AaNbOut : int // what the force kernel returns besides the forces
+{
+    kNbForces   = 0,
+    kNbVirial   = 1, // for the barostat: hardly slower, because all of it comes from the sums at the end
+    kNbEnergies = 2, // energies and the virial
+};
+// Atoms of a unit i that a thread takes at a time. With all four a thread needs more than the 64 registers that it has when 1024 of them share a
+// multiprocessor; with two it goes through its partners twice.
+template<bool EV, bool Careful = false>
+constexpr int kNbOwn = EV ? 4 : Careful ? 1 : 2;
 template<bool EV>
-constexpr int kNbOwn = EV ? 4 : 2;
-template<bool EV>
-constexpr int kNbMostThreads = kNbOwn<EV> == 4 ? 512 : 1024; // for the number of registers; the kernel runs with 512
+constexpr int kNbMostThreads = EV ? 512 : 1024;
 
 struct AaNbConst
 {
@@ -82,14 +88,14 @@ AA_D float aaNbLjForce(const AaNbConst& c, const AaPhysicsParams& p, float s6, f
     return s;
 }
 
-// Atoms of unit i (positions and scaled charges x, constants l, types ti, forces f in integer units) with the four atoms y of unit j. `give(b, gx, gy, gz)`
+// Atoms of unit i (positions and scaled charges x, constants l, types ti, forces f in integer units) with the first `Partners` atoms y of unit j. `give(b, gx, gy, gz)`
 // takes the force of i on atom b, which acts on it with the opposite sign. Special: `masks` are those of AaNbView::special. Returns false if an excluded
 // pair is beyond the cutoff.
-template<bool EV, int Rule, bool Switch, bool Special, int Own, class Give>
+template<bool EV, int Rule, bool Switch, bool Special, int Partners, int Own, class Give>
 AA_D bool aaNbUnitPair(const AaNbConst& c, const AaPhysicsParams& p, const AaSoluteArrays& S, const float4 (&x)[Own], const float2 (&l)[Own], uint32_t ti, const float4* y, uint32_t tj, const float2* lj, uint32_t masks, float (&f)[3 * Own], float (&e)[3], Give&& give)
 {
     bool found = true;
-    for (int b = 0; b < 4; ++b)
+    for (int b = 0; b < Partners; ++b)
     {
         const float4 yb = y[b];
         const float2 lb = lj[tj >> (8 * b) & 255u];
@@ -186,13 +192,15 @@ AA_D void aaNbUnitWater(const AaNbConst& c, const AaPhysicsParams& p, const floa
     }
 }
 
-template<bool EV, int Model, int Rule, bool Switch>
-__global__ void __launch_bounds__((kNbMostThreads<EV>), 1) aaNbForceKernel(AaWaterArrays W, AaSoluteArrays S, AaNbView v, AaNbPool pool, const float2* __restrict__ d_lj, const AaBoxState* __restrict__ d_box, AaNbConst c, AaPhysicsParams p, AaAccumulators* __restrict__ d_acc)
+template<int Out, int Model, int Rule, bool Switch>
+__global__ void __launch_bounds__((kNbMostThreads<Out == kNbEnergies>), 1) aaNbForceKernel(AaWaterArrays W, AaSoluteArrays S, AaNbView v, AaNbPool pool, const float2* __restrict__ d_lj, const AaBoxState* __restrict__ d_box, AaNbConst c, AaPhysicsParams p, AaAccumulators* __restrict__ d_acc)
 {
+    constexpr bool      EV = Out == kNbEnergies, Vir = Out != kNbForces;
     __shared__ int      s_next;
     __shared__ uint32_t s_part[9]; // chunks of each stage, and those of them with more than 8 rows << 16
-    volatile __shared__ int s_here[5]; // the brick, its units, waters of its own, special pairs, waters: read again where they are needed, so they take no registers in the pair loops
-    __shared__ AaShdSum s_e[EV ? 9 : 1][EV ? 16 : 1];
+    volatile __shared__ int s_here[6]; // the brick, its units, waters of its own, special pairs, waters, second time: read again where they are needed, so they take no registers in the pair loops
+    __shared__ int      s_large; // there was a force too large for the integers
+    __shared__ float    s_loose[Vir && !EV ? 6 : 1]; // virial of such forces
     const int             t = threadIdx.x, T = blockDim.x, lane = t & 31, brick = blockIdx.x;
     const AaBoxState      box = *d_box;
     const int4            size = v.inner[brick]; // units, waters, those of the brick itself
@@ -209,11 +217,12 @@ __global__ void __launch_bounds__((kNbMostThreads<EV>), 1) aaNbForceKernel(AaWat
     const auto      unitWords  = [&](int units) { return reinterpret_cast<int*>(aaShdMem + pool.unitForces(units)); };
     const auto      waterWords = [&](int units) { return reinterpret_cast<float*>(aaShdMem + pool.waters(units)); };
 
+    if (Vir && !EV && t < 6) s_loose[t] = 0.0f;
     if (t == 0)
     {
         // The warps take turns, the expensive work first: columns of units, special pairs, the waters of this brick themselves, columns of waters.
         const uint4 p0 = v.parts[2 * brick], p1 = v.parts[2 * brick + 1];
-        s_next = 0, s_here[0] = brick, s_here[1] = nU, s_here[2] = size.w, s_here[3] = int(p1.w), s_here[4] = nW;
+        s_next = 0, s_large = 0, s_here[0] = brick, s_here[1] = nU, s_here[2] = size.w, s_here[3] = int(p1.w), s_here[4] = nW, s_here[5] = EV;
         s_part[0] = p0.x, s_part[1] = p0.y, s_part[2] = p0.z, s_part[3] = p0.w, s_part[4] = (p1.w + 31u) / 32u, s_part[5] = uint32_t(size.w + 31) / 32u, s_part[6] = p1.x, s_part[7] = p1.y, s_part[8] = p1.z;
     }
     if (nU > 0)
@@ -255,10 +264,10 @@ __global__ void __launch_bounds__((kNbMostThreads<EV>), 1) aaNbForceKernel(AaWat
     }
     __syncthreads();
 
-    AaShdSum     sum[EV ? 9 : 1] = {}; // LJ, Coulomb, exclusions, x F
-    bool         bad = false, lost = false;
+    AaShdSum     sum[Vir ? 9 : 1] = {}; // LJ, Coulomb, exclusions, x F
+    const auto   fail  = [&](uint32_t flag) { atomicOr(&d_acc->overflowFlags, int(flag)); }; // at once: a variable for it would take a register in all loops
     const auto   virial = [&](const float3& x, float fx, float fy, float fz) {
-        if constexpr (EV)
+        if constexpr (Vir)
         {
             aaShdAddProduct(sum[3], x.x, fx), aaShdAddProduct(sum[4], x.y, fy), aaShdAddProduct(sum[5], x.z, fz);
             aaShdAddProduct(sum[6], x.x, fy), aaShdAddProduct(sum[7], x.x, fz), aaShdAddProduct(sum[8], x.y, fz);
@@ -267,45 +276,72 @@ __global__ void __launch_bounds__((kNbMostThreads<EV>), 1) aaNbForceKernel(AaWat
     // `w` and `g`: waterWords and unitWords
     const auto site = [&](const float* w, int j, int b) { return make_float3(w[18 * j + 3 * b], w[18 * j + 3 * b + 1], w[18 * j + 3 * b + 2]); }; // position of O, H1 or H2 of a water
     const auto pull = [&](float* w, int j, int b) { return reinterpret_cast<int*>(w) + 18 * j + 9 + 3 * b; };                                     // and the force on it
-    // Forces that are too large for the integers go to global memory.
     const auto slotOf = [&](int k) { return v.active[size_t(s_here[0]) * v.capActive + k] & kShdWaterMask; };
+    const auto largest = [](float x, float y, float z) { return fmaxf(fabsf(x), fmaxf(fabsf(y), fabsf(z))); };
+    const auto add = [](int* to, float fx, float fy, float fz) { atomicAdd(to, __float2int_rn(fx)), atomicAdd(to + 1, __float2int_rn(fy)), atomicAdd(to + 2, __float2int_rn(fz)); };
+
+    // Forces are added up as integers. In simulations none is too large for that, but in a structure before its minimization some are. The pair loops
+    // only notice it (s_large): then the brick does all of its pairs again, `Careful`, and what is too large goes to global memory. So the loops that
+    // matter have neither the branches nor the registers for it. With energies all pairs are done carefully at once.
+    const auto virialAtOnce = [&](const float3& x, float fx, float fy, float fz) {
+        if constexpr (EV) virial(x, fx, fy, fz);
+        else if constexpr (Vir) // sums would take registers in all loops
+        {
+            atomicAdd(&s_loose[0], x.x * fx), atomicAdd(&s_loose[1], x.y * fy), atomicAdd(&s_loose[2], x.z * fz);
+            atomicAdd(&s_loose[3], x.x * fy), atomicAdd(&s_loose[4], x.x * fz), atomicAdd(&s_loose[5], x.y * fz);
+        }
+    };
     const auto addWater = [&](const float* w, int j, int b, float fx, float fy, float fz) {
+        if (!(largest(fx, fy, fz) < 1.0e30f)) fail(kFlagNonFinite);
         const uint32_t id = slotOf(s_here[1] + j);
         float4* const  to = b == 0 ? W.fNbO : b == 1 ? W.fNbH1 : W.fNbH2;
         atomicAdd(&to[id].x, fx * kShdForceUnit), atomicAdd(&to[id].y, fy * kShdForceUnit), atomicAdd(&to[id].z, fz * kShdForceUnit);
-        virial(site(w, j, b), fx, fy, fz);
+        virialAtOnce(site(w, j, b), fx, fy, fz);
     };
     const auto addAtom = [&](int j, int b, float fx, float fy, float fz) {
+        if (!(largest(fx, fy, fz) < 1.0e30f)) fail(kFlagNonFinite);
         const int4 at = v.atom[slotOf(j)];
         const int  atom = b == 0 ? at.x : b == 1 ? at.y : b == 2 ? at.z : at.w;
         if (atom < 0) return;
         atomicAdd(&S.fNb[atom].x, fx * kShdForceUnit), atomicAdd(&S.fNb[atom].y, fy * kShdForceUnit), atomicAdd(&S.fNb[atom].z, fz * kShdForceUnit);
-        virial(make_float3(s_x[4 * j + b].x, s_x[4 * j + b].y, s_x[4 * j + b].z), fx, fy, fz);
+        virialAtOnce(make_float3(s_x[4 * j + b].x, s_x[4 * j + b].y, s_x[4 * j + b].z), fx, fy, fz);
     };
-    const auto largest = [](float x, float y, float z) { return fmaxf(fabsf(x), fmaxf(fabsf(y), fabsf(z))); };
-    // forces on unit i
-    const auto keepUnit = [&](int* g, int i, int from, const auto& f) {
+    // the forces f on atoms of unit i, from atom `from` on
+    const auto keepUnit = [&](auto careful, bool& large, int i, int from, const auto& f) {
+        int* const g = unitWords(s_here[1]) + 13 * i;
 #pragma unroll
         for (int a = 0; a < int(sizeof(f) / 12); ++a)
         {
-            const float fx = f[3 * a], fy = f[3 * a + 1], fz = f[3 * a + 2], most = largest(fx, fy, fz);
-            int* const  to = g + 13 * i + 3 * (from + a);
-            if (most < kShdForceLimit) atomicAdd(to, __float2int_rn(fx)), atomicAdd(to + 1, __float2int_rn(fy)), atomicAdd(to + 2, __float2int_rn(fz));
-            else bad = bad || !(most < 1.0e30f), addAtom(i, from + a, fx, fy, fz);
+            const float fx = f[3 * a], fy = f[3 * a + 1], fz = f[3 * a + 2];
+            const bool  over = !(largest(fx, fy, fz) < kShdForceLimit);
+            if constexpr (decltype(careful)::value)
+            {
+                if (over) addAtom(i, from + a, fx, fy, fz);
+                else add(g + 3 * (from + a), fx, fy, fz);
+            }
+            else large |= over, add(g + 3 * (from + a), fx, fy, fz);
         }
     };
-    const auto giveTo = [&](int* g, int j) {
+    // takes the force of a unit on atom b of unit j
+    const auto giveUnit = [&](auto careful, bool& large, int* g, int j) {
         return [&, g, j](int b, float gx, float gy, float gz) {
-            const float most = largest(gx, gy, gz);
-            int* const  to   = g + 13 * j + 3 * b;
-            if (most < kNbPairLimit) atomicAdd(to, __float2int_rn(-gx)), atomicAdd(to + 1, __float2int_rn(-gy)), atomicAdd(to + 2, __float2int_rn(-gz));
-            else bad = bad || !(most < 1.0e30f), addAtom(j, b, -gx, -gy, -gz);
+            const bool over = !(largest(gx, gy, gz) < kNbPairLimit);
+            if constexpr (decltype(careful)::value)
+            {
+                if (over) addAtom(j, b, -gx, -gy, -gz);
+                else add(g + 13 * j + 3 * b, -gx, -gy, -gz);
+            }
+            else large |= over, add(g + 13 * j + 3 * b, -gx, -gy, -gz);
         };
     };
-    const auto giveWater = [&](float* w, int j, int b, bool global, float gx, float gy, float gz) {
-        int* const to = pull(w, j, b);
-        if (!global) atomicAdd(to, __float2int_rn(-gx)), atomicAdd(to + 1, __float2int_rn(-gy)), atomicAdd(to + 2, __float2int_rn(-gz));
-        else bad = bad || !(largest(gx, gy, gz) < 1.0e30f), addWater(w, j, b, -gx, -gy, -gz);
+    // the same for site b of water j; `over`: this one is too large
+    const auto giveWater = [&](auto careful, bool& large, float* w, int j, int b, bool over, float gx, float gy, float gz) {
+        if constexpr (decltype(careful)::value)
+        {
+            if (over) addWater(w, j, b, -gx, -gy, -gz);
+            else add(pull(w, j, b), -gx, -gy, -gz);
+        }
+        else large |= over, add(pull(w, j, b), -gx, -gy, -gz);
     };
     const auto keepEnergy = [&](const float (&e)[3]) {
         if constexpr (EV) aaShdAdd(sum[0], e[0]), aaShdAdd(sum[1], e[1]), aaShdAdd(sum[2], e[2]);
@@ -317,17 +353,21 @@ __global__ void __launch_bounds__((kNbMostThreads<EV>), 1) aaNbForceKernel(AaWat
     };
 
     // Eight partners of the 32 columns of a chunk: the first eight, or the others. i is a unit.
-    const auto unitColumns = [&](auto water, int chunk, int half) {
-        constexpr int  Own   = kNbOwn<EV>;
-        constexpr bool Water = decltype(water)::value;
-        const Column   col = column(chunk, half);
-        const int      i = int(col.head & 0xffffu), n = min(int(col.head >> 16) - half, 8), units = s_here[1];
+    // Small units have three atoms at most, which a thread takes at once.
+    const auto unitColumns = [&](auto water, auto small, auto careful, int chunk, int half) {
+        constexpr bool Water = decltype(water)::value, Careful = decltype(careful)::value, Small = decltype(small)::value;
+        constexpr int  Own = Small ? 3 : kNbOwn<EV, Careful>, Atoms = Small ? 3 : 4;
+        const int      units = s_here[1];
         int* const     g  = unitWords(units);
         float* const   w  = waterWords(units);
-        const uint32_t ti = uint32_t(g[13 * i + 12]);
-        for (int from = 0; from < 4; from += Own)
+        for (int from = 0; from < Atoms; from += Own)
         {
-            uint4  js = col.js;
+            const Column   col = column(chunk, half);
+            uint4          js = col.js;
+            const int      n = min(int(col.head >> 16) - half, 8), i = int(col.head & 0xffffu);
+            uint32_t       rest = n > 0 ? uint32_t(i) << 8 | uint32_t(n) : 0xffff00u; // unit i and how many partners are left: one register for both
+            bool           large = false;
+            const uint32_t ti = uint32_t(g[13 * i + 12]);
             float4 x[Own];
             float2 l[Own], lh[Own];
             float  f[3 * Own] = {}, e[3] = {};
@@ -341,107 +381,142 @@ __global__ void __launch_bounds__((kNbMostThreads<EV>), 1) aaNbForceKernel(AaWat
                 if (!Water && Rule == kNbGeometric) l[a].x *= 6.0f * kShdForceScale, l[a].y *= 12.0f * kShdForceScale;
                 lh[a] = Water && Model == kNbThreeLj ? s_ljH[type] : make_float2(0.0f, 0.0f);
             }
-            for (int k = 0; __any_sync(0xffffffffu, k < n); ++k)
+            while (__any_sync(0xffffffffu, (rest & 255u) != 0u))
             {
                 const uint32_t j = js.x & 0xffffu;
                 js.x = js.x >> 16 | js.y << 16, js.y = js.y >> 16 | js.z << 16, js.z = js.z >> 16 | js.w << 16, js.w >>= 16;
-                if (k >= n) continue;
-                if constexpr (!Water) aaNbUnitPair<EV, Rule, Switch, false, Own>(c, p, S, x, l, ti, s_x + 4 * j, uint32_t(g[13 * j + 12]), s_lj, 0u, f, e, giveTo(g, int(j)));
-                else aaNbUnitWater<EV, Model, Switch, Own>(c, p, x, l, lh, f, e, [&](int b) { return site(w, int(j), b); }, [&](int b, float gx, float gy, float gz) { giveWater(w, int(j), b, !(largest(gx, gy, gz) < kNbPairLimit), gx, gy, gz); });
+                if ((rest & 255u) == 0u) continue;
+                --rest;
+                if constexpr (!Water) aaNbUnitPair<EV, Rule, Switch, false, Atoms, Own>(c, p, S, x, l, ti, s_x + 4 * j, uint32_t(g[13 * j + 12]), s_lj, 0u, f, e, giveUnit(careful, large, g, int(j)));
+                else aaNbUnitWater<EV, Model, Switch, Own>(c, p, x, l, lh, f, e, [&](int b) { return site(w, int(j), b); }, [&](int b, float gx, float gy, float gz) { giveWater(careful, large, w, int(j), b, !(largest(gx, gy, gz) < kNbPairLimit), gx, gy, gz); });
             }
-            if (n > 0) keepUnit(g, i, from, f), keepEnergy(e);
+            if (rest != 0xffff00u) keepUnit(careful, large, int(rest >> 8), from, f), keepEnergy(e);
+            if (!Careful && large) s_large = 1;
         }
     };
-    const auto specialPair = [&](const uint2& at) {
+    const auto specialPair = [&](auto careful, const uint2& at) {
+        constexpr bool Careful = decltype(careful)::value;
+        constexpr int  Own = kNbOwn<EV, Careful>;
         const int      i = int(at.x & 0xffffu), j = int(at.x >> 16);
         int* const     g  = unitWords(s_here[1]);
         const uint32_t ti = uint32_t(g[13 * i + 12]);
-        constexpr int  Own = kNbOwn<EV>;
 #pragma unroll 1
         for (int from = 0; from < 4; from += Own)
         {
             float4       x[Own];
             const float2 l[Own] = {};
             float        f[3 * Own] = {}, e[3] = {};
+            bool         large = false;
 #pragma unroll
             for (int a = 0; a < Own; ++a) x[a] = s_x[4 * i + from + a], x[a].w *= c.charge;
-            const uint32_t here = Own == 4 ? at.y : (at.y >> (4 * from) & 0x00ff00ffu); // the masks of these atoms
-            if (!aaNbUnitPair<EV, Rule, true, true, Own>(c, p, S, x, l, ti >> (8 * from), s_x + 4 * j, uint32_t(g[13 * j + 12]), s_lj, here, f, e, giveTo(g, j))) lost = true;
-            keepUnit(g, i, from, f), keepEnergy(e);
+            const uint32_t here = Own == 4 ? at.y : (at.y >> (4 * from) & ((1u << 4 * Own) - 1u) * 0x00010001u); // the masks of these atoms
+            if (!aaNbUnitPair<EV, Rule, true, true, 4, Own>(c, p, S, x, l, ti >> (8 * from), s_x + 4 * j, uint32_t(g[13 * j + 12]), s_lj, here, f, e, giveUnit(careful, large, g, j))) fail(kFlagSoluteList);
+            keepUnit(careful, large, i, from, f), keepEnergy(e);
+            if (!Careful && large) s_large = 1;
         }
     };
     // the same for two waters
-    const auto waterColumns = [&](auto kind, int chunk, int half) {
-        constexpr int  Kind = decltype(kind)::value, from = Kind == kNbFar && !EV ? 1 : 0;
+    const auto waterColumns = [&](auto kind, auto careful, int chunk, int half) {
+        constexpr int  Kind = decltype(kind)::value, from = Kind == kNbFar ? 1 : 0;
+        constexpr bool Careful = decltype(careful)::value, Smooth = Kind == kNbMiddle || Kind == kNbFar; // no two atoms of smooth ones are near each other
         const Column   col = column(chunk, half);
         const int      i = int(col.head & 0xffffu), n = min(int(col.head >> 16) - half, 8);
         uint4          js = col.js;
         float* const   w  = waterWords(s_here[1]);
         const float3   x0 = site(w, i, 0), x1 = site(w, i, 1), x2 = site(w, i, 2);
         float          x[9] = {x0.x, x0.y, x0.z, x1.x, x1.y, x1.z, x2.x, x2.y, x2.z}, f[9] = {}, fo[3] = {}, e[3] = {};
+        bool           large = false;
         if (Model == kNbFour) aaNbToSite(c.water.a, x);
         for (int k = 0; __any_sync(0xffffffffu, k < n); ++k)
         {
             const uint32_t j = js.x & 0xffffu;
             js.x = js.x >> 16 | js.y << 16, js.y = js.y >> 16 | js.z << 16, js.z = js.z >> 16 | js.w << 16, js.w >>= 16;
-            if (k < n) aaNbWaterPair<EV, Model, Kind>(c.water, x, f, fo, e, [&] { return site(w, i, 0); }, [&](int b) { return site(w, int(j), b); }, [&](int b, bool near, float gx, float gy, float gz) { giveWater(w, int(j), b, near, gx, gy, gz); });
+            if (k < n) aaNbWaterPair<EV, Model, Kind>(c.water, x, f, fo, e, [&] { return site(w, i, 0); }, [&](int b) { return site(w, int(j), b); }, [&](int b, bool near, float gx, float gy, float gz) { giveWater(careful, large, w, int(j), b, !Smooth && near, gx, gy, gz); });
         }
         if (n <= 0) return;
         if (Model == kNbFour) aaNbFromSite(c.water.a, f), f[0] += fo[0], f[1] += fo[1], f[2] += fo[2];
-        const float most = fmaxf(largest(f[0], f[1], f[2]), fmaxf(largest(f[3], f[4], f[5]), largest(f[6], f[7], f[8])));
+        const bool over = !Smooth && !(fmaxf(largest(f[0], f[1], f[2]), fmaxf(largest(f[3], f[4], f[5]), largest(f[6], f[7], f[8]))) < kShdForceLimit);
 #pragma unroll
-        for (int b = from; b < 3; ++b) giveWater(w, i, b, !(most < kShdForceLimit), -f[3 * b], -f[3 * b + 1], -f[3 * b + 2]);
+        for (int b = from; b < 3; ++b) giveWater(careful, large, w, i, b, over, -f[3 * b], -f[3 * b + 1], -f[3 * b + 2]);
         keepEnergy(e);
+        if (!Careful && large) s_large = 1;
     };
 
-    for (;;)
+    for (;;) // twice if there are large forces
     {
-        // Of each kind the second halves of the long chunks, then the first halves of all. Nothing of this stays in registers during the work.
-        int k = 0;
-        if (lane == 0) k = atomicAdd(&s_next, 1);
-        k = __shfl_sync(0xffffffffu, k, 0);
-        int      stage = 0, chunk = 0;
-        uint32_t part = 0u;
+        for (;;)
+        {
+            // Of each kind the second halves of the long chunks, then the first halves of all. Nothing of this stays in registers during the work.
+            constexpr std::false_type no{};
+            constexpr std::true_type  yes{};
+            int k = 0;
+            if (lane == 0) k = atomicAdd(&s_next, 1);
+            k = __shfl_sync(0xffffffffu, k, 0);
+            int      stage = 0, chunk = 0;
+            uint32_t part = 0u;
 #pragma unroll 1
-        for (; stage < 9; ++stage)
-        {
-            part = s_part[stage];
-            const int many = int((part & 0xffffu) + (part >> 16));
-            if (k < many) break;
-            k -= many;
-            if (stage != 4 && stage != 5) chunk += int(part & 0xffffu);
-        }
-        if (stage == 9) break;
-        const int lng = int(part >> 16), half = k < lng ? 8 : 0;
-        chunk += k - (half ? 0 : lng);
-        if (stage < 2) unitColumns(std::false_type{}, chunk, half);
-        else if (stage < 4) unitColumns(std::true_type{}, chunk, half);
-        else if (stage == 4)
-        {
-            if (32 * k + lane < s_here[3]) specialPair(v.pick[size_t(s_here[0]) * v.capPick + 32 * k + lane]);
-        }
-        else if (stage == 5)
-        {
-            const int s = 32 * k + lane;
-            if (s < s_here[2])
+            for (; stage < 9; ++stage)
             {
-                float* const w = waterWords(s_here[1]);
-                const float3 x0 = site(w, s, 0), x1 = site(w, s, 1), x2 = site(w, s, 2);
-                float        x[9] = {x0.x, x0.y, x0.z, x1.x, x1.y, x1.z, x2.x, x2.y, x2.z}, f[9] = {};
-                AaShdSum     none = {};
-                // a water without a finite position has no pairs, because no distance to it is below a cutoff: it shows here
-                bad = !aaNbWaterExclusions<EV, Model>(c.water, p, x, f, EV ? sum[EV ? 2 : 0] : none) || bad;
+                part = s_part[stage];
+                const int many = int((part & 0xffffu) + (part >> 16));
+                if (k < many) break;
+                k -= many;
+                if (stage != 4 && stage != 5) chunk += int(part & 0xffffu);
+            }
+            if (stage == 9) break;
+            const int lng = int(part >> 16), half = k < lng ? 8 : 0;
+            chunk += k - (half ? 0 : lng);
+            if (stage == 5) // the waters of the brick themselves
+            {
+                const int s = 32 * k + lane;
+                if (s < s_here[2])
+                {
+                    float* const w = waterWords(s_here[1]);
+                    const float3 x0 = site(w, s, 0), x1 = site(w, s, 1), x2 = site(w, s, 2);
+                    float        x[9] = {x0.x, x0.y, x0.z, x1.x, x1.y, x1.z, x2.x, x2.y, x2.z}, f[9] = {};
+                    AaShdSum     none = {};
+                    // a water without a finite position has no pairs, because no distance to it is below a cutoff: it shows here
+                    if (!aaNbWaterExclusions<EV, Model>(c.water, p, x, f, EV ? sum[EV ? 2 : 0] : none)) fail(kFlagNonFinite);
 #pragma unroll
-                for (int b = 0; b < 3; ++b) giveWater(w, s, b, false, -f[3 * b], -f[3 * b + 1], -f[3 * b + 2]);
+                    for (int b = 0; b < 3; ++b) add(pull(w, s, b), f[3 * b], f[3 * b + 1], f[3 * b + 2]);
+                }
+            }
+            else if (EV || s_here[5])
+            {
+                if (stage < 2) unitColumns(no, no, yes, chunk, half);
+                else if (stage < 4) unitColumns(yes, no, yes, chunk, half);
+                else if (stage > 4) waterColumns(std::integral_constant<int, kNbNear>{}, yes, chunk, half);
+                else if (32 * k + lane < s_here[3]) specialPair(yes, v.pick[size_t(s_here[0]) * v.capPick + 32 * k + lane]);
+            }
+            else if constexpr (!EV)
+            {
+                if (stage == 0) unitColumns(no, no, no, chunk, half);
+                else if (stage == 1) unitColumns(no, yes, no, chunk, half);
+                else if (stage == 2) unitColumns(yes, no, no, chunk, half);
+                else if (stage == 3) unitColumns(yes, yes, no, chunk, half);
+                else if (stage == 4)
+                {
+                    if (32 * k + lane < s_here[3]) specialPair(no, v.pick[size_t(s_here[0]) * v.capPick + 32 * k + lane]);
+                }
+                else if (stage == 6 && v.inside) waterColumns(std::integral_constant<int, kNbInside>{}, no, chunk, half);
+                else if (stage == 6) waterColumns(std::integral_constant<int, kNbNear>{}, no, chunk, half);
+                else if (stage == 7) waterColumns(std::integral_constant<int, kNbMiddle>{}, no, chunk, half);
+                else waterColumns(std::integral_constant<int, kNbFar>{}, no, chunk, half);
             }
         }
-        else if (stage == 6) waterColumns(std::integral_constant<int, kNbNear>{}, chunk, half);
-        else if (stage == 7) waterColumns(std::integral_constant<int, kNbMiddle>{}, chunk, half);
-        else waterColumns(std::integral_constant<int, kNbFar>{}, chunk, half);
+        __syncthreads();
+        if (EV || s_here[5] || s_large == 0) break;
+        const int nu = s_here[1], nw = s_here[4];
+        for (int k = t; k < 13 * nu; k += T)
+            if (k % 13 < 12) unitWords(nu)[k] = 0;
+        for (int k = t; k < 18 * nw; k += T)
+            if (k % 18 >= 9) waterWords(nu)[k] = 0.0f;
+        __syncthreads(); // all have seen that there is a second time
+        if (t == 0) s_next = 0, s_here[5] = 1;
+        __syncthreads();
     }
-    __syncthreads();
     const int units = s_here[1], waters = s_here[4];
-    if (EV)
+    if (Vir)
     {
         for (int k = t; k < 4 * units; k += T)
         {
@@ -453,6 +528,9 @@ __global__ void __launch_bounds__((kNbMostThreads<EV>), 1) aaNbForceKernel(AaWat
             const int* const g = pull(waterWords(units), k / 3, k % 3);
             virial(site(waterWords(units), k / 3, k % 3), float(g[0]), float(g[1]), float(g[2]));
         }
+#pragma unroll
+        for (int q = 0; q < (EV ? 0 : 6); ++q)
+            if (t == q) aaShdAdd(sum[3 + q], s_loose[EV ? 0 : q]);
     }
     int most = 0;
     for (int k = t; k < 4 * units; k += T)
@@ -475,14 +553,16 @@ __global__ void __launch_bounds__((kNbMostThreads<EV>), 1) aaNbForceKernel(AaWat
             most |= fO ^ fO >> 31 | f1 ^ f1 >> 31 | f2 ^ f2 >> 31;
         }
     }
-    bad = bad || most >= 1 << 30; // a sum has come near the end of the integers
-    const int flags = (__any_sync(0xffffffffu, bad) ? int(kFlagNonFinite) : 0) | (__any_sync(0xffffffffu, lost) ? int(kFlagSoluteList) : 0);
-    if (flags && lane == 0) atomicOr(&d_acc->overflowFlags, flags);
+    if (most >= 1 << 30) fail(kFlagNonFinite); // a sum has come near the end of the integers
 
-    if constexpr (EV)
+    if constexpr (Vir)
     {
+        constexpr int first = EV ? 0 : 3;
+        // the sums of the warps, where the positions have been
+        AaShdSum(*const s_e)[kShdMostWarps] = reinterpret_cast<AaShdSum(*)[kShdMostWarps]>(aaShdMem);
+        __syncthreads();
 #pragma unroll
-        for (int q = 0; q < 9; ++q)
+        for (int q = first; q < 9; ++q)
         {
 #pragma unroll
             for (int o = 16; o > 0; o >>= 1)
@@ -493,7 +573,7 @@ __global__ void __launch_bounds__((kNbMostThreads<EV>), 1) aaNbForceKernel(AaWat
             if (lane == 0) s_e[q][t >> 5] = sum[q];
         }
         __syncthreads();
-        if (t < 9)
+        if (t >= first && t < 9)
         {
             double all = 0.0;
             for (int q = 0; q < (T >> 5); ++q) all += double(s_e[t][q].hi) + double(s_e[t][q].lo);
@@ -505,11 +585,11 @@ __global__ void __launch_bounds__((kNbMostThreads<EV>), 1) aaNbForceKernel(AaWat
         // once per step: self energy, and the background of a net charge
         if (t == 0 && blockIdx.x == 0)
         {
-            aaAtomicAddDouble(&d_acc->energy[kEnerCoulSelf], p.ewaldSelfEnergy);
+            if (EV) aaAtomicAddDouble(&d_acc->energy[kEnerCoulSelf], p.ewaldSelfEnergy);
             if (fabsf(p.totalCharge) > 1.0e-4f)
             {
                 const double q = double(p.totalCharge), u = -0.5 * double(p.fc) * kPi * q * q / (double(box.volume) * double(p.ewaldBeta2));
-                aaAtomicAddDouble(&d_acc->energy[kEnerCoulBackground], u);
+                if (EV) aaAtomicAddDouble(&d_acc->energy[kEnerCoulBackground], u);
                 for (int d = 0; d < 3; ++d) aaAtomicAddDouble(&d_acc->virialPme[d], -u / double(box.volume));
             }
         }
@@ -653,7 +733,7 @@ class AaNbPlanner
 {
 public:
     // `least`: smallest edge that the barostat may give the box, as a share of the present one
-    AaNbPlanner(const AaSystem& s, const AaNbUnits& u, const AaCard& card, const AaNbSkins& skins, float rMost, float rSmooth, double least) : s_(s), u_(u), card_(card)
+    AaNbPlanner(const AaSystem& s, const AaNbUnits& u, const AaCard& card, const AaNbSkins& skins, float rMost, double least) : s_(s), u_(u), card_(card)
     {
         const float L[3] = {s.box.box.x, s.box.box.y, s.box.box.z};
         for (int k = 0; k < u.n; ++k) add(aaNbSphere(s.solXQ.data(), u.anchor[k], u.reach[k], s.box.box, s.box.invBox), true, 2.2f);
@@ -665,7 +745,6 @@ public:
         v.rMost = rMost;
         v.skinInner = skins.inner, v.skinOuter = skins.outer;
         v.rOuter = s.params.rc + skins.outer, v.rInner = s.params.rc + skins.inner;
-        v.rSmooth = rSmooth > 0.0f ? rSmooth + skins.inner : 1.0e9f;
         for (int d = 0; d < 3; ++d)
         {
             // the widest brick that sees no unit twice
@@ -704,8 +783,92 @@ public:
         return true;
     }
 
-    // A quick count: slots as the search kernel finds them, what is in the inner list by a rule of thumb.
-    AaNbLoad load() const
+    // What the planes balance. Many bricks per multiprocessor: all should fill their shared memory alike, because then the fewest are needed, and the
+    // time of a single one doesn't matter. That is also the steady state from the first step on. Few bricks: their time in the force kernel.
+    void weigh(int perSm)
+    {
+        AaNbView&  v    = view;
+        const bool many = v.nBricks > 5 * std::max(card_.sms, 1) * perSm;
+        v.costHome[0] = many ? kNbUnitBytes / 4 : 0, v.costHome[1] = many ? kNbWaterBytes / 4 : 0;
+        v.costSeen[0] = many ? 0 : 2, v.costSeen[1] = many ? 0 : 1, v.costPairs = many ? 0 : 4;
+    }
+
+    // Moves the planes as the rebuilds of a run will, until they stay: a list that has room for the first planes only would overflow later.
+    void settle()
+    {
+        AaNbView w = view;
+        for (int round = 0; round < 12; ++round)
+        {
+            w.planeX = planes.data(), w.planeY = w.planeX + w.nx + 1, w.planeZ = w.planeY + w.nx * (w.ny + 1);
+            std::vector<uint32_t> cost(w.nBricks, 0u), slab(w.nx, 0u), strip(size_t(w.nx) * w.ny, 0u);
+            if (w.costPairs) load(&cost), partners();
+            for (size_t k = 0; k < item_.size(); ++k)
+            {
+                const AaNbItem& a = item_[k];
+                const auto      bin = [&](int d) { return uint32_t(std::min(int(a.x[d] * kShdBins), kShdBins - 1)); };
+                const int       i = aaNbPart(bin(0), w.planeX, w.nx), j = i * w.ny + aaNbPart(bin(1), w.planeY + i * (w.ny + 1), w.ny);
+                cost[j * w.nz + aaNbPart(bin(2), w.planeZ + j * (w.nz + 1), w.nz)] += w.costPairs ? pairs_[k] : uint32_t(w.costHome[a.unit ? 0 : 1]);
+            }
+            double all = 0.0;
+            for (uint32_t c : cost) all += c;
+            const float perBin = float(all) / (float(kShdBins) * float(kShdBins) * float(kShdBins));
+            for (int b = 0; b < w.nBricks; ++b) cost[b] = aaNbPlaneCost(w, b, cost[b], perBin), strip[b / w.nz] += cost[b], slab[b / (w.ny * w.nz)] += cost[b];
+            std::vector<uint32_t> next(planes.size());
+            double                way = 0.0; // of the plane that moves most, in widths of a brick
+            const int             kx = w.nx + 1, ky = w.nx * (w.ny + 1);
+            for (int k = 0; k < int(planes.size()); ++k)
+            {
+                next[k] = aaNbMovedPlane(w, planes.data(), k, [&](int d, int row, int j) { return d == 0 ? slab[j] : d == 1 ? strip[row * w.ny + j] : cost[row * w.nz + j]; });
+                way = std::max(way, std::fabs(double(next[k]) - double(planes[k])) * (k < kx ? w.nx : k < kx + ky ? w.ny : w.nz) / kShdBins);
+            }
+            planes = next;
+            if (way < 0.03) break;
+        }
+    }
+
+    // What the pairs of every unit and water cost in the units of AaNbView::cost, half of each pair for either side, from the numbers in cells nearby.
+    void partners()
+    {
+        if (!pairs_.empty()) return;
+        const float  L[3] = {s_.box.box.x, s_.box.box.y, s_.box.box.z}, far = view.rInner + 0.22f;
+        const size_t nCell = first_.size() - 1;
+        double       small = 0.0;
+        for (const int4& a : u_.atom) small += a.w < 0 ? 1.0 / u_.n : 0.0;
+        const double uu = aaNbCost(kNbUnits) + small * small * (double(aaNbCost(kNbUnitsSmall)) - aaNbCost(kNbUnits)), uw = aaNbCost(kNbUnitWater) + small * (double(aaNbCost(kNbSmallWater)) - aaNbCost(kNbUnitWater)), ww = 7.3;
+        std::vector<float> many(2 * nCell, 0.0f);
+        for (size_t c = 0; c < nCell; ++c)
+            for (int q = first_[c]; q < first_[c + 1]; ++q) many[2 * c + (item_[sorted_[q]].unit ? 0 : 1)] += 1.0f;
+        struct Near { int d[3]; float part; };
+        std::vector<Near> near;
+        int               reach[3];
+        for (int d = 0; d < 3; ++d) reach[d] = std::min(int(std::ceil(far * cells_[d] / L[d])), (cells_[d] - 1) / 2);
+        for (int x = -reach[0]; x <= reach[0]; ++x)
+            for (int y = -reach[1]; y <= reach[1]; ++y)
+                for (int z = -reach[2]; z <= reach[2]; ++z)
+                {
+                    const float dx = x * L[0] / cells_[0], dy = y * L[1] / cells_[1], dz = z * L[2] / cells_[2], part = (far + 0.4f - std::sqrt(dx * dx + dy * dy + dz * dz)) / 0.8f;
+                    if (part > 0.0f) near.push_back({{x, y, z}, std::min(part, 1.0f)});
+                }
+        pairs_.assign(item_.size(), 0u);
+        for (int x = 0; x < cells_[0]; ++x)
+            for (int y = 0; y < cells_[1]; ++y)
+                for (int z = 0; z < cells_[2]; ++z)
+                {
+                    double     nU = 0.0, nW = 0.0;
+                    const auto wrap = [](int a, int n) { return (a % n + n) % n; };
+                    for (const Near& a : near)
+                    {
+                        const size_t c = (size_t(wrap(x + a.d[0], cells_[0])) * cells_[1] + wrap(y + a.d[1], cells_[1])) * cells_[2] + wrap(z + a.d[2], cells_[2]);
+                        nU += a.part * many[2 * c], nW += a.part * many[2 * c + 1];
+                    }
+                    const size_t c = (size_t(x) * cells_[1] + y) * cells_[2] + z;
+                    for (int q = first_[c]; q < first_[c + 1]; ++q)
+                        pairs_[sorted_[q]] = uint32_t(4.0 * 1.25 * 0.5 / 256.0 * (item_[sorted_[q]].unit ? nU * uu + nW * uw : nU * uw + nW * ww) + 0.5); // a quarter of the places in the chunks is empty
+                }
+    }
+
+    // A quick count: slots as the search kernel finds them, what is in the inner list by a rule of thumb. `cost`: for what every brick loads and stores.
+    AaNbLoad load(std::vector<uint32_t>* cost = nullptr) const
     {
         const AaNbView& v = view;
         const uint32_t *px = planes.data(), *py0 = px + v.nx + 1, *pz0 = py0 + v.nx * (v.ny + 1);
@@ -745,6 +908,11 @@ public:
             }
         }
         AaNbLoad         l;
+        if (cost)
+        {
+            for (int b = 0; b < v.nBricks; ++b) (*cost)[b] = uint32_t(v.costSeen[0] * inU[b] + v.costSeen[1] * inW[b]);
+            return l;
+        }
         std::vector<int> order(v.nBricks);
         for (int b = 0; b < v.nBricks; ++b)
         {
@@ -926,11 +1094,14 @@ public:
             if (want.grid[0] <= 0 && (0.95 * kNbRoom * bytes * g.active > room || g.slots > most)) continue;
             if (++tries > 200) break;
             if (!cut(g.n[0], g.n[1], g.n[2])) continue;
+            weigh(g.perSm);
+            if (view.costPairs == 0) settle();
             AaNbLoad   l = load();
             const bool many = 1.15 * l.slots + 32 > kNbMaxSlots;
             bytes = double(l.pool) / g.active;
             if (kNbRoom * double(l.pool) <= 1.05 * room && !many)
             {
+                if (view.costPairs) settle(), l = load();
                 examine(l);
                 bytes = double(l.pool) / g.active, pruneBytes = 0;
                 if (size(l, card_.sharedBytes, g.perSm)) return void((perSm = g.perSm, loads = l));
@@ -960,7 +1131,8 @@ private:
     const AaNbUnits&      u_;
     const AaCard          card_;
     std::vector<AaNbItem> item_;
-    std::vector<int>      first_, sorted_; // items in cells of about 0.8 nm, for examine()
+    std::vector<int>      first_, sorted_; // items in cells of about 0.8 nm
+    std::vector<uint32_t> pairs_;          // see partners()
     int                   cells_[3];
     double                widest_[3];
     mutable size_t        exact_ = 0;
@@ -982,7 +1154,8 @@ inline AaNbConst aaNbMakeConst(const AaSystem& s, const AaNbWaterFit& smooth)
 class AaPairForces
 {
 public:
-    static constexpr int checkEvery = kNbCheckSteps, rebuildEvery = kNbRebuildSteps;
+    static constexpr int  checkEvery = kNbCheckSteps, rebuildEvery = kNbRebuildSteps;
+    static constexpr bool virialKernel = true; // AaStepV3::virial without energies has a kernel of its own
 
     AaPairForces() = default;
     AaPairForces(const AaPairForces&) = delete;
@@ -1006,7 +1179,8 @@ public:
             skins_       = aaNbDefaultSkins(s, units_);
             rMost_       = aaNbLargestUnit(s, units_);
             const float room = float(0.5 * least * edge) - rc - 2.0f * rMost_ - 5.0f * kShdMargin;
-            if (want.skins.outer > 0.0f) skins_ = want.skins;
+            if (want.skins.outer > 0.0f) skins_.outer = want.skins.outer;
+            if (want.skins.inner > 0.0f) skins_.inner = want.skins.inner;
             if (skins_.outer <= room) break;
             if (want.skins.outer <= 0.0f && room > 1.8f * skins_.inner)
             {
@@ -1026,17 +1200,25 @@ public:
         }
         const bool hasWater = s.nWaters > 0;
         fit_   = want.smooth && hasWater ? aaNbMakeWaterFit(s.params, s.water) : AaNbWaterFit{};
+        if (fit_.r0 > 0.0f && want.skins.inner <= 0.0f)
+        {
+            // The largest inner skin with which near pairs of waters are all within the cutoff (v_.inside below). That saves 17 % of their work, and 5 %
+            // less skin costs about 1 % of the step. With a cutoff of 1.2 nm and 2 fs it is 0.055 nm, about what the default is.
+            const float fits = 0.5f * (rc - fit_.r0 - 4.0f * s.water.dOH - kShdLate - kShdMargin) - 1.0e-5f;
+            if (fits < skins_.inner && fits > 0.95f * skins_.inner) skins_.inner = fits;
+        }
         c_     = aaNbMakeConst(s, fit_);
         model_ = aaNbModel(s.water), switch_ = s.params.useForceSwitch != 0, params_ = s.params;
         if (units_.rule == kNbGeometric && model_ == kNbThreeLj) throw std::runtime_error("Lennard-Jones on the hydrogens of water needs the Lorentz-Berthelot rule");
 
-        AaNbPlanner plan(s, units_, card, skins_, rMost_, 0.0f, least);
+        AaNbPlanner plan(s, units_, card, skins_, rMost_, least);
         plan.choose(want);
         v_     = plan.view;
         perSm_ = plan.perSm, load_ = plan.loads;
         const float dOF = hasWater ? aaNbSiteDistance(s.water) : 0.0f;
         v_.rWater       = rc + 2.0f * v_.dOH + skins_.inner;
         v_.rWaterMiddle = fit_.r0 > 0.0f ? fit_.r0 + 2.0f * v_.dOH + skins_.inner + kShdMargin : 1.0e9f;
+        v_.inside       = fit_.r0 > 0.0f && aaNbAllInside(s.params, s.water, v_.rWaterMiddle + skins_.inner + kShdLate);
         v_.rWaterFar    = fit_.r0 > 0.0f ? rc + v_.dOH + dOF + skins_.inner + kShdMargin : 1.0e9f;
         pool_           = aaNbMakePool(s.nTypes, s.water.ljOnH != 0);
         forceBytes_     = size_t(pool_.x) * 16 + size_t(v_.pool);
@@ -1054,9 +1236,9 @@ public:
         v_.slot = room<uint32_t>(nb * size_t(v_.capSlots)), v_.cell = room<uint4>(nb * size_t(v_.capCells)), v_.special = room<uint2>(nb * size_t(v_.capSpecial));
         v_.active = room<uint32_t>(nb * size_t(v_.capActive)), v_.head = room<uint32_t>(nb * size_t(v_.capCols)), v_.cols = room<uint4>(2 * nb * size_t(v_.capCols));
         v_.pick = room<uint2>(nb * size_t(v_.capPick));
-        v_.refOuterW = zeros<float4>(nw), v_.refInnerW = zeros<float4>(nw), v_.refOuterS = zeros<float4>(ns), v_.refInnerS = zeros<float4>(ns);
+        v_.refOuterW = zeros<float4>(nw), v_.refInnerW = zeros<float4>(nw), v_.refOuterS = zeros<float4>(ns), v_.refInnerS = zeros<float4>(ns), v_.refBox = zeros<float4>(2);
         v_.skinFlags = zeros<uint32_t>(4), v_.ways = zeros<uint32_t>(2 * kNbWays);
-        v_.stale = zeros<int32_t>(1), v_.done = zeros<int32_t>(1), v_.found = zeros<int32_t>(1);
+        v_.stale = zeros<int32_t>(1), v_.done = zeros<int32_t>(1), v_.found = zeros<int32_t>(1), v_.made = zeros<int32_t>(2);
 
         // Lennard-Jones: the numbers of the rule, then 6 C6 and 12 C12 with the oxygen of a water, then with its hydrogens, both scaled
         std::vector<float2> lj(units_.lj);
@@ -1070,8 +1252,13 @@ public:
         check(cudaStreamSynchronize(nullptr));
 
         limit(aaNbPlanKernel, aaNbPlanBytes(v_)), limit(aaNbSearchKernel, sizeof(AaNbSearchMem)), limit(aaNbPruneKernel, pruneBytes_);
-        kernels(false, [&](auto k) { k.limit(*this); });
-        kernels(true, [&](auto k) { k.limit(*this); });
+        for (AaNbOut out : {kNbForces, kNbVirial, kNbEnergies}) kernels(out, [&](auto k) { k.limit(*this); });
+        // 1024 threads fill a multiprocessor: in one block, or in two of 512 if their shared memory fits twice
+        const auto threads = [&](size_t bytes) { return 2 * (bytes + kNbStaticBytes) <= card.sharedBytes ? 512 : 1024; };
+        forceThreads_  = threads(forceBytes_);
+        searchThreads_ = card.arch > 0 && card.arch < 80 ? 512 : threads(sizeof(AaNbSearchMem));
+        pruneThreads_  = card.arch > 0 && card.arch < 80 ? 512 : threads(pruneBytes_);
+        planThreads_   = aaNbPlanBytes(v_) > 6000 ? 1024 : kShdBlock; // every block makes all planes: fewer blocks for many planes
     }
 
     // The first list. May wait; the pointers stay the same for the whole run.
@@ -1095,8 +1282,12 @@ public:
 
     void enqueueForces(const AaStepV3& k, cudaStream_t stream) const
     {
-        kernels(k.energies, [&](auto f) { f.launch(*this, stream); });
+        kernels(k.energies ? kNbEnergies : k.virial ? kNbVirial : kNbForces, [&](auto f) { f.launch(*this, stream); });
     }
+
+    // How often the lists have been made anew and pruned since the start, without the start itself. Waits for the stream.
+    int64_t rebuilds(cudaStream_t stream = nullptr) const { return made(0, stream); }
+    int64_t prunes(cudaStream_t stream = nullptr) const { return made(1, stream); }
 
     size_t            deviceBytes() const { return bytes_; }
     const AaNbView&   view() const { return v_; }
@@ -1107,6 +1298,7 @@ public:
     int               bricksPerSm() const { return perSm_; }
     size_t            forceBytes() const { return forceBytes_; }
     size_t            pruneBytes() const { return pruneBytes_; }
+    int               forceThreads() const { return forceThreads_; }
 
     // Calls f(a, b, kind, excluded) for every pair of atoms in the lists: canonical numbers, for a water nSolute + sites * w + site, M sites included.
     // kind: AaNbKind, kNbKinds for a special pair; the outer list has no kinds (-1). For tests; waits for the stream.
@@ -1145,7 +1337,7 @@ public:
                 size_t c = 0;
                 for (int kind = 0; kind < kNbKinds; ++kind)
                 {
-                    const bool unitI = kind < kNbNear, unitJ = kind < kNbWaterNear;
+                    const bool unitI = kind < kNbNear, unitJ = kind < kNbUnitWater;
                     for (uint32_t end = uint32_t(c) + 32u * (many[kind] & 0xffffu); c < end; ++c)
                     {
                         const uint32_t i = (head[c] & 0xffffu) + (unitI ? 0u : uint32_t(size[k].x)), n = head[c] >> 16;
@@ -1175,39 +1367,47 @@ public:
     }
 
 private:
-    template<bool EV, int Model, int Rule, bool Switch>
+    template<int Out, int Model, int Rule, bool Switch>
     struct Force
     {
-        static void limit(const AaPairForces& a) { a.limit(aaNbForceKernel<EV, Model, Rule, Switch>, a.forceBytes_); }
+        static void limit(const AaPairForces& a) { a.limit(aaNbForceKernel<Out, Model, Rule, Switch>, a.forceBytes_); }
         static void launch(const AaPairForces& a, cudaStream_t stream)
         {
             const AaNbView& v = a.v_;
-            aaNbForceKernel<EV, Model, Rule, Switch><<<v.nBricks, 512, a.forceBytes_, stream>>>(a.W_, a.S_, v, a.pool_, a.d_lj_, a.d_box_, a.c_, a.params_, a.d_acc_);
+            aaNbForceKernel<Out, Model, Rule, Switch><<<v.nBricks, std::min(a.forceThreads_, kNbMostThreads<Out == kNbEnergies>), a.forceBytes_, stream>>>(a.W_, a.S_, v, a.pool_, a.d_lj_, a.d_box_, a.c_, a.params_, a.d_acc_);
         }
     };
     // The kernel for this system. Without a force switch its constants are zero, so the kernels with one serve as well where nobody needs the last percent.
     template<class F>
-    void kernels(bool ev, F&& f) const
+    void kernels(AaNbOut out, F&& f) const
     {
-        const bool plain = !switch_;
-        if (units_.rule == kNbGeometric)
-        {
-            if (model_ == kNbFour) ev ? f(Force<true, kNbFour, kNbGeometric, true>{}) : f(Force<false, kNbFour, kNbGeometric, true>{});
-            else ev ? f(Force<true, kNbThree, kNbGeometric, true>{}) : f(Force<false, kNbThree, kNbGeometric, true>{});
-        }
-        else if (model_ == kNbFour) ev ? f(Force<true, kNbFour, kNbLorentz, true>{}) : plain ? f(Force<false, kNbFour, kNbLorentz, false>{}) : f(Force<false, kNbFour, kNbLorentz, true>{});
-        else if (model_ == kNbThreeLj) ev ? f(Force<true, kNbThreeLj, kNbLorentz, true>{}) : f(Force<false, kNbThreeLj, kNbLorentz, true>{});
-        else ev ? f(Force<true, kNbThree, kNbLorentz, true>{}) : plain ? f(Force<false, kNbThree, kNbLorentz, false>{}) : f(Force<false, kNbThree, kNbLorentz, true>{});
+        if (out == kNbForces && !switch_ && units_.rule == kNbLorentz && model_ != kNbThreeLj)
+            model_ == kNbFour ? f(Force<kNbForces, kNbFour, kNbLorentz, false>{}) : f(Force<kNbForces, kNbThree, kNbLorentz, false>{});
+        else if (out == kNbForces) models<kNbForces>(f);
+        else if (out == kNbVirial) models<kNbVirial>(f);
+        else models<kNbEnergies>(f);
+    }
+    template<int Out, class F>
+    void models(F&& f) const
+    {
+        if (units_.rule == kNbGeometric) model_ == kNbFour ? f(Force<Out, kNbFour, kNbGeometric, true>{}) : f(Force<Out, kNbThree, kNbGeometric, true>{});
+        else model_ == kNbFour ? f(Force<Out, kNbFour, kNbLorentz, true>{}) : model_ == kNbThreeLj ? f(Force<Out, kNbThreeLj, kNbLorentz, true>{}) : f(Force<Out, kNbThree, kNbLorentz, true>{});
     }
 
-    void skin(cudaStream_t stream) const { aaNbSkinKernel<<<(v_.nWaters + v_.nAnchors + kShdBlock - 1) / kShdBlock, kShdBlock, 0, stream>>>(W_, S_, v_); }
+    int64_t made(int which, cudaStream_t stream) const
+    {
+        int32_t n = 0;
+        check(cudaMemcpyAsync(&n, v_.made + which, sizeof(n), cudaMemcpyDeviceToHost, stream)), check(cudaStreamSynchronize(stream));
+        return n;
+    }
+    void skin(cudaStream_t stream) const { aaNbSkinKernel<<<(v_.nWaters + v_.nAnchors + kShdBlock - 1) / kShdBlock, kShdBlock, 0, stream>>>(W_, S_, v_, d_box_); }
     void rebuild(int conditional, cudaStream_t stream) const
     {
-        aaNbPlanKernel<<<(v_.nWaters + v_.nUnits + kShdBlock - 1) / kShdBlock, kShdBlock, aaNbPlanBytes(v_), stream>>>(W_, S_, v_, d_box_, conditional, d_acc_);
+        aaNbPlanKernel<<<(v_.nWaters + v_.nUnits + planThreads_ - 1) / planThreads_, planThreads_, aaNbPlanBytes(v_), stream>>>(W_, S_, v_, d_box_, conditional, d_acc_);
         aaNbSortKernel<<<v_.nBricks, kShdBlock, 0, stream>>>(W_, S_, v_, d_box_, conditional);
-        aaNbSearchKernel<<<v_.nBricks, 512, sizeof(AaNbSearchMem), stream>>>(W_, S_, v_, d_box_, conditional, d_acc_);
+        aaNbSearchKernel<<<v_.nBricks, searchThreads_, sizeof(AaNbSearchMem), stream>>>(W_, S_, v_, d_box_, conditional, d_acc_);
     }
-    void prune(int when, cudaStream_t stream) const { aaNbPruneKernel<<<v_.nBricks, 512, pruneBytes_, stream>>>(W_, S_, v_, d_box_, when, d_acc_); }
+    void prune(int when, cudaStream_t stream) const { aaNbPruneKernel<<<v_.nBricks, pruneThreads_, pruneBytes_, stream>>>(W_, S_, v_, d_box_, when, d_acc_); }
 
     static void check(cudaError_t e)
     {
@@ -1259,6 +1459,7 @@ private:
     int               model_ = kNbThree, sites_ = 3, perSm_ = 1;
     bool              switch_ = false;
     size_t            forceBytes_ = 0, pruneBytes_ = 0, bytes_ = 0;
+    int               forceThreads_ = 512, searchThreads_ = 512, pruneThreads_ = 512, planThreads_ = kShdBlock;
     float2*           d_lj_ = nullptr;
     AaWaterArrays     W_{};
     AaSoluteArrays    S_{};

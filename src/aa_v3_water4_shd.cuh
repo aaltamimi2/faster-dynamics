@@ -51,13 +51,17 @@ inline AaNbLj aaNbMakeLj(const AaPhysicsParams& p, double c6, double c12)
 
 struct AaNbWaterFit // for sites at least r0 apart; F: the first charge of a water, O or M
 {
-    float          r0; // 0: these parameters allow no such pairs
-    AaShdSmooth<6> ff; // with three sites also the Lennard-Jones of the oxygens
-    AaShdSmooth<7> fh;
-    AaShdSmooth<9> hh;
-    AaShdSmooth<5> far; // two hydrogens of a far pair; degree 4 is enough for a cutoff of 1.2 nm, not for 1.0 nm
-    AaShdSmooth<6> oo;  // four sites: Lennard-Jones alone
+    // The degrees are a balance: with more terms the polynomials begin nearer, and a middle pair costs less than a near one. Counted in instructions,
+    // 9, 11 and 13 are best for a cutoff of 1.2 nm, and within 1 % of the best for 0.9 and 1.0 nm; one more for the oxygens, which would decide alone, so that
+    // kNbInside is possible at 1.2 nm. A larger error than kShdSmoothError is no way to begin nearer: it adds up in the virial (with 5e-7 to 0.04 bar).
+    float           r0; // 0: these parameters allow no such pairs
+    AaShdSmooth<10> ff; // with three sites also the Lennard-Jones of the oxygens
+    AaShdSmooth<11> fh;
+    AaShdSmooth<13> hh;
+    AaShdSmooth<5>  far; // two hydrogens of a far pair; degree 4 is enough for a cutoff of 1.2 nm, not for 1.0 nm
+    AaShdSmooth<8>  oo;  // four sites: Lennard-Jones alone
 };
+constexpr int kNbInside = 8; // beside the kinds of AaNbKind: near pairs of waters whose atoms are all within the cutoff, however old the list is
 
 struct AaNbWater // constants of the pair loops; charges times the Coulomb constant and kShdForceScale
 {
@@ -111,7 +115,7 @@ inline AaNbWaterFit aaNbMakeWaterFit(const AaPhysicsParams& p, const AaWaterMode
     };
     double low = 0.4 * p.rc, high = double(p.rc) - dOH;
     if (!(aaNbMakeSmooth(fit.far, p, high, hh, w.c6HH, w.c12HH, hh) < kShdSmoothError) || !(make(high) < kShdSmoothError)) return AaNbWaterFit{};
-    for (int k = 0; k < 8; ++k)
+    for (int k = 0; k < 16; ++k)
     {
         const double r0 = 0.5 * (low + high);
         (make(r0) < kShdSmoothError ? high : low) = r0;
@@ -119,6 +123,18 @@ inline AaNbWaterFit aaNbMakeWaterFit(const AaPhysicsParams& p, const AaWaterMode
     make(high);
     fit.r0 = float(high);
     return fit;
+}
+
+// May near pairs of waters go without the test of the cutoff and without the force switch? `most`: the longest distance of their oxygens.
+inline bool aaNbAllInside(const AaPhysicsParams& p, const AaWaterModel& w, double most)
+{
+    if (!(most + 2.0 * w.dOH < p.rc)) return false;
+    if (!p.useForceSwitch) return true;
+    const auto left = [&](double c6, double c12, double r) { // force of the switch at r, kJ/mol/nm
+        const double d = std::max(r - double(p.rvdwSwitch), 0.0);
+        return std::fabs(c12 * (p.fsA12 + p.fsB12 * d) - c6 * (p.fsA6 + p.fsB6 * d)) * d * d;
+    };
+    return left(w.c6OO, w.c12OO, most) + left(w.c6OH, w.c12OH, most + w.dOH) + left(w.c6HH, w.c12HH, most + 2.0 * w.dOH) < 1.0e-4; // less than the rounding of a sum
 }
 
 inline AaNbWater aaNbMakeWater(const AaPhysicsParams& p, const AaWaterModel& w, const AaShdFit& fit, const AaNbWaterFit& smooth)
@@ -132,11 +148,13 @@ inline AaNbWater aaNbMakeWater(const AaPhysicsParams& p, const AaWaterModel& w, 
     return c;
 }
 
-// Force over r of a pair of Lennard-Jones sites, and its energy.
-template<bool EV>
+// Force over r of a pair of Lennard-Jones sites, and its energy. Inside: nearer than where the force switch begins.
+template<bool EV, bool Inside>
 AA_D float aaNbLjPair(const AaNbLj& c, float rSwitch, float r2, float ri, bool in, float& energy)
 {
-    const float ri2 = ri * ri, ri6 = ri2 * ri2 * ri2, d = fmaxf(r2 * ri - rSwitch, 0.0f);
+    const float ri2 = ri * ri, ri6 = ri2 * ri2 * ri2;
+    if constexpr (Inside) return fmaf(c.lj12, ri6, -c.lj6) * (ri6 * ri2);
+    const float d = fmaxf(r2 * ri - rSwitch, 0.0f);
     if (EV) energy += in ? fmaf(fmaf(c.c12, ri6, -c.c6), ri6, -fmaf(fmaf(c.enB, d, c.enA), d * d * d, c.enC)) : 0.0f;
     return fmaf(fmaf(c.lj12, ri6, -c.lj6), ri6 * ri2, fmaf(c.swB, d, c.swA) * (d * d * ri));
 }
@@ -165,7 +183,7 @@ AA_D void aaNbFromSite(float a, float (&f)[9])
 template<bool EV, int Model, int Kind, class Oxygen, class Site, class Give>
 AA_D void aaNbWaterPair(const AaNbWater& c, const float (&x)[9], float (&f)[9], float (&fo)[3], float (&e)[3], Oxygen&& oxygen, Site&& site, Give&& give)
 {
-    constexpr bool Smooth = Kind != kNbNear && !EV, Four = Model == kNbFour;
+    constexpr bool Smooth = (Kind == kNbMiddle || Kind == kNbFar) && !EV, Inside = Kind == kNbInside && !EV, Four = Model == kNbFour;
     constexpr int  from = Smooth && Kind == kNbFar ? 1 : 0; // far: only the hydrogens can be within the cutoff
     bool           near = false;
     float3         m = make_float3(0.0f, 0.0f, 0.0f), o = m, h = m; // position of M; forces on O and on each H from the one on M
@@ -178,8 +196,8 @@ AA_D void aaNbWaterPair(const AaNbWater& c, const float (&x)[9], float (&f)[9], 
         else
         {
             const float r2 = fmaf(dz, dz, fmaf(dy, dy, dx * dx));
-            const bool  in = r2 < c.rc2;
-            s = aaNbLjPair<EV>(c.oo, c.rSwitch, r2, aaShdRsqrt(r2), in, e[0]);
+            const bool  in = Inside || r2 < c.rc2;
+            s = aaNbLjPair<EV, Inside>(c.oo, c.rSwitch, r2, aaShdRsqrt(r2), in, e[0]);
             s = in ? s : 0.0f, near = r2 < kShdNear * kShdNear;
         }
         fo[0] = fmaf(s, dx, fo[0]), fo[1] = fmaf(s, dy, fo[1]), fo[2] = fmaf(s, dz, fo[2]);
@@ -203,10 +221,10 @@ AA_D void aaNbWaterPair(const AaNbWater& c, const float (&x)[9], float (&f)[9], 
                 const float ri = aaShdRsqrt(r2);
                 const float t  = fmaf(r2, c.fit.scale, -1.0f);
                 const float q  = a + b == 0 ? c.qFF : (a == 0 || b == 0) ? c.qFH : c.qHH;
-                const bool  in = r2 < c.rc2;
+                const bool  in = Inside || r2 < c.rc2;
                 s = q * fmaf(ri, ri * ri, -aaShdPolynomial(c.fit.force, t));
                 if (!Four && a + b == 0) near = r2 < kShdNear * kShdNear;
-                if ((!Four && a + b == 0) || Model == kNbThreeLj) s += aaNbLjPair<EV>(a + b == 0 ? c.oo : (a == 0 || b == 0) ? c.oh : c.hh, c.rSwitch, r2, ri, in, e[0]);
+                if ((!Four && a + b == 0) || Model == kNbThreeLj) s += aaNbLjPair<EV, Inside>(a + b == 0 ? c.oo : (a == 0 || b == 0) ? c.oh : c.hh, c.rSwitch, r2, ri, in, e[0]);
                 s = in ? s : 0.0f;
                 if (EV) e[1] = fmaf(q * kShdForceUnit, in ? ri - aaShdPolynomial(c.fit.energy, t) - c.shift : 0.0f, e[1]);
             }
