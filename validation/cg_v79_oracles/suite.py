@@ -99,6 +99,7 @@ for c in $(if [ $# -gt 0 ]; then echo "$@"; elif [ -z "$REFUSED" ]; then ls "$K/
     s=$m; case $m in repeat|restart) s=steps;; silent) [ $G = 1 ] || continue;; room) s=steps; [ $G = 0 ] || continue;; single) s=quiet;; esac; [ -e "$C/$s.tpr" ] || continue
     unset GMX5X_OUTPUT_KEEPS_LISTS; [ $s = quiet ] || [ $s = later ] || export GMX5X_OUTPUT_KEEPS_LISTS=1
     d=$O/$c/$m; rm -rf "$d"; mkdir -p "$d"; B=(); [ -e "$C/plumed.dat" ] && { cp -r "$C/plumed_start/." "$d/"; B=(-plumed "$C/plumed.dat"); }
+    [ -d "$C/files" ] && { cp "$C/files"/* "$d/"; [ $G = 1 ] && for f in "$C/files"/*.xvg; do [ -e "$f" ] && B+=(-tableb "${f##*/}"); done; }
     [ $G = 1 ] && [ "$half" -le 0 ] && B+=(-noconfout)                # GROMACS then writes no checkpoint at the end, either: only for systems that are not restarted
     if [ $m = restart ] || [ $m = silent ]; then
       if [ $G = 1 ]; then go "$d" "$c $m-1" -s "$C/$s.tpr" -nsteps "$half" "${B[@]}" && go "$d" "$c $m-2" -s "$C/steps.tpr" -cpi run.cpt -noappend "${B[@]}"
@@ -153,6 +154,8 @@ def prepare(kit, source, names):
             shutil.copyfile(run, c / "energies.tpr")
             (c / "ways").write_text("")
             (c / "half").write_text("0\n")
+            if (d / "files").exists():                                                        # what mdrun reads besides the run input
+                shutil.copytree(d / "files", c / "files")
             print(name, flush=True)
             continue
         t, biased = tpr.read(run), run.name == "run.tpr" and (d / "plumed.dat").exists()
@@ -445,7 +448,7 @@ def refusal(out, name):
 def option(name, folder, expect, code):
     """An input of options.py that the program doesn't run: None if it ran, else whether that is right, the words, and what goes into the receipts."""
     text = (folder / "energies/out.txt").read_text(errors="replace") if (folder / "energies/out.txt").exists() else ""
-    said = [w.strip() for w in text.split("\n") if "refus" in w.lower()]
+    said = [" ".join(text[m.start():].split("For more information")[0].split("\n\n")[0].split()) for m in re.finditer(r"(?mi)^.*refus", text)]         # mdrun breaks its messages into lines
     left = [p.name for p in (folder / "energies").glob("run*") if p.suffix in (".trr", ".edr", ".xtc", ".cpt", ".gro") and p.stat().st_size]
     why = None
     if code == 0:

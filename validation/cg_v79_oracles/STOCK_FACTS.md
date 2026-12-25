@@ -50,3 +50,6 @@ Checked by numbers against 2021.7 in double precision and our own line (`05a553d
    500 points per nm in single precision and 2,000 in double, and takes the shift and the tail from there. A cutoff that is a multiple of 0.002 nm (1.1, 1.2) stays as it is. With 1.1201 nm stock calculates the
    tail for 1.122 nm, 0.5 % less energy and pressure of the tail; with 0.9352 nm and 23 types the pressure of one mixture was 1.6 bar off. The forces aren't touched. Without a modifier and with
    Force-switch nothing is rounded. V79 copies this, and so does the judge (`P["rc_tail"]`; found on 2026-12-25 with random mixtures, whose cutoffs have four digits).
+26. **A site of type N whose first parent is itself of type N loses force.** Such a site gets past grompp (fact 8). `spreadForceForThread` (vsite.cpp) goes through the types backwards, but through the sites of one type
+   in the order of the file. So the parent has already handed on its force when it gets its share from the other site, and that share moves nothing. The energies are right, the momentum isn't kept (forces off
+   by 20 % of their rms in the system `nested`). The judge hands on everything; `against_stock.py` copies the order (`Sites.forward`) and then agrees to 1e-13. A first parent of any other type is fine.

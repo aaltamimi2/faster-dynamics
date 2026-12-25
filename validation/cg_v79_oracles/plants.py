@@ -545,6 +545,30 @@ def _(e):
     e.S["sites"] = st
 
 
+@plant("a site of type N built from another one of type N: its force stays on that one, as in GROMACS", "nested", "input", 3)
+def _(e):
+    right, wrong = copy.copy(e.S["sites"]), copy.copy(e.S["sites"])
+    wrong.forward = True
+    right.spread = wrong.spread
+    e.S["sites"] = right
+
+
+@plant("a site of type N built from one of type 2 before that one is put in place", "nested", "after", 3)
+def _(e, s, x, v, L, o):
+    early, before = copy.copy(e.S["sites"]), o["x"].astype(float)
+    two = next(r for r in early.rounds if r[0] == "VSITE2")[1]
+    early.rounds = [next(r for r in early.rounds if r[0] == "VSITEN")]
+    before[two], n = x[two], early.rounds[0][1]
+    o["x"][n] = early.place(before, o["L"].astype(float))[n]
+
+
+@plant("one of the constraints that share no bead is left out", "nested", "step", 12)
+def _(e):
+    q = e.q.lincs
+    q.blc = q.blc.copy()
+    q.blc[0] = 0.0
+
+
 @plant("what handing on the forces of the sites does to the virial is missing", "sites_mesh", "force", 3)
 def _(e, s, x, L, r):
     r["vir"]["sites"] = np.zeros((3, 3))

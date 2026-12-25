@@ -5,6 +5,7 @@
 Then: suite.py prepare KIT OUT; O=RUNS bash KIT/run.sh PROGRAM; suite.py judge RUNS KIT. Every input runs 24 steps, all of them judged."""
 import re
 import shutil
+import struct
 import sys
 from pathlib import Path
 
@@ -191,6 +192,21 @@ OPTIONS = {
     "restraint_and_frozen": (B, {**NVT, "freezegrps": "RING_1", "freezedim": "Y Y N", "comm-mode": "none"}, line("position_restraints", 2, 1, 500.0, 500.0, 500.0, molecule="RING_1"), RIGHT),
     "constraint_and_spring": (B, {}, line("bonds", 1, 2, 6, 0.35, 2000.0, molecule="ROD_1"), RIGHT),
 }
+RUN_FILES = {**dict.fromkeys(("bond_table", "bond_table_9"), "t_b0.xvg"), "angle_table": "t_a0.xvg", "torsion_table": "t_d0.xvg", "density_guided": "ref.mrc"}   # without them mdrun itself stops before the engine is asked
+
+
+def file_for_mdrun(name):
+    """A table of a spring, of an angle or of a torsion (x, V, -dV/dx), or an even density in a box of 5 nm."""
+    if name == "ref.mrc":
+        n, h = 10, bytearray(1024)
+        struct.pack_into("<10i", h, 0, n, n, n, 2, 0, 0, 0, n, n, n)
+        struct.pack_into("<6f3i3f2i", h, 40, 50.0, 50.0, 50.0, 90.0, 90.0, 90.0, 1, 2, 3, 0.0, 1.0, 0.1, 1, 0)
+        h[208:216] = b"MAP DD\0\0"
+        return bytes(h) + struct.pack(f"<{n ** 3}f", *[0.1] * n ** 3)
+    first, last, step, at, k = {"t_b0.xvg": (0, 4000, 0.0005, 0.4, 1.0), "t_a0.xvg": (0, 720, 0.25, 120.0, 1e-3), "t_d0.xvg": (-720, 720, 0.25, 0.0, 1e-4)}[name]
+    return "".join(f"{i * step:.4f} {0.5 * k * (i * step - at) ** 2:.8e} {-k * (i * step - at):.8e}\n" for i in range(first, last + 1)).encode()
+
+
 EXTRA = {"colvars": ("colvars.dat", "colvar {\n  name d\n  distance {\n    group1 { atomNumbers 1 }\n    group2 { atomNumbers 20 }\n  }\n}\nharmonic {\n  colvars d\n  centers 1.0\n  forceConstant 100\n}\n")}
 
 
@@ -225,6 +241,9 @@ def write(source, out, names=()):
             print(f"{name}: grompp refuses it: {' '.join(re.sub(r'-{5,}', '', text[text.rfind('ERROR') if 'ERROR' in text else -500:]).split())[:260]}", flush=True)
             continue
         (d / "expect").write_text(expect + "\n")
+        if name in RUN_FILES:
+            (d / "files").mkdir()
+            (d / "files" / RUN_FILES[name]).write_bytes(file_for_mdrun(RUN_FILES[name]))
         print(f"{name}: written", flush=True)
 
 

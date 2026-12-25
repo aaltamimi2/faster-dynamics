@@ -11,7 +11,7 @@ FP64 physics for everything the universal loop takes, written from the formulas 
 | `selftest.py`, `plants.py` | does it pass a perfect engine, and does it find planted errors? |
 | `suite.py`, `refused.py` | runs V79 on all systems and judges it; also inputs that V79 has to refuse |
 | `diagnose.py` | a run that stopped: which step was the first wrong one, which bead, which force? For a trajectory with x, v and f of every step up to the stop |
-| `options.py` | 109 inputs, each with one setting or one line of the topology changed: V79 has to refuse it with the reason or to be right at every step. Nothing may be left out silently |
+| `options.py` | 109 inputs, each with one setting or one line of the topology changed: V79 has to refuse it with the reason or to be right at every step. Nothing may be left out silently. Five of them need a file besides the run input (a table or a density map); it is written, too, otherwise mdrun itself stops before it asks V79 |
 | `STOCK_FACTS.md` | what GROMACS really does where its manual is silent or its code has a bug |
 
 ## Use

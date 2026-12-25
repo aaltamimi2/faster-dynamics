@@ -133,6 +133,7 @@ def compare(d, kind, gmx, precision="double"):
             shutil.copytree(d / "plumed_start", k)
     en, fr = stock(gmx, d, name, plumed=here[0])
     S = fo.prepare(tpr.flatten(t))
+    S["sites"].forward = True                                      # GROMACS' order when it hands on the forces of sites (STOCK_FACTS.md, 26): matters only for type N built from type N
     if not single and len(S.get("PIDIHS", ())) and not len(S.get("IDIHS", ())):                      # 2021.7 has one name for both kinds of impropers
         for w in en:
             w["Per. Imp. Dih."] = w.pop("Improper Dih.")

@@ -89,6 +89,30 @@ def contacts(kinds, n=14):
     return m
 
 
+def twin(kinds):
+    """Two dumbbells side by side: constraints that share no bead. In the middle sites of type N whose first parent is a site itself, of type 2 or of type N: grompp says that this isn't allowed,
+    but it checks only the other parents (vsite.cpp, checkVsiteHierarchy)."""
+    a, w = 0.41, np.array([0.7, 0.6, 0.3])
+    x = [np.zeros(3), np.array([a, 0, 0]), np.array([0.03, 0.46, 0.0]), np.array([0.03 + a * np.cos(0.35), 0.46, a * np.sin(0.35)])]
+    x.append(x[0] + 0.45 * (x[1] - x[0]))
+    x.append((x[4] + x[2] + x[3]) / 3)
+    x.append((w[0] * x[2] + w[1] * x[4] + w[2] * x[1]) / w.sum())
+    x.append((x[5] + x[0]) / 2)
+    q = (-0.6, 0.0, 0.0, 0.0, 0.5, -0.6, 0.3, 0.4)
+    m = Molecule("TWIN_1", [(kinds[k % len(kinds)], q[k], MASS[k % 3] if k < 4 else 0.0) for k in range(8)], np.array(x))
+    for i, j in ((1, 2), (3, 4)):
+        m.add("constraints", i, j, 1, a)
+    for i, j in ((1, 3), (2, 4), (1, 4), (2, 3)):
+        m.add("bonds", i, j, 1, float(np.linalg.norm(x[i - 1] - x[j - 1])) + 0.003, 3000.0)
+    m.add("virtual_sites2", 5, 1, 2, 1, 0.45)
+    m.add("virtual_sitesn", 6, 1, 5, 3, 4)
+    m.add("virtual_sitesn", 7, 3, 5, w[1], 3, w[0], 2, w[2])
+    m.add("virtual_sitesn", 8, 1, 6, 1)
+    for k in range(1, 8):
+        m.add("exclusions", k, *range(k + 1, 9))
+    return m
+
+
 def lump(kinds, shape=(8, 8, 8)):
     """A block of springs whose beads don't see each other at all: 511 exclusions each."""
     m = net_1(kinds, shape, 0.47, charged=True)
@@ -259,6 +283,12 @@ def sites_mesh():
     """Ewald sum with charged sites of every kind, one with 64 parents; surface tension free membrane coupling."""
     return System("sites_mesh", np.array([7.2, 7.2, 7.6]), [(hub(T12, 2.0), 1), (sites_1(T12), 12), (chain_a(T12), 3)], types(12), fill=["T1", "T5"], ions=(20, 22),
                   mdp={**MESH, "pcoupl": "C-rescale", **SEMI})
+
+
+@system
+def nested():
+    """Constraints that share no bead, so that nothing couples them, and charged sites of type N built from sites of type 2 and of type N."""
+    return System("nested", np.array([7.0, 7.2, 7.4]), [(twin(T12), 40)], types(12), fill=["T1", "T5"], ions=(20, 20), mdp={**MESH, "pcoupl": "C-rescale", **SEMI})
 
 
 @system

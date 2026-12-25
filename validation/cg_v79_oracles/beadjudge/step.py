@@ -69,7 +69,7 @@ class Lincs:
         b, a, s = b[o], a[o], s[o]
         first = np.flatnonzero(np.concatenate([[True], a[1:] != a[:-1]]))
         size = np.diff(np.concatenate([first, [len(a)]]))
-        rows, cols, coef, shared = [], [], [], []
+        rows, cols, coef, shared = [b[:0]], [b[:0]], [s[:0]], [a[:0]]                 # stays that way if no two constraints share an atom
         for k in range(size.max()):                                                    # every pair of constraints that share an atom
             for m in range(size.max()):
                 if k != m:

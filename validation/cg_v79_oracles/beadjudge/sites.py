@@ -144,11 +144,15 @@ class Sites:
         return x
 
     lost = ()                                                                          # kinds whose forces vanish
+    forward = False                                                                    # GROMACS: the sites of one type in the order of the file. What one of type N gets from another one of type N stays there
 
     def spread(self, F, x, L, virial=False):
         """Moves the forces of the sites to the atoms that build them, in place. x: positions with the sites in place. virial: returns what changes in the virial."""
         W = np.zeros((3, 3))
-        for kind, site, at, p in reversed(self.rounds):
+        order = self.rounds[::-1]
+        if self.forward:
+            order = [r for kind in dict.fromkeys(r[0] for r in order) for r in self.rounds if r[0] == kind]
+        for kind, site, at, p in order:
             f = F[site].copy()
             F[site] = 0.0
             if kind in self.lost:                                                      # only to compare with GROMACS 2021, see step.Stepper
@@ -172,6 +176,8 @@ class Sites:
             if virial:
                 u = near(x[site] - x[at[:, 0]], L)
                 W += sum((r[k].T @ g for k, g in enumerate(out)), np.zeros((3, 3))) - u.T @ f
+        if self.forward:                                                               # what is left on a site moves nothing
+            F[self.is_site] = 0.0
         return -0.5 * W
 
     def spread_size(self, s, x, L, grid=0.0):
