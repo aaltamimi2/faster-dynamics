@@ -4,6 +4,7 @@
     python3 -B suite.py prepare KIT [CASE ...] [--short] [--warm N]   one folder: a .tpr per case, and run.sh, which makes all other inputs from them
     O=OUT bash KIT/run.sh PROGRAM                                     on the machine with the GPU; needs no Python
     python3 -B suite.py judge OUT KIT [CASE ...] [--part K/N] [-v]    CPU only, for the unpacked results
+    python3 -B suite.py table OUT [OUT ...]                           how close everything came to its limit, one line for each judged case
     python3 -B suite.py list
 
 --short: the most important cases with less output, for the CPU build of the program and for other cards. --warm N: steps of the warm-up of every case, 0 for none.
@@ -71,11 +72,16 @@ CASES = {
     "opc": Case("opc"),                                                                  # AMBER19SB, OPC water with four sites
     "opc4": Case("opc4", npme=2),
     "bonds": Case("bonds", {"nstpcouple": 5, "lincs-iter": 2}, every=0),                 # constraints on all bonds
-    "restraints": Case("rest", {"nsttcouple": 1, "nstcomm": 0, "comm-mode": 2}, every=0),    # position restraints at constant volume
+    "restraints": Case("rest", {"nsttcouple": 1, "nstcomm": 0, "comm-mode": 2}, every=0),    # atoms and torsions held, constant volume
+    "restraints-all": Case("rest-all", {**FLAT, "ref-p": np.diag([1000.0] * 3)}, every=0),   # the same with references that follow the box, which shrinks
+    "restraints-com": Case("rest-com", {**FLAT, "ref-p": np.diag([800.0, 800.0, -400.0])}, every=0),    # two centres, semi-isotropic
+    "peptide-held": Case("small", {**FLAT, "ref-p": np.diag([800.0, 800.0, -400.0])}, **SMALL),
     "popc": Case("popc", warm=5000),                                                     # lipid membrane in equilibrium, semi-isotropic, CHARMM36
     "popc4": Case("popc", FAST, 3.0, 2, warm=5000),
     "egfr": Case("egfr", SEMI, **LARGE),                                                 # 465,399 atoms: protein in a membrane, semi-isotropic
     "egfr4": Case("egfr", {**SEMI, **FAST}, 3.0, 2, **LARGE),
+    "porin": Case("porin", **LARGE),                                                     # 138,195 atoms made with CHARMM-GUI: three proteins in POPC, NBFIX, 4 fs
+    "porin-held": Case("porin-held", **LARGE),                                           # the same in equilibration: 1 fs, positions and torsions held, two centres
     "water": Case("water", {"nsttcouple": 20, "nstpcouple": 20}),                        # nothing but TIP4P-Ew
     "slab": Case("water", {"pcoupl": 0, "fourier-n": (52, 52, 128)}, make="slab"),       # the same water as a film in vacuum
     "opls": Case("opls", {**NPT, "nsttcouple": 1, "nstpcouple": 10, "comm-mode": 0, "lincs-order": 4, "lincs-iter": 1}, **SMALL),    # OPLS-AA, water with four sites
@@ -85,8 +91,8 @@ CASES = {
     "stretch": Case("mix", {**LONG, **FLAT, "ref-p": np.diag([-1500.0] * 3)}, **{**SMALL, "warm": 0}),                # and grows by 1.3 %
     "contact": Case("mix", {**LONG, **NVE, "dt": 1e-6}, warm=0, steps=None, energies=1, restart=0, every=0, make="contacts", only="forces in the file"),    # up to 3e7 kJ/mol/nm
 }
-CARD = ["dhfr", "mix4", "opc4", "popc", "crambin4", "squeeze", "tip4p-semi", "contact", "dhfr4", "opls", "slab", "gbp", "restraints", "bonds", "stretch", "water",
-        "egfr"]                                                                          # --short, most important first
+CARD = ["dhfr", "mix4", "opc4", "popc", "crambin4", "squeeze", "tip4p-semi", "contact", "dhfr4", "opls", "slab", "gbp", "peptide-held", "restraints-com", "bonds",
+        "stretch", "water", "restraints-all", "restraints", "porin", "porin-held", "egfr"]                                                   # --short, most important first
 
 
 def slab(t):
@@ -344,6 +350,30 @@ def judge_case(out, kit, name, verbose):
     return good
 
 
+def table(out):
+    """One line for every judged case of a result folder: how close each quantity came to its limit."""
+    log = [q for f in sorted(out.glob("*-start.log")) for q in f.read_text(errors="replace").split("\n") if " SMs" in q]
+    print(f"{out.name}: {log[0].split(';')[0] if log else 'card unknown'}")
+    print(f"{'case':16s}{'':6s}{'steps':>6s} |{'force error / rounding':>23s} |{'relF':>8s} |{'energy':>8s}{'pressure':>9s} |{'box':>5s} |{'graph / twin':>13s}{'repeat / twin':>14s}")
+    print(f"{'':16s}{'':6s}{'':>6s} |{'rms (3)':>11s}{'one (10)':>12s} |{'':>8s} |{'% of the limit':>17s} |{'(2)':>5s} |{'(3)':>13s}{'(4.2)':>14s}")
+    for name in CASES:
+        f = out / f"verdict-{name}.json"
+        if not f.exists():
+            continue
+        book = json.loads(f.read_text())
+        recs = [r for v in book.values() if isinstance(v["data"], list) for r in v["data"]]
+        far = {k: [max(a / b for q in v["data"]["run"] for a, b in zip(v["data"]["run"][q], v["data"]["twin"][q])) for n, v in book.items() if isinstance(v["data"], dict) and (n.count("graph1-") > 0) == k]
+               for k in (False, True)}
+        only = CASES[name].only                                                         # a case that is judged by its forces alone
+        force = [r[k] for r in recs for k in (("file_force",) if only else ("force", "file_force")) if k in r]
+        en = [(k, abs(d[1])) for r in recs if "energy" in r and not only for k, d in r["energy"]["terms"].items()]
+        top = lambda q, form: format(max(q), form) if q else "-"
+        squeezed = lambda k: k.startswith(("Pres", "Vir"))
+        print(f"{name:16s}{'PASS' if all(v['passed'] for v in book.values()) and book else 'FAIL':6s}{len(recs):6d} |{top([q['z_rms'] for q in force], '.2f'):>11s}{top([q['z_max'] for q in force], '.1f'):>12s} |"
+              f"{top([r['file_force']['relF'] for r in recs if 'file_force' in r], '.1e'):>8s} |{top([100 * v for k, v in en if not squeezed(k)], '.0f'):>8s}{top([100 * v for k, v in en if squeezed(k)], '.0f'):>9s} |"
+              f"{top([abs(b) for r in recs for b in r['box']], '.1f'):>5s} |{top(far[False], '.1f'):>13s}{top(far[True], '.1f'):>14s}")
+
+
 def main():
     a = sys.argv[1:]
     flags = {k: k in a for k in ("--short", "-v")}
@@ -360,6 +390,10 @@ def main():
     if a == ["list"]:
         for k, c in CASES.items():
             print(f"{k:12s} {c.file:10s}  mesh every {c.npme} step(s){'  hydrogens x ' + str(c.hmr) if c.hmr else ''}")
+        return 0
+    if len(a) >= 2 and a[0] == "table":
+        for k in a[1:]:
+            table(Path(k))
         return 0
     if len(a) >= 2 and a[0] == "prepare" and all(k in CASES for k in a[2:]):
         prepare(Path(a[1]), a[2:] or (CARD if flags["--short"] else [k for k in CASES if k != "egfr4"]), flags["--short"], warm)

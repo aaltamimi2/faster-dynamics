@@ -5,8 +5,6 @@ pressure of time t - centre of mass - barostat. The kinetic energy that the next
 import math
 
 import numpy as np
-from scipy.sparse import coo_matrix
-from scipy.sparse.csgraph import connected_components
 
 from . import noise
 from .forces import BOLTZ, PRESFAC, PhysicsError, near, total_virial, evaluate
@@ -64,7 +62,7 @@ class Lincs:
         b, a, s = b[o], a[o], s[o]
         first = np.flatnonzero(np.concatenate([[True], a[1:] != a[:-1]]))
         size = np.diff(np.concatenate([first, [len(a)]]))
-        rows, cols, coef = [], [], []
+        rows, cols, coef, shared = [], [], [], []
         for k in range(size.max()):                                                    # every pair of constraints that share an atom
             for m in range(size.max()):
                 if k != m:
@@ -72,18 +70,13 @@ class Lincs:
                     rows.append(b[f + k])
                     cols.append(b[f + m])
                     coef.append(-s[f + k] * s[f + m] * self.im[a[f + k]])
+                    shared.append(a[f])
         self.rows, self.cols, coef = np.concatenate(rows), np.concatenate(cols), np.concatenate(coef)
         self.coef = coef * self.blc[self.rows] * self.blc[self.cols]
-        A = coo_matrix((np.ones(len(self.rows)), (self.rows, self.cols)), shape=(n, n)).tocsr()
-        ends = coo_matrix((np.ones(2 * n), (np.tile(np.arange(n), 2), np.concatenate([self.i, self.j]))), shape=(n, len(mass))).tocsr()
-        loops = (A @ A).multiply(A)                                                    # three constraints that touch each other: a star, or a triangle
-        if loops.nnz:
-            t = loops.tocoo()
-            for p, q in zip(t.row, t.col):                                             # a triangle has three atoms, a star four
-                if p < q:
-                    for r in set(A[p].indices) & set(A[q].indices):
-                        if len(set(ends[p].indices) | set(ends[q].indices) | set(ends[r].indices)) == 3:
-                            raise PhysicsError("triangles of constraints outside of water")
+        far = lambda q: self.i[q] + self.j[q] - at                                     # the ends that two constraints don't share: held, too, in a triangle
+        at, N = np.concatenate(shared), len(mass)
+        key = lambda p, q: np.minimum(p, q).astype(np.int64) * N + np.maximum(p, q)
+        self.tri = np.isin(key(far(self.rows), far(self.cols)), key(self.i, self.j))
         self.n = n
 
     def _expand(self, B, rhs):
@@ -91,6 +84,11 @@ class Lincs:
         for _ in range(self.order):
             cur = np.bincount(self.rows, weights=B * cur[self.cols], minlength=self.n)
             sol += cur
+        if self.tri.any():                                                             # as many terms again, only for the couplings inside of triangles
+            t = self.tri
+            for _ in range(self.order):
+                cur = np.bincount(self.rows[t], weights=B[t] * cur[self.cols[t]], minlength=self.n)
+                sol += cur
         return sol
 
     def __call__(self, x, xu, L):

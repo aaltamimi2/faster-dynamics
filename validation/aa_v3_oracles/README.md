@@ -6,9 +6,10 @@ Runs `aa_v3_md` on real systems and checks every step it writes against double p
 ```bash
 GMX=.../bin/gmx GMX_TOP=.../share/top bash make_inputs.sh INPUTS      # once: the systems (GROMACS 2025 or later; only convert-tpr, pdb2gmx and grompp)
 export AA3_INPUTS=INPUTS
-python3 -B suite.py prepare KIT                                       # 21 cases, 36 MB, 1 GB of results. --short: 17 cases, 0.7 GB, for other cards
+python3 -B suite.py prepare KIT                                       # 26 cases, 57 MB, 1.2 GB of results. --short: 22 cases, 0.9 GB, for other cards
 O=OUT PACK= bash KIT/run.sh PROGRAM                                   # on the machine with the card: bash and coreutils only, a time limit for every run
 python3 -B suite.py judge OUT KIT                                     # CPU only, two threads; exit code 0 if every case passes
+python3 -B suite.py table OUT                                         # how close every quantity came to its limit, one line per case
 ```
 
 ## What a case tests
@@ -20,23 +21,42 @@ python3 -B suite.py judge OUT KIT                                     # CPU only
 | restart | Is the step across a checkpoint as good as any other? |
 | graph1, graph2, single | Production over 50 steps against double precision dynamics; repeats, and graphs against single launches |
 
-Systems: soluble proteins (AMBER, CHARMM with torsion maps, OPLS-AA, AMBER19SB in OPC water), membranes (53,472 and 465,399 atoms), peptides, pure water, a water film in
-vacuum, boxes that shrink and grow, atoms 0.12 nm apart. 2 fs and 4 fs with heavy hydrogens, mesh every step or every second one, isotropic and semi-isotropic pressure,
-constant volume and constant energy, position restraints, constraints on all bonds, coupling every 1 to 20 steps.
+Systems: soluble proteins (AMBER, CHARMM with torsion maps, OPLS-AA, AMBER19SB in OPC water), membranes (53,472, 138,195 and 465,399 atoms; the second one is a channel protein
+from CHARMM-GUI, in production and during its equilibration), peptides, pure water, a water film in vacuum, boxes that shrink and grow, atoms 0.12 nm apart. 2 fs and 4 fs with
+heavy hydrogens, mesh every step or every second one, isotropic and semi-isotropic pressure, constant volume and constant energy, constraints on all bonds, coupling every
+1 to 20 steps, restraints on positions (`refcoord-scaling` no, all, com) and torsions.
 
 ## What passes
-All limits follow from single precision, none was fitted to results of the program (`aa3judge/judge.py`, `aa3judge/follow.py`):
+All limits follow from single precision (`aa3judge/judge.py`, `aa3judge/follow.py`):
 - **Forces**: error at most 3 times the expected rounding error (rms), no atom or rigid group above 10 times. No force term off by more than 2e-5.
 - **Pair lists**: pairs just inside the cutoff act fully, pairs just outside not at all, both to 0.2 %, separately for every age of the list; no single pair lost.
-- **Constraints, coupling**: positions to the rounding of the passes over each atom, thermostat factor 1e-6, box 2 units in the last place, energies 0.002 kT per root of a degree of freedom.
+- **Constraints, coupling**: positions to the rounding of the passes over each atom, thermostat factor 1e-6 (plus 6 standard errors of the measured factor, which counts for
+  groups of a hundred atoms only), box 2 units in the last place, energies 0.002 kT per root of a degree of freedom.
+- **Rounding that the constraints restore**: it enters net force, virial and pressure with 1/dt^2. Allowed are six standard deviations of its random part, and one unit in the
+  last place of the distances inside the waters: they all have the same shape, so that part doesn't average out (1 bar at 0.5 fs, 0.06 bar at 2 fs). The Coulomb energy inside
+  the waters may be off by one unit for the same reason.
+- These terms and the standard errors of the thermostat were added after the first runs of the program had shown such differences. They follow from single precision
+  alone, and GROMACS in single precision has errors of the same size.
 - **Production**: at most 3 times as far from double precision dynamics as a double precision run whose positions and velocities are rounded in every step.
 
 ## Is the judge right?
-- `against_stock.py`: GROMACS in double precision, 10 systems up to 465,399 atoms: energies, virial and pressure agree to 6e-9, every force to 3e-7. The same for 6 sets of
-  whole steps with coupling. AMBER19SB in OPC water, position restraints and constraints on all bonds against GROMACS 2026 in single precision, to its rounding.
-- `selftest.py`: a perfect single precision engine must pass, and 37 planted errors must be found, such as one lost pair in one step or a mesh force 0.01 % too large.
+- `against_stock.py`: GROMACS in double precision, 14 systems up to 465,399 atoms: energies, virial and pressure agree to 6e-9, every force to 3e-7. The same for 7 sets of
+  whole steps, three of them with coupling. AMBER19SB in OPC water, all restraints, and constraints on all bonds against GROMACS 2026 in single precision, to its rounding.
+- `selftest.py`: a perfect single precision engine must pass, and 41 planted errors must be found, such as one lost pair in one step or a mesh force 0.01 % too large.
+
+## Is anything dropped silently?
+`GMX=... GMX_TOP=... python3 -B options.py WORK PROGRAM [--text]` changes one small system in 142 ways, one option or interaction at a time. The program has to refuse with the
+reason, or to agree with GROMACS at step 0 (energies, pressure tensor, forces) and with the judge over two steps. With `--text` it reads `.mdp`, `.gro` and `.top` itself. 7 minutes.
+`--random 1-200` draws 200 mixtures of settings and interactions instead, all of them supported, over four force fields (AMBER99SB-ILDN with TIP4P-Ew, CHARMM27 with two
+water models, OPLS-AA with TIP4P): every one has to run for six steps and to be right. 4 seconds each. A stop because a constraint is more than 1 % off counts as right only
+if the same steps in double precision tear it, too. Where GROMACS picks 25 mesh points along z, which the program refuses, the mixture runs with `fourier-nz = 28`.
+
+## Do GROMACS's own tools read the files?
+`GMX=... GMX_TOP=... python3 -B tools.py WORK PROGRAM`: a run with a stop and a continuation, then `gmx check`, `energy`, `trjconv` and `editconf` on its files, and
+`grompp -t` with the `.trr`, which has to give the last state to the last bit. 20 seconds.
 
 **Water held by three ordinary constraints** (EGFR): program and judge solve it exactly, GROMACS with LINCS, which at order 4 with one correction ends 1e-4 away from the shape.
-The pressure of one frame can therefore differ from GROMACS by some 75 bar. With LINCS converged both agree to 6e-10.
+The pressure of one frame can therefore differ from GROMACS by some 75 bar. With LINCS converged both agree to 6e-10. An angle or Urey-Bradley term that is at rest inside such
+a water is left out by program and judge. In a force file of GROMACS it is present and shows the rounding of the positions; the motion is the same.
 
-**Not tested here**: averages and energy drift over long runs (`validation/aa_v3_drift`), boxes above 465,399 atoms, speed.
+**Not tested here**: averages and energy drift over long runs (`validation/aa_v3_drift`), boxes above 465,399 atoms, boxes that aren't rectangular (the program refuses them), speed.

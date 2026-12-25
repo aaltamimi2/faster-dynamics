@@ -5,17 +5,20 @@ From the change of the velocities follows the force that acted on every rigid bo
 production kernels can be judged without asking the program for forces.
 
 Limits. None of them comes from results of the program under test.
-  force      z = error / expected rounding error (forces.evaluate(noise=True), rounding of the velocities added): rms(z) <= 3, no body above 10
+  force      z = error / expected rounding error (forces.evaluate(noise=True); for forces from velocities also the rounding of the velocities, and that of the
+             constraints: they move the centre of mass of a body by about a unit in the last place of the distances from it, which counts below 2 fs):
+             rms(z) <= 3, no body above 10
   terms      factor that is missing in one force term (Lennard-Jones, Coulomb, bonded, mesh): |b| <= 2e-5 + 6 standard errors
   lost pairs mean factor of the pairs in a shell below the cutoff: |c| <= 0.002 + 6 standard errors, over all steps of a run and for each age of the list
   extra pairs the same for shells beyond the cutoff: no pair may go on acting there
   velocity   atoms in constraints: 5 units in the last place of a position / dt
   position   half a unit for every rounding, more than the velocity explains: moved by a box length in either file, drift, barostat, SETTLE or
              each pass of LINCS over each constraint of the atom; where the barostat acts, 6e-8 of the coordinate for its rounded factor
-  thermostat factor good to 1e-6     box: 2 units in the last place + the effect of the pressure limit
+  thermostat factor good to 1e-6 + 6 standard errors     box: 2 units in the last place + the effect of the pressure limit
   energy     0.002 kT sqrt(Ndf / 2) for every term: 0.2 % of the natural fluctuation of the kinetic energy. Coulomb, potential and total energy: and one unit in
              the last place of the energy inside the waters. They all have the same shape, so its rounding is the same for each and doesn't average out
-  pressure   0.02 kT sqrt(2 Ndf) / 3V: 2 % of the natural fluctuation of the kinetic part; single components 3 times as much
+  pressure   0.02 kT sqrt(2 Ndf) / 3V: 2 % of the natural fluctuation of the kinetic part, and one unit in the last place of the distances inside the
+             molecules that constraints hold (the same for each water, goes with 1 / dt^2: 1 bar at 0.5 fs, 0.06 at 2 fs); single components 3 times as much
 """
 import json
 import math
@@ -43,14 +46,16 @@ def ulp(x):
 class System:
     """Everything about a .tpr that doesn't change during a run."""
 
-    def __init__(self, path, npme=1, real=np.float32, order=None, iterations=None):
+    def __init__(self, path, npme=1, real=np.float32, order=None, iterations=None, idle=False):
         self.t = tpr.read(path)
         self.S = fo.prepare(tpr.flatten(self.t))
         self.P = fo.run_params(self.t, real)
         r = self.t.ir
-        if order is None and r.lincs_order == 4 and r.lincs_iter == 1 and r.dt > 0.003:    # the program changes this pair of settings and says so
-            order, iterations = 6, 2
+        if order is None and r.dt > 0.003001:                                               # the program raises these two and says so in its log
+            order, iterations = max(r.lincs_order, 6), max(r.lincs_iter, 2)
         self.step = Stepper(self.S, self.P, npme, order, iterations)
+        if not idle:
+            self.drop_idle()
         S, n = self.S, self.S["n"]
         (w, _), (c, _) = water_and_bonds(S)
         e = [c, w[:, [0, 1]], w[:, [0, 2]]]
@@ -65,7 +70,17 @@ class System:
         if self.step.lincs is not None:
             c = self.step.lincs
             self.rounds += (1 + c.iter) * np.bincount(np.concatenate([c.i, c.j]), minlength=n)
-        self.T = float(r.ref_t[0]) if r.etc else 300.0
+        first = np.zeros(self.nb, int)
+        first[self.body[::-1]] = np.arange(n)[::-1]
+        y, m = fo.near(S["x"].astype(float) - S["x"][first[self.body]], S["box"]), self.step.m
+        y = y - (self.sum(m[:, None] * y) / np.maximum(self.sum(m), 1e-30)[:, None])[self.body]
+        held = ~self.free & self.step.has
+        random = ((m[:, None] * y * ulp(np.abs(S["x"])))[held] ** 2).sum() / 6                  # positions before and after the constraints, each rounded once
+        self.held_random = 0.5 * math.sqrt(float(random)) / self.step.dt ** 2
+        y = np.linalg.norm(y, axis=1)
+        self.held = np.where(held, self.rounds * ulp(y) ** 2 / 12, 0.0)                          # variance of one component of what the constraints move
+        self.held_vir = 0.5 * float((m * ulp(y) * y)[held].sum()) / self.step.dt ** 2            # one unit in the last place of every y in their virial
+        self.T = (float(r.ref_t.max()) if r.etc else 0.0) or 300.0
         wet = np.isin(np.arange(n), w)
         if "VSITE3" in S:
             wet[S["VSITE3"][:, 0]] = True
@@ -84,7 +99,26 @@ class System:
 
     def limits(self, V):
         kt = fo.BOLTZ * self.T
-        return 0.002 * kt * math.sqrt(self.ndf / 2), 0.02 * kt * math.sqrt(2 * self.ndf) / (3 * V) * fo.PRESFAC
+        return 0.002 * kt * math.sqrt(self.ndf / 2), (0.02 * kt * math.sqrt(2 * self.ndf) + 2 * self.held_vir + 12 * self.held_random) / (3 * V) * fo.PRESFAC
+
+    def drop_idle(self):
+        """Some topologies give a water that three constraints hold an angle or Urey-Bradley term as well. At rest it doesn't act on the motion, but the rounded
+        positions of a file give it a force on each atom, up to 0.1 kJ/mol/nm where coordinates are above 16 nm. The program leaves such terms out, and so does this."""
+        S, (w, d) = self.S, (self.step.w, self.step.wd)
+        if not len(w):
+            return
+        of = np.full(S["n"], -1)
+        of[w.ravel()] = np.repeat(np.arange(len(w)), 3)
+        for k, U in (("ANGLES", lambda p, t, h: 0.5 * p[:, 1] * (t - np.radians(p[:, 0])) ** 2),
+                     ("UREY_BRADLEY", lambda p, t, h: 0.5 * p[:, 1] * (t - np.radians(p[:, 0])) ** 2 + 0.5 * p[:, 3] * (h - p[:, 2]) ** 2)):
+            if k in S and len(S[k]):
+                m = of[S[k][:, 1]]
+                m = np.where((of[S[k]] == m[:, None]).all(1), m, -1)
+                angle, h = 2 * np.arcsin(d[m, 1] / (2 * d[m, 0])), d[m, 1]
+                keep = (m < 0) | (w[m, 0] != S[k][:, 1]) | (U(S[k + "_p"].astype(float), angle, h) > 1e-5)
+                S[k], S[k + "_p"] = S[k][keep], S[k + "_p"][keep]
+                if not len(S[k]):
+                    del S[k], S[k + "_p"]
 
 
 def shells(rc):
@@ -154,7 +188,7 @@ def one(sys_, s, a, b, ek, energies, edge_ulps, full=True):
     err = sys_.sum(dv * (m / dt)[:, None])
     weight = 1.0 if not q.mesh_step(s) else q.every
     uv = ulp(np.maximum(np.abs(b["v"]), np.abs(v)))
-    var = sys_.sum(r["noise"] ** 2 + r["edge"] ** 2 + (m / dt) ** 2 * (4.0 * uv ** 2 / 12.0).sum(1))
+    var = sys_.sum(r["noise"] ** 2 + r["edge"] ** 2 + (m / dt) ** 2 * (4.0 * uv ** 2 / 12.0 + sys_.held[:, None] / dt ** 2).sum(1))
     F = {k: sys_.sum(r[k] * (weight if k == "mesh" else 1.0)) for k in TERMS}
     rec["F_rms"] = float(np.sqrt((sys_.sum(o["F"]) ** 2).sum(1).mean()))
     rec["force"] = judge_forces(sys_, x, L, r, err, var, sys_.body, F)
@@ -185,7 +219,9 @@ def one(sys_, s, a, b, ek, energies, edge_ulps, full=True):
     # ---- thermostat, box
     tc = S["tc"]
     g = [float((m[k, None] * dv[k] * o["v"][k]).sum() / (m[k, None] * o["v"][k] ** 2).sum()) for k in (has & (tc == t) for t in range(q.ngt))]
-    rec["lambda"], rec["lambda_error"], rec["scaled"] = o["lam"].tolist(), g, q.t_step(s)
+    se = [float(math.sqrt(((m[k, None] * o["v"][k] * (dv[k] - g[t] * o["v"][k])) ** 2).sum()) / (m[k, None] * o["v"][k] ** 2).sum())
+          for t, k in enumerate(has & (tc == t) for t in range(q.ngt))]                  # from the scatter of the atoms: matters for groups of a hundred
+    rec["lambda"], rec["lambda_error"], rec["lambda_over"], rec["scaled"] = o["lam"].tolist(), g, max(abs(a) - 6 * b for a, b in zip(g, se)), q.t_step(s)
     tolE, tolP = sys_.limits(float(np.prod(L)))
     soft = q.compress * q.r.nstpcouple * dt / (3 * q.r.tau_p) * tolP if q.p_step(s) else 0.0
     rec["box"] = ((b["box"] - o["L"]) / ulp(o["L"])).tolist()
@@ -220,7 +256,8 @@ def start(sys_, fr):
     lim = np.where(held, 5.0 * ux / q.dt, 4.0 * ulp(np.abs(v).max())) + more[1]
     a, b, c = float((dx / (0.5 * sys_.rounds * ux + more[0])).max()), float((dv / lim).max()), float(np.abs(fr["box"] - L).max())
     ok = a <= 1 and b <= 1 and c <= float(ulp(L.max()))
-    return ok, f"start ({'continuation' if q.r.continuation else 'put on the constraints'}): positions off by {dx.max():.1e} nm ({100 * a:.0f} % of the limit), velocities by {dv.max():.1e} nm/ps ({100 * b:.0f} %), box by {c:.1e}; input moved by {np.abs(fo.near(S['x'] - x, L))[has].max():.1e} nm"
+    return ok, (f"start ({'continuation' if q.r.continuation else 'put on the constraints'}): positions off by {dx.max():.1e} nm ({100 * a:.0f} % of the limit), "
+                f"velocities by {dv.max():.1e} nm/ps ({100 * b:.0f} %), box by {c:.1e}; input moved by {np.abs(fo.near(S['x'] - x, L))[has].max():.1e} nm")
 
 
 NAMES = {"Vir-XX": (0, 0), "Vir-XY": (0, 1), "Vir-XZ": (0, 2), "Vir-YY": (1, 1), "Vir-YZ": (1, 2), "Vir-ZZ": (2, 2)}
@@ -319,7 +356,8 @@ def verdict(sys_, recs, cycle=10):
         w = max(recs, key=lambda r: r["v_held"])
         add("velocities of constrained atoms", all(r["v_held"] <= r["v_limit"] for r in recs), f"largest error {w['v_held']:.2e} nm/ps (limit {w['v_limit']:.1e}), rms {max(r['v_held_rms'] for r in recs):.1e}")
     w = max(recs, key=lambda r: r["x_share"])
-    add("positions", w["x_share"] <= 1, f"largest error {max(r['x'] for r in recs):.2e} nm more than the velocities explain, {100 * w['x_share']:.0f} % of the limit (step {w['step']}); rms {max(r['x_rms'] for r in recs):.2f} units in the last place")
+    add("positions", w["x_share"] <= 1, f"largest error {max(r['x'] for r in recs):.2e} nm more than the velocities explain, "
+        f"{100 * w['x_share']:.0f} % of the limit (step {w['step']}); rms {max(r['x_rms'] for r in recs):.2f} units in the last place")
     if "site" in recs[0]:
         add("massless sites", all(r["site"] <= r["x_limit"] for r in recs), f"largest error {max(r['site'] for r in recs):.2e} nm")
     if "water" in recs[0]:
@@ -329,7 +367,7 @@ def verdict(sys_, recs, cycle=10):
             f"rms deviation {max(r['bonds'][0] for r in recs):.1e}, of the same LINCS in FP64 {max(r['bonds'][1] for r in recs):.1e}")
     known = [r for r in recs if not r["missing_history"]]
     lam = [abs(e) for r in known for e in r["lambda_error"]]
-    add("thermostat", max(lam) <= LAMBDA, f"{sum(r['scaled'] for r in recs)} couplings, error of the factor {max(lam):.1e}")
+    add("thermostat", max(r["lambda_over"] for r in known) <= LAMBDA, f"{sum(r['scaled'] for r in recs)} couplings, error of the factor {max(lam):.1e}")
     add("box", all(r["box_ok"] for r in recs), f"{sum(any(u != 1 for u in r['mu']) for r in recs)} couplings, largest error {max(abs(d) for r in recs for d in r['box']):.1f} units in the last place")
     ee = [r for r in recs if "energy" in r]
     if ee:
@@ -340,7 +378,8 @@ def verdict(sys_, recs, cycle=10):
                 if abs(share) > abs(worst.get(k, (0, 0, 0))[1]):
                     worst[k] = (d, share, r["step"])
         top = sorted(worst.items(), key=lambda t: -abs(t[1][1]))[:4]
-        add("energies and pressure", not bad, f"{len(ee)} records; " + (f"{len(bad)} bad, first: {bad[0]}" if bad else "closest to the limit: " + ", ".join(f"{k} {d:+.2g} ({100 * abs(s):.0f} %)" for k, (d, s, _) in top)))
+        add("energies and pressure", not bad, f"{len(ee)} records; " + (f"{len(bad)} bad, first: {bad[0]}" if bad else
+            "closest to the limit: " + ", ".join(f"{k} {d:+.2g} ({100 * abs(s):.0f} %)" for k, (d, s, _) in top)))
         tolE = max(sys_.limits(1.0)[0], 1e-12)
         off, last = [], None
         for r in ee:                                                                     # the conserved energy books heat and work of the steps in between

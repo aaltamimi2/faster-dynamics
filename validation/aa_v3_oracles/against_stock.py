@@ -2,7 +2,8 @@
 """The judge itself against GROMACS: energies and forces of whole systems, and whole steps with coupling.
 
     GMX_D=.../bin/gmx_d python3 -B against_stock.py WORK [NAME ...]     double precision (2021.7 is enough), CPU, runs with -nsteps 0 only
-    GMX=.../bin/gmx ...    adds AMBER19SB in OPC water, position restraints, constraints on all bonds: GROMACS 2025 or later, single precision
+    AA3_PORIN: folder with the run inputs of the CHARMM-GUI membrane, made by gmx_d grompp
+    GMX=.../bin/gmx ...    adds AMBER19SB in OPC water, constraints on all bonds, position and torsion restraints: GROMACS 2025 or later, single precision
 
 Part 1: every energy term within 2e-9 of the potential energy; virial and pressure tensor, with the virial of the constraints, within 1e-6 of what the kinetic
 energy contributes; every force within 1e-6 of their rms. In single precision 1e-4 and 2e-4: there GROMACS itself is the coarser one.
@@ -22,11 +23,12 @@ from aa3judge import files, forces as fo, judge, step, tpr  # noqa: E402
 WORK3 = HERE.parents[1] / ".work/aa_v3"
 DATA, MORE = Path(os.environ.get("AA3_DATA", WORK3 / "shared")), Path(os.environ.get("AA3_MORE", WORK3 / "opus/inputs"))
 INPUTS = Path(os.environ.get("AA3_INPUTS", WORK3 / "lyra/inputs"))
+PORIN = Path(os.environ.get("AA3_PORIN", DATA / "charmm_gui/double"))
 ONE = {"c27": DATA / "reference/c27/one.tpr", "a99": DATA / "reference/a99/one.tpr", "opl": DATA / "reference/opl/one.tpr", "c27k": DATA / "reference/c27k/one.tpr",
        "mix": DATA / "reference/mix/bench.tpr", "tip4p": DATA / "reference/a99/npt_semi.tpr", "dhfr": DATA / "reference/dhfr/bench.tpr",
        "crambin": DATA / "hecbiosim/crambin_20k.tpr", "water": MORE / "tip4pew/judge.tpr", "popc": MORE / "popc/judge.tpr", "gbp": DATA / "hecbiosim/gbp_70k.tpr",
-       "egfr": DATA / "hecbiosim/egfr_membrane_465k.tpr", **{k: INPUTS / f"{k}.tpr" for k in ("opc", "rest", "bonds")}}
-SINGLE = ("opc", "rest", "bonds")                                                           # AMBER19SB
+       "egfr": DATA / "hecbiosim/egfr_membrane_465k.tpr", "porin": PORIN / "step7_production.tpr", "porin-held": PORIN / "step6.3_equilibration.tpr", **{k: INPUTS / f"{k}.tpr" for k in ("opc", "bonds", "rest", "rest-all", "rest-com", "small")}}
+SINGLE = ("opc", "bonds", "rest", "rest-all", "rest-com", "small")                           # made by GROMACS 2026, which the double precision version can't read
 STEPS = [("c27", "npt_iso", 3), ("a99", "npt_semi", 3), ("opl", "npt_iso", 0), ("c27", "one", 2), ("a99", "one", 2), ("opl", "one", 2), ("c27k", "one", 2)]
 
 
@@ -34,7 +36,7 @@ def step0(name, work):
     """Stock's step 0 of an input: energies by name, forces, state."""
     single = name in SINGLE
     gmx = os.environ.get("GMX" if single else "GMX_D")
-    if not gmx:
+    if not gmx or not ONE[name].exists():
         return None
     work.mkdir(parents=True, exist_ok=True)
     one = {k: 1 for k in ("nstxout", "nstvout", "nstfout", "nstenergy", "nstcalcenergy", "nstlog", "continuation")}
@@ -60,10 +62,10 @@ def step0(name, work):
 def compare(name, work):
     got = step0(name, work)
     if got is None:
-        print(f"--   {name}: no GROMACS for it in GMX_D or GMX")
+        print(f"--   {name}: no GROMACS for it in GMX_D or GMX, or no input")
         return True
     t, single, e, f = got
-    t0, y = time.time(), judge.System(work / "p0.tpr", 1, np.float32 if single else float)
+    t0, y = time.time(), judge.System(work / "p0.tpr", 1, np.float32 if single else float, t.ir.lincs_order, t.ir.lincs_iter, idle=True)
     S, x, L = y.S, f["x"].astype(float), f["box"].astype(float)
     q = fo.evaluate(S, x, L, y.P)
     t0, o = time.time() - t0, y.step.advance(0, x, f["v"].astype(float), L, None, q)

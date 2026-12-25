@@ -345,25 +345,48 @@ def cmap(S, x, L, F):
 
 
 def pairs14(S, x, L, P, F):
-    ix, p = S["LJ14"], S["LJ14_p"]
+    """Pairs of type 1 with the charges of the atoms, and of type 2 with their own (parameters: factor, both charges, C6, C12)."""
+    ix, q = np.zeros((0, 2), int), np.zeros((0, 3))                                    # C6, C12, charge product
+    if "LJ14" in S:
+        ix, p = S["LJ14"], S["LJ14_p"]
+        q = np.c_[p[:, :2], S["fudge"] * S["charge"][ix[:, 0]] * S["charge"][ix[:, 1]]]
+    if "LJC14_Q" in S:
+        p = S["LJC14_Q_p"]
+        ix, q = np.concatenate([ix, S["LJC14_Q"]]), np.concatenate([q, np.c_[p[:, 3:5], p[:, 0] * p[:, 1] * p[:, 2]]])
     d = near(x[ix[:, 0]] - x[ix[:, 1]], L)
     r2 = _dot(d, d)
     r, i6 = np.sqrt(r2), r2 ** -3
-    qq = P["fel"] * S["fudge"] * S["charge"][ix[:, 0]] * S["charge"][ix[:, 1]]
-    lj, co = p[:, 1] * i6 * i6 - p[:, 0] * i6, qq / r
-    f = ((12.0 * p[:, 1] * i6 * i6 - 6.0 * p[:, 0] * i6 + co) / r2)[:, None] * d
+    lj, co = q[:, 1] * i6 * i6 - q[:, 0] * i6, P["fel"] * q[:, 2] / r
+    f = ((12.0 * q[:, 1] * i6 * i6 - 6.0 * q[:, 0] * i6 + co) / r2)[:, None] * d
     return float(lj.sum()), float(co.sum()), _add(F, ix, (d, None), (f, -f))
 
 
 def restraints(S, x, L, F):
-    if S["tpr"].ir.refcoord_scaling != 0:
-        raise PhysicsError("position restraints need refcoord-scaling = no")
-    ix, k = S["POSRES"][:, 0], S["POSRES_p"][:, 3:6]
-    d = near(x[ix] - S["POSRES_x"], L)
+    """References x0 + part * box. The virial says what happens when the box changes: then dx and x0 count, the part that moves along with the box doesn't."""
+    r, ix, k, x0, part = S["tpr"].ir, S["POSRES"][:, 0], S["POSRES_p"][:, 3:6], S["POSRES_x"], 0.0
+    if r.refcoord_scaling == 1:                                                        # all: the file has fractions of the box
+        x0, part = 0.0, S["POSRES_x"]
+    elif r.refcoord_scaling == 2:                                                      # com: relative to a centre, which is a fraction of the box
+        g = S["com"][ix] if len(r.posres_com) > 1 else np.zeros(len(ix), int)
+        if g.max() >= len(r.posres_com):
+            raise PhysicsError("a restrained atom belongs to no centre")
+        part = r.posres_com[g]
+    d = near(x[ix] - (x0 + part * L), L)
     f = -k * d
+    Noise.book(S["POSRES"], 0, k.max(1) * math.sqrt(6.0) * Noise.sx)                   # atom and reference both rounded
     for a in range(3):
         F[:, a] += np.bincount(ix, weights=f[:, a], minlength=len(F))
-    return float(0.5 * (k * d * d).sum()), np.diag(-0.5 * ((d + S["POSRES_x"]) * f).sum(0))     # the references stay in place when the box changes: x F, not dx F
+    return float(0.5 * (k * d * d).sum()), np.diag(-0.5 * ((d + x0) * f).sum(0))
+
+
+def dihedral_restraints(S, x, L, F):
+    """Flat within dphi of phi0, a parabola outside."""
+    ix, p = S["DIHRES"], S["DIHRES_p"]
+    phi, u, g = _torsion(x, ix, L)
+    s = phi - np.radians(p[:, 0])
+    s -= 2.0 * math.pi * np.rint(s / (2.0 * math.pi))
+    s = np.sign(s) * np.maximum(np.abs(s) - np.radians(p[:, 1]), 0.0)
+    return float(0.5 * (p[:, 2] * s * s).sum()), _torsion_forces(F, ix, u, g, p[:, 2] * s, p[:, 2])
 
 
 # ------------------------------------------------------------------------------------------------------------------------- virtual sites
@@ -497,7 +520,7 @@ def evaluate(S, x, L, P, edge=0.0, with_mesh=True, sites=True, noise=False):
     vc = P["fel"] * math.pi / (2.0 * V * V * P["beta"] ** 2) * S["charge_sum"] ** 2
     E["background"], W["background"] = -V * vc, np.eye(3) * vc                          # the virial as stock books it
     for key, name, fun in (("BONDS", "bond", bonds), ("ANGLES", "angle", angles), ("UREY_BRADLEY", "ub", urey_bradley), ("IDIHS", "improper", harmonic_impropers),
-                           ("CMAP", "cmap", cmap), ("POSRES", "posres", restraints)):
+                           ("CMAP", "cmap", cmap), ("POSRES", "posres", restraints), ("DIHRES", "dihres", dihedral_restraints)):
         if key in S:
             E[name], W[name] = fun(S, x, L, Fb)
     if "HARMONIC" in S:
@@ -505,11 +528,10 @@ def evaluate(S, x, L, P, edge=0.0, with_mesh=True, sites=True, noise=False):
     for key, name in (("PDIHS", "proper"), ("PIDIHS", "periodic_improper")):
         if key in S:
             E[name], W[name] = periodic(S, x, L, Fb, key)
-    for key in ("RBDIHS", "FOURDIHS"):
+    for key, name in (("RBDIHS", "rb"), ("FOURDIHS", "fourier")):                      # both in the form of Ryckaert and Bellemans
         if key in S:
-            v, w = ryckaert(S, x, L, Fb, key)
-            E["rb"], W["rb"] = E.get("rb", 0.0) + v, W.get("rb", 0.0) + w
-    if "LJ14" in S:
+            E[name], W[name] = ryckaert(S, x, L, Fb, key)
+    if "LJ14" in S or "LJC14_Q" in S:
         E["lj14"], E["coul14"], W["14"] = pairs14(S, x, L, P, Fb)
     bonded_noise, Noise.on = Noise.on, None
     if with_mesh:
@@ -566,9 +588,10 @@ def lost_pairs(S, x, L, P, body, err, var, shells, sure=8.0, most=20):
 def gromacs_terms(E):
     """The sums under the names of gmx energy."""
     g = E.get
-    out = {"Bond": g("bond"), "Angle": g("angle"), "U-B": g("ub"), "Proper Dih.": g("proper"), "Ryckaert-Bell.": g("rb"), "Improper Dih.": g("improper"),
+    out = {"Bond": g("bond"), "Angle": g("angle"), "U-B": g("ub"), "Proper Dih.": g("proper"), "Ryckaert-Bell.": g("rb"), "Fourier Dih.": g("fourier"), "Improper Dih.": g("improper"),
            "Per. Imp. Dih.": g("periodic_improper"), "CMAP Dih.": g("cmap"), "LJ-14": g("lj14"), "Coulomb-14": g("coul14"), "LJ (SR)": g("lj"), "Harmonic Pot.": g("harmonic"),
            "Coulomb (SR)": E["coul"] + E["excl"] + E["self"], "Coul. recip.": E["mesh"] + E["background"] if "mesh" in E else None, "Position Rest.": g("posres"),
+           "Dih. Rest.": g("dihres"),
            "Disper. corr.": E["tail"] if E["tail"] else None}
     out = {k: v for k, v in out.items() if v is not None}
     out["Potential"] = sum(out.values())

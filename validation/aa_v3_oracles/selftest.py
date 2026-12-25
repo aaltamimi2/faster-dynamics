@@ -4,7 +4,8 @@
     python3 -B selftest.py [WORK_FOLDER] [--part K/N] [--only TEXT]
 
 Needs AA3_DATA: folder with reference/c27/npt_iso.tpr (CHARMM with torsion maps, two temperature groups) and reference/a99/npt_semi.tpr (AMBER, TIP4P-Ew,
-semi-isotropic pressure, tail correction, two groups for the centre of mass). Default: .work/aa_v3/shared. About two minutes on two cores."""
+semi-isotropic pressure, tail correction, two groups for the centre of mass), default .work/aa_v3/shared. And AA3_INPUTS: folder with small.tpr (restraints with
+two centres) from make_inputs.sh, default .work/aa_v3/lyra/inputs. About three minutes on two cores."""
 import os
 import sys
 import time
@@ -17,12 +18,14 @@ import numpy as np  # noqa: E402
 from aa3judge import fake, follow, judge, tpr  # noqa: E402
 
 DATA = Path(os.environ.get("AA3_DATA", HERE.parents[1] / ".work/aa_v3/shared"))
+INPUTS = Path(os.environ.get("AA3_INPUTS", HERE.parents[1] / ".work/aa_v3/lyra/inputs"))
 TEN = {"nsttcouple": 10, "nstpcouple": 10, "nstcomm": 10, "tau-t": 0.2, "tau-p": 1.0}
 CASES = {  # name: (file, changes, factor for the hydrogens, steps between two mesh calculations)
     "charmm": ("reference/c27/npt_iso.tpr", {**TEN, "lincs-order": 4, "lincs-iter": 1}, None, 1),
     "charmm 4 fs": ("reference/c27/npt_iso.tpr", {**TEN, "dt": 0.004, "lincs-order": 6, "lincs-iter": 2}, 3.0, 1),
     "charmm split mesh": ("reference/c27/npt_iso.tpr", {**TEN, "lincs-order": 4, "lincs-iter": 2}, None, 2),
     "amber tip4p semi": ("reference/a99/npt_semi.tpr", {**TEN, "lincs-order": 4, "lincs-iter": 1}, None, 1),
+    "restraints": ("small.tpr", TEN, None, 1),
 }
 CLEAN = [(c, None, True) for c in CASES] + [("charmm", None, False), ("amber tip4p semi", None, False)]
 PLANTS = [  # case, error, forces in the file
@@ -54,6 +57,10 @@ PLANTS = [  # case, error, forces in the file
     ("charmm", "one barostat step doesn't scale the velocities", False),
     ("charmm split mesh", "mesh kick with weight one in one step", False),
     ("amber tip4p semi", "massless site 0.1 % too far from the oxygen in the forces", False),
+    ("restraints", "references of the restraints don't follow the box", False),
+    ("restraints", "one restraint with the centre of the other group", False),
+    ("restraints", "virial of the restraints from the displacements only", False),
+    ("restraints", "one torsion restraint without its flat part", False),
 ]
 FOLLOW = [  # the same for whole stretches between two frames
     ("charmm 4 fs", None), ("amber tip4p semi", None), ("charmm split mesh", None),
@@ -90,7 +97,7 @@ def make(name, work):
     f, ch, hmr, npme = CASES[name]
     path = work / (name.replace(" ", "_") + ".tpr")
     if not path.exists():
-        tpr.edit(DATA / f, path, ch, hmr=hmr)
+        tpr.edit((DATA if "/" in f else INPUTS) / f, path, ch, hmr=hmr)
     return judge.System(path, npme)
 
 

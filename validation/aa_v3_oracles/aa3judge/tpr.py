@@ -37,7 +37,7 @@ _TYPES = [
 ]
 # number of atoms per interaction
 NATOMS = {"BONDS": 2, "G96BONDS": 2, "HARMONIC": 2, "ANGLES": 3, "UREY_BRADLEY": 3, "PDIHS": 4, "RBDIHS": 4, "FOURDIHS": 4, "IDIHS": 4, "PIDIHS": 4, "CMAP": 5, "LJ14": 2,
-          "CONSTR": 2, "CONSTRNC": 2, "SETTLE": 3, "VSITE3": 4, "POSRES": 1}
+          "CONSTR": 2, "CONSTRNC": 2, "SETTLE": 3, "VSITE3": 4, "POSRES": 1, "DIHRES": 4, "LJC14_Q": 2, "CONNBONDS": 2}
 GROUPS = ("tc", "energy", "acc", "freeze", "user1", "user2", "com", "xtc", "orires", "qmmm")
 
 
@@ -122,9 +122,9 @@ def _params(b, name, ver):
     form = next(f for n, _, f in _TYPES if n == name)
     if form is None:
         raise TprError(f"interaction type {name} is not supported")
-    if form == "-":
+    if form == "-" and name != "CONNBONDS":                         # a connection without a force: only makes exclusions
         raise TprError(f"interaction type {name} should have no parameters of its own")
-    return [b.r() if c == "r" else b.i() for c in form]
+    return [b.r() if c == "r" else b.i() for c in form.strip("-")]
 
 
 def _ilists(b, names):
@@ -211,9 +211,9 @@ def _inputrec(b, ver):
     r.nsttcouple = g("nsttcouple", "i")
     r.epc, r.epct, r.nstpcouple, r.tau_p = g("pcoupl", "i"), g("pcoupltype", "i"), g("nstpcouple", "i"), g("tau-p", "r")
     r.ref_p, r.compress = g("ref-p", "r", 9).reshape(3, 3), g("compressibility", "r", 9).reshape(3, 3)
-    r.refcoord_scaling = b.i()
-    n = b.i() if ver >= 135 else 1
-    b.vecs(n), b.vecs(n)
+    r.refcoord_scaling = g("refcoord-scaling", "i")
+    n = b.i() if ver >= 135 else 1                                 # centres of the reference positions: one, or one for each group of comm-grps
+    r.posres_com, _ = b.vecs(n), b.vecs(n)
     b.r()                                                          # shake-tol
     r.efep = b.i()
     b.i(), b.f8(), b.f8()
@@ -435,7 +435,7 @@ def edit(path_in, path_out, changes=None, x=None, v=None, box=None, hmr=None):
 
 
 # ------------------------------------------------------------------------------------------------------------------- the whole system
-KNOWN = {"BONDS", "ANGLES", "UREY_BRADLEY", "PDIHS", "RBDIHS", "FOURDIHS", "IDIHS", "PIDIHS", "CMAP", "LJ14", "CONSTR", "CONSTRNC", "SETTLE", "VSITE3", "POSRES", "HARMONIC"}
+KNOWN = {"BONDS", "ANGLES", "UREY_BRADLEY", "PDIHS", "RBDIHS", "FOURDIHS", "IDIHS", "PIDIHS", "CMAP", "LJ14", "CONSTR", "CONSTRNC", "SETTLE", "VSITE3", "POSRES", "DIHRES", "HARMONIC", "LJC14_Q", "CONNBONDS"}
 
 
 def _csr(start, idx, off, n_mol, natoms_mol):
@@ -496,6 +496,10 @@ def flatten(t):
         S[kind] = np.concatenate(a)
         u, inv = np.unique(p, return_inverse=True)
         S[kind + "_p"] = np.array([t.param[k] for k in u], float)[inv]
+    S.pop("CONNBONDS", None)
+    if "CONSTRNC" in S:                                            # constraints that make no exclusions: for the motion the same as the others
+        for k in ("", "_p"):
+            S["CONSTR" + k] = np.concatenate([S[q + k] for q in ("CONSTR", "CONSTRNC") if q in S])
     if posres_block:
         S["POSRES_x"] = np.concatenate(posres_block)
     # exclusions: complete lists, both directions, the atom itself included

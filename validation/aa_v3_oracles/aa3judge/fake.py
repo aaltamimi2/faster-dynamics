@@ -1,4 +1,6 @@
 """A perfect engine in single precision, made of the FP64 step: state and forces get rounded after every step. With planted errors it shows what the judge can see."""
+from types import SimpleNamespace
+
 import numpy as np
 
 from . import files, forces as fo, noise
@@ -143,6 +145,19 @@ def spoil(sys_, r, s, x, L, plant, rng, before):
         r["vir"]["14"] = np.zeros((3, 3))
     elif plant == "tail correction missing in the pressure":
         r["vir"]["tail"] = np.zeros((3, 3))
+    elif plant == "references of the restraints don't follow the box":
+        redo("posres", fo.restraints, S={"tpr": SimpleNamespace(ir=SimpleNamespace(refcoord_scaling=2, posres_com=S["tpr"].ir.posres_com * S["box"] / L))})
+    elif plant == "one restraint with the centre of the other group":
+        g = S["com"].copy()
+        g[S["POSRES"][3, 0]] = 1
+        redo("posres", fo.restraints, S={"com": g})
+    elif plant == "virial of the restraints from the displacements only":
+        q, g = S["tpr"].ir, S["com"][S["POSRES"][:, 0]]
+        redo("posres", fo.restraints, S={"tpr": SimpleNamespace(ir=SimpleNamespace(refcoord_scaling=1)), "POSRES_x": S["POSRES_x"] / L + q.posres_com[g]})
+    elif plant == "one torsion restraint without its flat part":
+        p = S["DIHRES_p"].copy()
+        p[np.flatnonzero(p[:, 1] == 20.0)[2], 1] = 0.0
+        redo("dihres", fo.dihedral_restraints, S={"DIHRES_p": p})
     elif plant == "energy of the 1-4 pairs 0.1 % too large":
         r["E"]["coul14"] *= 1.001
     return r

@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """DHFR with AMBER19SB (torsion maps for every residue) in OPC water (four sites), from a frame of the usual DHFR box with TIP3P water.
 
-    GMX=.../bin/gmx GMX_TOP=.../share/top python3 -B make_opc.py START.tpr FOLDER
+    GMX=.../bin/gmx GMX_TOP=.../share/top python3 -B make_opc.py START.tpr FOLDER [SMALL]
 
 START.tpr: 23,716 atoms, AMBER99SB-ILDN, TIP3P. GMX: GROMACS 2025 or later, only pdb2gmx and grompp run. The hydrogens have other names in AMBER19SB, so
 pdb2gmx makes them anew, and each gets the position of the hydrogen that it replaces.
 Every water keeps its oxygen, its plane and its bisector and gets the lengths of OPC. Writes FOLDER/opc.tpr (2 fs), opc4.tpr (4 fs, heavy hydrogens by
-grompp), rest.tpr (position restraints on the protein, constant volume) and bonds.tpr (constraints on all bonds)."""
+grompp), bonds.tpr (constraints on all bonds), and with restraints on protein and ions: rest.tpr (constant volume), rest-all.tpr and rest-com.tpr (references that
+follow the box, isotropic and semi-isotropic pressure, one and two centres). SMALL: folder with topol.top and conf.gro of a peptide in water (AMBER99SB-ILDN,
+TIP4P-Ew), from which small.tpr is made, with the same restraints as rest-com.tpr."""
 import os
 import subprocess
 import sys
@@ -63,6 +65,70 @@ def gmx(work, *args, **kw):
 
 def gro_line(res, name, atom, k, x, v):
     return f"{res % 100000:5d}{name:<5s}{atom:>5s}{k % 100000:5d}" + "".join(f"{c:12.7f}" for c in x) + "".join(f"{c:12.8f}" for c in v)
+
+
+def hold(top, atoms, x, ion_type):
+    """The topology with restraints: heavy atoms of the protein, sodium ions (as molecule NAR, one force constant differs), and torsions of the backbone: phi
+    pulled away, psi inside of a flat part, omega around 180 degrees. atoms: lines of a .gro file, x: positions of the whole protein."""
+    names, rn = [q[10:15].strip() for q in atoms], np.array([int(q[:5]) for q in atoms])
+    heavy = [f"{k + 1} 1 1000 1000 1000" for k, a in enumerate(names) if a.strip("0123456789")[0] != "H"]
+    pull = []
+    for r in np.unique(rn):
+        at, nx = ({names[k]: k for k in np.flatnonzero(rn == c)} for c in (r, r + 1))
+        if nx:
+            for q, add, flat, force in (((at["C"], nx["N"], nx["CA"], nx["C"]), 25.0, 0.0, 200.0), ((at["N"], at["CA"], at["C"], nx["N"]), 10.0, 20.0, 400.0),
+                                        ((at["CA"], at["C"], nx["N"], nx["CA"]), None, 4.0, 300.0)):
+                b1, b2, b3 = (x[q[k + 1]] - x[q[k]] for k in range(3))
+                n1, n2 = np.cross(b1, b2), np.cross(b2, b3)
+                phi = np.degrees(np.arctan2(np.linalg.norm(b2) * b1 @ n2, n1 @ n2))
+                ref = 178.0 if add is None else (phi + add + 180.0) % 360.0 - 180.0
+                pull.append(" ".join(str(k + 1) for k in q) + f" 1 {ref:.2f} {flat} {force}")
+    more = {"; Include water topology": "\n".join(["[ position_restraints ]", *heavy, "", "[ dihedral_restraints ]", *pull, ""]),
+            "[ system ]": f"[ moleculetype ]\nNAR 1\n[ atoms ]\n1 {ion_type} 1 NA NA 1 1.0\n[ position_restraints ]\n1 1 500 500 900\n"}
+    for mark, text in more.items():
+        if top.count(mark) != 1:
+            raise SystemExit(f"the topology has no line {mark}")
+        top = top.replace(mark, f"{text}\n{mark}")
+    return top
+
+
+def shake(atoms, width=12):
+    """Lines of a .gro file, every coordinate 0.017 nm away."""
+    rng = np.random.default_rng(1)
+    return [q[:20] + "".join(f"{float(q[20 + width * d:20 + width * (d + 1)]) + 0.017 * rng.normal():12.7f}" for d in range(3)) for q in atoms]
+
+
+def small(folder, work, seed):
+    """A peptide in 850 waters, all restraints, semi-isotropic pressure, references with two centres."""
+    folder = folder.resolve()
+    gro, top = (folder / "conf.gro").read_text().split("\n"), (folder / "topol.top").read_text()
+    n, np_ = int(gro[1]), next(k for k, q in enumerate(gro[2:]) if q[5:10].strip() == "SOL")
+    x = np.array([[float(q[20 + 8 * d:28 + 8 * d]) for d in range(3)] for q in gro[2:2 + np_]])
+    head, mols = hold(top, gro[2:2 + np_], x, "Na").split("[ molecules ]")
+    (work / "small.top").write_text(head + "[ molecules ]" + "\n".join("NAR" + q[2:] if q.split()[:1] == ["NA"] else q for q in mols.split("\n")))
+    (work / "small.gro").write_text("\n".join(gro))
+    (work / "smallrefs.gro").write_text("\n".join(["references", str(n), *shake(gro[2:2 + n], 8), gro[2 + n]]) + "\n")
+    make(work, "small", HELD + SEMI, SEMI_NOT, "small.gro", "smallrefs.gro", "small.top", seed)
+
+
+def make(work, name, more, less, conf, refs, top, seed):
+    mdp = MDP
+    for q in less:
+        if q + "\n" not in mdp:
+            raise SystemExit(f"{q} is not in the .mdp file")
+        mdp = mdp.replace(q + "\n", {"constraints = h-bonds": "constraints = all-bonds\n", "pcoupl = C-rescale": "pcoupl = no\n"}.get(q, ""))
+    (work / f"{name}.mdp").write_text(mdp + more + f"ld-seed = {seed}\n")
+    msg = gmx(work, "grompp", "-f", f"{name}.mdp", "-c", conf, "-r", refs, "-p", top, "-o", f"{name}.tpr", "-po", f"{name}.out.mdp", "-maxwarn", "0")
+    for s in msg.split("\n"):
+        if s.startswith(("NOTE", "WARNING")):
+            print(s)
+    print(tpr.summary(tpr.read(work / f"{name}.tpr")))
+
+
+USUAL = "dt = 0.002\nlincs-order = 4\nlincs-iter = 1\n"
+HELD = USUAL.replace("0.002", "0.001")
+SEMI = "pcoupltype = semiisotropic\ncompressibility = 4.5e-5 4.5e-5\nref-p = 1.0 1.0\nrefcoord-scaling = com\ncomm-grps = Protein Water_and_ions\n"
+SEMI_NOT = ("compressibility = 4.5e-5", "ref-p = 1.0")
 
 
 def main():
@@ -138,15 +204,16 @@ def main():
             k += 1
             out.append(gro_line(r, "SOL", nm, k, pos, vel))
     (work / "conf.gro").write_text(f"DHFR, AMBER19SB, OPC\n{k}\n" + "\n".join(out) + "\n" + " ".join(f"{c:.8f}" for c in L) + "\n")
-    usual = "dt = 0.002\nlincs-order = 4\nlincs-iter = 1\n"
-    for name, more, (old, new) in (("opc", usual, ("", "")), ("opc4", "dt = 0.004\nlincs-order = 6\nlincs-iter = 2\nmass-repartition-factor = 3\n", ("", "")),
-                                   ("rest", usual + "define = -DPOSRES\n", ("pcoupl = C-rescale", "pcoupl = no")), ("bonds", usual, ("h-bonds", "all-bonds"))):
-        (work / f"{name}.mdp").write_text(MDP.replace(old, new) + more + f"ld-seed = {t.ir.ld_seed}\n")        # the one of the frame: the same file every time
-        msg = gmx(work, "grompp", "-f", f"{name}.mdp", "-c", "conf.gro", "-r", "conf.gro", "-p", "topol.top", "-o", f"{name}.tpr", "-po", f"{name}.out.mdp", "-maxwarn", "0")
-        for s in msg.split("\n"):
-            if s.startswith(("NOTE", "WARNING")):
-                print(s)
-        print(tpr.summary(tpr.read(work / f"{name}.tpr")))
+    ion_type = next(q.split()[1] for q in (Path(os.environ["GMX_TOP"]) / "amber19sb.ff/ions_opc.itp").read_text().split("\n") if q.split()[3:4] == ["NA"])
+    (work / "held.top").write_text(hold(top, lines[2:2 + n], y[order], ion_type) + f"[ molecules ]\nProtein_chain_A 1\nNAR {ni}\nSOL {nw}\n")
+    (work / "refs.gro").write_text("\n".join(["references", str(k), *shake(out), " ".join(f"{c:.8f}" for c in L)]) + "\n")
+    seed = t.ir.ld_seed                                                                 # the one of the frame: the same files every time
+    for name, more, less in (("opc", USUAL, ()), ("opc4", "dt = 0.004\nlincs-order = 6\nlincs-iter = 2\nmass-repartition-factor = 3\n", ()), ("bonds", USUAL, ("constraints = h-bonds",)),
+                             ("rest", USUAL, ("pcoupl = C-rescale",)), ("rest-all", USUAL + "refcoord-scaling = all\n", ()), ("rest-com", HELD + SEMI, SEMI_NOT)):
+        held = name[:4] == "rest"
+        make(work, name, more, less, "conf.gro", "refs.gro" if held else "conf.gro", "held.top" if held else "topol.top", seed)
+    if len(sys.argv) > 3:
+        small(Path(sys.argv[3]), work, seed)
 
 
 if __name__ == "__main__":
