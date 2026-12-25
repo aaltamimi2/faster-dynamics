@@ -19,13 +19,22 @@
   ]
  },
  "judge": {
-  "_about": "whole_program: receipts whose cases are all runs of mdrun (LYRA's judge for V79). Each of them needs the engine's closing line",
+  "_about": "whole_program: receipts whose cases are all runs of mdrun (LYRA's judge for V79). Each of them needs the engine's closing line. parts: the parts of LYRA's card kit, judge/CARD.PART.lyra.json, each on at least so many cards. Part d has the very dense spots",
   "ceilings": {
    "relF": 1e-05
   },
   "whole_program": [
    "lyra"
-  ]
+  ],
+  "parts": {
+   "names": [
+    "a",
+    "b_2",
+    "c_2",
+    "d"
+   ],
+   "cards": 2
+  }
  },
  "coverage": {
   "_about": "every supported feature: judged on at least this many cards",

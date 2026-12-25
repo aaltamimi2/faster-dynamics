@@ -1,16 +1,23 @@
 #!/usr/bin/env python3
 """Tests of the release gate: a small complete release has to pass, and every planted error has to be found by the check that is meant for it.
 
-    selftest_gate.py            about two seconds, no run input and no GPU needed"""
+    selftest_gate.py            a few seconds, no run input and no GPU needed"""
+import contextlib
 import copy
 import hashlib
+import io
 import json
 import pathlib
 import subprocess
 import sys
 import tempfile
+import traceback
 
 HERE = pathlib.Path(__file__).resolve().parent
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(HERE))
+import cg_v79_release_qual_gate as program  # noqa: E402
+
 SPEC, SUPPORT = json.loads((HERE / "gate_spec.json").read_text()), json.loads((HERE / "support.json").read_text())
 V79, CARDS, ARCHES = SUPPORT["engines"]["v79"], list(SPEC["cards"]), SPEC["compiler"]["arches"]
 REFUSE = [*V79["refuse"], *map("+".join, V79["not_together"])]
@@ -42,10 +49,10 @@ def boxes(**bits):
 
 
 def last_release():
-    return {**release(), **{f"judge/{c}.old.json": old_kit("s1", "no_a", "no_b", "r_c", "r_d") for c in CARDS}, **{f"judge/{c}.boxes.json": boxes(judged=True) for c in CARDS}}
+    return {**release(parts=()), **{f"judge/{c}.old.json": old_kit("s1", "no_a", "no_b", "r_c", "r_d") for c in CARDS}, **{f"judge/{c}.boxes.json": boxes(judged=True) for c in CARDS}}
 
 
-def release():
+def release(parts=SPEC["judge"]["parts"]["names"]):
     """All receipts of a good release, as {file: content}."""
     r = {"release.json": {"engine": "v79", "previous_engine": "v78", "patch": "engine.patch", "patch_sha256": hashlib.sha256(b"patch").hexdigest(), "image_sha256": IMAGE,
                           "gmx_sha256": "3" * 64, "libgromacs_sha256": "4" * 64, "rulings": []}}
@@ -63,6 +70,9 @@ def release():
         r[f"refusals/{c}.lyra.json"] = {"image_sha256": IMAGE, "cases": {n: {"exit_code": 1, "reason": n, "files_written": 0} for n in ("no_b", "r_c")}}
         r[f"speed/{c}.json"] = {"sifs": {"v79": {"sha256": IMAGE}, "v78": {"sha256": OTHER}}, "rows": [
             {"id": f"R{i:02d}", "variants": {"v79": {"us_per_step_med": 20.0, "leg_metas": [{"round": 0, "leg": "long", "path_end": END}]}, "v78": {"us_per_step_med": 20.4, "leg_metas": []}}} for i in range(12)]}
+    for c in CARDS[-SPEC["judge"]["parts"]["cards"]:]:
+        for q in parts:
+            r[f"judge/{c}.{q}.lyra.json"] = {"image_sha256": IMAGE, "cases": {f"{q}1-energies": {"path_end": END, "checks": {"forces": {"relF": {"value": 2e-6, "limit": 1e-5}}}}}}
     good = {"loop": {"universal": 9}, "flags": {"0x0": 9}, "fallbacks": {"0": 9}, "card_faults": {"0": 9}}
     for c in SPEC["drift"]["cards"]:
         r[f"drift/{c}.json"] = {"sif_sha256": IMAGE, "rows": {
@@ -95,14 +105,24 @@ def write(root, files, patch=b"patch", unlisted=(), stale=()):
     (root / "engine.patch").write_bytes(patch)
 
 
-def gate(files, previous=None, **how):
+def gate(files, previous=None, shell=False, **how):
+    """Exit code and output of the gate. shell: through the command line, which takes twice as long."""
     with tempfile.TemporaryDirectory() as d:
         d = pathlib.Path(d)
         write(d / "new", files, **how)
         write(d / "old", previous or last_release())
         (d / "spec.json").write_text(json.dumps(SPEC))
-        p = subprocess.run([sys.executable, "-B", "-I", str(HERE / "cg_v79_release_qual_gate.py"), str(d / "new"), "--previous", str(d / "old"), "--spec", str(d / "spec.json"), "--all"], capture_output=True, text=True)
-        return p.returncode, p.stdout + p.stderr
+        args, out = [str(d / "new"), "--previous", str(d / "old"), "--spec", str(d / "spec.json"), "--all"], io.StringIO()
+        if shell:
+            p = subprocess.run([sys.executable, "-B", "-I", str(HERE / "cg_v79_release_qual_gate.py"), *args], capture_output=True, text=True)
+            return p.returncode, p.stdout + p.stderr
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            try:
+                code = program.main(args)
+            except Exception:                              # Python would print it and end with 1
+                traceback.print_exc()
+                code = 1
+        return code, out.getvalue()
 
 
 def at(tree, path):
@@ -211,7 +231,7 @@ def main():
         bad += not ok
         print(f"{'ok  ' if ok else 'FAIL'} {name}" + ("" if ok else f"\n{text}"))
 
-    code, text = gate(release())
+    code, text = gate(release(), shell=True)
     test("a complete release passes", code == 0 and "GATE_PASS" in text, text)
     r = copy.deepcopy(release())                                                      # V79 can also take V78's loop, which repeats nothing and says nothing about it
     r["judge/v100.json"]["cases"]["a0"]["path_end"] = r["speed/a100.json"]["rows"][3]["variants"]["v79"]["leg_metas"][0]["path_end"] = CLASSIC
@@ -234,6 +254,15 @@ def main():
         r = {k: v for k, v in release().items() if not k.startswith(drop)}
         code, text = gate(r)
         test(name, code == 1 and need in text, text)
+    c = CARDS[-1]
+    for name, part, now in (("part of LYRA's kit from one card only", "d", None), ("first part of LYRA's kit from one card only", "a", None), ("part of LYRA's kit without a case", "b_2", (c, {})), ("part of LYRA's kit under a name that is no card", "c_2", (f"kit2_{c}", None))):
+        r = release()
+        old = r.pop(f"judge/{c}.{part}.lyra.json")
+        if now:
+            r[f"judge/{now[0]}.{part}.lyra.json"] = old if now[1] is None else {**old, "cases": now[1]}
+        code, text = gate(r)
+        lines = [line for line in text.splitlines() if line.startswith("FAIL") and "GATE" not in line]
+        test(name, code == 1 and len(lines) == 1 and f"judge: part {part} of LYRA's card kit: from 1 cards, 2 needed" in lines[0], text)
     r = release()                                                                     # a feature that only one card has seen
     for c in CARDS[1:]:
         del r[f"judge/{c}.json"]["cases"]["a2"]
@@ -284,11 +313,11 @@ def main():
     test("a ruling for something that didn't fail", (lambda q: q[0] == 1 and "ruling: judge/v100" in q[1])(gate(r)))
     r["compiler/report.json"]["targets"]["engine.cu"]["sm_90"]["spills"] = 4
     r["release.json"]["rulings"] = [{**rule, "check": "compiler: engine.cu sm_90"}]
-    test("spills can't be ruled away", gate(r)[0] == 1)
+    test("spills can't be ruled away", gate(r, shell=True)[0] == 1)
     r = release()
     del r["judge/v100.json"]["cases"]
     r["judge/v100.json"]["engine"] = 5
-    test("a broken receipt never passes", gate(r)[0] != 0)
+    test("a broken receipt never passes", gate(r)[0] != 0 and gate(r, shell=True)[0] != 0)
     print(f"{'FAIL' if bad else 'PASS'}: {bad} tests failed")
     return bool(bad)
 
