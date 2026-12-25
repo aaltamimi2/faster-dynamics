@@ -8,6 +8,7 @@
 NAME.json: "copies" and "twin": each of the copies feels the forces of the twin row. "map": place of every bead in the twin, if beads were reordered (NAME.map.npy).
 The boxes and the rows below contain every feature that support.json accepts for V79 (make prints what is missing).
 """
+import copy
 import json
 import os
 import pathlib
@@ -197,6 +198,20 @@ def charged(b):
     return b, {"rcoulomb": 1.4, "pme-order": 6}, ""
 
 
+def drifting(b):
+    """One chain of each charge excludes pairs of its charges that are far apart along the chain, but less than 0.97 nm in space. They soon drift out of the cutoff. There stock's kernels
+    no longer take off what the mesh adds for them. grompp refuses a start frame with such a pair, so only a run gets there."""
+    for name in ("PELY_N", "PELY_P"):
+        k = next(k for k, kind in enumerate(b.kinds) if kind.name == name)
+        at, new = next(at for kind, at in b.starts() if kind == k), copy.deepcopy(b.kinds[k])
+        q = [i for i, a in enumerate(new.beads) if a[2]]
+        new.name, new.excluded = name + "X", new.excluded | {(i, j) for i in q for j in q if j > i + 4 and np.linalg.norm(nearest(b, b.x[at + i] - b.x[at + j])) < 0.97}
+        i = next(i for i, (kind, _) in enumerate(b.run) if kind == k)
+        b.run[i:i + 1] = [[len(b.kinds), 1], [k, b.run[i][1] - 1]]
+        b.kinds.append(new)
+    return b, {}, ""
+
+
 PR = {"pcoupl": "Parrinello-Rahman"}
 ROWS = {  # name: (box that it is made from, what is done to it, what it stands for)
     "MIX_1M": ("MIX_1", copies(4, 4, 2), "a million beads of 73 types"),
@@ -215,6 +230,7 @@ ROWS = {  # name: (box that it is made from, what is done to it, what it stands 
     "ANISO_1": ("NANO_1", change({**PR, "pcoupltype": "anisotropic", "compressibility": "3e-4 3e-4 3e-4 0 0 0", "ref-p": "1 1 1 0 0 0"}), "three box edges on their own"),
     "TENSION_1": ("FILM_1", change({"pcoupltype": "surface-tension", "ref-p": "100 1.0", "compressibility": "3e-4 3e-4"}), "surface tension"),
     "TENSION_2": ("FILM_1", change({**PR, "tau-p": 12, "pcoupltype": "surface-tension", "ref-p": "100 1.0", "compressibility": "3e-4 3e-4"}), "surface tension with Parrinello-Rahman"),
+    "EXCLUDED_1": ("PELY_1", drifting, "excluded charges that drift out of the cutoff"),
     "EWALD_1": ("PELY_1", change({"coulombtype": "Ewald"}), "plain Ewald sum"),
     "CUTOFF_1": ("MIX_1", change({"coulombtype": "Cut-off", "coulomb-modifier": "None"}), "plain cutoff for the charges"),
     "FROZEN_1": ("FILM_1", frozen, "frozen layers, restraints with fixed references, a group without thermostat"),

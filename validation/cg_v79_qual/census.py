@@ -35,6 +35,7 @@ TERMS = {
     "POSRES": "posres", "FBPOSRES": "fbposres", "DISRES": "disres", "ORIRES": "orires", "ANGRES": "angres", "ANGRESZ": "angresz", "DIHRES": "dihres",
     "POLARIZATION": "polarization", "WATERPOL": "polarization", "THOLE": "polarization", "ANHARM_POL": "polarization",
 }
+TIES = {"BONDS", "G96BONDS", "MORSE", "CUBICBONDS", "CONNBONDS", "HARMONIC", "FENEBONDS", "TABBONDS", "CONSTR", "CONSTRNC"}  # what holds two beads together
 DIHEDRALS = {"dih_proper", "dih_rb", "dih_restricted", "dih_cbt", "dih_fourier", "dih_improper", "dih_improper_periodic", "dih_table"}
 # Settings that never change what an engine has to compute: output, bookkeeping, and those that the code below turns into features.
 QUIET = set("""tinit dt nsteps init-step simulation-part bd-fric ld-seed emtol emstep niter fcstep nstcgsteep nbfgscorr rtpi nstxout nstvout nstfout nstlog nstcalcenergy nstenergy
@@ -83,6 +84,7 @@ class Census:
         self.opts, self.groups, self.blocks, self.types = {}, {}, [], {}
         self.pull, self.pull_groups, self.pull_centres, self.in_pull = [], [], [], False      # one dict per pull coordinate; beads and reference bead of each pull group
         self.nan = False
+        self.bead = None                                   # whose list of exclusions is being read
         kind, where, mol = None, [], None
         for line in dump(path):
             text = line.strip()
@@ -148,19 +150,27 @@ class Census:
             self.intermolecular = text.endswith("true")
         elif re.match(r"moltype \(\d+\):", text):
             mol = self.types[int(text[9:-2])] = {"beads": 0, "q": 0.0, "charged": 0, "qmax": 0.0, "massless": 0, "terms": collections.Counter(), "used": set(), "sites": set(), "parents": set(), "early": set(),
-                                                "excluded": 0, "held": collections.Counter(), "built": collections.Counter(), "tied": [], "other": 0}
+                                                "excluded": 0, "held": collections.Counter(), "built": collections.Counter(), "tied": [], "other": 0,
+                                                "charges": [], "apart": [], "links": []}
         elif mol is not None:
             if text.startswith("atom[") and "ptype=" in text:
                 q, m0 = float(re.search(r" q=\s*([-+\d.eE]+)", text).group(1)), float(re.search(r" m=\s*([-+\d.eE]+)", text).group(1))
                 mol["beads"] += 1
                 mol["q"] += q
                 mol["charged"] += q != 0
+                mol["charges"].append(q != 0)
                 mol["qmax"] = max(mol["qmax"], abs(q))
                 mol["massless"] += m0 == 0
                 mol["other"] += not re.search(r"ptype=\s*(Atom|VSite)", text)
                 mol["used"].add(int(re.search(r"\{type=\s*(\d+)", text).group(1)))
-            elif text.startswith("excls["):
-                mol["excluded"] = max(mol["excluded"], int(re.search(r"num=(\d+)", text).group(1)) - 1)       # the bead itself is in its list
+            elif text.startswith("excls[") or (self.bead is not None and re.fullmatch(r"[\d, ]+\}?", text)):     # a long list goes on in the next lines
+                if text.startswith("excls["):
+                    self.bead, number, text = re.match(r"excls\[(\d+)\]\[num=(\d+)\]=\{(.*)", text).groups()
+                    self.bead, mol["excluded"] = int(self.bead), max(mol["excluded"], int(number) - 1)      # the bead itself is in its list
+                if mol["charges"][self.bead]:
+                    mol["apart"] += [(self.bead, j) for j in map(int, re.findall(r"\d+", text)) if j > self.bead and mol["charges"][j]]
+                if "}" in text:
+                    self.bead = None
             else:
                 m = re.match(r"\d+ type=\d+ \((\w+)\)([ \d]*)", text)
                 if m:
@@ -170,8 +180,11 @@ class Census:
                         mol["tied"].append(m.group(2).split())
                     if m.group(1) == "VSITEN":
                         mol["built"][m.group(2).split()[0]] += 1
+                    if m.group(1) in TIES:
+                        mol["links"].append(tuple(map(int, m.group(2).split())))
                     if m.group(1).startswith("VSITE"):
                         atoms = m.group(2).split()
+                        mol["links"] += [(int(atoms[0]), int(a)) for a in atoms[1:]]
                         mol["early"] |= set(atoms[1:]) - mol["sites"]              # the dump lists the sites in the order in which stock builds them
                         mol["sites"].add(atoms[0])
                         mol["parents"].update(atoms[1:])
@@ -189,6 +202,23 @@ class Census:
         for a, b in pairs:
             root[top(a)] = top(b)
         return max(collections.Counter(top(a) for a, _ in pairs).values(), default=0)
+
+    @staticmethod
+    def loose(mol):
+        """Whether two excluded charges are more than three bonds, constraints or site constructions apart, so that they can drift out of the cutoff."""
+        near = collections.defaultdict(set)
+        for a, b in mol["links"]:
+            near[a].add(b)
+            near[b].add(a)
+        close = {}
+        for i, j in mol["apart"]:
+            if i not in close:
+                close[i] = {i}
+                for _ in range(3):
+                    close[i] |= {b for a in close[i] for b in near[a]}
+            if j not in close[i]:
+                return True
+        return False
 
     def summary(self):
         n = collections.Counter()
@@ -249,6 +279,8 @@ class Census:
                 f.add("net_charge")
             if max(self.types[t]["qmax"] for t in n) > 4:
                 f.add("charge_over_4e")
+            if g("coulombtype") in ("PME", "Ewald") and any(self.loose(self.types[t]) for t in n):
+                f.add("excluded_charges_loose")
         else:
             f.add("no_charges")
         # box and size
