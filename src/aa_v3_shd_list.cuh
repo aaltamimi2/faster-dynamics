@@ -31,6 +31,7 @@
 #include <climits>
 #include <cmath>
 #include <cstdint>
+#include <map>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -319,6 +320,7 @@ constexpr AaLaunchInfo kAaNbLaunches[] = {
 #ifdef __CUDACC__
 
 constexpr int kNbMaxSlots  = 2048; // units and waters that a brick sees in the outer list
+constexpr int kNbCellBit   = 12;   // in AaNbView::outer.x: above the number of units
 constexpr int kNbMaxActive = 1023; // units, and waters, that it sees in the inner list: 10 bits in AaNbPruneMem::head
 constexpr int kNbMaxRuns   = 1024; // runs of up to 32 units or waters that a brick tests
 constexpr int kNbMaxHome   = 1024; // units, and waters, of a brick
@@ -349,11 +351,12 @@ enum AaNbKind : int
     kNbFar         = 6,
     kNbKinds       = 7,
 };
-// What eight partners of a column cost in the force kernel, for the planes: hundreds of instructions of a warp, counted on sm_89. That kernel issues
-// nearly as many as a multiprocessor can, so its time goes with them.
+// What one partner for each of the 32 columns of a chunk costs in the force kernel, for the planes and the order of the bricks: tens of instructions of a
+// warp, counted on sm_89, with the share of what a chunk costs by itself. That kernel issues nearly as many as a multiprocessor can, so its time goes
+// with them.
 AA_HD constexpr uint32_t aaNbCost(int kind)
 {
-    return kind == kNbUnits ? 86u : kind == kNbUnitsSmall ? 46u : kind == kNbUnitWater ? 50u : kind == kNbSmallWater ? 36u : kind == kNbNear ? 30u : kind == kNbMiddle ? 24u : 10u;
+    return kind == kNbUnits ? 107u : kind == kNbUnitsSmall ? 58u : kind == kNbUnitWater ? 62u : kind == kNbSmallWater ? 44u : kind == kNbNear ? 36u : kind == kNbMiddle ? 29u : 12u;
 }
 
 struct AaNbView // what the kernels get
@@ -396,7 +399,7 @@ struct AaNbView // what the kernels get
     float4*   tmpW[6];   // [nWaters] O, H1, H2, their velocities
     int32_t*  tmpId;
     // outer list
-    int4*     outer;     // [nBricks] slots with units, slots at all (waters begin at the next multiple of 32), cells, special pairs
+    int4*     outer;     // [nBricks] slots with units | cells of units << 12, slots at all (waters begin at the next multiple of 32), all cells, special pairs
     uint32_t* slot;      // [nBricks][capSlots] unit or water, image above kShdImageBit
     uint4*    cell;      // [nBricks][capCells] eight 16-bit places: i, then seven partners (capSlots: none)
     uint2*    special;   // [nBricks][capSpecial] places i | j << 16; excluded pairs | pairs to be skipped << 16
@@ -408,6 +411,8 @@ struct AaNbView // what the kernels get
     uint4*    cols;      // [nBricks][2 * capCols] chunks of 32 columns: the first 8 partners of each, then the last 8. Waters count from the first water
     uint2*    pick;      // [nBricks][capPick] as `special`, with waters and units of the inner list
     uint32_t* cost;      // [nBricks]
+    uint32_t* launch;    // [nBricks] the brick that each block of the force kernel takes
+    int32_t   partnerFrom; // blocks from this one on share a multiprocessor with one of the first; a number beyond all blocks: no such rule
     // guard
     float4*   refOuterW; // [nWaters]
     float4*   refInnerW;
@@ -475,6 +480,30 @@ AA_HD uint32_t aaNbPlaneCost(const AaNbView& v, int brick, uint32_t cost, float 
     return uint32_t(fminf(fmaxf(float(cost), kNbLeast * even), kNbMost * even)) + 1u;
 }
 
+// As aaShdScan of AA-V2: replaces x by the sum over the lower threads of the block, returns the sum over all. Here each lane looks up the sum of one of
+// the warps, up to 32 of them, instead of all lanes going through all.
+template<typename U>
+AA_D U aaNbScan(U& x, U* __restrict__ s_warp)
+{
+    const int  lane = threadIdx.x & 31, warp = threadIdx.x >> 5, nWarp = blockDim.x >> 5;
+    const auto sums = [&](U y) {
+#pragma unroll
+        for (int o = 1; o < 32; o <<= 1)
+        {
+            const U z = __shfl_up_sync(0xffffffffu, y, o);
+            if (lane >= o) y += z;
+        }
+        return y;
+    };
+    const U y = sums(x);
+    if (lane == 31) s_warp[warp] = y;
+    __syncthreads();
+    const U all = sums(lane < nWarp ? s_warp[lane] : U(0)), below = __shfl_sync(0xffffffffu, all, warp ? warp - 1 : 0);
+    x = (warp ? below : U(0)) + y - x;
+    __syncthreads();
+    return __shfl_sync(0xffffffffu, all, 31);
+}
+
 // Puts every unit and every water into a brick. Before that the planes move to where all bricks count the same, by what the last prune has written to
 // AaNbView::cost. In a large system that is what a brick holds, so that all fill the shared memory alike; in a small one it is their time in the force
 // kernel, because the slowest brick decides (a membrane costs more than twice as much per volume as water). Every block finds the same planes; the last
@@ -536,7 +565,7 @@ __global__ void aaNbPlanKernel(AaWaterArrays W, AaSoluteArrays S, AaNbView v, co
         const int      k = k0 + t;
         const uint32_t nU = k < v.nBricks ? v.filled[2 * k] : 0u, nW = k < v.nBricks ? v.filled[2 * k + 1] : 0u;
         uint32_t       xU = nU, xW = nW;
-        const uint32_t allU = aaShdScan(xU, s_warp), allW = aaShdScan(xW, s_warp);
+        const uint32_t allU = aaNbScan(xU, s_warp), allW = aaNbScan(xW, s_warp);
         if (k < v.nBricks)
         {
             v.home[k] = make_int4(int(baseU + xU), int(nU), int(baseW + xW), int(nW));
@@ -622,10 +651,12 @@ struct AaNbSearchMem
     float4   mid[kNbGroups], half[kNbGroups]; // boxes around 32 slots each; mid.w: their largest radius
     uint32_t first[kNbMaxRuns], mask[kNbMaxRuns], at[kNbMaxRuns];
     uint32_t warp[kShdMostWarps];
-    int      next, cells, special, excluded;
+    int      next, cells, cellsW, special, excluded; // cells of units, cells of waters
     volatile uint32_t low[3], wide[3]; // the brick in bins
     volatile float    inv[3];
     volatile int      flags;
+    volatile int      runs, unitRuns; // runs of candidates, and those of units among them. These and the next are read again where they are needed
+    volatile int      nU, wS, ns;     // slots with units, the first slot with a water, all slots
 };
 
 __global__ void __launch_bounds__(kNbListThreads, 1) aaNbSearchKernel(AaWaterArrays W, AaSoluteArrays S, AaNbView v, const AaBoxState* __restrict__ d_box, int conditional, AaAccumulators* __restrict__ d_acc)
@@ -717,7 +748,7 @@ __global__ void __launch_bounds__(kNbListThreads, 1) aaNbSearchKernel(AaWaterArr
                 }
             }
             uint32_t       at   = runs;
-            const uint32_t sum  = aaShdScan(at, s_warp);
+            const uint32_t sum  = aaNbScan(at, s_warp);
             for (uint32_t r = 0; r < runs; ++r)
             {
                 const uint32_t p = uint32_t(nRun) + at + r;
@@ -727,11 +758,12 @@ __global__ void __launch_bounds__(kNbListThreads, 1) aaNbSearchKernel(AaWaterArr
         }
     }
     if (nRun > kNbMaxRuns) flag(kFlagCellOverflow), nRun = kNbMaxRuns, nUnitRun = min(nUnitRun, kNbMaxRuns);
+    if (t == 0) mem.runs = nRun, mem.unitRuns = nUnitRun;
     __syncthreads();
 
     // Centre and radius of an entry of a run, and its number.
     const auto load = [&](int r, uint32_t at, uint32_t& id) {
-        if (r < nUnitRun)
+        if (r < mem.unitRuns)
         {
             id = uint32_t(v.unitOrder[at]);
             return v.sphere[id];
@@ -741,10 +773,11 @@ __global__ void __launch_bounds__(kNbListThreads, 1) aaNbSearchKernel(AaWaterArr
         return make_float4(o.x, o.y, o.z, v.dOH);
     };
     // those that are near enough
-    for (int r = warp; r < nRun; r += nWarp)
+    for (int r = warp; r < mem.runs; r += nWarp)
     {
-        bool ok = lane < int(s_mask[r]);
-        if (ok && !(r < (home.y + 31) / 32) && !(r >= nUnitRun && r < nUnitRun + (home.w + 31) / 32)) // not a run of the brick itself
+        const int first = r - mem.unitRuns;
+        bool      ok = lane < int(s_mask[r]);
+        if (ok && !(r < (home.y + 31) / 32) && !(first >= 0 && first < (home.w + 31) / 32)) // not a run of the brick itself
         {
             uint32_t     id;
             const float4 o = load(r, s_first[r] + lane, id);
@@ -763,34 +796,36 @@ __global__ void __launch_bounds__(kNbListThreads, 1) aaNbSearchKernel(AaWaterArr
         if (lane == 0) s_at[r] = mask;
     }
     __syncthreads();
-    for (int r = t; r < nRun; r += T) s_mask[r] = s_at[r];
+    for (int r = t; r < mem.runs; r += T) s_mask[r] = s_at[r];
     __syncthreads();
-    int ns = 0, nU = 0, wS = 0; // slots; those with units; the first one with a water
+    {
+    int ns = 0, nU = 0, wS = 0;
     for (int kind = 0; kind < 2; ++kind)
     {
-        const int from = kind ? nUnitRun : 0, to = kind ? nRun : nUnitRun;
+        const int from = kind ? mem.unitRuns : 0, to = kind ? mem.runs : mem.unitRuns;
         for (int q = from; q < to; q += T)
         {
             const int      r   = q + t;
             uint32_t       x   = r < to ? __popc(s_mask[r]) : 0u;
-            const uint32_t all = aaShdScan(x, s_warp);
+            const uint32_t all = aaNbScan(x, s_warp);
             if (r < to) s_at[r] = uint32_t(ns) + x;
             ns += int(all);
         }
         if (kind == 0) nU = ns, wS = ns = (ns + 31) / 32 * 32;
     }
     if (ns > v.capSlots) flag(kFlagListOverflow), ns = v.capSlots, wS = min(wS, ns), nU = min(nU, wS);
+    if (t == 0) mem.nU = nU, mem.wS = wS, mem.ns = ns;
+    }
     __syncthreads();
     uint32_t* const slot = v.slot + size_t(brick) * v.capSlots;
     const float4    nowhere = make_float4(1.0e18f, 1.0e18f, 1.0e18f, 0.0f); // near nobody, and no midpoint in the brick
-    const int       nGroup = (ns + 31) / 32, gU = wS / 32;
-    for (int s = nU + t; s < wS; s += T) s_x[s] = nowhere, slot[s] = 0u;
-    for (int s = ns + t; s < 32 * nGroup; s += T) s_x[s] = nowhere;
-    for (int r = warp; r < nRun; r += nWarp)
+    for (int s = mem.nU + t; s < mem.wS; s += T) s_x[s] = nowhere, slot[s] = 0u;
+    for (int s = mem.ns + t; s < (mem.ns + 31) / 32 * 32; s += T) s_x[s] = nowhere;
+    for (int r = warp; r < mem.runs; r += nWarp)
     {
         const uint32_t mask = s_mask[r];
         const int      s    = int(s_at[r]) + __popc(mask & ((1u << lane) - 1u));
-        if (!(mask >> lane & 1u) || s >= ns) continue;
+        if (!(mask >> lane & 1u) || s >= mem.ns) continue;
         uint32_t     id;
         const float4 o = load(r, s_first[r] + lane, id);
         const float  x = o.x - mid[0], y = o.y - mid[1], z = o.z - mid[2];
@@ -799,11 +834,11 @@ __global__ void __launch_bounds__(kNbListThreads, 1) aaNbSearchKernel(AaWaterArr
         s_x[s]  = make_float4(x + kx * box[0], y + ky * box[1], z + kz * box[2], o.w);
     }
     __syncthreads();
-    for (int g = warp; g < nGroup; g += nWarp)
+    for (int g = warp; g < (mem.ns + 31) / 32; g += nWarp)
     {
         const int    s    = 32 * g + lane;
         const float4 x    = s_x[s];
-        const bool   ok   = s < nU || (s >= wS && s < ns);
+        const bool   ok   = s < mem.nU || (s >= mem.wS && s < mem.ns);
         const float  p[3] = {x.x, x.y, x.z};
         float        c[3], h[3], most = ok ? x.w : 0.0f;
 #pragma unroll
@@ -816,7 +851,7 @@ __global__ void __launch_bounds__(kNbListThreads, 1) aaNbSearchKernel(AaWaterArr
         for (int o = 16; o > 0; o >>= 1) most = fmaxf(most, __shfl_xor_sync(0xffffffffu, most, o));
         if (lane == 0) mem.mid[g] = make_float4(c[0], c[1], c[2], most), mem.half[g] = make_float4(h[0], h[1], h[2], 0.0f);
     }
-    if (t == 0) mem.next = 0, mem.cells = 0, mem.special = 0, mem.excluded = 0;
+    if (t == 0) mem.next = 0, mem.cells = 0, mem.cellsW = 0, mem.special = 0, mem.excluded = 0;
     __syncthreads();
 
     // All pairs of slots once. A group of 32 with units goes with itself and half of the other such groups, half way round, and with all groups of
@@ -830,6 +865,7 @@ __global__ void __launch_bounds__(kNbListThreads, 1) aaNbSearchKernel(AaWaterArr
         int g = 0;
         if (lane == 0) g = atomicAdd(&mem.next, 1);
         g = __shfl_sync(0xffffffffu, g, 0);
+        const int nGroup = (mem.ns + 31) / 32, gU = mem.wS / 32;
         if (g >= nGroup) break;
         const bool   unit = g < gU;
         const int    i = 32 * g + lane, base = unit ? 0 : gU, count = unit ? gU : nGroup - gU, me = g - base;
@@ -839,7 +875,7 @@ __global__ void __launch_bounds__(kNbListThreads, 1) aaNbSearchKernel(AaWaterArr
         // the partners of i in special pairs
         int      ui = 0, row = 0, end = 0, lowest = INT_MAX, highest = -1;
         uint32_t want = 0u;
-        if (unit && i < nU)
+        if (unit && i < mem.nU)
         {
             ui  = int(slot[i] & kShdWaterMask);
             row = v.exclStart[ui], end = v.exclStart[ui + 1];
@@ -852,8 +888,8 @@ __global__ void __launch_bounds__(kNbListThreads, 1) aaNbSearchKernel(AaWaterArr
         int         fill  = 1;
         const auto  push  = [&](uint32_t j) { e.x = e.x >> 16 | e.y << 16, e.y = e.y >> 16 | e.z << 16, e.z = e.z >> 16 | e.w << 16, e.w = e.w >> 16 | j << 16, ++fill; };
         int         to    = 0;
-        const auto  store = [&]() {
-            if (to < v.capCells) cell[to] = e;
+        const auto  store = [&]() { // cells of units from the front, those of waters from the back
+            if (to < v.capCells) cell[unit ? to : v.capCells - 1 - to] = e;
             e = fresh, fill = 1, ++to;
         };
         // places in the list for the cells of all lanes, one request for the warp
@@ -867,7 +903,7 @@ __global__ void __launch_bounds__(kNbListThreads, 1) aaNbSearchKernel(AaWaterArr
             }
             const int all  = __shfl_sync(0xffffffffu, at, 31);
             int       from = 0;
-            if (all > 0 && lane == 0) from = atomicAdd(&mem.cells, all);
+            if (all > 0 && lane == 0) from = atomicAdd(unit ? &mem.cells : &mem.cellsW, all);
             to = __shfl_sync(0xffffffffu, from, 0) + at - cells;
         };
         for (int o = 0; o < nTile; ++o)
@@ -899,7 +935,7 @@ __global__ void __launch_bounds__(kNbListThreads, 1) aaNbSearchKernel(AaWaterArr
                 if (!((fabsf(xi.x + xj.x) < out[0] - 4.0f * kShdMargin) & (fabsf(xi.y + xj.y) < out[1] - 4.0f * kShdMargin) & (fabsf(xi.z + xj.z) < out[2] - 4.0f * kShdMargin)))
                 {
                     // the midpoint as an integer is the same number from both ends and for every brick: x + floor((y - x) / 2)
-                    const auto   centre = [&](int s) { return s < wS ? v.sphere[slot[s] & kShdWaterMask] : v.tmpW[0][slot[s] & kShdWaterMask]; };
+                    const auto   centre = [&](int s) { return s < mem.wS ? v.sphere[slot[s] & kShdWaterMask] : v.tmpW[0][slot[s] & kShdWaterMask]; };
                     const float4 a = centre(i), c = centre(j);
                     const float  pa[3] = {a.x, a.y, a.z}, pc[3] = {c.x, c.y, c.z};
                     bool         mine  = true;
@@ -947,7 +983,7 @@ __global__ void __launch_bounds__(kNbListThreads, 1) aaNbSearchKernel(AaWaterArr
     }
     __syncthreads();
     // the atoms inside each unit of this brick, which has the first slots
-    for (int s = t; s < min(v.home[brick].y, nU); s += T)
+    for (int s = t; s < min(v.home[brick].y, mem.nU); s += T)
     {
         const int u = int(slot[s] & kShdWaterMask);
         if (v.atom[u].y < 0) continue;
@@ -955,11 +991,11 @@ __global__ void __launch_bounds__(kNbListThreads, 1) aaNbSearchKernel(AaWaterArr
         if (at < v.capSpecial) special[at] = make_uint2(uint32_t(s) | uint32_t(s) << 16, (v.selfMask[u] & ~kNbSelfSkip) | kNbSelfSkip << 16);
     }
     __syncthreads();
-    if (mem.cells > v.capCells || mem.special > v.capSpecial) flag(kFlagListOverflow);
+    if (mem.cells + mem.cellsW > v.capCells || mem.special > v.capSpecial) flag(kFlagListOverflow);
     if (t == 0)
     {
         const int flags = mem.flags;
-        v.outer[brick] = (flags & kFlagListOverflow) ? make_int4(min(nU, ns), ns, 0, 0) : make_int4(nU, ns, mem.cells, mem.special);
+        v.outer[brick] = (flags & kFlagListOverflow) ? make_int4(min(mem.nU, mem.ns), mem.ns, 0, 0) : make_int4(mem.nU | mem.cells << kNbCellBit, mem.ns, mem.cells + mem.cellsW, mem.special);
         if (flags) atomicOr(&d_acc->overflowFlags, flags);
         atomicAdd(v.found, mem.excluded);
         __threadfence();
@@ -988,7 +1024,7 @@ struct AaNbPruneMem
     uint32_t* head;  // [capCols] a column: first partner | its unit or water << 16 | number of partners << 26
     uint16_t* to;    // [capSlots] first: is in a pair; then: place in the inner list
     uint16_t* extra; // [capSlots] first of the other anchors | their number << 14
-    uint16_t* test;  // [capCells] two bits for each partner: 0 is too far away, else 1 near, 2 middle, 3 far
+    uint16_t* test;  // [capCells] two times seven bits, the low and the high half of a number for each partner: 0 is too far away, else 1 near, 2 middle, 3 far
 };
 
 AA_HD size_t aaNbPruneLayout(const AaNbView& v, char* at, AaNbPruneMem& m)
@@ -1017,22 +1053,24 @@ enum AaNbWhen : int // when the prune kernel does its work
 
 __global__ void __launch_bounds__(kNbListThreads, 1) aaNbPruneKernel(AaWaterArrays W, AaSoluteArrays S, AaNbView v, const AaBoxState* __restrict__ d_box, int when, AaAccumulators* __restrict__ d_acc)
 {
-    const uint32_t rebuilt = v.skinFlags[0], asked = v.skinFlags[1];
-    if ((when == kNbIfPrune && asked == 0u) || (when == kNbIfAny && (asked | rebuilt) == 0u)) return;
+    if ((when == kNbIfPrune && v.skinFlags[1] == 0u) || (when == kNbIfAny && (v.skinFlags[1] | v.skinFlags[0]) == 0u)) return;
     __shared__ uint32_t s_class[kNbKinds][kNbRow]; // columns with 16 (at 0), 1, 2, ... 15 partners; then the place of the next such column
     __shared__ uint32_t s_many[kNbKinds], s_long[kNbKinds]; // all columns of a kind, those with more than 8 partners
+    __shared__ uint32_t s_rounds[kNbKinds];                 // partners that the chunks of a kind go through, one after the other
+    __shared__ uint32_t s_last, s_least, s_most;
+    volatile __shared__ int s_brick; // for the second look at the cells
     __shared__ uint32_t s_warp[kShdMostWarps], s_bad, s_more, s_units, s_pick;
     AaNbPruneMem        m;
     aaNbPruneLayout(v, reinterpret_cast<char*>(aaShdMem), m);
     const int             brick = blockIdx.x, t = threadIdx.x, T = blockDim.x;
     const AaBoxState      b = *d_box;
     const int4            home = v.home[brick], size = v.outer[brick];
-    const int             nU = size.x, wS = (nU + 31) / 32 * 32, ns = size.y, nCell = size.z, nSpecial = size.w;
+    const int             nU = size.x & ((1 << kNbCellBit) - 1), wS = (nU + 31) / 32 * 32, ns = size.y, nCellU = size.x >> kNbCellBit, nCellW = size.z - nCellU, nSpecial = size.w;
     const uint32_t* const slot = v.slot + size_t(brick) * v.capSlots;
     const uint4* const    cell = v.cell + size_t(brick) * v.capCells;
 
     if (t < kNbKinds * kNbRow) s_class[t / kNbRow][t % kNbRow] = 0u;
-    if (t == 0) s_bad = 0u, s_more = 0u, s_units = 0u, s_pick = 0u, m.x[v.capSlots] = make_float4(1.0e18f, 1.0e18f, 1.0e18f, 0.0f); // nobody
+    if (t == 0) s_brick = brick, s_bad = 0u, s_more = 0u, s_units = 0u, s_pick = 0u, m.x[v.capSlots] = make_float4(1.0e18f, 1.0e18f, 1.0e18f, 0.0f); // nobody
     if (brick == 0 && t == 0) v.refBox[1] = make_float4(b.box.x, b.box.y, b.box.z, 0.0f);
     __syncthreads();
     for (int s = t; s < ns; s += T)
@@ -1073,49 +1111,82 @@ __global__ void __launch_bounds__(kNbListThreads, 1) aaNbPruneKernel(AaWaterArra
     }
     __syncthreads();
 
+    // Two waters: first all seven distances, so that the loads overlap, then what they mean: 1 near, 2 middle, 3 far, as two masks.
     const float rW2 = v.rWater * v.rWater, rM2 = v.rWaterMiddle * v.rWaterMiddle, rF2 = v.rWaterFar * v.rWaterFar;
-    // 0: out of reach. Two waters: 1 near, 2 middle, 3 far. With a unit all its anchors count: 1 in reach, 2 in reach and small.
-    const auto test = [&](uint32_t i, const float4& xi, uint32_t j) {
-        const float4 xj = m.x[j];
-        const float  dx = xi.x - xj.x, dy = xi.y - xj.y, dz = xi.z - xj.z, r2 = dx * dx + dy * dy + dz * dz;
-        if (int(i) >= wS) return r2 < rW2 ? 1u + (r2 >= rM2 ? 1u : 0u) + (r2 >= rF2 ? 1u : 0u) : 0u;
-        const float in  = v.rInner + fabsf(xi.w) + fabsf(xj.w);
-        bool        hit = r2 < in * in;
-        const uint32_t ei = m.extra[i], ej = int(j) < wS ? m.extra[j] : 0u;
-        if ((ei | ej) >> 14)
-        {
-            for (uint32_t k = 1u; k < ((ei >> 14) + 1u) * ((ej >> 14) + 1u); ++k)
-            {
-                const uint32_t p = k % ((ei >> 14) + 1u), o = k / ((ei >> 14) + 1u);
-                const float4   x = p ? m.more[(ei & 16383u) + p - 1u] : xi, y = o ? m.more[(ej & 16383u) + o - 1u] : xj;
-                const float    ex = x.x - y.x, ey = x.y - y.y, ez = x.z - y.z, d2 = ex * ex + ey * ey + ez * ez, z = v.rInner + fabsf(x.w) + fabsf(y.w);
-                hit = hit || d2 < z * z;
-            }
-        }
-        return hit ? (xi.w < 0.0f && (xj.w < 0.0f || int(j) >= wS) ? 2u : 1u) : 0u;
-    };
-    uint4 next = cell[t < nCell ? t : 0]; // each cell is asked for one round ahead
-    for (int c = t; c < nCell; c += T)
+    const uint4* const cellW = cell + v.capCells - 1; // from here backwards
+    uint4 next = cellW[t < nCellW ? -t : 0]; // each cell is asked for one round ahead
+    for (int c = t; c < nCellW; c += T)
     {
         const uint4 e = next;
-        next          = cell[c + T < nCell ? c + T : c];
+        next          = cellW[c + T < nCellW ? -c - T : -c];
         const uint32_t p[8] = {e.x & 0xffffu, e.x >> 16, e.y & 0xffffu, e.y >> 16, e.z & 0xffffu, e.z >> 16, e.w & 0xffffu, e.w >> 16};
         const float4   xi   = m.x[p[0]];
-        const bool     unit = int(p[0]) < wS;
-        uint32_t       kinds = 0u;
-        uint64_t       many = 0u; // 16 bits per kind; as in m.len
+        float          r2[7];
 #pragma unroll
-        for (int k = 1; k < 8; ++k)
+        for (int k = 0; k < 7; ++k)
         {
-            const uint32_t q = p[k] == uint32_t(v.capSlots) ? 0u : test(p[0], xi, p[k]);
-            if (!q) continue;
-            const uint32_t l = q - 1u + (unit && int(p[k]) >= wS ? 2u : 0u);
-            kinds |= q << (2 * k - 2), many += uint64_t(1u) << (16u * l), m.to[p[k]] = 1u;
+            const float4 xj = m.x[p[k + 1]];
+            const float  dx = xi.x - xj.x, dy = xi.y - xj.y, dz = xi.z - xj.z;
+            r2[k]           = dx * dx + dy * dy + dz * dz;
         }
-        m.test[c] = uint16_t(kinds);
-        if (kinds) m.to[p[0]] = 1u;
-        if (uint32_t(many)) atomicAdd(&m.len[2 * p[0]], uint32_t(many));
-        if (uint32_t(many >> 32)) atomicAdd(&m.len[2 * p[0] + 1], uint32_t(many >> 32));
+        uint32_t low = 0u, high = 0u, in = 0u;
+#pragma unroll
+        for (int k = 0; k < 7; ++k)
+        {
+            low |= r2[k] < rM2 || r2[k] >= rF2 ? 1u << k : 0u, high |= r2[k] >= rM2 ? 1u << k : 0u; // rM2 <= rF2 <= rW2
+            if (r2[k] < rW2) in |= 1u << k, m.to[p[k + 1]] = 1u;
+        }
+        low &= in, high &= in;
+        m.test[v.capCells - 1 - c] = uint16_t(low | high << 7);
+        if (!in) continue;
+        m.to[p[0]]         = 1u;
+        const uint32_t far = __popc(low & high);
+        atomicAdd(&m.len[2 * p[0]], uint32_t(__popc(low & ~high)) | uint32_t(__popc(high & ~low)) << 16);
+        if (far) atomicAdd(&m.len[2 * p[0] + 1], far);
+    }
+    // With a unit all anchors of both count: 1 in reach, 2 in reach and small.
+    const auto near = [&](const float4& x, const float4& y) {
+        const float dx = x.x - y.x, dy = x.y - y.y, dz = x.z - y.z, r = v.rInner + fabsf(x.w) + fabsf(y.w);
+        return dx * dx + dy * dy + dz * dz < r * r;
+    };
+    next = cell[t < nCellU ? t : 0];
+    for (int c = t; c < nCellU; c += T)
+    {
+        const uint4 e = next;
+        next          = cell[c + T < nCellU ? c + T : c];
+        const uint32_t p[8] = {e.x & 0xffffu, e.x >> 16, e.y & 0xffffu, e.y >> 16, e.z & 0xffffu, e.z >> 16, e.w & 0xffffu, e.w >> 16};
+        const uint32_t ei   = m.extra[p[0]];
+        const bool     smallI = m.x[p[0]].w < 0.0f;
+        uint32_t       in = 0u, small = 0u, water = 0u; // which partners are waters
+        float4         y1[7];
+#pragma unroll
+        for (int k = 0; k < 7; ++k) y1[k] = m.x[p[k + 1]];
+#pragma unroll
+        for (int k = 0; k < 7; ++k) water |= int(p[k + 1]) >= wS ? 1u << k : 0u, small |= y1[k].w < 0.0f ? 1u << k : 0u;
+        for (uint32_t a = 0u; a <= ei >> 14; ++a) // the first anchors of the partners with all of i
+        {
+            const float4 x = a ? m.more[(ei & 16383u) + a - 1u] : m.x[p[0]];
+#pragma unroll
+            for (int k = 0; k < 7; ++k) in |= near(x, y1[k]) ? 1u << k : 0u;
+        }
+#pragma unroll
+        for (int k = 0; k < 7; ++k)
+        {
+            const uint32_t j = p[k + 1], ej = water >> k & 1u ? 0u : m.extra[j];
+            for (uint32_t b1 = 0u; b1 < ej >> 14 && !(in >> k & 1u); ++b1)
+            {
+                const float4 y = m.more[(ej & 16383u) + b1];
+                for (uint32_t a = 0u; a <= ei >> 14; ++a) in |= near(a ? m.more[(ei & 16383u) + a - 1u] : m.x[p[0]], y) ? 1u << k : 0u;
+            }
+            if (in >> k & 1u) m.to[j] = 1u;
+        }
+        const uint32_t high = smallI ? in & (small | water) : 0u, low = in & ~high;
+        m.test[c] = uint16_t(low | high << 7);
+        if (!in) continue;
+        m.to[p[0]] = 1u;
+        const uint32_t withU = uint32_t(__popc(low & ~water)) | uint32_t(__popc(high & ~water)) << 16, withW = uint32_t(__popc(low & water)) | uint32_t(__popc(high & water)) << 16;
+        if (withU) atomicAdd(&m.len[2 * p[0]], withU);
+        if (withW) atomicAdd(&m.len[2 * p[0] + 1], withW);
     }
     // Special pairs: all with an exclusion; the others by distance. For a moment `pick` holds places of the outer list.
     uint2* const       pick    = v.pick + size_t(brick) * v.capPick;
@@ -1124,7 +1195,17 @@ __global__ void __launch_bounds__(kNbListThreads, 1) aaNbPruneKernel(AaWaterArra
     {
         const uint2    e = special[k];
         const uint32_t i = e.x & 0xffffu, j = e.x >> 16;
-        if (e.y == 0u && test(i, m.x[i], j) == 0u) continue;
+        if (e.y == 0u) // two units
+        {
+            const uint32_t ei = m.extra[i], ej = m.extra[j];
+            bool           hit = false;
+            for (uint32_t b1 = 0u; b1 <= ej >> 14 && !hit; ++b1)
+            {
+                const float4 y = b1 ? m.more[(ej & 16383u) + b1 - 1u] : m.x[j];
+                for (uint32_t a = 0u; a <= ei >> 14; ++a) hit = hit || near(a ? m.more[(ei & 16383u) + a - 1u] : m.x[i], y);
+            }
+            if (!hit) continue;
+        }
         m.to[i] = 1u, m.to[j] = 1u;
         const uint32_t at = atomicAdd(&s_pick, 1u);
         if (at < uint32_t(v.capPick)) pick[at] = e;
@@ -1148,15 +1229,16 @@ __global__ void __launch_bounds__(kNbListThreads, 1) aaNbPruneKernel(AaWaterArra
     __syncthreads();
     if (t < kNbKinds)
     {
-        uint32_t at = 0u;
+        uint32_t at = 0u, rounds = 0u;
         for (int q = 0; q < kNbRow; ++q)
         {
             const int      c = q == 0 ? 0 : kNbRow - q; // the longest first
             const uint32_t n = s_class[t][c];
             s_class[t][c] = at, at += n;
+            rounds += (at + 31u) / 32u; // so many chunks have a column that is at least this long
             if (q == kNbRow / 2 - 1) s_long[t] = at;
         }
-        s_many[t] = at;
+        s_many[t] = at, s_rounds[t] = rounds;
     }
 
     // places in the order of the slots: units and waters in 12 bits, pairs in 20
@@ -1168,7 +1250,7 @@ __global__ void __launch_bounds__(kNbListThreads, 1) aaNbPruneKernel(AaWaterArra
         const uint32_t a    = s < ns ? m.len[2 * s] : 0u, c = s < ns ? m.len[2 * s + 1] : 0u;
         const bool     used = s < ns && m.to[s] != 0u;
         uint32_t       x    = (used ? 1u : 0u) + (((a & 0xffffu) + (a >> 16) + (c & 0xffffu) + (c >> 16)) << 12);
-        const uint32_t all  = aaShdScan(x, s_warp);
+        const uint32_t all  = aaNbScan(x, s_warp);
         x += sum, sum += all;
         if (s < ns)
         {
@@ -1218,35 +1300,47 @@ __global__ void __launch_bounds__(kNbListThreads, 1) aaNbPruneKernel(AaWaterArra
             m.len[2 * s] = places[0], m.len[2 * s + 1] = places[1];
         }
         __syncthreads();
-        next = cell[t < nCell ? t : 0];
-        for (int c = t; c < nCell; c += T)
+        // the same cells again: each partner goes to its place
+        const auto put = [&](const uint4& e, uint32_t mask, uint32_t water) { // `water`: which partners are waters if i is a unit
+            const uint32_t p[8] = {e.x & 0xffffu, e.x >> 16, e.y & 0xffffu, e.y >> 16, e.z & 0xffffu, e.z >> 16, e.w & 0xffffu, e.w >> 16};
+            const uint32_t low = mask & 127u, high = mask >> 7, in = low | high, from = m.from[p[0]];
+            uint32_t       to[7];
+#pragma unroll
+            for (int k = 0; k < 7; ++k) to[k] = m.to[p[k + 1]];
+            // four lists of i; which of them a partner goes to: `upper` 1, `other` 2
+            const uint32_t upper = high & ~(water ? 0u : low), other = water ? water : low & high;
+            const uint32_t n0 = __popc(in & ~upper & ~other), n1 = __popc(in & upper & ~other), n2 = __popc(in & ~upper & other), n3 = __popc(in & upper & other);
+            const uint32_t lo = n0 | n1 ? atomicAdd(&m.len[2 * p[0]], n0 | n1 << 16) : 0u, hi = n2 | n3 ? atomicAdd(&m.len[2 * p[0] + 1], n2 | n3 << 16) : 0u;
+            uint32_t       at0 = from + (lo & 0xffffu), at1 = from + (lo >> 16), at2 = from + (hi & 0xffffu), at3 = from + (hi >> 16);
+#pragma unroll
+            for (int k = 0; k < 7; ++k)
+            {
+                const uint32_t bit = 1u << k;
+                if (!(in & bit)) continue;
+                const uint32_t at = other & bit ? (upper & bit ? at3++ : at2++) : (upper & bit ? at1++ : at0++);
+                m.pair[at] = uint16_t(to[k]);
+            }
+        };
+        const uint4* const cellU2 = v.cell + size_t(s_brick) * v.capCells; // as `cell`, which would take two registers all the time
+        const uint4* const cellW2 = cellU2 + v.capCells - 1;
+        next = cellW2[t < nCellW ? -t : 0];
+        for (int c = t; c < nCellW; c += T)
         {
             const uint4 e = next;
-            next          = cell[c + T < nCell ? c + T : c];
-            const uint32_t p[8] = {e.x & 0xffffu, e.x >> 16, e.y & 0xffffu, e.y >> 16, e.z & 0xffffu, e.z >> 16, e.w & 0xffffu, e.w >> 16};
-            const uint32_t kinds = m.test[c];
-            if (!kinds) continue;
-            const bool     unit = int(p[0]) < wS;
-            uint64_t       many = 0u, was = 0u; // 16 bits per kind
-            const uint32_t from = m.from[p[0]];
-#pragma unroll
-            for (int pass = 0; pass < 2; ++pass)
-            {
-                if (pass)
-                {
-                    const uint32_t lo = uint32_t(many) ? atomicAdd(&m.len[2 * p[0]], uint32_t(many)) : 0u, hi = uint32_t(many >> 32) ? atomicAdd(&m.len[2 * p[0] + 1], uint32_t(many >> 32)) : 0u;
-                    was = uint64_t(hi) << 32 | lo;
-                }
-#pragma unroll
-                for (int k = 1; k < 8; ++k)
-                {
-                    const uint32_t q = kinds >> (2 * k - 2) & 3u;
-                    if (!q) continue;
-                    const uint32_t l = 16u * (q - 1u + (unit && int(p[k]) >= wS ? 2u : 0u));
-                    if (pass) m.pair[from + (uint32_t(was >> l) & 0xffffu)] = m.to[p[k]], was += uint64_t(1u) << l;
-                    else many += uint64_t(1u) << l;
-                }
-            }
+            next          = cellW2[c + T < nCellW ? -c - T : -c];
+            const uint32_t mask = m.test[v.capCells - 1 - c];
+            if (mask) put(e, mask, 0u);
+        }
+        next = cellU2[t < nCellU ? t : 0];
+        for (int c = t; c < nCellU; c += T)
+        {
+            const uint4 e = next;
+            next          = cellU2[c + T < nCellU ? c + T : c];
+            const uint32_t mask = m.test[c];
+            if (!mask) continue;
+            const uint32_t w = uint32_t(wS), water = 128u | (e.x >> 16 >= w ? 1u : 0u) | ((e.y & 0xffffu) >= w ? 2u : 0u) | (e.y >> 16 >= w ? 4u : 0u) | ((e.z & 0xffffu) >= w ? 8u : 0u)
+                | (e.z >> 16 >= w ? 16u : 0u) | ((e.w & 0xffffu) >= w ? 32u : 0u) | (e.w >> 16 >= w ? 64u : 0u);
+            put(e, mask, water); // the bit 128 says: i is a unit
         }
         for (uint32_t k = t; k < nPick; k += T)
         {
@@ -1271,29 +1365,69 @@ __global__ void __launch_bounds__(kNbListThreads, 1) aaNbPruneKernel(AaWaterArra
     }
     if (t == 0)
     {
-        uint32_t part[8], pairs = nPick / 4u; // cost of the special pairs, then of the columns
+        uint32_t part[8], pairs = nPick * 5u / 2u; // cost of the special pairs, then of the columns
 #pragma unroll
         for (int k = 0; k < kNbKinds; ++k)
         {
             part[k] = fits ? (s_many[k] + 31u) / 32u | (s_long[k] + 31u) / 32u << 16 : 0u;
-            pairs += aaNbCost(k) * ((s_many[k] + 31u) / 32u + (s_long[k] + 31u) / 32u);
+            pairs += aaNbCost(k) * s_rounds[k];
         }
         part[7]          = fits ? nPick : 0u;
-        v.inner[brick]   = fits ? make_int4(int(nActU), int(nActW), home.y, home.w) : make_int4(0, 0, 0, 0);
-        v.cost[brick]    = uint32_t(v.costHome[0] * home.y + v.costHome[1] * home.w + v.costSeen[0] * int(nActU) + v.costSeen[1] * int(nActW)) + uint32_t(v.costPairs) * pairs;
+        const int4 own   = v.home[brick]; // read again: registers are scarce
+        v.inner[brick]   = fits ? make_int4(int(nActU), int(nActW), own.y, own.w) : make_int4(0, 0, 0, 0);
+        v.cost[brick]    = uint32_t(v.costHome[0] * own.y + v.costHome[1] * own.w + v.costSeen[0] * int(nActU) + v.costSeen[1] * int(nActW)) + uint32_t(v.costPairs) * pairs;
         v.parts[2 * brick]     = make_uint4(part[0], part[1], part[2], part[3]);
         v.parts[2 * brick + 1] = make_uint4(part[4], part[5], part[6], part[7]);
         if (!fits) atomicOr(&d_acc->overflowFlags, int(kFlagListOverflow));
         __threadfence();
-        if (atomicAdd(v.done, 1) == v.nBricks - 1)
+        s_last = atomicAdd(v.done, 1) == v.nBricks - 1 ? 1u : 0u, s_least = 0xffffffffu, s_most = 0u;
+        if (s_last)
         {
             // the last block clears the flags: all others have read them by now
             *v.done = 0;
-            v.made[0] = when == kNbAlways ? 0 : v.made[0] + (when == kNbIfAny && rebuilt ? 1 : 0), v.made[1] = when == kNbAlways ? 0 : v.made[1] + 1;
+            v.made[0] = when == kNbAlways ? 0 : v.made[0] + (when == kNbIfAny && v.skinFlags[0] ? 1 : 0), v.made[1] = when == kNbAlways ? 0 : v.made[1] + 1;
             if (when != kNbIfPrune) v.skinFlags[0] = 0u, v.skinFlags[2] = 0u; // else the rebuild is still to come
             v.skinFlags[1] = 0u, v.skinFlags[3] = 0u;
             if (*v.stale) *v.stale = 0, atomicOr(&d_acc->overflowFlags, int(kFlagListStale));
         }
+    }
+    __syncthreads();
+    if (s_last == 0u) return;
+    // The last block also knows what all bricks cost. The force kernel gets the costly ones first; if it launches all at once, two for a multiprocessor,
+    // then the cheapest go where the costliest are. A sort by 256 classes of cost, any order inside a class.
+    __threadfence();
+    constexpr int                  kClass  = 256;
+    uint32_t* const                s_place = reinterpret_cast<uint32_t*>(aaShdMem);
+    const volatile uint32_t* const cost    = v.cost;
+    if (t < kClass) s_place[t] = 0u;
+    uint32_t least = 0xffffffffu, most = 0u;
+    for (int b = t; b < v.nBricks; b += T)
+    {
+        const uint32_t c = cost[b];
+        least = min(least, c), most = max(most, c);
+    }
+    atomicMin(&s_least, least), atomicMax(&s_most, most);
+    __syncthreads();
+    most = s_most;
+    const float per     = float(kClass - 1) / fmaxf(float(most - s_least), 1.0f);
+    const auto  classOf = [&](int b) { return min(int(float(most - cost[b]) * per), kClass - 1); };
+    for (int b = t; b < v.nBricks; b += T) atomicAdd(&s_place[classOf(b)], 1u);
+    __syncthreads();
+    if (t == 0)
+    {
+        uint32_t at = 0u;
+#pragma unroll 8
+        for (int q = 0; q < kClass; ++q)
+        {
+            const uint32_t n = s_place[q];
+            s_place[q] = at, at += n;
+        }
+    }
+    __syncthreads();
+    for (int b = t; b < v.nBricks; b += T)
+    {
+        const int r = int(atomicAdd(&s_place[classOf(b)], 1u));
+        v.launch[r < v.partnerFrom ? r : v.nBricks - 1 - (r - v.partnerFrom)] = uint32_t(b);
     }
 }
 

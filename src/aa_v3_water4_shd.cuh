@@ -73,6 +73,20 @@ struct AaNbWater // constants of the pair loops; charges times the Coulomb const
     AaNbWaterFit smooth;
 };
 
+// Mean of `error`, a force over r as a function of r^2, over all pairs of a uniform density with r^2 from x0 to x1: what it adds to the virial. The errors of
+// single pairs are small and have both signs, but this part of them grows with the number of pairs, so the constant term of a polynomial takes it out.
+template<class F>
+inline double aaNbMeanError(double x0, double x1, F&& error)
+{
+    double sum = 0.0, all = 0.0;
+    for (int k = 0; k < 400; ++k)
+    {
+        const double x = x0 + (x1 - x0) * (k + 0.5) / 400.0, w = x * std::sqrt(x); // r^2 4 pi r^2 dr
+        sum += w * error(x), all += w;
+    }
+    return sum / all;
+}
+
 // As aaShdMakeSmooth, for any two sites: qq with the Coulomb constant. The error counts as a share of the force between two charges of `unit`.
 template<int Degree>
 inline double aaNbMakeSmooth(AaShdSmooth<Degree>& fit, const AaPhysicsParams& p, double r0, double qq, double c6, double c12, double unit)
@@ -83,14 +97,21 @@ inline double aaNbMakeSmooth(AaShdSmooth<Degree>& fit, const AaPhysicsParams& p,
         fit = AaShdSmooth<Degree>{float(rc2), -1.0f, {}};
         return 0.0;
     }
-    double       c[Degree + 1];
-    const double error = aaShdFitPolynomial(c, x0, rc2, [&](double x) {
+    const auto force = [&](double x) {
         const double r = std::sqrt(x), x4 = 1.0 / (x * x * x * x), d = p.useForceSwitch ? std::max(r - double(p.rvdwSwitch), 0.0) : 0.0;
         return qq * (1.0 / (x * r) - aaShdErfForce(beta, x)) + c12 * (12.0 * x4 / (x * x * x) + (p.fsA12 + p.fsB12 * d) * d * d / r) - c6 * (6.0 * x4 + (p.fsA6 + p.fsB6 * d) * d * d / r);
-    }, [&](double x) { return x * std::sqrt(x) / unit; });
+    };
+    double       c[Degree + 1];
+    const double error = aaShdFitPolynomial(c, x0, rc2, force, [&](double x) { return x * std::sqrt(x) / unit; });
     fit.at = float(x0 + half), fit.most = float(rc2 - double(fit.at));
     double z = kShdForceScale;
     for (int k = 0; k <= Degree; ++k, z /= half) fit.c[k] = float(c[k] * z);
+    fit.c[0] = float(double(fit.c[0]) - aaNbMeanError(x0, rc2, [&](double x) { // with the coefficients as they are now, rounded
+        const double t = x - double(fit.at);
+        double       y = 0.0;
+        for (int k = Degree; k >= 0; --k) y = y * t + double(fit.c[k]);
+        return y - double(kShdForceScale) * force(x);
+    }));
     return error;
 }
 
@@ -137,6 +158,29 @@ inline bool aaNbAllInside(const AaPhysicsParams& p, const AaWaterModel& w, doubl
     return left(w.c6OO, w.c12OO, most) + left(w.c6OH, w.c12OH, most + w.dOH) + left(w.c6HH, w.c12HH, most + 2.0 * w.dOH) < 1.0e-4; // less than the rounding of a sum
 }
 
+// Largest error of the Ewald polynomial for the force, as a share of the force between two bare charges: 3e-7 for ewald-rtol = 1e-5, 1.3e-6 for 1e-6, but 6e-6
+// for 1e-7 and 2e-5 for 1e-8 (LYRA found errors of 5e-5 in the forces there). Who asks for a smaller tolerance does not want larger errors: refused.
+inline AaShdFit aaNbMakeFit(double beta, double rc2)
+{
+    AaShdFit   fit = aaShdMakeFit(beta, rc2);
+    const auto error = [&](double x) {
+        const double t = x * double(fit.scale) - 1.0;
+        double       y = 0.0;
+        for (int q = kShdDegree; q >= 0; --q) y = y * t + double(fit.force[q]);
+        return y - aaShdErfForce(beta, x);
+    };
+    fit.force[0] = float(double(fit.force[0]) - aaNbMeanError(0.0, rc2, error));
+    double most = 0.0;
+    for (int k = 1; k <= 500; ++k)
+    {
+        const double x = rc2 * k / 500.0;
+        most = std::max(most, std::fabs(error(x)) * x * std::sqrt(x));
+    }
+    if (!(most < 1.6e-6))
+        throw std::runtime_error("ewald-rtol is too small: beta * rcoulomb = " + std::to_string(beta * std::sqrt(rc2)) + ", and the pair forces are exact only up to 3.5, that is ewald-rtol = 1e-6");
+    return fit;
+}
+
 inline AaNbWater aaNbMakeWater(const AaPhysicsParams& p, const AaWaterModel& w, const AaShdFit& fit, const AaNbWaterFit& smooth)
 {
     AaNbWater    c{};
@@ -159,6 +203,10 @@ AA_D float aaNbLjPair(const AaNbLj& c, float rSwitch, float r2, float ri, bool i
     return fmaf(fmaf(c.lj12, ri6, -c.lj6), ri6 * ri2, fmaf(c.swB, d, c.swA) * (d * d * ri));
 }
 
+AA_D float3 aaNbSiteM(float a, const float3& o, const float3& h1, const float3& h2)
+{
+    return make_float3(fmaf(a, (h1.x - o.x) + (h2.x - o.x), o.x), fmaf(a, (h1.y - o.y) + (h2.y - o.y), o.y), fmaf(a, (h1.z - o.z) + (h2.z - o.z), o.z));
+}
 // Puts M in the place of O. The charges of a 4-site water are then where those of a 3-site water are.
 AA_D void aaNbToSite(float a, float (&x)[9])
 {
@@ -176,12 +224,30 @@ AA_D void aaNbFromSite(float a, float (&f)[9])
     }
 }
 
+// The three sites of a water i. As an array the compiler for sm_89 puts them into local memory. Reread: H1 and H2 are read from shared memory each time, for
+// loops that need the registers more than the time.
+template<bool Reread>
+struct AaNbSites
+{
+    float3       o, h1, h2; // with four sites o is M
+    const float* shared;
+    AA_D float3  operator()(int a) const
+    {
+        if constexpr (Reread)
+        {
+            const volatile float* const p = shared + 3 * a;
+            return a == 0 ? o : make_float3(p[0], p[1], p[2]);
+        }
+        else return a == 0 ? o : a == 1 ? h1 : h2;
+    }
+};
+
 // Pairs of one water i (positions x, forces f in integer units) with water j. `site(b)` returns the position of O, H1 or H2 of water j, `give(b, near, gx,
 // gy, gz)` takes the force of i on it with the opposite sign; near: the oxygens are nearer than kShdNear. One site of j after the other: with all of them
 // at once a thread needs more than the 64 registers that it has when two blocks of 512 threads share a multiprocessor.
-// Four sites: x holds M in the place of O (aaNbToSite) and f the force on it; `oxygen()` returns the position of the oxygen of i, fo is the force on it.
-template<bool EV, int Model, int Kind, class Oxygen, class Site, class Give>
-AA_D void aaNbWaterPair(const AaNbWater& c, const float (&x)[9], float (&f)[9], float (&fo)[3], float (&e)[3], Oxygen&& oxygen, Site&& site, Give&& give)
+// Four sites: x(0) is M instead of O and f holds the force on it; `oxygen()` returns the position of the oxygen of i, fo is the force on it.
+template<bool EV, int Model, int Kind, class Sites, class Oxygen, class Site, class Give>
+AA_D void aaNbWaterPair(const AaNbWater& c, const Sites& x, float (&f)[9], float (&fo)[3], float (&e)[3], Oxygen&& oxygen, Site&& site, Give&& give)
 {
     constexpr bool Smooth = (Kind == kNbMiddle || Kind == kNbFar) && !EV, Inside = Kind == kNbInside && !EV, Four = Model == kNbFour;
     constexpr int  from = Smooth && Kind == kNbFar ? 1 : 0; // far: only the hydrogens can be within the cutoff
@@ -202,7 +268,7 @@ AA_D void aaNbWaterPair(const AaNbWater& c, const float (&x)[9], float (&f)[9], 
         }
         fo[0] = fmaf(s, dx, fo[0]), fo[1] = fmaf(s, dy, fo[1]), fo[2] = fmaf(s, dz, fo[2]);
         o = make_float3(s * dx, s * dy, s * dz);
-        m = make_float3(fmaf(c.a, (y1.x - y0.x) + (y2.x - y0.x), y0.x), fmaf(c.a, (y1.y - y0.y) + (y2.y - y0.y), y0.y), fmaf(c.a, (y1.z - y0.z) + (y2.z - y0.z), y0.z));
+        m = aaNbSiteM(c.a, y0, y1, y2);
     }
 #pragma unroll
     for (int b = from; b < 3; ++b)
@@ -212,8 +278,9 @@ AA_D void aaNbWaterPair(const AaNbWater& c, const float (&x)[9], float (&f)[9], 
 #pragma unroll
         for (int a = from; a < 3; ++a)
         {
-            const float dx = x[3 * a] - y.x, dy = x[3 * a + 1] - y.y, dz = x[3 * a + 2] - y.z;
-            float       s;
+            const float3 z = x(a);
+            const float  dx = z.x - y.x, dy = z.y - y.y, dz = z.z - y.z;
+            float        s;
             if constexpr (Smooth) s = Kind == kNbFar ? aaShdSmoothForce(c.smooth.far, dx, dy, dz) : a + b == 0 ? aaShdSmoothForce(c.smooth.ff, dx, dy, dz) : (a == 0 || b == 0) ? aaShdSmoothForce(c.smooth.fh, dx, dy, dz) : aaShdSmoothForce(c.smooth.hh, dx, dy, dz);
             else
             {

@@ -66,20 +66,20 @@ Each term has exactly one owner.
 | Launch | When | Owner |
 |---|---|---|
 | 1. skin check, then the rebuild and prune kernels, which return at once if nobody asked | every 5 or 10 steps, and at each `nstlist` | ATLAS |
-| 2. pair forces | every step | ATLAS |
-| 3. bonded terms, with SOLIS's `locate` as guest | every step | KIRA |
-| 4. PME: forward, lines, backward | PME steps | SOLIS |
+| 2. bonded terms, with SOLIS's `locate` as guest | every step | KIRA |
+| 3. pair forces; on steps without energies the mesh of 4 runs inside, in blocks of its own, if it fits (`AaPmePhases`) | every step | ATLAS |
+| 4. PME: forward, lines, backward, unless 3 has done it | PME steps | SOLIS |
 | 5. coupled constraints, if there are any outside of stars | every step | KIRA |
 | 6. update: kick, drift, SETTLE, LINCS; clears `fNb`, counts the step | every step | KIRA |
 | 7. one thread: kinetic energy, COM velocity, barostat, record, thermostat of the next step; clears energies and virials, counts the step | coupling and energy steps | SOLIS, step loop |
 | 8. scale positions and velocities, remove COM velocity | barostat and COM steps | SOLIS |
 
-A normal step with PME therefore has 6 launches. What a step has to do is in `AaStepV3`, a kernel argument. The exact calls are in `.work/aa_v3/shared/engine_hooks.md`.
+A normal step with PME therefore has 3 launches, or 6 if the mesh doesn't fit into the pair forces. What a step has to do is in `AaStepV3`, a kernel argument. The exact calls are in `.work/aa_v3/shared/engine_hooks.md`.
 
 1. All launches go to **one stream**. No events, no second stream, no host work inside a graph. After each capture the step loop checks `roots == 1 && edges + 1 == nodes`.
 2. Grid sizes are fixed when memory is allocated. Lists that vary in length are walked inside the kernel.
 3. Force kernels only **add** to `fNb`. Only the update clears it, right after reading. So force kernels may share a launch in any combination.
-4. Two parts share a launch only if neither reads or adds to what the other writes, and neither reads what the other adds to. Each lane lists its launches in a `constexpr AaLaunchInfo` table outside `#ifdef __CUDACC__`. My test checks this rule on those tables.
+4. Two parts share a launch only if neither reads or adds to what the other writes, and neither reads what the other adds to. The only exception are the phases of the mesh inside the pair forces: a phase waits for the one before it, and a block only ever waits for blocks with smaller numbers, because a card starts the blocks of a launch in the order of their numbers. Each lane lists its launches in a `constexpr AaLaunchInfo` table outside `#ifdef __CUDACC__`. My test checks this rule on those tables.
 5. The update takes the mesh force as a template argument with `water(w, f[3])` and `solute(s)`, which give the plain force. `AaNoMesh` serves the steps without PME.
 6. r-RESPA works as in AA-V2: `nPme` 1 or 2, weight n in the kick (`AaStepV3::meshWeight`, applied by the update), constraint virial from the plain force. `fPme` always holds the plain mesh force.
 7. The barostat scales positions, velocities and box in one launch, after the update and never between skin check and forces.

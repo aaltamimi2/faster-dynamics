@@ -151,11 +151,13 @@ struct Recorder
 {
     struct Launch
     {
-        std::vector<const AaLaunchInfo*> parts;
+        std::vector<const AaLaunchInfo*> parts;    // side by side
         bool                             energies;
+        bool                             phases = false; // from the second part on, each one waits for the one before it (AaPmePhases)
     };
     std::vector<Launch> chain;
     bool                coupled = false; // constraints outside of stars
+    bool                joint   = false; // plain steps have the mesh inside the launch of the pair forces
     void add(const AaStepV3& k, std::initializer_list<const char*> names)
     {
         Launch l{ {}, k.energies };
@@ -169,7 +171,12 @@ struct Recorder
         if (k.rebuild) add(k, { "nb plan" }), add(k, { "nb sort" }), add(k, { "nb search" });
         add(k, { "nb prune" });
     }
-    void launchPairs(const AaStepV3& k) { add(k, { "nb forces" }); }
+    bool meshIsInside(const AaStepV3& k) const { return joint && k.mesh && !k.energies; }
+    void launchPairs(const AaStepV3& k)
+    {
+        if (meshIsInside(k)) add(k, { "nb forces", "pme forward", "pme lines", "pme backward" }), chain.back().phases = true;
+        else add(k, { "nb forces" });
+    }
     void launchBonded(const AaStepV3& k)
     {
         if (k.mesh) add(k, { "bonded", "pme locate (guest)" });
@@ -177,6 +184,7 @@ struct Recorder
     }
     void launchMesh(const AaStepV3& k)
     {
+        if (meshIsInside(k)) return;
         add(k, { "pme forward" }), add(k, { "pme lines" }), add(k, { "pme backward" });
         if (k.energies) add(k, { "pme store" });
     }
@@ -196,7 +204,7 @@ static void auditOrder()
     AaGroups g;
     g.nrdf[0] = 1e5, g.tauT[0] = 1.0;
     int most = 0;
-    for (int variant = 0; variant < 4; ++variant)
+    for (int variant = 0; variant < 8; ++variant)
     {
         r.nPme = 1 + variant % 2;
         const AaSchedule plan(r, g, 5, 10, {});
@@ -206,12 +214,12 @@ static void auditOrder()
         {
             const AaStepV3 k = plan.at(s);
             Recorder       c;
-            c.coupled = variant > 1;
+            c.coupled = variant & 2, c.joint = variant & 4;
             aaRunStep(k, plan.scalesV(s + 1), c);
             uint32_t fresh = 0; // written in this step
             for (const auto& l : c.chain)
             {
-                for (size_t a = 0; a < l.parts.size(); ++a)
+                for (size_t a = 0; a < (l.phases ? 1 : l.parts.size()); ++a)
                 {
                     for (size_t b = a + 1; b < l.parts.size(); ++b)
                         EXPECT(independent(*l.parts[a], *l.parts[b]), "%s and %s can't share a launch", l.parts[a]->name, l.parts[b]->name);
@@ -224,18 +232,20 @@ static void auditOrder()
                     // PME data must come from this step
                     const uint32_t mesh = kBufCharge | kBufSpec | kBufPot;
                     EXPECT((reads & mesh & ~fresh) == 0, "%s reads PME data of an old step at step %ld", p->name, long(s));
+                    if (l.phases) have |= p->writes | p->adds, fresh |= p->writes;
                 }
                 for (const AaLaunchInfo* p : l.parts) have |= p->writes | p->adds, fresh |= p->writes;
             }
-            if (!k.check && !k.tail() && k.mesh) EXPECT(c.chain.size() == size_t(6 + c.coupled), "%zu launches in a plain PME step", c.chain.size());
+            if (!k.check && !k.tail() && k.mesh) EXPECT(c.chain.size() == size_t((c.joint ? 3 : 6) + c.coupled), "%zu launches in a plain PME step", c.chain.size());
             most = std::max(most, int(c.chain.size()));
         }
     }
     // The two mistakes that this test has to find
     EXPECT(!independent(*launch("pme locate (guest)"), *launch("update")), "the test is blind: locate beside the update");
     EXPECT(!independent(*launch("tail"), *launch("nb forces")), "the test is blind: tail beside pair forces");
+    EXPECT(!independent(*launch("pme forward"), *launch("pme lines")), "the test is blind: phases of the mesh that don't wait");
     EXPECT(independent(*launch("nb forces"), *launch("bonded")), "pair forces and bonded terms may share a launch");
-    std::printf("  order: 6 launches in a plain PME step, at most %d; every buffer is written before it is read; guests are independent\n", most);
+    std::printf("  order: 6 launches in a plain PME step, 3 with the mesh inside the pair forces, at most %d; every buffer is written before it is read; guests are independent\n", most);
 }
 
 // ------------------------------------------------------------------------------------------------ 3. the tail

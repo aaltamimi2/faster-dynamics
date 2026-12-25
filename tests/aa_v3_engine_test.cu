@@ -10,6 +10,7 @@
 //                                             VX VY VZ: so many nm of vacuum, for slabs and droplets
 //   engine_test FILE.tpr copies X Y Z [fast]  X * Y * Z copies side by side, up to 2^21 atoms: forces, energies and virial against one copy in FP64; not `fast`:
 //                                             the lists, too
+//   engine_test FILE.tpr inside    forces of plain steps with the mesh inside the launch of the pair forces against the mesh by itself. Bit for bit on the CPU
 //   engine_test FILE.tpr time STEPS [X Y Z]   speed;  profile STEPS [X Y Z]  time of every group of launches
 //   engine_test FILE.tpr energies STEPS EVERY nve|nvt|npt [WARM]   is the energy conserved? After WARM steps as the file has them.
 //   engine_test FILE.tpr fill REBUILDS [STEPS]  how full the buffers of the pair lists get while the bricks change; STEPS between two rebuilds, 0: no atom moves
@@ -348,6 +349,38 @@ static int graphs(const std::string& folder, int n)
     return g_bad != 0;
 }
 
+static int inside(const char* file)
+{
+    const AaSystem s = aaLoadTpr(file);
+    AaMd           e;
+    e.allocate(s, aaThisCard(), {});
+    e.start();
+    line("0: plain steps have the mesh inside", e.meshIsInside(AaStepV3{}) ? 0.0 : 1.0, 0.0);
+    AaFrame f[3];
+    for (int way = 0; way < 3; ++way) // by itself, inside, by itself
+    {
+        e.joint = way == 1;
+        for (int i = 0; i < 3; ++i) // does a step leave everything as the next one needs it?
+        {
+            e.clearForces();
+            e.plainForces(1);
+        }
+        e.copyState(0, 1, false, true);
+        f[way] = e.frame(0);
+    }
+    e.checkFlags();
+    double sum = 0.0, worst[3] = {};
+    for (size_t i = 0; i < f[0].f.size(); ++i)
+    {
+        sum += double(f[0].f[i]) * double(f[0].f[i]);
+        for (int way = 1; way < 3; ++way) worst[way] = std::max(worst[way], std::abs(double(f[way].f[i]) - double(f[0].f[i])));
+    }
+    const double rms = std::sqrt(3.0 * sum / double(f[0].f.size()));
+    line("largest difference of a force, relative to the rms force", worst[1] / rms, 5e-6);
+    line("the same between two runs with the mesh by itself", worst[2] / rms, 5e-6);
+    return g_bad != 0;
+}
+
 int main(int argc, char** argv)
 {
     if (argc < 3) return 2;
@@ -360,6 +393,7 @@ int main(int argc, char** argv)
                                : what == "overlaps"           ? overlaps(argv[1])
                                : what == "npt" && argc > 3    ? npt(argv[1], argv[3])
                                : what == "graphs"             ? graphs(argv[1], number(3, 60))
+                               : what == "inside"             ? inside(argv[1])
                                : what == "lists"              ? lists(argv[1], number(3, 20), argc > 4 ? std::atof(argv[4]) : 1.0, { real(5), real(6), real(7) })
                                : what == "copies" && argc > 5 ? copies(argv[1], number(3, 1), number(4, 1), number(5, 1), argc < 7)
                                : what == "profile"            ? profile(argv[1], number(3, 500), number(4, 1), number(5, 1), number(6, 1))

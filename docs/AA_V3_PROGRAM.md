@@ -1,7 +1,7 @@
 # `aa_v3_md`: all-atom molecular dynamics on one GPU
 
 Runs GROMACS input for proteins, membranes, micelles and small molecules in water, up to 2,000,000 atoms. Everything of a step runs on the card, in CUDA graphs of one chain.
-Built for sm_70 to sm_90 (V100 to H100, RTX 20 to RTX 40); RTX 20 cards have less shared memory and end at about 1,100,000 atoms. **Real cards so far: RTX 4080 only.**
+Built for sm_70 to sm_90 (V100 to H100, RTX 20 to RTX 40); RTX 20 cards have less shared memory and end at about 1,100,000 atoms. **Real cards so far: RTX 4080 and V100.**
 
 ```bash
 aa_v3_md -s md.tpr -deffnm md                                   # a run input file of gmx grompp, GROMACS 2020 to 2026
@@ -17,7 +17,7 @@ aa_v3_md ... -cpi -maxh 24                                      # for a queue: g
 | Bonded terms | bonds 1 and 5, angles 1 and 5, dihedrals 1, 2, 3, 4, 5 and 9, `cmap` 1, pairs 1 and 2, position restraints (`refcoord-scaling` no, com, all), dihedral restraints |
 | Water | one model per system, rigid: TIP3P (also with Lennard-Jones on H, as in CHARMM), SPC, SPC/E, and four sites: TIP4P, TIP4P-Ew, TIP4P/2005, OPC. No water at all is fine, too |
 | Constraints | `none`, `h-bonds`, `all-bonds` (LINCS); water with SETTLE |
-| Electrostatics | PME, order 4, 12 to 256 points per edge, every step or every second one (`mts`, or `-npme 2`) |
+| Electrostatics | PME, order 4, 12 to 256 points per edge, an even number along z (grompp picks 25 for edges near 3 nm: set `fourier-nz = 28`), every step or every second one (`mts`, or `-npme 2`) |
 | Cutoff | `rcoulomb = rvdw`; potential-shift, force-switch or none; `DispCorr` no, Ener, EnerPres |
 | Coupling | V-rescale (up to 8 groups), C-rescale (isotropic, semi-isotropic), or none; `comm-mode` linear (up to 4 groups) or none |
 | Box | rectangular, every edge at least twice the cutoff plus about 0.6 nm; vacuum above a slab or around a droplet is fine |
@@ -54,8 +54,28 @@ The `.mdp` files need `tcoupl = v-rescale` and `pcoupl = C-rescale`. Where yours
 
 A box that changes during equilibration needs no care: when an edge has become 1 % shorter (or 5 % longer), the program plans its lists anew, with a note in the log.
 
+## Speed
+Whole steps with lists and coupling, measured on 2026-12-24, one run each; cutoffs and meshes as the inputs have them. Writing energies and trajectories costs DHFR another 2 %.
+
+| System | Atoms | Time step | RTX 4080 | V100 |
+|---|---|---|---|---|
+| Crambin in water | 19,605 | 2 fs | 2,920 ns/day | 940 ns/day |
+| One surfactant (DDAO) in water | 21,089 | 2 fs | 3,250 | 1,180 |
+| The same with heavy hydrogens | 21,089 | 4 fs | 5,670 | |
+| OPC water, 4 sites | 23,496 | 2 fs | 3,590 | |
+| DHFR in water | 23,716 | 2 fs | 2,900 | 900 |
+| GBP in water | 69,866 | 2 fs | 980 | 335 |
+| Maltoporin in a CHARMM-GUI membrane | 138,195 | 4 fs | 470 | |
+| Aquaporin in a membrane, two copies | 219,984 | 2.5 fs | 210 | |
+| Ion channel in a membrane, two copies | 283,354 | 2.5 fs | 300 | |
+| EGFR in a membrane | 465,399 | 2 fs | 92 | |
+| STMV, a virus with RNA (first 500 steps) | 1,066,628 | 2 fs | 42 | |
+| 640 copies of a small peptide in water (first 100 steps) | 2,007,040 | 2 fs | 32 | |
+
+`AA_JOINT=0` in the environment runs the PME mesh in kernels of its own instead of inside the pair forces. That is slower and only meant for comparisons.
+
 ## How it was checked
-- `tests/aa_v3_stock_parity.py`: 32 systems and settings against double precision GROMACS over two steps: forces, energies, pressure tensor, box, and the same from text files.
+- `tests/aa_v3_stock_parity.py`: 32 systems and settings against double precision GROMACS over two steps: forces, energies, pressure tensor, box, and the same from text files. The RTX 4080 passes all 32, the V100 the 23 it has run so far.
 - The same comparison with files that others have made: a CHARMM-GUI membrane with maltoporin (138,195 atoms, stages 6.1, 6.3 and 7), RNase (24,040) and villin (5,006) of the public GROMACS benchmark set.
 - `tests/aa_v3_engine_test.cu`: every kernel in the step loop, graphs against single launches, pair lists of every step against a search over all pairs, up to 2,007,040 atoms.
 - `tests/aa_v3_program_test.py`: restarts, a shrinking box, lists that overflow or are too small from the start, the seven runs of a CHARMM-GUI membrane. `tests/aa_v3_blowup_test.cu`: 14 ways to break a run; it stops within 10 steps and touches no foreign memory.

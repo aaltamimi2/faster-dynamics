@@ -100,7 +100,7 @@ struct Plan
     int row;              // length of a row in shared memory, with 'spill': odd, so that a warp hits all banks
     int rows;             // of a block: ny of a plane, beamX*beamY of a beam
     int beamX,beamY;      // 0: planes
-    int stride;           // distance of two x planes of the spectrum in memory: whole cache lines
+    int stride;           // distance of two x planes of the spectrum in memory: whole blocks of 2*lines lines
     int lines,shift;      // lines along x (with beams also along y) in one block, 2^shift
     int edgeX,edgeY;      // positions of the highest frequencies nx/2 and ny/2
     unsigned perRows,perHalf,perColumns,perUsed,perBeamX,perBeamY; // reciprocals of rows, half, columns, half+1, beamX and beamY
@@ -210,7 +210,7 @@ inline bool plan(Plan& f,int nx,int ny,int nz,std::size_t limit,bool withBeams=f
     f.nx=nx; f.ny=ny; f.half=nz/2;
     f.columns=withBeams ? (f.half+4)/4*4 : f.half+1;
     f.row=(f.half+spill)|1;
-    f.stride=(ny*f.columns+15)/16*16;
+    f.stride=(ny*f.columns+31)/32*32;
     f.shift=std::max(nx,ny)<=256 ? 4 : 3;
     f.lines=1<<f.shift;
     f.rows=ny;
@@ -873,11 +873,11 @@ AA_HD Reading readInBeam(const Plan& f,int firstX,int firstY,int firstZ,const fl
 // f.lines neighboring lines along x, or along y with beams. Shared memory: the points, the turns, then for the solver one entry of 'axis' (wave
 // number and influence) for every position on x. 'step': distance of the points of a line in the spectrum.
 // Steps of a block, separated by barriers:
-//   along x  begin, forward from 1 to inner, middle, backward from inner to 1, end. With 'Apart' the influence function has the middle for
-//            itself: 'solve' is then called once per point and may add up energies. Otherwise it is applied between the last pass forward and
-//            the first one backward, without a barrier.
+//   along x  begin, forward from 1 to n, middle, backward from n to 1, end; n=a.passes-2. With 'Apart' n=a.passes-1, and the influence
+//            function has the middle for itself: 'solve' is then called once per point and may add up energies. Otherwise it is applied
+//            between the last pass forward and the first one backward, without a barrier.
 //   along y  begin, forward from 1 to a.passes-2, leave / enter, backward from a.passes-2 to 1, end
-struct Line
+template<int Threads=lineThreads> struct Line
 {
     const Plan& f;
     const Axis& a;
@@ -887,32 +887,31 @@ struct Line
     AA_HD int points() const { return a.n*f.lines; }
     AA_HD Layout all() const { return {f.lines,1U<<(32-f.shift),1,f.lines,used}; }
     AA_HD float2* turn() const { return s+points(); }
-    template<bool Apart> AA_HD int inner() const { return a.passes-(Apart ? 1 : 2); }
     AA_HD void begin(const float2* spectrum,const float2* tables,const float2* axis) const
     {
-        pass<-1,memory,shared>(a.pass[0],all(),s,spectrum,nullptr,step,tables,thread,lineThreads);
-        fetch(tables,turn(),a.n,thread,lineThreads);
-        if(axis) fetch(axis,turn()+a.n,a.n,thread,lineThreads);
+        pass<-1,memory,shared>(a.pass[0],all(),s,spectrum,nullptr,step,tables,thread,Threads);
+        fetch(tables,turn(),a.n,thread,Threads);
+        if(axis) fetch(axis,turn()+a.n,a.n,thread,Threads);
     }
-    AA_HD void leave(float2* spectrum) const { pass<-1,shared,memory>(a.pass[a.passes-1],all(),s,nullptr,spectrum,step,turn(),thread,lineThreads); }
+    AA_HD void leave(float2* spectrum) const { pass<-1,shared,memory>(a.pass[a.passes-1],all(),s,nullptr,spectrum,step,turn(),thread,Threads); }
     AA_HD void enter(const float2* spectrum,const float2* tables) const
     {
-        pass<1,memory,shared>(a.pass[a.passes-1],all(),s,spectrum,nullptr,step,tables,thread,lineThreads);
-        fetch(tables,turn(),a.n,thread,lineThreads);
+        pass<1,memory,shared>(a.pass[a.passes-1],all(),s,spectrum,nullptr,step,tables,thread,Threads);
+        fetch(tables,turn(),a.n,thread,Threads);
     }
-    AA_HD void forward(int i) const { pass<-1,shared,shared,mostLast>(a.pass[i],all(),s,nullptr,nullptr,0,turn(),thread,lineThreads); }
+    AA_HD void forward(int i) const { pass<-1,shared,shared,mostLast>(a.pass[i],all(),s,nullptr,nullptr,0,turn(),thread,Threads); }
     template<bool Apart,class Solve> AA_HD void middle(Solve&& solve) const
     {
         const float2* wave=turn()+a.n;
         const int line=thread&(f.lines-1);
         if constexpr(Apart)
         {
-            for(int i=thread;i<points();i+=lineThreads) solve(i>>f.shift,line,wave[i>>f.shift],s[i]);
+            for(int i=thread;i<points();i+=Threads) solve(i>>f.shift,line,wave[i>>f.shift],s[i]);
         }
         else withRadix<mostLast>(a.pass[a.passes-1].radix,[&](auto radix) {
             constexpr int R=decltype(radix)::value;
             const int total=f.lines*a.pass[a.passes-1].count;
-            for(int b=thread;b<total;b+=lineThreads)
+            for(int b=thread;b<total;b+=Threads)
             {
                 const int first=(b>>f.shift)*R;
                 float2* at=s+first*f.lines+line;
@@ -928,8 +927,8 @@ struct Line
             }
         });
     }
-    AA_HD void backward(int i) const { pass<1,shared,shared,mostLast>(a.pass[i],all(),s,nullptr,nullptr,0,turn(),thread,lineThreads); }
-    AA_HD void end(float2* spectrum) const { pass<1,shared,memory>(a.pass[0],all(),s,nullptr,spectrum,step,turn(),thread,lineThreads); }
+    AA_HD void backward(int i) const { pass<1,shared,shared,mostLast>(a.pass[i],all(),s,nullptr,nullptr,0,turn(),thread,Threads); }
+    AA_HD void end(float2* spectrum) const { pass<1,shared,memory>(a.pass[0],all(),s,nullptr,spectrum,step,turn(),thread,Threads); }
 };
 } // namespace gmx5x::aa::v3::fft
 #undef AA_FFT_UNROLL

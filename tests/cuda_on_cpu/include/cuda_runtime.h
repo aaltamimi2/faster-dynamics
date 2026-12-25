@@ -12,6 +12,9 @@
 // Scatter: with CUDA_ON_CPU_SCATTER=SEED the blocks of every kernel, and the threads of every block between two barriers, run in a
 // random order. Atomic sums then round differently in every run, and atomic counters hand out other places, as on a GPU.
 //
+// Blocks that wait for other blocks of the launch: a wait loop has to call __nanosleep(). The block then ends there and starts again from its first
+// line after all the others, so it must not have written anything before. If every block that is left waits, the program aborts.
+//
 // Streams: with CUDA_ON_CPU_ORDER unset, work runs when it is submitted. With "main-last", "side-last" or
 // "random:SEED", work on all streams waits until the host synchronizes and then runs in another order that the event
 // records and waits allow, one kernel at a time. A missing wait between two streams then changes the result.
@@ -134,6 +137,8 @@ struct Machine
     bool                  scatter = false;
     std::mt19937          rng;
     std::vector<int>      turn; // order of the threads
+    bool                  putOff = false; // the running block waits for another one
+    long                  putOffs = 0;
     Machine()
     {
         if (const char* seed = std::getenv("CUDA_ON_CPU_SCATTER")) { scatter = true; rng.seed(std::stoul(seed)); }
@@ -170,6 +175,13 @@ inline void waitFor(const Barrier& b, long generation)
     cuda_on_cpu_switch(&f.sp, m.scheduler);
     std::fflush(nullptr);
     std::_Exit(134); // like abort(), but without a core dump
+}
+inline void waitForOtherBlocks()
+{
+    auto& m  = machine();
+    m.putOff = true;
+    ++m.putOffs;
+    cuda_on_cpu_switch(&m.fibers[m.current].sp, m.scheduler);
 }
 inline void blockBarrier()
 {
@@ -265,6 +277,7 @@ inline void runBlock(int threads)
             threadIdx.y = t / blockDim.x % blockDim.y;
             threadIdx.z = t / blockDim.x / blockDim.y;
             cuda_on_cpu_switch(&m.scheduler, f.sp);
+            if (m.putOff) { return; }
             progress = true;
             left += f.alive;
         }
@@ -439,11 +452,17 @@ struct Bound
             m.body   = [&] { run(args...); };
             std::vector<int> order;
             m.order(order, blocks);
-            for (const long b : order)
+            for (std::size_t i = 0, last = 0; i < order.size(); ++i) // last: behind the last block that has done its work
             {
+                const long b = order[i];
                 if (blockFilter() && !blockFilter()(label, b)) continue;
                 blockIdx = dim3(b % g.x, b / g.x % g.y, b / g.x / g.y);
                 runBlock(int(threads));
+                if (!m.putOff) { last = order.size(); continue; }
+                m.putOff = false;
+                if (last && i >= last) { die("every block that is left waits for another one"); }
+                if (!last) { last = order.size(); }
+                order.push_back(int(b));
             }
         });
     }
@@ -471,6 +490,8 @@ inline long launchesOf(const void* kernel)
 inline void __syncthreads() { cuda_on_cpu::blockBarrier(); }
 inline void __syncwarp(unsigned mask = 0xffffffffU) { cuda_on_cpu::warpOp(mask, nullptr, 0, false); }
 inline void __threadfence() {}
+#define CUDA_ON_CPU_WAITS 1
+inline void __nanosleep(unsigned) { cuda_on_cpu::waitForOtherBlocks(); }
 //! Every lane reports itself as the only active one, a legal outcome that takes the slow path of its callers
 inline unsigned __activemask() { return 1U << (cuda_on_cpu::machine().current & 31); }
 inline unsigned __ballot_sync(unsigned mask, bool p)

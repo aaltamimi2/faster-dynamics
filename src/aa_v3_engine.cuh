@@ -19,6 +19,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdlib>
 #include <map>
 #include <numeric>
 #include <stdexcept>
@@ -130,8 +131,8 @@ template<class Parts>
 void aaRunForces(const AaStepV3& k, Parts& p)
 {
     if (k.check || k.rebuild) p.launchLists(k);
-    p.launchPairs(k);
     p.launchBonded(k); // with the first PME kernel as guest on steps with k.mesh
+    p.launchPairs(k);  // on plain steps with the other PME kernels inside, if they fit in there
     if (k.mesh) p.launchMesh(k);
 }
 template<class Parts>
@@ -687,6 +688,15 @@ public:
         aaRunForces(k, *this);
         AA_V3_CHECK(cudaGetLastError());
     }
+    // A plain step without its update, for a comparison of the mesh inside and outside of the pair forces. frame() finds the mesh forces in fPme.
+    void plainForces(int64_t step)
+    {
+        AaStepV3 k = outputStep(step);
+        k.energies = k.virial = false;
+        aaRunForces(k, *this);
+        mesh.store(W_, S_, stream_);
+        AA_V3_CHECK(cudaGetLastError());
+    }
     void finishStep(int64_t step)
     {
         AaStepV3 k = outputStep(step);
@@ -821,7 +831,7 @@ public:
             { kFlagConstraint, "a constraint is more than 1 % off" },
             { kFlagBoxChange, "the box has changed more than lists or mesh allow" },
             { kFlagFrameJump, "an atom has jumped to another periodic image" },
-            { kFlagPmePhase, "the PME steps are out of phase" },
+            { kFlagPmePhase, "the PME steps are out of phase, or the mesh has waited in vain inside the pair forces (AA_JOINT=0 in the environment runs it by itself)" },
         };
         std::string m = "the simulation stopped (flags " + std::to_string(flags) + ")", between = ": ";
         for (const auto& n : names)
@@ -832,19 +842,25 @@ public:
     }
 
     // ------------------------------------------------------------------------------------------ the launches, called by aaRunStep
+    // On plain steps the mesh runs in blocks of its own inside the launch of the pair forces, see AaPmePhases. AA_JOINT=0 in the environment: always by itself.
+    bool joint = !(std::getenv("AA_JOINT") && std::getenv("AA_JOINT")[0] == '0');
+    bool meshIsInside(const AaStepV3& k) const { return joint && k.mesh && !k.energies && mesh.fitsInto(pairs.forceThreads(), pairs.forceBytes()); }
     void launchLists(const AaStepV3& k) { pairs.enqueueLists(k, stream_); }
     void launchPairs(const AaStepV3& k)
     {
         AaStepV3 q = k;
         q.energies = k.energies && !(k.virial && virialKernel);
-        pairs.enqueueForces(q, stream_);
+        pairs.enqueueForces(q, stream_, mesh.phases(meshIsInside(k), d_box_, d_acc_, pairs.view().nBricks, card_.sms * pairs.bricksPerSm()));
     }
     void launchBonded(const AaStepV3& k)
     {
         if (k.mesh) bonded.enqueue(S_, d_box_, k.energies, d_acc_, stream_, mesh.locate(W_, S_, d_box_));
         else bonded.enqueue(S_, d_box_, k.energies, d_acc_, stream_);
     }
-    void launchMesh(const AaStepV3& k) { mesh.enqueue(k, W_, S_, d_box_, d_acc_, stream_); }
+    void launchMesh(const AaStepV3& k)
+    {
+        if (!meshIsInside(k)) mesh.enqueue(k, W_, S_, d_box_, d_acc_, stream_);
+    }
     void launchUpdate(const AaStepV3& k)
     {
         const auto go = [&](const auto& m) {

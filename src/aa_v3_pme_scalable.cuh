@@ -7,6 +7,7 @@
 //   lines      influence function, energy and virial on energy steps
 //   backward   spectrum -> potential -> forces, in the order of the lists: four partial sums for every charge with planes, otherwise its force
 //   update     KIRA's launch adds these up through AaMeshForce; on energy steps aaPmeStoreKernel writes them to fPme first
+// On steps without energies forward, lines and backward run as blocks in the launch of the pair forces if they fit in there (AaPmePhases).
 // The step loop uses class AaMesh at the end of this file.
 //
 // Three ways, see aa_v3_mesh_fft.hpp. All stock mesh sizes have one of the first two:
@@ -251,6 +252,7 @@ struct AaPmeDev // every pointer is fixed for the life of the captured graphs
     float2*        d_spectrum = nullptr;
     float*         d_mesh     = nullptr; // CuFft only: charges, then the potential
     int*           d_flags    = nullptr; // what 'locate' has found, for overflowFlags
+    int*           d_done     = nullptr; // [2] AaPmePhases: blocks of 'forward' and of 'lines' that have finished in this step
     float2*        d_wave     = nullptr; // [3][kMeshAxisMax] by position in the spectrum: wave number in 1/nm, influence function of the axis
     float4*        d_waveBox  = nullptr; // the box d_wave belongs to; .w: 1 if it has to be renewed for the box of this step
     const int*     d_frequency = nullptr; // [3][kMeshAxisMax]
@@ -342,6 +344,7 @@ struct AaPmeLocate
         {
             const float4 old = *p.d_waveBox;
             *p.d_waveBox     = make_float4(box.x, box.y, box.z, old.x == box.x && old.y == box.y && old.z == box.z ? 0.0f : 1.0f);
+            p.d_done[0] = p.d_done[1] = 0;
         }
         uint4 e[3]      = {};
         int   charge[3] = { -1, -1, -1 };
@@ -454,12 +457,12 @@ AA_D int aaPmeAgain(int v)
     asm volatile("" : "+r"(v));
     return v;
 }
+// Block `block` of p.lists, with f.threads threads and fft::planeBytes(f) of shared memory
 template<bool Beams>
-__global__ void __launch_bounds__(fft::planeThreads, 2) aaPmeForwardKernel(const AaPmeDev p, AaAccumulators* __restrict__ d_acc)
+AA_D void aaPmeForward(const AaPmeDev& p, AaAccumulators* __restrict__ d_acc, const int block)
 {
     extern __shared__ float2     s_mesh[];
-    const fft::Plan&             f     = p.f;
-    const int                    block = blockIdx.x;
+    const fft::Plan&             f = p.f;
     const fft::Work<Beams>       work{ f, int(threadIdx.x), s_mesh };
     [[maybe_unused]] AaPmeBeam   beam{ 0, 0 };
     int                          count[4];
@@ -543,7 +546,12 @@ __global__ void __launch_bounds__(fft::planeThreads, 2) aaPmeForwardKernel(const
         beam = aaPmeBeam(f, aaPmeAgain(block));
     }
     work.leave(p.d_spectrum + size_t(Beams ? beam.x : block) * f.stride + size_t(Beams ? beam.y : 0) * f.columns);
-    aaPmeWaveTable(p, block + int(threadIdx.x) * int(gridDim.x));
+    aaPmeWaveTable(p, block + int(threadIdx.x) * p.lists);
+}
+template<bool Beams>
+__global__ void __launch_bounds__(fft::planeThreads, 2) aaPmeForwardKernel(const AaPmeDev p, AaAccumulators* __restrict__ d_acc)
+{
+    aaPmeForward<Beams>(p, d_acc, blockIdx.x);
 }
 
 // --------------------------------------------------------------------------------------------------------------------- lines
@@ -645,9 +653,9 @@ AA_D void aaPmeAddTotals(AaPmePair (&t)[8], AaAccumulators* d_acc)
         aaAtomicAddDouble(threadIdx.x == 0 ? &d_acc->energy[kEnerPmeRecip] : &d_acc->virialPme[threadIdx.x - 1], all);
     }
 }
-// 3 blocks per SM instead of 4 with energies: 80 registers instead of 64, because the sums don't fit beside radix 13 (spills on sm_90)
-template<bool CalcEV>
-__global__ void __launch_bounds__(fft::lineThreads, (CalcEV ? 3 : 4)) aaPmeLinesKernel(const AaPmeDev p, AaAccumulators* __restrict__ d_acc)
+// Block `block` of `blocks`, with Threads threads for f.lines lines and fft::lineBytes(f, f.nx, 2) of shared memory
+template<bool CalcEV, int Threads>
+AA_D void aaPmeLines(const AaPmeDev& p, AaAccumulators* __restrict__ d_acc, const int block, const int blocks)
 {
     extern __shared__ float2 s_line[];
     const fft::Plan&         f    = p.f;
@@ -655,7 +663,7 @@ __global__ void __launch_bounds__(fft::lineThreads, (CalcEV ? 3 : 4)) aaPmeLines
     bool                     used; // the other lines only fill a cache line
     float                    waveY, waveZ, across, scale;
     const auto               modes = [&] {
-        const int line = blockIdx.x * f.lines + (threadIdx.x & (f.lines - 1));
+        const int line = block * f.lines + (threadIdx.x & (f.lines - 1));
         y = fft::quotient(line, f.perColumns), z = line - y * f.columns;
         used = y < f.ny && z <= f.half;
         const float2 v = used ? p.d_wave[kMeshAxisMax + y] : make_float2(0.0f, 0.0f), w = used ? p.d_wave[2 * kMeshAxisMax + z] : v;
@@ -665,7 +673,7 @@ __global__ void __launch_bounds__(fft::lineThreads, (CalcEV ? 3 : 4)) aaPmeLines
     {
         modes();
     }
-    for (int i = blockIdx.x * fft::lineThreads + threadIdx.x; i < p.lists; i += gridDim.x * fft::lineThreads)
+    for (int i = block * Threads + threadIdx.x; i < p.lists; i += blocks * Threads)
     {
         int* counted = p.d_count + size_t(i) * kMeshCounterStep; // 'forward' is done with the lists
         counted[0] = counted[1] = 0;
@@ -674,34 +682,42 @@ __global__ void __launch_bounds__(fft::lineThreads, (CalcEV ? 3 : 4)) aaPmeLines
     const auto solve = [&](int x, int, float2 u, float2& value) {
         value = used ? aaPmeMode<CalcEV>(value, u, across, scale, p.piBeta2, x == f.edgeX, sum) : make_float2(0.0f, 0.0f);
     };
-    const fft::Line lines{ f, f.x, f.stride, f.lines, int(threadIdx.x), s_line };
-    float2*         at    = p.d_spectrum + size_t(blockIdx.x) * f.lines;
-    const int       inner = lines.inner<CalcEV>();
-    lines.begin(at, p.d_turnsX, p.d_wave);
-    for (int i = 1; i <= inner; ++i)
+    // Inside the pair forces every pass gets its numbers anew. Otherwise the compiler keeps sums of them over all passes, and there is no register for that.
+    const auto again = [](int v) { return Threads == fft::lineThreads ? v : aaPmeAgain(v); };
+    const auto lines = [&] { return fft::Line<Threads>{ f, f.x, f.stride, f.lines, again(threadIdx.x), s_line }; };
+    const auto inner = [&] { return again(f.x.passes) - (CalcEV ? 1 : 2); };
+    const auto at    = [&] { return p.d_spectrum + size_t(again(block)) * f.lines; };
+    lines().begin(at(), p.d_turnsX, p.d_wave);
+    for (int i = 1, last = inner(); i <= last; ++i)
     {
         __syncthreads();
-        lines.forward(i);
+        lines().forward(i);
     }
     __syncthreads();
     if constexpr (CalcEV)
     {
         modes();
     }
-    lines.middle<CalcEV>(solve);
+    lines().template middle<CalcEV>(solve);
     if constexpr (CalcEV) // before the way back, which needs the registers
     {
         AaPmePair t[8];
         aaPmeModeTotals(sum, waveY, waveZ, y == f.edgeY, z == f.half, z == 0 || z == f.half ? 0.5f : 1.0f, t);
-        aaPmeAddTotals<fft::lineThreads / 32>(t, d_acc);
+        aaPmeAddTotals<Threads / 32>(t, d_acc);
     }
-    for (int i = inner; i > 0; --i)
+    for (int i = inner(); i > 0; --i)
     {
         __syncthreads();
-        lines.backward(i);
+        lines().backward(i);
     }
     __syncthreads();
-    lines.end(at);
+    lines().end(at());
+}
+// 3 blocks per SM instead of 4 with energies: 80 registers instead of 64, because the sums don't fit beside radix 13 (spills on sm_90)
+template<bool CalcEV>
+__global__ void __launch_bounds__(fft::lineThreads, (CalcEV ? 3 : 4)) aaPmeLinesKernel(const AaPmeDev p, AaAccumulators* __restrict__ d_acc)
+{
+    aaPmeLines<CalcEV, fft::lineThreads>(p, d_acc, blockIdx.x, gridDim.x);
 }
 
 // Beams only: the lines along y, a block for f.lines neighbouring columns of a plane
@@ -711,7 +727,7 @@ __global__ void __launch_bounds__(fft::lineThreads, 4) aaPmeLinesYKernel(const A
     extern __shared__ float2 s_line[];
     const fft::Plan&         f      = p.f;
     const int                groups = (f.half + f.lines) / f.lines, x = blockIdx.x / groups, group = blockIdx.x - x * groups;
-    const fft::Line          lines{ f, f.y, f.columns, min(f.lines, f.half + 1 - group * f.lines), int(threadIdx.x), s_line };
+    const fft::Line<>        lines{ f, f.y, f.columns, min(f.lines, f.half + 1 - group * f.lines), int(threadIdx.x), s_line };
     float2*                  at   = p.d_spectrum + size_t(x) * f.stride + group * f.lines;
     const int                last = f.y.passes - 1;
     if constexpr (Sign < 0)
@@ -745,11 +761,9 @@ AA_D float4 aaPmePart(const fft::Reading& r, float q, const float3& perNm)
 }
 // 'f': from fft::planBack. Planes: a part of the force on every charge that reaches into the plane. Beams: the force on every charge that starts there.
 template<bool Beams>
-__global__ void __launch_bounds__(fft::planeThreads, 2)
-        aaPmeBackwardKernel(const AaPmeDev p, const fft::Plan f, const AaBoxState* __restrict__ d_box, AaAccumulators* __restrict__ d_acc)
+AA_D void aaPmeBackward(const AaPmeDev& p, const fft::Plan& f, const AaBoxState* __restrict__ d_box, AaAccumulators* __restrict__ d_acc, const int block)
 {
     extern __shared__ float2   s_mesh[];
-    const int                  block = blockIdx.x;
     const fft::Work<Beams>     work{ f, int(threadIdx.x), s_mesh };
     [[maybe_unused]] AaPmeBeam beam{ 0, 0 };
     [[maybe_unused]] int       count[4];
@@ -856,6 +870,90 @@ __global__ void __launch_bounds__(fft::planeThreads, 2)
         }
     }
 }
+
+template<bool Beams>
+__global__ void __launch_bounds__(fft::planeThreads, 2)
+        aaPmeBackwardKernel(const AaPmeDev p, const fft::Plan f, const AaBoxState* __restrict__ d_box, AaAccumulators* __restrict__ d_acc)
+{
+    aaPmeBackward<Beams>(p, f, d_box, d_acc, blockIdx.x);
+}
+
+// ----------------------------------------------------------------------------------- the mesh inside the launch of the pair forces
+// Planes only, steps without energies. The pair forces keep the arithmetic units busy, the mesh mostly waits for memory: side by side they take
+// little more than the pair forces alone. On a V100 this also hides that the machine code of every other kernel has to come from memory again, because
+// the pair forces fill the L2 cache (DHFR: 52 us per step for the mesh, inside the launch about 1).
+// The order of the blocks: forward, the first `a` of the pair forces, lines, those up to `b`, backward, the rest. A phase waits for the one
+// before it. That is safe because the blocks of a launch start in the order of their numbers (the scans and sorts of CUB rely on it, too),
+// and a block only waits for blocks with smaller numbers. Should a card ever do it differently, the wait ends after about a second and the
+// run stops with kFlagMeshPhase.
+constexpr int kFlagMeshPhase = 1 << 10; // the same bit as kFlagPmePhase of AA-V2, whose text in the engine fits both
+AA_D void aaPmeDone(int* d_done) // every thread, behind the last store of the block
+{
+    __syncthreads();
+    if (threadIdx.x == 0)
+    {
+        __threadfence();
+        atomicAdd(d_done, 1);
+    }
+}
+AA_D void aaPmeAwait(const int* d_done, int blocks, AaAccumulators* d_acc) // every thread, before the first load that depends on those blocks
+{
+    if (threadIdx.x == 0)
+    {
+        const volatile int* done = d_done;
+        for (int i = 0; *done < blocks; ++i)
+        {
+            if (i == 1 << 20)
+            {
+                atomicOr(&d_acc->overflowFlags, kFlagMeshPhase);
+                break;
+            }
+            __nanosleep(100);
+        }
+        __threadfence(); // the loads of all threads behind the barrier see what those blocks have written
+    }
+    __syncthreads();
+}
+struct AaPmePhases
+{
+    AaPmeDev          p{}; // f.lines: twice as many as in aaPmeLinesKernel, for blocks with twice as many threads
+    const AaBoxState* d_box = nullptr;
+    AaAccumulators*   d_acc = nullptr;
+    int               planes = 0, lines = 0;           // blocks of forward and of backward, and of lines; 0: nothing of the mesh in this launch
+    int               firstLines = 0, firstBack = 0;   // block
+
+    __host__ __device__ int blocks() const { return 2 * planes + lines; }
+    // Every block of the launch starts with this. It does the block's part of the mesh and returns -1, or it returns the number of the block among
+    // those of the pair forces. Out (AaNbOut): the kernels for the virial and for energies are built without the mesh.
+    template<int Out>
+    AA_D int place(const int n) const
+    {
+        if constexpr (Out == 0)
+        {
+            if (n < planes)
+            {
+                aaPmeForward<false>(p, d_acc, n);
+                aaPmeDone(p.d_done);
+                return -1;
+            }
+            if (unsigned(n - firstLines) < unsigned(lines))
+            {
+                aaPmeAwait(p.d_done, planes, d_acc);
+                aaPmeLines<false, 2 * fft::lineThreads>(p, d_acc, n - firstLines, lines);
+                aaPmeDone(p.d_done + 1);
+                return -1;
+            }
+            if (unsigned(n - firstBack) < unsigned(planes))
+            {
+                aaPmeAwait(p.d_done + 1, lines, d_acc);
+                aaPmeBackward<false>(p, p.f, d_box, d_acc, n - firstBack);
+                return -1;
+            }
+            return n - planes - (n < firstLines ? 0 : lines) - (n < firstBack ? 0 : planes);
+        }
+        return n;
+    }
+};
 
 // ------------------------------------------------------------------------------------------------------- forces for the update
 // Mesh forces for single threads, see AaNoMesh: always the plain force. A weight for split time steps belongs into the kick.
@@ -1093,6 +1191,7 @@ public:
         zeros(d.d_wave, 3 * size_t(kMeshAxisMax));
         zeros(d.d_waveBox, 1);
         zeros(d.d_flags, 1);
+        zeros(d.d_done, 2);
         std::vector<int32_t> frequency;
         std::vector<double>  modulus;
         aaPmeAxisTables(size_, frequency, modulus);
@@ -1140,6 +1239,32 @@ public:
         g.W     = W;
         g.S     = S;
         g.d_box = d_box;
+        return g;
+    }
+    // Can all of enqueue() for a step without energies run in a launch with blocks of `threads` threads and `shared` bytes of shared memory?
+    bool fitsInto(int threads, size_t shared) const
+    {
+        const fft::Plan f = twice(size_.f);
+        return size_.mode == AaMeshMode::Planes && f.threads == threads && threads == 2 * fft::lineThreads
+               && std::max(fft::planeBytes(f), fft::lineBytes(f, f.nx, 2)) <= shared;
+    }
+    // What has to run in there, with `others` more blocks, of which the card runs `slots` at a time. This launch comes after the one with locate(), and
+    // enqueue() is left out. inside = false: nothing of the mesh.
+    AaPmePhases phases(bool inside, const AaBoxState* d_box, AaAccumulatorsV3* d_acc, int others, int slots) const
+    {
+        AaPmePhases g;
+        if (inside)
+        {
+            g.p      = dev_;
+            g.p.f    = twice(size_.f);
+            g.d_box  = d_box;
+            g.d_acc  = &d_acc->base;
+            g.planes = size_.lists;
+            g.lines  = g.p.f.stride / g.p.f.lines;
+            // forward and a first round of the others fill the card; when lines starts, nobody has to wait any more
+            g.firstLines = g.planes + std::min(others, slots);
+            g.firstBack  = g.planes + std::min(others, slots + slots / 2) + g.lines;
+        }
         return g;
     }
     // Charges in the lists -> what forces() reads. Energy steps: also energy[kEnerPmeRecip], virialPme and the arrays fPme.
@@ -1201,8 +1326,13 @@ public:
         }
         if (k.energies)
         {
-            aaPmeStoreKernel<<<(W.nWaters + S.nSolute + 127) / 128, 128, 0, stream>>>(forces(), W, S);
+            store(W, S, stream);
         }
+    }
+    // The mesh forces of the last step into the arrays fPme
+    void store(const AaWaterArrays& W, const AaSoluteArrays& S, cudaStream_t stream) const
+    {
+        aaPmeStoreKernel<<<(W.nWaters + S.nSolute + 127) / 128, 128, 0, stream>>>(forces(), W, S);
     }
     // For the update, until the next enqueue()
     AaMeshForce forces() const
@@ -1221,6 +1351,11 @@ public:
     const AaPmeDev&   device() const { return dev_; }
 
 private:
+    static fft::Plan twice(fft::Plan f) // the lines of two blocks in one
+    {
+        f.lines *= 2, ++f.shift;
+        return f;
+    }
     void require(bool good, const char* what) const
     {
         if (!good)
