@@ -44,7 +44,8 @@ Checked by numbers against 2021.7 in double precision and our own line (`05a553d
    (kernel_ref_inner.h: `rinvsix` is masked by `interact`, the switch terms of `frLJ` aren't; the SIMD kernels do the same, and in the CUDA kernel `calculate_force_switch_F` isn't masked, either). The energy
    leaves these pairs out (`VLJ = VLJ * interact`), so the force isn't the slope of the energy. On the CPU it happens only where the i-cluster holds a charge (`EXCL_FORCES` needs `CALC_COULOMB`), so it also
    depends on which beads share a cluster. It shows only in molecules with excluded beads farther apart than `rvdw-switch`. In a molecule of 1 nm it changed forces by 1 kJ/(mol nm). The judge takes the
-   slope of the energy. `against_stock.py` copies the mistake, which is exact where all molecules concerned carry charges in every cluster (forces then agree to 2e-11).
+   slope of the energy. `against_stock.py` copies the mistake: for each such pair the force is there or it isn't, so it looks for the pairs that explain stock's forces. With them the random mixtures with
+   Force-switch agree to 1e-8 and better in double precision. `switch_lump` has 1,560 such pairs in one lump, too many to tell, and is left out.
 25. **`DispCorr` with `vdw-modifier = Potential-shift` uses another cutoff.** `dispersioncorrection.cpp` ("Round the cut-offs to exact table values for precision") rounds `rvdw` up to the next point of a table with
    500 points per nm in single precision and 2,000 in double, and takes the shift and the tail from there. A cutoff that is a multiple of 0.002 nm (1.1, 1.2) stays as it is. With 1.1201 nm stock calculates the
    tail for 1.122 nm, 0.5 % less energy and pressure of the tail; with 0.9352 nm and 23 types the pressure of one mixture was 1.6 bar off. The forces aren't touched. Without a modifier and with

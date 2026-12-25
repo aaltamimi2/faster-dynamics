@@ -473,7 +473,7 @@ def evaluate(S, x, L, P, edge=0.0, with_mesh=True, sites=True, noise=False, extr
         far2 = (Fm ** 2).sum(1)
         var = S["grid"] + sx * sx * (h2 + nz[:, 6]) + (6.0 * EPS) ** 2 * nz[:, 7] + bonded_noise + 1e-5 ** 2 * (far2 + (far2[S["charged"]].mean() if P["charged"] else 0.0) * (q != 0))
         if sites and st.any:
-            st.spread_size(var, x, L)
+            st.spread_size(var, x, L, GRID)
         out["noise"] = np.sqrt(var)
     if P["charged"] and P["kind"] == "ewald" and with_mesh and P["ewald"] == "exact":
         out["cut_away"], out["charges"] = E_split, total
@@ -523,11 +523,32 @@ def aged_pairs(S, x, L, P, then, radius):
         most = int(k)
 
 
-def pushes(S, r, L, rows_, field):
+def old_pairs(S, x, L, P, lists, then, then_q):
+    """Pairs that a program's lists (judge.Lists) don't have to hold by now, as rows of aged_pairs with the forces and energies that the program lacks without them; and how many of them come from the
+    lists for Lennard-Jones, which are first. then, then_q: states at which these lists and those of the charges may have been made; empty if they are new."""
+    out, own, m = [np.zeros((0, 8))], lists.charges, 0
+    if len(then):
+        k = aged_pairs(S, x, L, P, then, lists.radius)
+        if own or P["kind"] != "field":                            # the charges are in other lists, or there are no lists for them
+            k = k[k[:, 2] < P["rc"]]
+            k[:, [5, 7]] = 0.0
+        out.append(k)
+        m = len(k)
+    if own and len(then_q):
+        c = S["charged"]                                           # an Ewald sum of the program's own: its real space ends where it says
+        Q = P if P["kind"] == "field" else {**P, "rq": own[2], "beta": own[3], "coul_shift": 0.0}
+        k = aged_pairs(_coulomb_only(S), x[c], L, Q, [(y[c], b) for y, b in then_q], own[0])
+        k = k[k[:, 5] != 0]
+        k[:, :2] = c[k[:, :2].astype(int)]
+        out.append(k)
+    return np.concatenate(out), m
+
+
+def pushes(S, r, L, rows_):
     """What each of these pairs would change in the forces if it were left out: a sparse matrix (3 n, pairs)."""
     n, m = S["n"], len(rows_)
     i, j = rows_[:, 0].astype(int), rows_[:, 1].astype(int)
-    f = (rows_[:, 4] + (rows_[:, 5] if field else 0.0))[:, None] * near(r["x"][j] - r["x"][i], L)
+    f = r.get("scale", 1.0) * (rows_[:, 4] + rows_[:, 5])[:, None] * near(r["x"][j] - r["x"][i], L)
     site = S["sites"].is_site[i] | S["sites"].is_site[j] if S["sites"].any else np.zeros(m, bool)
     k = np.flatnonzero(~site)
     where, col, val = [3 * np.r_[i[k], j[k]][:, None] + np.arange(3)], [np.repeat(np.r_[k, k], 3)], [np.r_[f[k], -f[k]]]
@@ -540,37 +561,51 @@ def pushes(S, r, L, rows_, field):
     return csr_matrix((np.concatenate([v.ravel() for v in val]), (np.concatenate([v.ravel() for v in where]), np.concatenate(col))), shape=(3 * n, m))
 
 
-def without(S, r, L, rows_, field):
-    """Takes pairs (rows of aged_pairs) out of r, a result of evaluate(). field: their charges are in the same list. Returns the change of the forces."""
+def without(S, r, L, rows_):
+    """Takes pairs (rows as of aged_pairs) out of r, a result of evaluate(). Returns the change of the forces, without the factor of a bias on the energy."""
     i, j = rows_[:, 0].astype(int), rows_[:, 1].astype(int)
-    d, total = near(r["x"][j] - r["x"][i], L), np.zeros((S["n"], 3))
-    for name, g, v in (("lj", rows_[:, 4], rows_[:, 6]), ("coul", rows_[:, 5], rows_[:, 7]))[: 2 if field else 1]:
-        if name in r["E"]:
+    d, total, vir, more = near(r["x"][j] - r["x"][i], L), np.zeros((S["n"], 3)), np.zeros((3, 3)), r.get("scale", 1.0) - 1.0
+    for name, g, v in (("lj", rows_[:, 4], rows_[:, 6]), ("coul", rows_[:, 5], rows_[:, 7])):
+        if name in r["E"] and g.any():
             push = np.zeros_like(total)
             np.add.at(push, i, g[:, None] * d)
             np.add.at(push, j, -g[:, None] * d)
             r["E"][name] -= v.sum()
-            r["vir"][name] = r["vir"][name] + 0.5 * (g[:, None, None] * d[:, :, None] * d[:, None, :]).sum(0)
+            w = 0.5 * (g[:, None, None] * d[:, :, None] * d[:, None, :]).sum(0)
+            r["vir"][name] = r["vir"][name] + w
+            vir += w
             if S["sites"].any:
-                r["vir"]["sites"] = r["vir"]["sites"] + S["sites"].spread(push, r["x"], L, virial=True)
+                w = S["sites"].spread(push, r["x"], L, virial=True)
+                r["vir"]["sites"] = r["vir"]["sites"] + w
+                vir += w
             r[name] = r[name] + push
             total += push
-    r["near"] = r["near"] + total
+    if more:                                                       # PLUMED scales what it is given, and it was given forces without these pairs
+        r["vir"]["plumed"] = r["vir"]["plumed"] + more * vir
+        if "parts" in r:
+            r["parts"]["plumed"] = r["parts"]["plumed"] + more * total
+    r["near"] = r["near"] + (1.0 + more) * total
     return total
 
 
-def switch_on_excluded(S, P, r, L):
-    """GROMACS' kernels leave the switched part of a Lennard-Jones force on excluded pairs, but not its energy (STOCK_FACTS.md, 24). Puts it into r, a result of evaluate(), as they do."""
+def switched_pairs(S, P, x, L):
+    """GROMACS' kernels leave the switched part of a Lennard-Jones force on excluded pairs, but not its energy (STOCK_FACTS.md, 24). The pairs that this can happen to, as rows for without()."""
     if P["mod"] != "switch" or not len(S["excl32"]):
-        return
+        return np.zeros((0, 8))
     i, j = S["excl32"].T
-    d = np.linalg.norm(near(r["x"][j] - r["x"][i], L), axis=1)
+    d = np.linalg.norm(near(x[j] - x[i], L), axis=1)
     k = np.flatnonzero((d > P["rsw"]) & (d < P["rc"]))
+    i, j, d, t = i[k], j[k], d[k], d[k] - P["rsw"]
+    a, b = S["type"][i], S["type"][j]
+    g = (S["c12"][a, b] * (P["d12"][0] + P["d12"][1] * t) - S["c6"][a, b] * (P["d6"][0] + P["d6"][1] * t)) * t * t / d
+    return np.c_[i, j, d, d, -g, 0 * g, 0 * g, 0 * g]
+
+
+def switch_on_excluded(S, P, r, L):
+    """Puts that force into r, a result of evaluate(), for all of these pairs."""
+    k = switched_pairs(S, P, r["x"], L)
     if len(k):
-        i, j, d, t = i[k], j[k], d[k], d[k] - P["rsw"]
-        a, b = S["type"][i], S["type"][j]
-        g = (S["c12"][a, b] * (P["d12"][0] + P["d12"][1] * t) - S["c6"][a, b] * (P["d6"][0] + P["d6"][1] * t)) * t * t / d
-        without(S, r, L, np.c_[i, j, d, d, -g, 0 * g, 0 * g, 0 * g], False)
+        without(S, r, L, k)
 
 
 STOCK = {"bond": "Bond", "g96bond": "G96Bond", "harmonic": "Harmonic Pot.", "fene": "FENE Bonds", "restraint_bond": "Restraint Pot.", "angle": "Angle", "g96angle": "G96Angle", "restricted_angle": "Restr. Angles", "ub": "U-B", "proper": "Proper Dih.",

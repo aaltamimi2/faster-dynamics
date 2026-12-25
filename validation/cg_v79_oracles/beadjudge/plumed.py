@@ -133,6 +133,15 @@ def library():
     return p
 
 
+def slope(old, f):
+    """A bias on the potential energy adds the same share k of its force to every bead. Beads with another bias on top show something else, so k is what more than half of them agree on."""
+    size = (old ** 2).sum(1)
+    use = size > 1e-6 * size.max()
+    k = (f[use] * old[use]).sum(1) / size[use]
+    m = float(np.median(k)) if len(k) else 0.0
+    return m if (np.abs(k - m) < 1e-9).mean() > 0.5 else 0.0
+
+
 class Plumed:
     """One run of PLUMED in a folder. restart: as after mdrun -cpi. Used by step.Stepper(plumed=...).
     shadow: if the script asks for the potential energy, a second PLUMED runs in FOLDER_shadow with an energy that is off by one to two times this much, now up, now down. What it writes
@@ -188,7 +197,7 @@ class Plumed:
         """Adds the bias to r, the result of forces.evaluate. energy(): the potential energy, asked for only if the script needs it. A step seen before isn't shown to PLUMED again."""
         from .bonded import rows
         if self.last is not None and self.last[0] == s:
-            f, w = self.last[1:]
+            f, w, k = self.last[1:]
         else:
             if self.shadow is not None:
                 self.shadow.finish(s, x, L, {"near": r["near"], "mesh": r["mesh"], "vir": dict(r["vir"]), "x": r["x"]}, lambda: energy() + self.more * (-1) ** s * (1 + 0.618034 * s % 1))
@@ -206,15 +215,16 @@ class Plumed:
             self.stop, self.bias = d["stop"], d["bias"]
             if self.stop and self.stopped is None:
                 self.stopped = int(s)
-            f, w = self._read(3 * self.n).reshape(-1, 3), self._read(9).reshape(3, 3)
+            f, w, k = self._read(3 * self.n).reshape(-1, 3), self._read(9).reshape(3, 3), 0.0
             if self.scaled:
                 f, w = f - old, w - xi
-            self.last = (s, f, w)
+                k = slope(old, f)
+            self.last = (s, f, w, k)
         f, w = f.copy(), 0.5 * w
         if self.sites.any:
             w = w + self.sites.spread(f, r["x"], L, virial=True)
         r["near"] = r["near"] + f
-        r["vir"]["plumed"], r["biased"] = w, f
+        r["vir"]["plumed"], r["biased"], r["scale"] = w, f, 1.0 + k
         if "parts" in r:
             r["parts"]["plumed"] = f
         if "noise" in r:
@@ -279,9 +289,18 @@ def _last_digit(w):
     return 10.0 ** (int(m.group(2) or 0) - len(m.group(1))) if m else 0.0
 
 
-def compare_files(mine, theirs, units=2.0, shadow=None):
+def _change(rows, j):
+    """The largest change of a column from one line to the next."""
+    v = [float(r[j]) for r in rows if len(r) > j and _NUMBER.match(r[j])]
+    v = [abs(b - a) for a, b in zip(v[:-1], v[1:])]
+    return max((d for d in v if math.isfinite(d)), default=0.0)
+
+
+def compare_files(mine, theirs, units=2.0, shadow=None, ends=()):
     """Every number of theirs (but the time of day) against mine, within some units of the last digit; shadow: the same file of a run with another energy, whose distance is allowed on top. Returns (lines
-    compared, list of what is wrong). The time may come from a time step in single precision, as in GROMACS, or in double precision."""
+    compared, list of what is wrong). The time may come from a time step in single precision, as in GROMACS, or in double precision.
+    ends: times (ps) at which a part of the run ended. V79 puts the beads into the box there after PLUMED has seen them, so that the last frame and the checkpoint hold the same numbers. Each bead
+    that crosses the boundary is rounded once more, by about a ten-thousandth of what it moves in a step. So there a number may be off by a thousandth of its largest change from line to line."""
     a, b = read_fields(mine), read_fields(theirs)
     c = {(k, i, j): float(w) for k, (_, _, rs) in enumerate(read_fields(shadow) if shadow else ()) for i, u in enumerate(rs) for j, w in enumerate(u) if _NUMBER.match(w)}
     bad, lines = [], 0
@@ -298,13 +317,16 @@ def compare_files(mine, theirs, units=2.0, shadow=None):
                 bad.append(f"block {k + 1}, line {i + 1}: {len(v)} words instead of {len(u)}")
                 continue
             at = float(u[0]) if names[:1] == ["time"] and _NUMBER.match(u[0]) else math.inf
+            last = any(abs(at - e) < 2e-6 + 1e-6 * abs(e) for e in ends)
             for j, (name, p, q) in enumerate(zip(names, u, v)):
                 same = p == q or name == "clock"
                 if not same and _NUMBER.match(p) and _NUMBER.match(q):
                     want, digit = float(p), max(_last_digit(p), _last_digit(q))
                     room = units * digit * (1 + 1e-9) + abs(c.get((k, i, j), want) - want)
-                    if abs(want - at) <= 2 * digit:                # this column shows the time
+                    if abs(want - at) <= 2 * digit + abs(at) * 2.0 ** -24:      # this column shows the time
                         room += abs(want) * 2.0 ** -24
+                    if last:
+                        room += 1e-3 * _change(ra, j)
                     same = abs(want - float(q)) <= room
                 if not same:
                     bad.append(f"block {k + 1}, line {i + 1}, {name}: {q} instead of {p}")

@@ -23,11 +23,12 @@ BIG = 5000                                                         # beads; larg
 
 def trial(d, tag, plant=None, steps=12, stop=0, seed=1):
     """Runs the engine on the system in d and judges it. stop: ends there and starts again; -1: judged from frames 20 steps apart, each by itself and one from the other.
-    -2, -3: like 0 and -1, but the engine has pair lists that end 0.1 nm behind the cutoff and are made every ten steps, and says so."""
+    -2, -3: like 0 and -1, but the engine has pair lists that end 0.1 nm behind the cutoff and are made every ten steps, and says so. More than 384 charges have lists of their own then, made every 20 steps."""
     lists = None
     if stop < -1:
-        P, stop = judge.System(Path(d) / "run.tpr").P, stop + 2
-        lists = judge.Lists(max(P["rc"], P["rq"] if P["kind"] == "field" else 0.0) + 0.1, 10)
+        s, stop = judge.System(Path(d) / "run.tpr"), stop + 2
+        own = (s.P["rq"] + 0.1, 20, s.P["rq"], s.P["beta"]) if len(s.S["charged"]) > 384 else None
+        lists = judge.Lists(max(s.P["rc"], s.P["rq"] if s.P["kind"] == "field" and not own else 0.0) + 0.1, 10, own)
     if stop == -1:
         s = judge.System(Path(d) / "run.tpr")
         e = Engine(s, plant, seed, lists=lists)
@@ -65,7 +66,7 @@ def trial(d, tag, plant=None, steps=12, stop=0, seed=1):
             return judge.Result(d.name, "", [judge.Check("files", str(err), judge.yes(False))])
         extra.append(judge.length(s, recs, steps + stop))
         if biased:
-            extra += judge.plumed_files(folders["judge"], folders["engine"])
+            extra += judge.plumed_files(folders["judge"], folders["engine"], s.ends)
         if recs[0].get("pull"):
             n = parts[0].name
             extra += judge.pull_files(recs[: stop or None], work / f"{n}_pullx.xvg", work / f"{n}_pullf.xvg")
@@ -91,7 +92,7 @@ def main():
         jobs += [(k, None, 0) for k in have if not names or k in names]
         jobs += [(k, None, 11) for k in ("pr_semi", "sites_mesh", "bias_metad", "bias_walkers", "bias_opes", "pull_plate", "groups") if k in have and (not names or k in names)]
         jobs += [(k, None, -1) for k in ("chains", "sites_mesh", "pr_semi", "pr_aniso", "groups", "intervals", "octahedron", "pull_plate") if k in have and (not names or k in names)]
-        jobs += [(k, None, j) for k in ("plain", "salts", "sites_mesh", "prism", "pr_aniso", "types512") for j in (-2, -3) if k in have and (not names or k in names)]
+        jobs += [(k, None, j) for k in ("plain", "salts", "sites_mesh", "prism", "pr_aniso", "types512", "held_charges", "melt_2") for j in (-2, -3) if k in have and (not names or k in names)]
         jobs += [(p.system, p, p.stop) for p in ALLOWED if not names or p.system in names]
     if "plants" in what:
         jobs += [(p.system, p, p.stop) for p in PLANTS if not names or any(k in p.name or k == p.system for k in names)]

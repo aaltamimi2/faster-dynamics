@@ -174,14 +174,16 @@ class Sites:
                 W += sum((r[k].T @ g for k, g in enumerate(out)), np.zeros((3, 3))) - u.T @ f
         return -0.5 * W
 
-    def spread_size(self, s, x, L):
-        """The same for the variances s of independent errors of the forces: a bound from the size of the derivatives."""
+    def spread_size(self, s, x, L, grid=0.0):
+        """The same for the variances s of independent errors of the forces: a bound from the size of the derivatives.
+        grid: the shares are rounded to its multiples, and the first bead gets what the others leave, so that their sum stays exact. The shares of equal weights have all the same error."""
         for kind, site, at, p in reversed(self.rounds):
             v = s[site].copy()
             s[site] = 0.0
             if kind == "VSITEN":
-                s += np.bincount(at, p[1] ** 2 * v[p[0]], len(s))
+                s += np.bincount(at, p[1] ** 2 * v[p[0]] + grid ** 2 / 4, len(s)) + np.bincount(p[2], ((np.bincount(p[0]) - 1) * grid) ** 2 / 4, len(s))
                 continue
+            s += np.bincount(at.ravel(), np.tile(np.r_[at.shape[1] - 1, np.ones(at.shape[1] - 1)], len(at)) * grid ** 2 / 4, len(s))
             r = [near(x[at[:, k]] - x[at[:, 0]], L) for k in range(1, at.shape[1])]
             size = np.zeros((at.shape[1], len(site)))
             for a in range(3):                                                         # norms of the columns of the transposed derivative

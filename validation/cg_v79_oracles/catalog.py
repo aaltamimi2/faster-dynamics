@@ -305,6 +305,24 @@ def triangles():
     return System("triangles", np.array([7.0, 7.4, 7.8]), [(chain_a(T12), 2), (triangle(t(4, 1)), 120)], types(12), fill=["T0", "T3"], mdp={**MESH, "pme-order": 5, "lincs-iter": 3, "pcoupl": "C-rescale", **ISO})
 
 
+def ring_2(kinds, side=0.3):
+    """A rigid triangle with a tail, and two half charges on one of its edges."""
+    h = side * np.sqrt(3) / 2
+    m = Molecule("RING_2", [(kinds[0], -0.5, 45.0), (kinds[1], -0.5, 45.0), (kinds[2], 0.0, 54.0), (kinds[3], 0.0, 72.0)], [[0, 0, 0], [side, 0, 0], [side / 2, h, 0], [side / 2, h + 0.36, 0.05]])
+    for i, j in ((1, 2), (1, 3), (2, 3)):
+        m.add("constraints", i, j, 1, side)
+    m.add("bonds", 3, 4, 1, 0.36, 5000.0)
+    m.add("angles", 1, 3, 4, 2, 145.0, 60.0)
+    m.add("angles", 2, 3, 4, 2, 145.0, 60.0)
+    return m
+
+
+@system
+def held_charges():
+    """1,820 charges, most of them in pairs on a constraint: excluded pairs, constraints and lists of charges together. V77 and V78 had their stops without a cause in such boxes."""
+    return System("held_charges", np.array([8.2, 8.4, 8.6]), [(ring_1(T12, charged=True), 300), (ring_2(T12), 200)], types(12), fill=["T0", "T3"], ions=(210, 10), mdp={**MESH, "pcoupl": "C-rescale", **SEMI})
+
+
 @system
 def small_box():
     """Edges of less than three cutoffs."""
@@ -344,11 +362,21 @@ def no_coupling():
     return base("no_coupling", {"tcoupl": "no"})
 
 
+def charges_only(name, box, n):
+    kinds = [(renamed(one("I", f"T{k}", q), f"ION_{k + 1}"), n) for k, q in enumerate((1.0, -1.0, 0.5, -0.5))]
+    return System(name, np.array(box), [], types(12), fill="T4", ions=0, charges=kinds, mdp={**MESH, "fourierspacing": 0.22, "epsilon-r": 15})
+
+
 @system
 def melt():
     """Nothing but charges: 17,600 of them."""
-    kinds = [(renamed(one("I", f"T{k}", q), f"ION_{k + 1}"), n) for k, (q, n) in enumerate(((1.0, 4400), (-1.0, 4400), (0.5, 4400), (-0.5, 4400)))]
-    return System("melt", np.array([12.8, 13.0, 13.2]), [], types(12), fill="T4", ions=0, charges=kinds, mdp={**MESH, "fourierspacing": 0.22, "epsilon-r": 15})
+    return charges_only("melt", [12.8, 13.0, 13.2], 4400)
+
+
+@system
+def melt_2():
+    """The same with 3,200 charges in a small box."""
+    return charges_only("melt_2", [7.3, 7.4, 7.45], 800)
 
 
 # ---- boxes

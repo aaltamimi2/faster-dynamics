@@ -10,6 +10,7 @@ FP64 physics for everything the universal loop takes, written from the formulas 
 | `against_stock.py` | is the judge right? Against GROMACS 2021.7 in double and the 2026 line in single precision, at most two steps on the CPU |
 | `selftest.py`, `plants.py` | does it pass a perfect engine, and does it find planted errors? |
 | `suite.py`, `refused.py` | runs V79 on all systems and judges it; also inputs that V79 has to refuse |
+| `diagnose.py` | a run that stopped: which step was the first wrong one, which bead, which force? For a trajectory with x, v and f of every step up to the stop |
 | `options.py` | 109 inputs, each with one setting or one line of the topology changed: V79 has to refuse it with the reason or to be right at every step. Nothing may be left out silently |
 | `STOCK_FACTS.md` | what GROMACS really does where its manual is silent or its code has a bug |
 
@@ -37,13 +38,21 @@ PROGRAM is a `gmx` with V79, or ORION's `orion_v79_md`, which has no log and no 
 SYSTEMS may also be a folder of plain `.tpr` files, such as those of `validation/cg_v79_qual`: each becomes a system under its file name, with output at every step written into it.
 
 `suite.py` runs each system with energies at every step, with forces only, twice, with a stop in between, with frames far apart, launch by launch instead of in graphs (`GMX5X_NATIVE=direct`),
-with a SIGTERM, and with the engine's rarer ways (`GMX5X_EWALD=mesh`, `GMX5X_EWALD=direct`, `GMX5X_CONSTRAINT_PATCH=8`); the line `GMX5X_PATH` of the log must show that way.
+with a SIGTERM, and with the engine's rarer ways (`GMX5X_EWALD=mesh`, `GMX5X_EWALD=direct`, `GMX5X_CONSTRAINT_PATCH=8`, and lists of charges, which small systems don't need by themselves:
+`GMX5X_EWALD=mesh GMX5X_CHARGES=bricks`); the line `GMX5X_PATH` of the log must show that way.
+
+One more run (`takeover`, only for five inputs from the tests of V78) does 50 steps with V78's loop and goes on from its checkpoint with the universal loop, which V79 does by itself at a restart when a
+box has become too small for V78. The state has to be as close to FP64 as after any other 50 steps, the conserved energy has to go on where it was, and every step after the change is judged.
+`FIRST=universal` rehearses that with a program that has no V78 loop; the check "V78's loop did the first part" fails then, and only that one.
 
 A step that writes a frame normally gets new pair lists, so its forces say nothing about lists that have aged. Where every step is written, `GMX5X_OUTPUT_KEEPS_LISTS=1` leaves the lists alone, and the
 judge asks the log whether that has worked (`searches=`). One more run (`silent`) writes nothing at all in its first part and works in graphs, as production does. Where it stops, it has to have the same
-x, v and box as the run that was judged step by step, to the last bit. So what the judge says about each step holds for a run without output, too.
+x, v and box as the run that was judged step by step, to the last bit. So what the judge says about each step holds for a run without output, too. The contract (section 6) promises these bits only if
+all forces are on the engine's grid. Mesh, pulling and PLUMED add forces off the grid, and a step without output may add them in another order. There the state has to be as close to FP64 as after any
+other stretch (with PLUMED: as close to the run that wrote every step).
 `orion_v79_md` also gets a list that is said to be full in step 13: it has to go back, make new plans and be right at every step again. The bits may differ from there on, because a new search adds up the forces in another order.
 Repeats, single launches and the steps after a restart are compared bit by bit on the machine with the card, equal files are deleted there.
+A minimization (`refused/steep.tpr`) isn't counted if `gmx` made the run: GROMACS' own code does it, as V79's user guide says. Only `orion_v79_md` has to refuse it.
 
 One run (`later`) is 5,000 steps long and writes eleven frames (fewer above 20,000 beads). Each of them is judged by itself: forces, sites, constraints, all energies and the pressure. Some errors need
 thousands of steps with the same plans to show: V79 once lost pairs in half-empty boxes only after 5,400 steps. Not with PLUMED, whose bias no single frame tells (there the run with a SIGTERM does it),
@@ -55,12 +64,15 @@ about 2 % at every coupling, in `squeeze` and `bias_squeeze` it shrinks by 2.6 %
 ## What the judge looks at
 
 - **Forces**, from the velocities and from the file, against the error that single precision and the engine's grid of 2^-11 kJ/(mol nm) have to make: rms, worst bead, the strength of every kind of force, pairs near the cutoff by age of the list, single lost pairs.
+  The engine shares out the force on a virtual site in multiples of that grid, and the first bead gets the rest, so that nothing is lost. With 64 beads that is up to 0.015 kJ/(mol nm) in each direction, and it's allowed.
 - **Constraints, sites, frozen beads, positions, velocities, thermostat of each group, box**, against roundings in the last place. The box has to follow from the pressure
   that the run itself has written, to the last places; in runs without energies it may be off by what the limit of the pressure explains. Positions and velocities are compared in the box that the run really has.
 - **Energies, virial (nine components), pressure, temperatures, conserved energy**, on every step that has them.
 - **Pulling and PLUMED**: their files number by number; the judge runs PLUMED itself.
 - **Pair lists** that are used for several steps: a pair within the cutoff may be missing only if it was farther apart than the radius in the log (`r=`) when the list was made. The energy and the pressure
   of all missing pairs have to stay below the tolerances of the input (`verlet-buffer-tolerance`, `verlet-buffer-pressure-tolerance`).
+  Above 384 charges the engine has lists of its own for them (`chargebricks=`), which it uses for up to 50 steps. The same rule holds there, with their radius and the engine's own Ewald splitting, and the
+  energy of the missing pairs has to stay below 2 % of the tolerance per charge (contract, section 8.5). A charge pair whose force is lost in the rounding counts as missing.
 - **Restarts**: the step across the gap, and the same state as without a stop. The structure that mdrun writes at the end has to be the last frame.
 - **Frames that are far apart**: at most 3 times as far from FP64 as the farthest of up to ten runs in single precision, each with other roundings. Beads of a pair that passes the cutoff
   within 4e-6 nm get one step of that pair's force as extra room, because rounding decides there whether the force acts. If old lists may lack a pair, every bead gets half more than what that changes in FP64.

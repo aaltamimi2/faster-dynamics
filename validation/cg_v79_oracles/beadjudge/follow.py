@@ -51,7 +51,7 @@ class Stretch:
 
     def path(self, start, least, without=False):
         """FP64 from the frame to the end. without: leaves out the pairs that a list may lack, else it only counts them."""
-        q, S, dt, new = self.sys.step, self.sys.S, self.sys.step.dt, None
+        q, S, dt, new, made = self.sys.step, self.sys.S, self.sys.step.dt, [[], []], [None, None]
         x, v, L, ek = start["x"].astype(float), start["v"].astype(float), np.asarray(start["box"], float), None
         for s in range(self.start, self.end):
             r = q.forces(s, x, L, edge=EDGE)
@@ -59,18 +59,19 @@ class Stretch:
                 push = (self.sys.sum(r["edge"]) * dt / least)[self.sys.body]
                 self.room += push * np.array([[(self.end - s) * dt], [1.0]])
             if self.lists is not None:
-                if s <= self.start + 1 or s % self.lists.every == 0:                    # new lists for a frame, and perhaps again for the graphs that follow it: both are possible then
-                    new = [(r["x"], L)] if s != self.start + 1 or s % self.lists.every == 0 else [*new, (r["x"], L)]
-                    self.made = self.made if without else {"step": s, "x": r["x"], "box": L}
-                if s > self.start and s % self.lists.every:
-                    k = fo.aged_pairs(S, r["x"], L, self.sys.P, new, self.lists.radius)
-                    if len(k) and without:
-                        fo.without(S, r, L, k, self.sys.P["kind"] == "field")
-                    elif len(k):
-                        self.lost += len(k)
+                for k, every in enumerate(self.lists.periods):                          # those for Lennard-Jones and those of the charges
+                    if s <= self.start + 1 or s % every == 0:                           # new lists for a frame, and perhaps again for the graphs that follow it: both are possible then
+                        new[k] = [(r["x"], L)] if s != self.start + 1 or s % every == 0 else [*new[k], (r["x"], L)]
+                        made[k] = {"step": s, "x": r["x"], "box": L}
+                k, _ = fo.old_pairs(S, r["x"], L, self.sys.P, self.lists, *(w if s > self.start and s % every else [] for w, every in zip(new, self.lists.periods)))
+                if len(k) and without:
+                    fo.without(S, r, L, k)
+                elif len(k):
+                    self.lost += len(k)
             o = q.advance(s, x, v, L, ek, r, energies=False)
             v, L, ek = o["v"], np.asarray(o["L"], float), o["ek"]
             x = S["sites"].place(o["x"], L)
+        self.made = self.made if without else made
         return x, v, L
 
     def another(self):

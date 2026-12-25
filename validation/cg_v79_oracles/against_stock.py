@@ -79,6 +79,38 @@ def energies(q, o, r, e, L):
     return worst, missing, [k for k in e if k not in known and e[k] != 0]
 
 
+def by_mistake(S, P, r, L, left):
+    """Puts into r the force that GROMACS leaves on excluded pairs by mistake (STOCK_FACTS.md, 24). It does so only in clusters with a charge, and the clusters aren't known here. But for each pair the force is there or
+    it isn't: so take the pairs that explain what is left between GROMACS' forces and the judge's. If that isn't the reason, it stays, and the comparison fails."""
+    pairs = fo.switched_pairs(S, P, r["x"], L)
+    if not len(pairs):
+        return
+    push = [fo.without(S, {**r, "E": dict(r["E"]), "vir": dict(r["vir"])}, L, w[None]) for w in pairs]
+    group = np.arange(S["n"])                                      # pairs that push the same beads belong together
+    for f in push:
+        k = np.flatnonzero(f.any(1))
+        for g in group[k]:
+            group[group == g] = group[k[0]] if len(k) else g
+    take = np.zeros(len(pairs), bool)
+    of = np.array([group[np.flatnonzero(f.any(1))[0]] if f.any() else -1 for f in push])
+    for g in set(of) - {-1}:
+        k, b = np.flatnonzero(of == g), np.flatnonzero(group == g)
+        A, d = np.array([push[m][b].ravel() for m in k]).T, left[b].ravel()
+        u, s, v = np.linalg.svd(A, full_matrices=True)
+        rank = int((s > 1e-7 * s[0]).sum())
+        w, free = (v[:rank].T / s[:rank]) @ (u[:, :rank].T @ d), np.flatnonzero((np.abs(v[rank:]) > 1e-6).any(0))     # free: pairs whose forces add up to others'; for them try everything
+        w = np.where(w > 0.5, 1.0, 0.0)
+        if 0 < len(free) <= 20:
+            w[free] = 0.0
+            B, e = A[:, free], d - A @ w
+            G, h = B.T @ B, B.T @ e
+            z = ((np.arange(2 ** len(free))[:, None] >> np.arange(len(free))) & 1).astype(np.float32)
+            w[free] = z[np.argmin(((z @ G) * z).sum(1) - 2 * z @ h)]
+        take[k] = w > 0.5
+    if take.any():
+        fo.without(S, r, L, pairs[take])
+
+
 def compare(d, kind, gmx, precision="double"):
     name, lim, single = {"step0": "p0", "start10": "p10", "every": "p1"}[kind], LIMITS[precision], precision == "single"
     d = d.resolve()
@@ -115,7 +147,7 @@ def compare(d, kind, gmx, precision="double"):
     for k, a in enumerate(fr):
         s, x, v, L = a["step"], a["x"], a["v"], a["box"]
         r = q.forces(s, x, L, edge=3e-6 if single else 0.0, noise=True)     # edge: a pair that close to the cutoff may fall on either side
-        fo.switch_on_excluded(S, q.P, r, L)                       # what GROMACS adds by mistake
+        by_mistake(S, q.P, r, L, np.where(q.has[:, None], a["f"], 0.0) - r["near"] - r["mesh"])
         q.heard = np.array([[en[k][f"Pres-{a}{b}"] for b in "XYZ"] for a in "XYZ"]) if single and "Pres-XX" in en[k] else None     # as in the judge: the box follows GROMACS' own pressure
         o = q.advance(s, x, v, L, ek, r)
         ek = o["ek"]

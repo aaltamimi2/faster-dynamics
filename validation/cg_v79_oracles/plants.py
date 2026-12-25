@@ -314,6 +314,30 @@ def _(e, s, x, L, r):
     r["mesh"][k] = 0.0
 
 
+@plant("one charge sits on another bead of its ring", "held_charges", "force", 3)
+def _(e, s, x, L, r):
+    """What one wrong entry in a table charge -> bead does."""
+    S = {k: v for k, v in e.S.items() if k != "_charges"}
+    q = S["charge"] = S["charge"].copy()
+    i, j = next(p for p in S["CONSTR"] if (q[p[0]] != 0) != (q[p[1]] != 0))
+    q[[i, j]] = q[[j, i]]
+    S["charged"] = np.flatnonzero(q)
+    w = step.evaluate(S, x, L, e.P)
+    for k in ("near", "mesh", "E", "vir"):
+        r[k] = w[k]
+
+
+@plant("two excluded charges on a constraint see each other on the mesh", "held_charges", "force", 3)
+def _(e, s, x, L, r):
+    i, j = next(p for p in e.S["CONSTR"] if e.S["charge"][p[0]] * e.S["charge"][p[1]] != 0)
+    d = near(x[j] - x[i], L)
+    a, qq, b = float(np.sqrt(d @ d)), e.P["fel"] * e.S["charge"][i] * e.S["charge"][j], e.P["beta"]
+    g = qq * (step.math.erf(b * a) / a - 2 * b / np.sqrt(np.pi) * np.exp(-(b * a) ** 2)) / a ** 2 * d
+    f = np.zeros_like(x)
+    f[j], f[i] = g, -g
+    r["near"] = r["near"] + f
+
+
 # Stock's own term for the background in the virial, Cs/V^2 (it lacks the factor V/2), is far below every rounding: a program without it passes, and should.
 @plant("net charge: background missing in the energy", "net_charge", "force", 3)
 def _(e, s, x, L, r):
@@ -964,6 +988,11 @@ def shorter(e, by):
     e.lists = e.lists._replace(radius=e.lists.radius - by)
 
 
+def charge_lists(e, by=0.0, every=None):
+    r, k, *split = e.lists.charges
+    e.lists = e.lists._replace(charges=(r - by, every or k, *split))
+
+
 def one_pair_gone(e, s, x, L, r):
     """A pair within the cutoff that the list has had all the time is missing in steps 13 to 16 of every twenty."""
     if s % 20 not in range(13, 17):
@@ -980,6 +1009,16 @@ for stop_, how_ in ((-2, ""), (-3, ", seen from frames 20 steps apart")):
     plant(f"the pair lists end 0.03 nm earlier than the program says{how_}", "plain", "input", 30, stop=stop_)(lambda e: shorter(e, 0.03))
     plant(f"the pair lists are made every 20 steps, not every ten as the program says{how_}", "salts", "input", 30, stop=stop_)(lambda e: setattr(e, "lists", e.lists._replace(every=20)))
     plant(f"one pair is missing in the list for four steps{how_}", "sites_mesh", "force", 30, stop=stop_)(one_pair_gone)
+
+
+    plant(f"the lists of the charges end 0.05 nm earlier than the program says{how_}", "melt_2", "input", 30, stop=stop_)(lambda e: charge_lists(e, 0.05))
+    plant(f"the lists of the charges are never made again, not every 20 steps as the program says{how_}", "melt_2", "input", 30, stop=stop_)(lambda e: charge_lists(e, every=10 ** 9))
+
+
+@plant("the lists of the charges end 0.02 nm behind the cutoff, and the program says so", "melt_2", "input", 30, stop=-2)
+def _(e):
+    charge_lists(e, 0.08)
+    e.honest = True
 
 
 @plant("the pair lists end 0.05 nm behind the cutoff, and the program says so", "plain", "input", 30, stop=-2)

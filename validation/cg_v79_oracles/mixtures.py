@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Random mixtures of molecules, settings, boxes and ensembles that CG-V79 accepts. The same number always gives the same system, named mix_NUMBER.
 
-    GMX_D=... GMX=... python3 -B mixtures.py OUT FIRST-LAST [--text]      writes OUT/mix_NUMBER like systems.py, with about 1,500 beads each
+    GMX_D=... GMX=... python3 -B mixtures.py OUT FIRST-LAST [--text]      writes OUT/mix_NUMBER like systems.py, with about 1,500 beads each; from=FOLDER as there
 Then: against_stock.py OUT (is the judge right?), selftest.py OUT perfect, suite.py prepare KIT OUT (is the engine right?)"""
 import sys
 from pathlib import Path
@@ -55,7 +55,7 @@ def mixture(number):
         parts.append((rod_1(kinds(5), int(rng.integers(3, 10))), int(rng.integers(1, 9))))
     if odds(0.2):
         parts.append((c.star(kinds(4), int(rng.integers(3, 7))), int(rng.integers(1, 5))))
-    if odds(0.2) and not ewald:                                                                  # grompp: with a mesh no excluded beads beyond the cutoff
+    if odds(0.2) and not ewald and longest >= 8:                                                 # grompp: with a mesh no excluded beads beyond the cutoff
         parts.append((c.contacts(kinds(6), min(longest + 2, 14)), int(rng.integers(1, 3))))
     held = odds(0.3)
     if held:
@@ -89,7 +89,8 @@ def mixture(number):
         own = list(rng.permutation(names))[: int(rng.integers(0, min(4, len(names) + 1)))]
         T = some(280, 320)
         same = m.get("pcoupl") == "C-rescale" or odds(0.5)
-        m |= {"tcoupl": pick("v-rescale", "v-rescale", "berendsen"), "nsttcouple": pick(1, 2, 5, 10, 10, 7), "tc-grps": " ".join([*own, "Rest"]) if own else "System",
+        pick(1, 2, 3)                                                                            # was the Berendsen thermostat, which V79 refuses; the draw stays, so that each number keeps its system
+        m |= {"tcoupl": "v-rescale", "nsttcouple": pick(1, 2, 5, 10, 10, 7), "tc-grps": " ".join([*own, "Rest"]) if own else "System",
               "tau-t": " ".join(str(some(0.2, 3)) if not odds(0.08) else "-1" for _ in range(len(own) + 1)), "ref-t": " ".join(str(T if same else some(280, 320)) for _ in range(len(own) + 1))}
         if own:
             groups["Rest"] = c.rest(*own)
@@ -123,7 +124,7 @@ def mixture(number):
 
 
 def main():
-    a = [k for k in sys.argv[1:] if not k.startswith("-")]
+    a, old = [k for k in sys.argv[1:] if not k.startswith(("-", "from="))], next((k[5:] for k in sys.argv[1:] if k.startswith("from=")), None)
     if len(a) < 2:
         raise SystemExit(__doc__)
     first, last = map(int, a[1].split("-")) if "-" in a[1] else (int(a[1]),) * 2
@@ -134,7 +135,7 @@ def main():
             continue
         c.CATALOG[f"mix_{k}"] = lambda k=k: mixture(k)
         try:
-            print(build(f"mix_{k}", a[0], seconds=4.0), flush=True)
+            print(build(f"mix_{k}", a[0], old, seconds=4.0), flush=True)
         except (SystemExit, Exception) as err:                     # noqa: BLE001
             text = str(err).strip()
             print(f"mix_{k}: not built: {' '.join(text[text.find('ERROR'):].split())[:300] if 'ERROR' in text else text[-200:]}", flush=True)
