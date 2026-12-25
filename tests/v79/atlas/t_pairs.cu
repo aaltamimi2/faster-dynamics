@@ -124,6 +124,7 @@ int run(const std::string& line)
         std::printf("  no plan: %s: %s (%.0f s)\n", e.what(), ok ? "as expected" : "FAIL", since());
         return !ok;
     }
+    if (file) mix->p.waterType = plan.waterType; // for the check of the lists
     Pairs pairs(s, plan);
     std::printf("  %s\n  %.0f MB, planned in %.0f s\n", pairs.path().c_str(), double(pairs.bytes()) / 1048576, since());
 

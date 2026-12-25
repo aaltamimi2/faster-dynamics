@@ -53,3 +53,7 @@ box60ew    n=1980 rho=9.17 types=6 solute=0.1 charged=0.3 ions=1 coulomb=ewald
 # Charges that crowd in a part of a small box: cuts by weight would make the bricks elsewhere too wide
 crowd      n=6500 rho=9.17 types=8 slab=0.35 solute=0.6 charged=0.4 coulomb=ewald planrc=2.2
 crowdball  n=9000 rho=9.17 types=8 cluster=2.4,520 solute=0.0577 chain=1 excl=0 charged=1 coulomb=ewald planrc=2.2
+# very dense spots, with sites that lie exactly on other beads: more than 255 partners shared by the two beads of a cluster
+core          n=14000 rho=8.3 cluster=2.0,1100 apart=0.24 size=0.55 types=16 solute=0.5 sites=0.1
+coretilt      n=14000 rho=8.3 cluster=2.0,1100 apart=0.24 size=0.55 types=16 solute=0.5 sites=0.1 tilt=0,0.5,0.5 shape=1,1,0.70710678
+corecharged   n=14000 rho=8.3 cluster=1.9,900 apart=0.24 size=0.55 types=16 solute=0.6 sites=0.1 charged=0.5 ions=1 coulomb=ewald planrc=1.5

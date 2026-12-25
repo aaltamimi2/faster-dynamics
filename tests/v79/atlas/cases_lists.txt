@@ -29,3 +29,11 @@ hexgap       n=15000 box=13.4,13.4,36 tilt=0.5,0,0 slab=0.375 vapour=30 types=8 
 octagap      n=14000 box=28,28,28 tilt=0.33333333,-0.33333333,0.5 cluster=7.2,13900 types=8 solute=0.3 rin=1.278 sms=66 bricks=1 shifts=8 gap=1
 rod          n=15000 box=22,22,12.5 cluster=6.8,14000 types=8 solute=0.3 rin=1.278 sms=66 bricks=1 shifts=8 gap=1
 bubble       n=30000 box=22,22,22 slab=0.45 vapour=60 types=8 solute=0.3 rin=1.278 sms=48 bricks=1 shifts=8 gap=1
+# very dense spots, with sites that lie exactly on other beads: more than 255 partners shared by the two beads of a cluster
+packed       n=9000 rho=24 apart=0.28 types=16 solute=0.6 rows=40 rin=1.286 sites=0.2 bricks=1
+core         n=14000 rho=8.3 cluster=2.0,1100 apart=0.24 types=16 solute=0.5 rows=60 rin=1.286 sites=0.1 bricks=1
+coretilt     n=14000 rho=8.3 cluster=2.0,1100 apart=0.24 types=16 solute=0.5 rows=60 rin=1.286 sites=0.1 tilt=0,0.5,0.5 shape=1,1,0.70710678 bricks=1
+core60       n=14000 rho=8.3 cluster=2.0,1100 apart=0.24 types=16 solute=0.5 rows=60 rin=1.286 sites=0.1 shared=65536 bricks=2 weight=25
+core440      n=14000 rho=8.3 cluster=1.6,800 apart=0.22 types=16 solute=0.5 rows=80 rin=1.286 sites=0.1 bricks=2
+# more than about 450 partners of one bead do not fit, whatever the bricks: that has to be reported
+corewide     n=20000 rho=8.3 cluster=2.4,1900 apart=0.24 types=16 solute=0.5 rows=80 rin=1.50 sites=0.1 bricks=2 refuse=1

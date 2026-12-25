@@ -1003,13 +1003,16 @@ __device__ __forceinline__ int emitRows(const Rows& k, const Tile& t, uint32_t a
     const int rot = q4 >= 2 ? 16 : 0; // lanes 2 and 3 hold the cluster's atoms in reverse order
     int       nS, nX;
     {
-        uint32_t left = static_cast<uint32_t>(sc[0] + sc[1]), tot = static_cast<uint32_t>(fc[0] + fc[1]) | (static_cast<uint32_t>(gc[0] + gc[1]) << 16);
+        // tot: all partners of either atom. inRows: the shared ones that r rows take, a byte for each r; at most 48. (Not those that are left: two beads at one
+        // place share all their partners, and there can be more than 255.)
+        const uint32_t both = static_cast<uint32_t>(sc[0] + sc[1]);
+        uint32_t       inRows = 0u, tot = (static_cast<uint32_t>(fc[0] + fc[1]) + both) | ((static_cast<uint32_t>(gc[0] + gc[1]) + both) << 16);
 #pragma unroll
-        for (int r = 1; r < 4; ++r) left |= static_cast<uint32_t>(max(sc[0] - 2 * r, 0) + max(sc[1] - 2 * r, 0)) << (8 * r);
+        for (int r = 1; r < 4; ++r) inRows |= static_cast<uint32_t>(min(sc[0], 2 * r) + min(sc[1], 2 * r)) << (8 * r);
         tot = __funnelshift_l(tot, tot, rot);
 #pragma unroll
-        for (int o = 1; o < 4; o <<= 1) left += __shfl_xor_sync(0xffffffffu, left, o), tot += __shfl_xor_sync(0xffffffffu, tot, o);
-        int x = static_cast<int>(max(tot & 0xffffu, tot >> 16) + ((left >> (8 * q4)) & 0xffu) + 7u) >> 3;
+        for (int o = 1; o < 4; o <<= 1) inRows += __shfl_xor_sync(0xffffffffu, inRows, o), tot += __shfl_xor_sync(0xffffffffu, tot, o);
+        int x = static_cast<int>(max(tot & 0xffffu, tot >> 16) - ((inRows >> (8 * q4)) & 0xffu) + 7u) >> 3;
 #pragma unroll
         for (int o = 4; o < 32; o <<= 1) x = max(x, __shfl_xor_sync(0xffffffffu, x, o));
         int cost = ((4 * x + 7 * q4) << 16) | (x << 8) | q4;
@@ -1045,7 +1048,9 @@ __device__ __forceinline__ int emitRows(const Rows& k, const Tile& t, uint32_t a
             if (lane & o) before += y;
             all += y;
         }
-        if (!__any_sync(0xffffffffu, (all & 0xffu) > static_cast<uint32_t>(kPool) || ((all >> 16) & 0xffu) > static_cast<uint32_t>(kPool))) break;
+        // Everything that is passed on needs room in the pool and a free place.
+        const auto stuck = [](uint32_t v) __attribute__((always_inline)) { return (v & 0xffu) > min(static_cast<uint32_t>(kPool), (v >> 8) & 0xffu); };
+        if (!__any_sync(0xffffffffu, stuck(all) || stuck(all >> 16))) break;
     }
     before = __funnelshift_l(before, before, rot), all = __funnelshift_l(all, all, rot);
     const int  rows = 1 + nS + nX;

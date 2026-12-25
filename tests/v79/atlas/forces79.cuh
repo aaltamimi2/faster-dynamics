@@ -14,6 +14,7 @@ inline uint32_t bitsOf(float f) { uint32_t u; std::memcpy(&u, &f, 4); return u; 
 // The run input of a mixture. Water has its own strong level; every other pair of types gets one of 22 strengths and one of six sizes, some pairs only repel, and
 // some do not interact at all.
 //   rvdw=1.1 modifier=shift|none|switch rswitch=0.9 dispcorr=0   coulomb=rf|ewald|none rcoul=1.1 epsr=15 epsrf=0 (infinite) rtol=1e-5 (erfc(beta rc)) coulshift=1
+//   size=1 (factor for the sizes of all beads)
 //   planrc=rcoul planalpha=3.42 (alpha rc of the plan, 0: that of the run input)   buffer=0.012 (nm per step) qbuffer=0.008   dt=0.02 nstcalcenergy=100 nstcomm=100
 inline Buffers buffersOf(const Options& o)
 {
@@ -41,7 +42,7 @@ inline System systemOf(const Mix& m, const Options& o)
         for (int j = i; j < T; ++j)
         {
             const bool   water = i == m.water && j == m.water;
-            const double sigma = sizes[water || T <= 2 ? 0 : r.below(6)], eps = water ? 4.65 : 0.5 + 0.35 * r.below(22);
+            const double sigma = o.num("size", 1) * sizes[water || T <= 2 ? 0 : r.below(6)], eps = water ? 4.65 : 0.5 + 0.35 * r.below(22);
             const int    kind  = i == j ? 0 : r.below(20);
             const bool   site  = o.num("sites", 0) > 0 && j == T - 1; // of the last type, without forces
             const double c6 = site || kind == 1 || kind == 2 ? 0 : 4 * eps * std::pow(sigma, 6), c12 = site || kind == 2 ? 0 : 4 * eps * std::pow(sigma, 12);
