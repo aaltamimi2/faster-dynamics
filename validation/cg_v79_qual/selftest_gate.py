@@ -36,6 +36,7 @@ def release():
     for c in CARDS:
         r[f"judge/{c}.json"] = {"engine": {"libgromacs_sha256": "4" * 64}, "cases": {
             f"a{i}": {"tpr_sha256": tpr(f"a{i}"), "pass": True, "path_end": END, "checks": {"relF": {"value": 2e-6, "limit": 1e-5, "pass": True}, "energy": {"value": -0.2, "limit": 0.5, "pass": True}}} for i in range(4)}}
+        r[f"judge/{c}.lyra.json"] = {"image_sha256": IMAGE, "cases": {f"b{i}": {"tpr_sha256": tpr(f"a{i}"), "path_end": END, "checks": {"forces": {"relF": {"value": 2e-6, "limit": 1e-5}}}} for i in range(2)}}
         r[f"speed/{c}.json"] = {"sifs": {"v79": {"sha256": IMAGE}, "v78": {"sha256": OTHER}}, "rows": [
             {"id": f"R{i:02d}", "variants": {"v79": {"us_per_step_med": 20.0, "leg_metas": [{"round": 0, "leg": "long", "path_end": END}]}, "v78": {"us_per_step_med": 20.4, "leg_metas": []}}} for i in range(12)]}
     good = {"loop": {"universal": 9}, "flags": {"0x0": 9}, "fallbacks": {"0": 9}, "card_faults": {"0": 9}}
@@ -118,6 +119,8 @@ PLANTED = [      # what is wrong, file, place in it, new value (None = delete), 
     ("engine doesn't count repeated steps", "judge/v100.json", ("cases", "a0", "path_end"), UNCOUNTED, "judge/v100/a0: path"),
     ("drift receipt doesn't count repeated steps", "drift/v100.json", ("rows", "bulk/a", "paths", "card_faults"), None, "drift/v100/bulk/a: repeated steps"),
     ("drift receipt doesn't name the loop", "drift/v100.json", ("rows", "bulk/a", "paths", "loop"), None, "drift/v100/bulk/a: repeated steps"),
+    ("run without the engine's last line, as after a silent fallback", "judge/v100.lyra.json", ("cases", "b1", "path_end"), None, "judge/v100.lyra/b1: path"),
+    ("run with an empty last line", "judge/v100.lyra.json", ("cases", "b0", "path_end"), "", "judge/v100.lyra/b0: path"),
     ("drift run with a flag", "drift/v100.json", ("rows", "bulk/a", "paths", "flags"), {"0x0": 8, "0x1": 1}, "drift/v100/bulk/a: path"),
     ("only one ensemble", "drift/v100.json", ("rows", "bulk/a", "npt_minus_nvt"), None, "both ensembles"),
     ("workflow stage failed", "workflow/v100.json", ("cases", "SLAB_1", "stages", 0, "exit_code"), 1, "workflow/v100/SLAB_1/run"),
@@ -167,10 +170,9 @@ def main():
             node[last] = value
         code, text = gate(r)
         test(name, code == 1 and any(line.startswith("FAIL") and need in line for line in text.splitlines()), text)
-    for name, drop, need in (("card missing", f"judge/{CARDS[1]}.json", f"judge/{CARDS[1]}: receipts"), ("no drift receipt", "drift/v100.json", "drift/v100: receipt"), ("no timing", "speed/h100.json", "speed/h100: receipt"), ("no PLUMED runs", "plumed/rtx4080.json", "plumed/rtx4080: receipt"),
+    for name, drop, need in (("card missing", f"judge/{CARDS[1]}.", f"judge/{CARDS[1]}: receipts"), ("no drift receipt", "drift/v100.json", "drift/v100: receipt"), ("no timing", "speed/h100.json", "speed/h100: receipt"), ("no PLUMED runs", "plumed/rtx4080.json", "plumed/rtx4080: receipt"),
                              ("no compiler report", "compiler/report.json", "compiler: report"), ("no mutation tests", "mutations/judge.json", "mutations: receipts"), ("no census", "census/kit.json", "coverage: ")):
-        r = release()
-        del r[drop]
+        r = {k: v for k, v in release().items() if not k.startswith(drop)}
         code, text = gate(r)
         test(name, code == 1 and need in text, text)
     r = release()                                                                     # a feature that only one card has seen

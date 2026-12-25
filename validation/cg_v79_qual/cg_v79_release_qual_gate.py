@@ -9,7 +9,7 @@ RELEASE is a folder:
     compiler/*.json           report of the compiler gate (six architectures)
     census/*.json             census.py --json of every run input that was used as a test
     judge/CARD.json           double-precision judge: cases with "tpr_sha256" and "checks" {name: {"value", "limit"}}
-    judge/CARD.NAME.json      more receipts of the same card
+    judge/CARD.NAME.json      more receipts of the same card. If gate_spec.json lists NAME under "whole_program", every case also needs "path_end", the line with which the engine ends
     drift/CARD.json           energy drift, rows with mean and limit, and "paths" {field: {value: how often}} over all starts: "loop" from the GMX5X_ROUTE lines, "flags", "fallbacks" and "card_faults"
                               from the GMX5X_PATH_END lines
     speed/CARD.json           paired timing against the last release
@@ -24,6 +24,7 @@ Rules
   - What a test covers is read from the run input or the PLUMED script itself (census), not from its name. Every feature in support.json needs evidence.
   - Whatever the last release was tested with has to be there again (--previous).
   - All receipts have to name this image or its libgromacs.
+  - A run without the engine's closing line fails: if mdrun quietly fell back to GROMACS's own loop, all numbers would be right.
   - After a flag the universal loop repeats the same steps. If the flag doesn't come again, the loop goes on and counts a fault of the card (card_faults); the flags stay 0x0. A race between our own kernels
     looks the same, so a test with such a fault fails. If it comes again on another card, the program is wrong. V78's loop repeats nothing and doesn't have this field.
   - A failed number may be accepted by a ruling in release.json: {"check": exact name, "by": who, "why": reason}. It stays visible in the verdict.
@@ -206,6 +207,7 @@ class Gate:
             total, n_cases, top = 0, 0, 0.0
             for k, r in mine.items():
                 self.image(f"judge/{k}", r)
+                whole = k.split(".")[-1] in self.spec["judge"]["whole_program"]
                 for name, c in cases(r).items():
                     if c.get("kind") == "refusal":
                         self.refusal(f"judge/{k}/{name}", c)
@@ -213,8 +215,8 @@ class Gate:
                     before = len(self.bad)
                     n, t = self.numbers(f"judge/{k}/{name}", c, ceilings)
                     self.tell(f"judge/{k}/{name}: has numbers", n > 0, "no value with a limit")
-                    for line in [c[q] for q in ("path_end",) if q in c]:
-                        self.chain(f"judge/{k}/{name}", line)
+                    if whole or "path_end" in c:
+                        self.chain(f"judge/{k}/{name}", c.get("path_end"))
                     if said(c) is False and len(self.bad) == before:
                         self.tell(f"judge/{k}/{name}: own verdict", False, "the receipt says FAIL, no number shows why")
                     total, n_cases, top = total + n, n_cases + 1, max(top, t)

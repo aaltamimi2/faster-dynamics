@@ -19,9 +19,13 @@
   ]
  },
  "judge": {
+  "_about": "whole_program: receipts whose cases are all runs of mdrun (LYRA's judge for V79). Each of them needs the engine's closing line",
   "ceilings": {
    "relF": 1e-05
-  }
+  },
+  "whole_program": [
+   "lyra"
+  ]
  },
  "coverage": {
   "_about": "every supported feature: judged on at least this many cards",
