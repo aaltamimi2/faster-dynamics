@@ -274,14 +274,15 @@ class Gate:
             self.tell(f"judge/{k}: all inputs that the last release refused", not missing, f"neither refused nor judged: {', '.join(missing)}")
 
     def known(self, kind, got, names):
-        """Everything that the last release was tested with has to be there again on the same card, in whichever receipt."""
+        """Everything that the last release was tested with has to be there again on the same card, in whichever receipt. If one of two cards is enough (A|B), they count as one here, too."""
         if not self.old:
             return
+        one = {c: pair for pair in self.spec[kind].get("cards", []) for c in pair.split("|")}
         now = collections.defaultdict(set)
         for k, r in got.items():
-            now[k.split(".")[0]] |= names(r)
+            now[one.get(k.split(".")[0], k.split(".")[0])] |= names(r)
         for k, r in self.receipts(kind, self.old).items():
-            missing = sorted(names(r) - now[k.split(".")[0]])
+            missing = sorted(names(r) - now[one.get(k.split(".")[0], k.split(".")[0])])
             self.tell(f"{kind}/{k}: all cases of the last release", not missing, f"missing: {', '.join(missing[:6])}{f' and {len(missing) - 6} more' if len(missing) > 6 else ''}")
 
     def drift(self):
@@ -356,10 +357,14 @@ class Gate:
                 self.lines.append(f"speed      {card:9s} {len(ratios)} systems, {mean:.3f} times {last} (slowest {min(ratios.values()):.3f})")
         self.known("speed", got, lambda r: {row["id"] for row in r["rows"]})
 
+    def cards(self, kind, got):
+        """Receipts that have to be there. A|B: one of the two cards is enough."""
+        for card in self.spec[kind]["cards"]:
+            self.tell(f"{kind}/{card}: receipt", set(card.split("|")) & set(got), "none")
+
     def workflow(self):
         want, got = self.spec["workflow"], self.receipts("workflow")
-        for card in want["cards"]:
-            self.tell(f"workflow/{card}: receipt", card in got, "none")
+        self.cards("workflow", got)
         for card, r in got.items():
             self.image(f"workflow/{card}", r)
             steps = 0
@@ -382,8 +387,7 @@ class Gate:
         if self.engine not in want.get("engines", [self.engine]):
             return
         seen = set()
-        for card in want["cards"]:
-            self.tell(f"plumed/{card}: receipt", card in got, "none")
+        self.cards("plumed", got)
         for card, r in got.items():
             self.image(f"plumed/{card}", r)
             build = r.get("plumed", {})

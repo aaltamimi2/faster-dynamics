@@ -67,7 +67,7 @@
  },
  "workflow": {
   "cards": [
-   "rtx4080",
+   "rtx4080|sff_ada",
    "v100"
   ],
   "archetypes": [
@@ -87,7 +87,7 @@
    "TINY_2",
    "VES_1"
   ],
-  "_about": "Receipts come from qualify.py check: 10 ns of every box (200 ns of TINY_1 and TINY_2) with SIGTERM, restart and extension, averages against stock."
+  "_about": "cards: one of A|B is enough, both run the kernels of sm_89. Receipts come from qualify.py check: 10 ns of every box (200 ns of TINY_1 and TINY_2) with SIGTERM, restart and extension, averages against stock."
  },
  "plumed": {
   "_about": "Engine with PLUMED. Receipts come from plumed_kit.py check. Every case needs these numbers; ceilings are the widest limits that a receipt may use.",
@@ -95,7 +95,7 @@
    "v79"
   ],
   "cards": [
-   "rtx4080",
+   "rtx4080|sff_ada",
    "v100"
   ],
   "version": [

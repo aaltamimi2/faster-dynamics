@@ -82,11 +82,11 @@ def release(parts=SPEC["judge"]["parts"]["names"]):
     r["long/a100.json"] = {"image_sha256": IMAGE, "cases": {"a": {"tpr_sha256": tpr("long"), "stops": 0, "path": [PATH, PATH], "path_end": [MANY.replace("new_boxes=0", "new_boxes=1"), MANY], "complete": [DONE, DONE]},
                                                                 "b": {"tpr_sha256": tpr("long2"), "stops": 0, "path": [PATH], "path_end": [MANY], "complete": [DONE]}}}
     r["long/v100.json"] = {"image_sha256": IMAGE, "cases": {"a": {"tpr_sha256": tpr("long"), "stops": 0, "path": [PATH], "path_end": [MANY], "complete": [DONE]}}}
-    for c in SPEC["workflow"]["cards"]:
+    for c in (q.split("|")[0] for q in SPEC["workflow"]["cards"]):
         r[f"workflow/{c}.json"] = {"image_sha256": IMAGE, "cases": {n: {"stages": [{"name": "run", "exit_code": 0, "facts": {"steps": True, "census": True}, "path_end": END, "steps": 1000}]} for n in SPEC["workflow"]["archetypes"]}}
     r["refusals/options.json"] = {"image_sha256": IMAGE, "cases": {f: {"tpr_sha256": tpr(f"r{i}"), "exit_code": 1, "reason": f, "files_written": 0} for i, f in enumerate(REFUSE)}}
     r["census/scripts.json"] = {f"s{i}.dat": {"sha256": tpr(f"s{i}"), "features": SPEC["plumed"]["features"][i::len(SPEC["plumed"]["cases"])]} for i in range(len(SPEC["plumed"]["cases"]))}
-    for c in SPEC["plumed"]["cards"]:
+    for c in (q.split("|")[0] for q in SPEC["plumed"]["cards"]):
         r[f"plumed/{c}.json"] = {"image_sha256": IMAGE, "plumed": {"version": "2.9.0", "libtorch": True}, "cases": {
             n: {"script_sha256": tpr(f"s{i}"), "path_end": [END, END], "checks": {q: {"value": 0, "limit": SPEC["plumed"]["ceilings"].get(q, 1e-3)} for q in checks}} for i, (n, checks) in enumerate(SPEC["plumed"]["cases"].items())}}
     r["mutations/judge.json"] = {"wrong sign": {"detected": True}, "lost pair": {"detected": True}}
@@ -249,11 +249,21 @@ def main():
             node[last] = value
         code, text = gate(r)
         test(name, code == 1 and any(line.startswith("FAIL") and need in line for line in text.splitlines()), text)
-    for name, drop, need in (("card missing", f"judge/{CARDS[1]}.", f"judge/{CARDS[1]}: receipts"), ("no drift receipt", "drift/v100.json", "drift/v100: receipt"), ("no long runs", "long/", "long runs: searches"), ("no timing", "speed/h100.json", "speed/h100: receipt"), ("no PLUMED runs", "plumed/rtx4080.json", "plumed/rtx4080: receipt"),
+    for name, drop, need in (("card missing", f"judge/{CARDS[1]}.", f"judge/{CARDS[1]}: receipts"), ("no drift receipt", "drift/v100.json", "drift/v100: receipt"), ("no long runs", "long/", "long runs: searches"), ("no timing", "speed/h100.json", "speed/h100: receipt"), ("no PLUMED runs", "plumed/rtx4080.json", "plumed/rtx4080|sff_ada: receipt"),
                              ("no compiler report", "compiler/report.json", "compiler: report"), ("no mutation tests", "mutations/judge.json", "mutations: receipts"), ("no census", "census/kit.json", "coverage: ")):
         r = {k: v for k, v in release().items() if not k.startswith(drop)}
         code, text = gate(r)
         test(name, code == 1 and need in text, text)
+    never = {k: v for k, v in last_release().items() if not k.startswith(("workflow/", "plumed/"))}      # as V78, whose release had no such receipts
+    for kind in ("workflow", "plumed"):                                               # one of the two Ada cards is enough, another card doesn't count for them
+        for other in ("sff_ada", "a100", None):
+            r = release()
+            mine = r.pop(f"{kind}/rtx4080.json")
+            if other:
+                r[f"{kind}/{other}.json"] = mine
+            code, text = gate(r, previous=None if other == "sff_ada" else never)
+            lines = [line for line in text.splitlines() if line.startswith("FAIL")]
+            test(f"{kind} receipt of {other or 'no card'} instead of the RTX 4080", (code == 0 and not lines) if other == "sff_ada" else (code == 1 and len(lines) == 1 and f"{kind}/rtx4080|sff_ada: receipt" in lines[0]), text)
     c = CARDS[-1]
     for name, part, now in (("part of LYRA's kit from one card only", "d", None), ("first part of LYRA's kit from one card only", "a", None), ("part of LYRA's kit without a case", "b_2", (c, {})), ("part of LYRA's kit under a name that is no card", "c_2", (f"kit2_{c}", None))):
         r = release()
