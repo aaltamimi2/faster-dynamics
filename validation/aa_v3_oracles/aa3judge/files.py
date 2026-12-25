@@ -1,0 +1,153 @@
+"""Files of a run: .trr, .edr (single or double precision), .xvg. Own readers, fail on anything unexpected."""
+import struct
+
+import numpy as np
+
+
+class FileError(Exception):
+    pass
+
+
+def read_trr(path, want=None):
+    """Yields frames as dicts: step, t, lam, box (3,), x, v, f (None if not in the frame), double. want(step) -> False skips the data."""
+    with open(path, "rb") as fh:
+        while True:
+            head = fh.read(12)
+            if not head:
+                return
+            if len(head) < 12:
+                raise FileError(f"{path}: cut off in a frame header")
+            magic, _, n = struct.unpack(">iii", head)
+            if magic != 1993 or not 0 < n < 100:
+                raise FileError(f"{path}: not a .trr file")
+            fh.read((n + 3) // 4 * 4)
+            h = struct.unpack(">13i", fh.read(52))
+            box_b, vir_b, pres_b, x_b, v_b, f_b, natoms, step = h[2], h[3], h[4], h[7], h[8], h[9], h[10], h[11]
+            if h[0] or h[1] or h[5] or h[6]:
+                raise FileError(f"{path}: unknown parts in a frame")
+            size = box_b // 9 if box_b else (x_b or v_b or f_b) // (3 * natoms)
+            if size not in (4, 8):
+                raise FileError(f"{path}: numbers of {size} bytes")
+            real = ">f8" if size == 8 else ">f4"
+            t, lam = np.frombuffer(fh.read(2 * size), real)
+            total = box_b + vir_b + pres_b + x_b + v_b + f_b
+            if want is not None and not want(step):
+                fh.seek(total, 1)
+                continue
+            raw = fh.read(total)
+            if len(raw) != total:
+                raise FileError(f"{path}: cut off in the frame of step {step}")
+            at, out = 0, {"step": step, "t": float(t), "lam": float(lam), "double": size == 8}
+            for key, b in (("box", box_b), ("vir", vir_b), ("pres", pres_b), ("x", x_b), ("v", v_b), ("f", f_b)):
+                out[key] = np.frombuffer(raw, real, b // size, at).reshape(-1, 3).astype(np.float64) if b else None
+                at += b
+            m = out["box"]
+            if m is None or np.abs(m - np.diag(np.diag(m))).max() > 0:
+                raise FileError(f"{path}: frame without a rectangular box")
+            out["box"] = np.diag(m).copy()
+            for key in "xvf":
+                if out[key] is not None and len(out[key]) != natoms:
+                    raise FileError(f"{path}: {key} has {len(out[key])} of {natoms} atoms")
+            yield out
+
+
+def write_trr(path, frames, double=False):
+    real, size = (">f8", 8) if double else (">f4", 4)
+    with open(path, "wb") as fh:
+        for fr in frames:
+            n = len(fr["x"] if fr.get("x") is not None else fr["v"])
+            b = [3 * n * size if fr.get(k) is not None else 0 for k in "xvf"]
+            fh.write(struct.pack(">iii", 1993, 13, 12) + b"GMX_trn_file")
+            fh.write(struct.pack(">13i", 0, 0, 9 * size, 0, 0, 0, 0, b[0], b[1], b[2], n, fr["step"], 0))
+            fh.write(np.array([fr.get("t", 0.0), 0.0]).astype(real).tobytes())
+            fh.write(np.diag(np.asarray(fr["box"], float)).astype(real).tobytes())
+            for k in "xvf":
+                if fr.get(k) is not None:
+                    fh.write(np.asarray(fr[k]).astype(real).tobytes())
+
+
+def read_edr(path):
+    """Energy file of format 5: list of dicts {name: value} with 'step' and 't'. Reads the last value of each term, not the sums."""
+    d = memoryview(open(path, "rb").read())
+    at = 0
+
+    def ints(n, kind="i"):
+        nonlocal at
+        v = struct.unpack_from(f">{n}{kind}", d, at)
+        at += struct.calcsize(f">{n}{kind}")
+        return v
+
+    def text():
+        nonlocal at
+        n = ints(1)[0]
+        if not 0 <= n < 200:
+            raise FileError(f"{path}: a name of {n} characters")
+        v = bytes(d[at:at + n]).decode("latin-1")
+        at += (n + 3) // 4 * 4
+        return v
+
+    magic, version, nre = ints(3)
+    if magic != -55555 or version != 5 or not 0 < nre < 500:
+        raise FileError(f"{path}: not an energy file of version 5")
+    names = []
+    for _ in range(nre):
+        names.append(text())
+        text()
+    if len(set(names)) != nre:
+        raise FileError(f"{path}: a term appears twice")
+    out = []
+    while at < len(d):
+        start, real = at, None                                     # a frame starts with -2e10 in the precision of the file
+        for size, kind in ((4, "f"), (8, "d")):
+            if abs(struct.unpack_from(f">{kind}", d, at)[0] + 2e10) < 1e3:
+                real = (size, kind)
+        if real is None:
+            raise FileError(f"{path}: the frame at byte {start} doesn't start as it should")
+        at += real[0]
+        if ints(2) != (-7777777, 5):
+            raise FileError(f"{path}: the frame at byte {start} has another version")
+        t, = ints(1, "d")
+        step, = ints(1, "q")
+        nsum, = ints(1)
+        ints(1, "q")
+        ints(1, "d")
+        n, _, nblock = ints(3)
+        if nblock:
+            raise FileError(f"{path}: blocks in an energy file are not supported")
+        ints(3)
+        if n not in (0, nre):
+            raise FileError(f"{path}: {n} of {nre} terms in the frame of step {step}")
+        size, kind = real
+        rec = {"step": step, "t": t}
+        width = 3 * size if nsum > 0 else size
+        vals = np.frombuffer(d, f">f{size}", n * width // size, at).astype(float)
+        vals = vals.reshape(n, -1)
+        at += n * width
+        rec.update(zip(names, vals[:, 0]))
+        out.append(rec)
+    return out
+
+
+def read_xvg(path):
+    names, rows = [], []
+    for line in open(path):
+        if line[:1] == "@":
+            w = line.split()
+            if len(w) > 3 and w[1][:1] == "s" and w[2] == "legend":
+                names.append(line.split('"')[1])
+        elif line[:1] not in "#" and line.strip():
+            rows.append([float(v) for v in line.split()])
+    return names, np.array(rows)
+
+
+def write_edr(path, names, records):
+    """Energy file in double precision, as read_edr reads it. records: dicts with 'step', 't' and the names."""
+    def text(s):
+        b = s.encode()
+        return struct.pack(">i", len(b)) + b + b"\0" * (-len(b) % 4)
+    with open(path, "wb") as fh:
+        fh.write(struct.pack(">iii", -55555, 5, len(names)) + b"".join(text(k) + text("") for k in names))
+        for r in records:
+            fh.write(struct.pack(">diidqiqd", -2e10, -7777777, 5, r["t"], r["step"], 0, 1, 0.0))
+            fh.write(struct.pack(">6i", len(names), 0, 0, 32 * len(names), 0, 0))
+            fh.write(np.array([r[k] for k in names], dtype=">f8").tobytes())
