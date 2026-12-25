@@ -60,10 +60,17 @@
   "searches": 5000000
  },
  "speed": {
-  "_about": "systems that the last release can run, too: speed new/old. Repeats differ by 1 to 2 %. Limits confirmed by NEON on 2026-12-25, for the 12 boxes of the V78 benchmark",
+  "_about": "systems that the last release can run, too: speed new/old. Repeats differ by 1 to 2 %. Limits by NEON on 2026-12-25, before any timing of V79's RC1, for the 12 boxes of the V78 benchmark. card_mean: at 1.00 an equally fast engine would fail on every second card. names_loop: engines whose receipts have to show the GMX5X_ROUTE line",
+  "names_loop": [
+   "v79"
+  ],
   "rows": 12,
   "each_row": 0.98,
-  "card_mean": 1.0
+  "card_mean": 0.995,
+  "_safer_loop": "boxes that auto takes away from V78's loop for safety: there the floor counts for GMX5X_LOOP=classic (speed/CARD.classic.json)",
+  "safer_loop": {
+   "W3_POPG_pme": "8.34 nm high with pressure coupling, V78's bricks need 8.4 nm on cards with 76 SMs or more and 10.5 nm on those with 48 or 56"
+  }
  },
  "workflow": {
   "cards": [

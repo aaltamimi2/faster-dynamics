@@ -17,6 +17,7 @@ RELEASE is a folder:
     long/CARD.json            long_runs.py: runs that only look for rare faults, cases with "tpr_sha256", "stops", and the lines GMX5X_PATH, GMX5X_PATH_END and
                               GMX5X_NATIVE complete of all starts as "path", "path_end" and "complete"
     speed/CARD.json           paired timing against the last release
+    speed/CARD.classic.json   the same with GMX5X_LOOP=classic, for the boxes named under safer_loop
     workflow/CARD.json        qualify.py: whole workflows of all archetypes
     plumed/CARD.json          plumed_kit.py check: "plumed" {"version", "libtorch"}, cases with "script_sha256", "path_end" (one line per start) and "checks" {name: {"value", "limit"}}
     refusals/*.json           inputs that the engine has to refuse: "tpr_sha256", "exit_code", "reason", "files_written"
@@ -38,6 +39,8 @@ Rules
     loop used the mesh and lists of charges: V78's loop, the direct sum and all pairs without lists (up to 384 charges) would test something else. A stop fails the release wherever it happens.
     If a flag comes back even with fresh tables, the loop makes new lists with more room and goes on with flags=0x0 card_faults=0. A sort that fails each time from the same state would end like that,
     and a mix-up that fills no list shows at most as a warning. So the long runs may have neither warnings nor new lists of this kind (new_plans). Those for a box that has changed its size (new_boxes) are harmless.
+  - GMX5X_LOOP=auto leaves V78's loop where its lists could run full, and V79's own loop can be slower. For boxes of V78's benchmark that gate_spec.json names (safer_loop) the floor of the speed counts for the
+    run with GMX5X_LOOP=classic; the speed with auto has to be there as well and is printed beside it (NEON, 2026-12-25). In any other box a slower auto fails.
   - A failed number may be accepted by a ruling in release.json: {"check": exact name, "by": who, "why": reason}. It stays visible in the verdict.
 """
 import argparse
@@ -208,7 +211,7 @@ class Gate:
                 continue
             n += 1
             sound = number(value) and number(limit) and math.isfinite(value) and math.isfinite(limit) and limit >= 0
-            ok = sound and (value if "mean" in node else abs(value)) <= limit
+            ok = sound and abs(value) <= limit
             for key, most in ceilings:
                 if path and path[-1] == key and sound and limit > most * (1 + 1e-9):
                     self.tell(f"{where}: limit", False, f"{limit} is wider than {most}")
@@ -300,8 +303,8 @@ class Gate:
                     value, limit, stock = row[per_kilo[0]], row["limit"], row.get("stock_last_log_value")
                     most = want["constant_volume"] if stock is None else stock + want["above_stock"]
                     sound = (stock is None or stock > 0) and not row.get("problems") and all(row.get("checks", {}).values())
-                    ok = self.tell(where, sound and value <= limit <= most + 0.051, f"{value} against {limit}, stock {stock}, problems {row.get('problems')}")
-                    top = value / limit
+                    ok = self.tell(where, sound and abs(value) <= limit <= most + 0.051, f"{value} against {limit}, stock {stock}, problems {row.get('problems')}")
+                    top = abs(value) / limit
                 else:
                     n, top = self.numbers(where, row)
                     ok = self.tell(f"{where}: both ensembles", n == 2, f"{n} of 2 numbers")
@@ -335,26 +338,46 @@ class Gate:
         if self.engine in want["engines"]:
             self.tell("long runs: searches", total >= want["searches"], f"{total} of {want['searches']} with mesh and charge lists, in boxes with {want['charges']} charges or more and constraints between two of them")
 
+    def own_loop(self, row):
+        return any(path_line(leg["path_end"]).get("loop") == "universal" for leg in row["variants"][self.engine]["leg_metas"])
+
+    def timed(self, where, row, last, asked="auto"):
+        """How many times as fast as the last release this engine is in one box. None: nothing to compare. asked: the setting of GMX5X_LOOP that the receipt has to show."""
+        new, old = row["variants"].get(self.engine), row["variants"].get(last)
+        if not self.tell(f"{where}: measured", new, "no measurement"):
+            return None
+        for leg in new["leg_metas"]:
+            self.chain(f"{where}/{leg['round']}-{leg['leg']}", leg["path_end"])
+        if self.engine in self.spec["speed"]["names_loop"]:
+            said = sorted({path_line(leg.get("route_line")).get("asked", "nothing") for leg in new["leg_metas"]})
+            self.tell(f"{where}: GMX5X_LOOP", said == [asked], f"asked for {' and '.join(said) or 'nothing'}, it has to be {asked}")
+        return old["us_per_step_med"] / new["us_per_step_med"] if old and row.get("compare", True) else None
+
     def speed(self):
         want, got, last = self.spec["speed"], self.receipts("speed"), self.release.get("previous_engine")
         for card in self.spec["cards"]:
             self.tell(f"speed/{card}: receipt", card in got, "none")
         for card, r in got.items():
             self.image(f"speed/{card}", r)
-            ratios = {}
+            if card.endswith(".classic"):                      # read together with the main receipt of the card
+                continue
+            ratios, beside = {}, ""
             for row in r["rows"]:
-                where, new, old = f"speed/{card}/{row['id']}", row["variants"].get(self.engine), row["variants"].get(last)
-                if not self.tell(f"{where}: measured", new, "no measurement"):
-                    continue
-                for leg in new["leg_metas"]:
-                    self.chain(f"{where}/{leg['round']}-{leg['leg']}", leg["path_end"])
-                if old and row.get("compare", True):
-                    ratios[row["id"]] = old["us_per_step_med"] / new["us_per_step_med"]
-                    self.tell(where, ratios[row["id"]] >= want["each_row"], f"{ratios[row['id']]:.3f} times the speed of {last}, at least {want['each_row']}")
+                name, where = row["id"], f"speed/{card}/{row['id']}"
+                ratio = self.timed(where, row, last)
+                if ratio and name in want["safer_loop"] and self.own_loop(row):
+                    beside += f", {name} with auto {ratio:.2f}"
+                    where = f"speed/{card}.classic/{name}"
+                    row = next((q for q in got.get(f"{card}.classic", {"rows": []})["rows"] if q["id"] == name), {"variants": {}})
+                    ratio = self.timed(where, row, last, "classic")
+                    self.tell(f"{where}: loop", ratio and not self.own_loop(row), f"this has to be a run in the loop of {last}, next to {last} itself")
+                if ratio:
+                    ratios[name] = ratio
+                    self.tell(where, ratio >= want["each_row"], f"{ratio:.3f} times the speed of {last}, at least {want['each_row']}")
             if self.tell(f"speed/{card}: rows compared", len(ratios) >= want["rows"], f"{len(ratios)} of {want['rows']}"):
                 mean = math.exp(sum(map(math.log, ratios.values())) / len(ratios))
                 self.tell(f"speed/{card}: mean", mean >= want["card_mean"], f"{mean:.3f}, at least {want['card_mean']}")
-                self.lines.append(f"speed      {card:9s} {len(ratios)} systems, {mean:.3f} times {last} (slowest {min(ratios.values()):.3f})")
+                self.lines.append(f"speed      {card:9s} {len(ratios)} systems, {mean:.3f} times {last} (slowest {min(ratios.values()):.3f}){beside}")
         self.known("speed", got, lambda r: {row["id"] for row in r["rows"]})
 
     def cards(self, kind, got):

@@ -24,6 +24,7 @@ REFUSE = [*V79["refuse"], *map("+".join, V79["not_together"])]
 IMAGE, OTHER = "1" * 64, "2" * 64
 END = "GMX5X_PATH_END loop=universal flags=0x0 searches=13 new_plans=0 new_boxes=0 graphs=2 graph_nodes=133 graph_edges=132 all_serial=1 fallbacks=0 card_faults=0 card_MB=62 constraint_warnings=0"
 CLASSIC = "GMX5X_PATH_END renewals=5 flags=0x0 graph_nodes=133 graph_edges=132 all_serial=1 fallbacks=0"             # V78's loop
+AUTO, BY_HAND = "GMX5X_ROUTE asked=auto loop=universal code=charges many", "GMX5X_ROUTE asked=classic loop=classic"
 AGAIN, UNCOUNTED = END.replace("card_faults=0", "card_faults=1"), END.replace(" card_faults=0", "")
 SPEC["workflow"]["archetypes"] = ["CHAIN_1", "SLAB_1"]
 PATH = "GMX5X_PATH loop=universal charges=1734,ewald chargebricks=36(4x3),r=5.501 ewald=mesh(48x48x48,planes) terms=none GMX5X_SEARCH=10"
@@ -69,7 +70,7 @@ def release(parts=SPEC["judge"]["parts"]["names"]):
         r[f"judge/{c}.lyra.json"]["cases"]["no_a-energies"] = {"path_end": END, "checks": {"forces": {"relF": {"value": 2e-6, "limit": 1e-5}}}}
         r[f"refusals/{c}.lyra.json"] = {"image_sha256": IMAGE, "cases": {n: {"exit_code": 1, "reason": n, "files_written": 0} for n in ("no_b", "r_c")}}
         r[f"speed/{c}.json"] = {"sifs": {"v79": {"sha256": IMAGE}, "v78": {"sha256": OTHER}}, "rows": [
-            {"id": f"R{i:02d}", "variants": {"v79": {"us_per_step_med": 20.0, "leg_metas": [{"round": 0, "leg": "long", "path_end": END}]}, "v78": {"us_per_step_med": 20.4, "leg_metas": []}}} for i in range(12)]}
+            {"id": f"R{i:02d}", "variants": {"v79": {"us_per_step_med": 20.0, "leg_metas": [{"round": 0, "leg": "long", "path_end": END, "route_line": AUTO}]}, "v78": {"us_per_step_med": 20.4, "leg_metas": []}}} for i in range(12)]}
     for c in CARDS[-SPEC["judge"]["parts"]["cards"]:]:
         for q in parts:
             r[f"judge/{c}.{q}.lyra.json"] = {"image_sha256": IMAGE, "cases": {f"{q}1-energies": {"path_end": END, "checks": {"forces": {"relF": {"value": 2e-6, "limit": 1e-5}}}}}}
@@ -163,10 +164,14 @@ PLANTED = [      # what is wrong, file, place in it, new value (None = delete), 
     ("branched graph", "judge/v100.json", ("cases", "a0", "path_end"), END.replace("edges=132", "edges=133"), "judge/v100/a0: path"),
     ("silent fallback", "judge/v100.json", ("cases", "a0", "path_end"), END.replace("fallbacks=0", "fallbacks=1"), "judge/v100/a0: path"),
     ("failure flag", "speed/a100.json", ("rows", 3, "variants", "v79", "leg_metas", 0, "path_end"), END.replace("flags=0x0", "flags=0x700002"), "speed/a100/R03/0-long: path"),
-    ("one system slower", "speed/a100.json", ("rows", 3, "variants", "v79", "us_per_step_med"), 21.0, "speed/a100/R03"),
+    ("one system slower", "speed/a100.json", ("rows", 3, "variants", "v79", "us_per_step_med"), 21.0, "speed/a100/R03: 0.971 times"),
+    ("timed with the loop of the last release set by hand", "speed/a100.json", ("rows", 3, "variants", "v79", "leg_metas", 0, "route_line"), BY_HAND, "speed/a100/R03: GMX5X_LOOP"),
+    ("timing doesn't say which loop was asked for", "speed/a100.json", ("rows", 3, "variants", "v79", "leg_metas", 0, "route_line"), None, "speed/a100/R03: GMX5X_LOOP"),
     ("system not measured", "speed/a100.json", ("rows", 3, "variants", "v79"), None, "speed/a100/R03: measured"),
     ("timing of another image", "speed/a100.json", ("sifs", "v79", "sha256"), OTHER, "speed/a100: image"),
     ("drift above its limit", "drift/v100.json", ("rows", "bulk/a", "nvt_drift", "mean"), 151.0, "drift/v100/bulk/a/nvt_drift"),
+    ("drift far below zero, own verdict PASS", "drift/v100.json", ("rows", "bulk/a", "nvt_drift", "mean"), -151.0, "drift/v100/bulk/a/nvt_drift"),
+    ("drift far below stock, own verdict PASS", "drift/v100.json", ("rows", "dihedrals/b", "npt_drift_per_1000_beads"), -96.0, "drift/v100/dihedrals/b"),
     ("drift limit widened", "drift/v100.json", ("rows", "bulk/a", "nvt_drift", "limit"), 200.0, "nvt_drift: limit"),
     ("more than 15 above stock", "drift/v100.json", ("rows", "dihedrals/b", "npt_drift_per_1000_beads"), 96.0, "drift/v100/dihedrals/b"),
     ("stock run drifts downwards", "drift/v100.json", ("rows", "dihedrals/b", "stock_last_log_value"), -5.0, "drift/v100/dihedrals/b"),
@@ -264,6 +269,30 @@ def main():
             code, text = gate(r, previous=None if other == "sff_ada" else never)
             lines = [line for line in text.splitlines() if line.startswith("FAIL")]
             test(f"{kind} receipt of {other or 'no card'} instead of the RTX 4080", (code == 0 and not lines) if other == "sff_ada" else (code == 1 and len(lines) == 1 and f"{kind}/rtx4080|sff_ada: receipt" in lines[0]), text)
+    box = next(iter(SPEC["speed"]["safer_loop"]))                                      # auto takes V79's own loop there: slower, but the lists can't run full
+    timing = lambda us, end, route=AUTO: {"us_per_step_med": us, "leg_metas": [{"round": 0, "leg": "long", "path_end": end, "route_line": route}]}
+
+    def slower_box(name, now=CLASSIC, us=20.0, drop=None, route=BY_HAND):
+        q = release()
+        for c in CARDS:
+            q[f"speed/{c}.json"]["rows"][3] = {"id": name, "variants": {"v79": timing(27.0, END), "v78": timing(20.0, CLASSIC)}}
+            q[f"speed/{c}.classic.json"] = {"sifs": q[f"speed/{c}.json"]["sifs"], "rows": [{"id": name, "variants": {"v79": timing(us, now, route), "v78": timing(20.0, CLASSIC)}}]}
+        if drop == "classic":
+            del q["speed/a100.classic.json"]
+        if drop == "auto":                                                            # the run in V78's loop alone: nobody would see how slow auto is
+            q["speed/a100.json"]["rows"][3] = q["speed/a100.classic.json"]["rows"][0]
+        before = last_release()
+        for c in CARDS:
+            before[f"speed/{c}.json"]["rows"][3]["id"] = name
+        return gate(q, previous=before)
+    code, text = slower_box(box)
+    test("auto is slower for safety, V78's loop is as fast as before", code == 0 and f"{box} with auto 0.74" in text, text)
+    for name, need, how in (("the same without the run in V78's loop", f"speed/a100.classic/{box}: measured", {"drop": "classic"}), ("the same without the run with auto", f"speed/a100/{box}: GMX5X_LOOP", {"drop": "auto"}), ("the same, that run took V79's loop as well", f"speed/a100.classic/{box}: loop", {"now": END}), ("the same, that run was a second one with auto", f"speed/a100.classic/{box}: GMX5X_LOOP", {"now": END, "route": AUTO}),
+                            ("the same, V78's loop is slower", f"speed/a100.classic/{box}: 0.952 times", {"us": 21.0}), ("the same, V78's loop ended with a flag", f"speed/a100.classic/{box}/0-long: path", {"now": CLASSIC.replace("0x0", "0x4")})):
+        code, text = slower_box(box, **how)
+        test(name, code == 1 and any(line.startswith("FAIL") and need in line for line in text.splitlines()), text)
+    code, text = slower_box("R03")
+    test("auto is slower in a box that nobody has named", code == 1 and "speed/a100/R03: 0.741 times" in text, text)
     c = CARDS[-1]
     for name, part, now in (("part of LYRA's kit from one card only", "d", None), ("first part of LYRA's kit from one card only", "a", None), ("part of LYRA's kit without a case", "b_2", (c, {})), ("part of LYRA's kit under a name that is no card", "c_2", (f"kit2_{c}", None))):
         r = release()
