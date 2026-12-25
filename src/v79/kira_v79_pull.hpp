@@ -1,5 +1,5 @@
-// CG-V79: pulling of centres of mass (KIRA), input, plan and formulas. Plain C++17, everything in FP64 except the sums over beads, which take FP32 distances as
-// stock does. The kernels are in kira_v79_pull.cuh.
+// CG-V79: pulling of centres of mass (KIRA), input, plan and formulas. Plain C++17. Centres and coordinates are FP64. What is done for every bead is a template: FP32 on the
+// card, where most have two FP64 operations per clock and SM, and FP64 for comparisons with stock. The kernels are in kira_v79_pull.cuh.
 //
 // Formulas: GROMACS main 05a553da8a, pulling/pullutil.cpp and pulling/pull.cpp. Types umbrella, constant-force, flat-bottom and flat-bottom-high, all geometries but
 // transformation. As in stock, the virial has no part from the forces on the two groups that define the direction of direction-relative.
@@ -111,7 +111,7 @@ struct PullGroupPlan
     int    reference = -1;                // place in `beads` + 1 of the reference bead behind all groups, see pullPlan(); -1: single bead
     double scale = 0.0;                   // 1 / sum of weight * mass, rounded to FP32 as in stock
 };
-struct PullChunk // of beads of one group; the centre is the sum over its chunks in this order, so it doesn't depend on the card
+struct PullChunk // of beads of one group for one block; the centre is the sum over its chunks in this order, so it doesn't depend on the card
 {
     int owner, first, count;              // group, or coordinate with a cylinder
 };
@@ -134,7 +134,7 @@ struct PullPlan
 
     int values() const { return pullrow::values(int(coords.size()), int(groups.size())); }
 };
-constexpr int kPullChunk = 4096;
+constexpr int kPullChunk = 1024, kMaxPullChunks = 256; // the chunks grow if there would be more than so many of a sort
 
 inline PullPlan pullPlan(const System& s)
 {
@@ -203,13 +203,19 @@ inline PullPlan pullPlan(const System& s)
         to.reference = int(p.beads.size());
         p.beads.push_back(reference[g - 1]);
     }
-    const auto cut = [&](std::vector<PullChunk>& chunks, int owner, const PullGroupPlan& g) {
-        for (int n = 0; n < g.count; n += kPullChunk) chunks.push_back({ owner, g.first + n, std::min(kPullChunk, g.count - n) });
+    const auto cut = [&](std::vector<PullChunk>& chunks, const std::vector<std::pair<int, PullGroupPlan>>& all) { // owner and group
+        const auto number = [&](int size) { std::size_t sum = 0; for (const auto& g : all) sum += std::size_t((g.second.count + size - 1) / size); return sum; };
+        int        size   = kPullChunk;
+        while (number(size) > std::size_t(kMaxPullChunks)) size *= 2;
+        for (const auto& g : all)
+            for (int n = 0; n < g.second.count; n += size) chunks.push_back({ g.first, g.second.first + n, std::min(size, g.second.count - n) });
     };
+    std::vector<std::pair<int, PullGroupPlan>> whole, cylinders;
     for (std::size_t g = 1; g < p.groups.size(); ++g)
-        if (p.groups[g].centre) cut(p.chunks, int(g), p.groups[g]);
+        if (p.groups[g].centre) whole.push_back({ int(g), p.groups[g] });
     for (std::size_t c = 0; c < p.coords.size(); ++c)
-        if (p.coords[c].geometry == int(PullGeometry::Cylinder)) cut(p.cylinderChunks, int(c), p.groups[std::size_t(p.coords[c].group[0])]);
+        if (p.coords[c].geometry == int(PullGeometry::Cylinder)) cylinders.push_back({ int(c), p.groups[std::size_t(p.coords[c].group[0])] });
+    cut(p.chunks, whole), cut(p.cylinderChunks, cylinders);
     // who pushes which bead
     std::vector<std::pair<int, PullShare>> all;
     for (std::size_t g = 1; g < p.groups.size(); ++g)
@@ -255,30 +261,42 @@ KIRA_HD double pullReference(const PullCoordPlan& c, double time, bool& ok)
     if (c.geometry == int(PullGeometry::Dihedral)) r = r >= 0.5 * twoPi<double>() ? r - twoPi<double>() : r < -0.5 * twoPi<double>() ? r + twoPi<double>() : r;
     return r;
 }
+template<class R>
 struct CylinderSums // over the beads of the reference group, dx taken from place(): see addToCylinder
 {
-    double mass = 0.0, axial = 0.0;
-    Vec<double> slope{ 0, 0, 0 }, slopeAxial{ 0, 0, 0 };
+    R      mass = 0, axial = 0;
+    Vec<R> slope{ 0, 0, 0 }, slopeAxial{ 0, 0, 0 };
 };
-KIRA_HD Vec<double> cylinderPlace(const PullCoordPlan& c, double reference, Vec<double> centre1) { return centre1 - reference * c.vec; }
-// One bead: its weight, the derivative of the weight times mass, and its place along the axis. dx in FP32 as in stock, nearest image. False outside of the cylinder.
-KIRA_HD bool inCylinder(const PullCoordPlan& c, double radius, Vec<float> dx, float mass, double& weight, double& axial, Vec<double>& slope)
+template<class R>
+struct CylinderShape // what every bead has to know of it
 {
-    const Vec<float>  n = convert<float>(c.vec);
-    axial               = double(dot(n, dx));
-    const Vec<double> r = convert<double>(dx) - axial * convert<double>(n);
-    const double      i = 1.0 / (radius * radius), x = dot(r, r) * i;
-    if (!(x < 1.0)) return false;
-    weight = 1.0 + (-2.0 + x) * x;
-    slope  = (double(mass) * (-4.0 + 4.0 * x) * i) * r;
+    Vec<R> axis;
+    R      inverse2; // 1 / radius^2
+};
+template<class R>
+KIRA_HD CylinderShape<R> cylinderShape(const PullCoordPlan& c, double radius) { return { convert<R>(c.vec), R(1.0 / (radius * radius)) }; }
+KIRA_HD Vec<double> cylinderPlace(const PullCoordPlan& c, double reference, Vec<double> centre1) { return centre1 - reference * c.vec; }
+// One bead: its weight (1 - r^2 / radius^2)^2 and the derivative of it, both times its mass, and its place along the axis. dx in FP32 as in stock, nearest image. False
+// outside of the cylinder.
+template<class R>
+KIRA_HD bool inCylinder(const CylinderShape<R>& c, Vec<float> dx, float mass, R& weight, R& axial, Vec<R>& slope)
+{
+    const Vec<R> d = convert<R>(dx);
+    axial          = dot(c.axis, d);
+    const Vec<R> r = d - axial * c.axis;
+    const R      y = R(1) - dot(r, r) * c.inverse2;
+    if (!(y > R(0))) return false;
+    weight = R(mass) * (y * y);
+    slope  = (R(-4) * R(mass) * y * c.inverse2) * r;
     return true;
 }
-KIRA_HD void addToCylinder(const PullCoordPlan& c, double radius, Vec<float> dx, float mass, CylinderSums& s)
+template<class R>
+KIRA_HD void addToCylinder(const CylinderShape<R>& c, Vec<float> dx, float mass, CylinderSums<R>& s)
 {
-    double      weight, axial;
-    Vec<double> slope;
-    if (!inCylinder(c, radius, dx, mass, weight, axial, slope)) return;
-    s.mass += double(mass) * weight, s.axial += double(mass) * weight * axial;
+    R      weight, axial;
+    Vec<R> slope;
+    if (!inCylinder(c, dx, mass, weight, axial, slope)) return;
+    s.mass += weight, s.axial += weight * axial;
     s.slope = s.slope + slope, s.slopeAxial = s.slopeAxial + axial * slope;
 }
 
@@ -291,6 +309,27 @@ struct PullResult // without initial values, because the kernel keeps it in shar
     double      cylinderShift, cylinderScale;
     double      virial[9];         // -1/2 f (x) d as stock books it: the row is the axis of the force
 };
+// The nearest image of the distance of two centres. FP32 finds out which one it is.
+KIRA_HD Vec<double> nearestOfCentres(Vec<double> d, const Cell<double>& c)
+{
+    const Cell<float> cell{ convert<float>(c.edge), float(c.xy), float(c.xz), float(c.yz) };
+    const Vec<float>  first = convert<float>(d);
+    Vec<float>        k     = imageOf(first, cell);
+    if (cell.xy != 0.0f || cell.xz != 0.0f || cell.yz != 0.0f)
+    {
+        const Vec<float> here = first - fromFraction(k, cell);
+        Vec<float>       best{ 0, 0, 0 };
+        float            min = dot(here, here);
+        for (int n = 0; n < 27; ++n)
+        {
+            const Vec<float> m{ float(n % 3 - 1), float(n / 3 % 3 - 1), float(n / 9 - 1) }, e = here + fromFraction(m, cell);
+            const float      l = dot(e, e);
+            if (l < min) min = l, best = m;
+        }
+        k = k - best;
+    }
+    return d - fromFraction(convert<double>(k), c);
+}
 // 0.98^2 times the square of the longest distance that a coordinate may have; negative: no limit
 KIRA_HD double pullLimit2(const PullCoordPlan& c, Vec<double> vec, const Cell<double>& cell)
 {
@@ -321,7 +360,7 @@ KIRA_HD Vec<double> pullDistance(const PullCoordPlan& c, Vec<double> vec, double
     const bool        periodic = c.geometry == int(PullGeometry::DirectionPeriodic);
     const bool        along    = periodic || c.geometry == int(PullGeometry::Direction) || c.geometry == int(PullGeometry::DirectionRelative) || c.geometry == int(PullGeometry::Cylinder);
     const Vec<double> away     = periodic ? reference * vec : Vec<double>{ 0, 0, 0 };
-    Vec<double>       d        = nearestOfAll(to - (from + away), cell);
+    Vec<double>       d        = nearestOfCentres(to - (from + away), cell);
     d                          = { d.x * c.dim[0], d.y * c.dim[1], d.z * c.dim[2] };
     double l = 0.0;
     for (int m = 0; m < 3; ++m)
@@ -335,7 +374,7 @@ KIRA_HD double angleBetween(Vec<double> a, Vec<double> b)
     return atan2(sqrt(dot(n, n)), dot(a, b));
 }
 // centre[n]: of its n-th group (its origin if that is an absolute reference). Cylinder: centre[0] isn't read, `sums` counts. False if stock would stop here.
-KIRA_HD bool pullCoordinate(const PullCoordPlan& c, const Cell<double>& cell, double time, const Vec<double> (&centre)[6], const CylinderSums& sums, PullResult& r)
+KIRA_HD bool pullCoordinate(const PullCoordPlan& c, const Cell<double>& cell, double time, const Vec<double> (&centre)[6], const CylinderSums<double>& sums, bool virial, PullResult& r)
 {
     bool              ok   = true;
     const Vec<double> none{ 0, 0, 0 };
@@ -350,7 +389,7 @@ KIRA_HD bool pullCoordinate(const PullCoordPlan& c, const Cell<double>& cell, do
     double      vecLength = 0.0;
     if (geometry == int(PullGeometry::DirectionRelative))
     {
-        const Vec<double> d = nearestOfAll(centre[3] - centre[2], cell), e = { d.x * c.dim[0], d.y * c.dim[1], d.z * c.dim[2] };
+        const Vec<double> d = nearestOfCentres(centre[3] - centre[2], cell), e = { d.x * c.dim[0], d.y * c.dim[1], d.z * c.dim[2] };
         vecLength = sqrt(dot(e, e));
         ok        = ok && vecLength > 0.0;
         vec       = (1.0 / vecLength) * e;
@@ -415,7 +454,7 @@ KIRA_HD bool pullCoordinate(const PullCoordPlan& c, const Cell<double>& cell, do
         }
     }
     else f01 = r.force * vec;
-    if (geometry != int(PullGeometry::DirectionPeriodic))
+    if (virial && geometry != int(PullGeometry::DirectionPeriodic))
     {
         const Vec<double> d[3] = { r.d01, r.d23, r.d45 }, f[3] = { f01, f23, f45 };
         KIRA_UNROLL
@@ -431,12 +470,21 @@ KIRA_HD bool pullCoordinate(const PullCoordPlan& c, const Cell<double>& cell, do
     return ok;
 }
 // Force on a bead of the cylinder's group
-KIRA_HD Vec<double> cylinderForce(const PullCoordPlan& c, double radius, Vec<float> dx, float mass, const PullResult& r)
+template<class R>
+struct CylinderPush
 {
-    double      weight, axial;
-    Vec<double> slope;
-    if (!inCylinder(c, radius, dx, mass, weight, axial, slope)) return { 0, 0, 0 };
-    return r.cylinderScale * ((double(mass) * weight) * r.f[0] - ((axial + r.cylinderShift) * r.force) * slope);
+    Vec<R> along;
+    R      force, shift;
+};
+template<class R>
+KIRA_HD CylinderPush<R> cylinderPush(const PullResult& r) { return { convert<R>(r.cylinderScale * r.f[0]), R(r.cylinderScale * r.force), R(r.cylinderShift) }; }
+template<class R>
+KIRA_HD Vec<R> cylinderForce(const CylinderShape<R>& c, Vec<float> dx, float mass, const CylinderPush<R>& push)
+{
+    R      weight, axial;
+    Vec<R> slope;
+    if (!inCylinder(c, dx, mass, weight, axial, slope)) return { 0, 0, 0 };
+    return weight * push.along - ((axial + push.shift) * push.force) * slope;
 }
 
 // ------------------------------------------------------------------------------- one step on the host, for tests and checks
@@ -448,6 +496,25 @@ struct PullStep
     bool                     ok = true;
     int                      undefined = -1; // the first coordinate that isn't ok
 };
+// N sums over the beads of a chunk, added in the same order as in a block of the card: thread by thread, then pair by pair in each warp, then the warps. add(n, to): bead n
+template<class R, int N, class Add>
+inline std::array<double, std::size_t(N)> sumLikeBlock(const PullChunk& part, int threads, Add add)
+{
+    std::vector<std::array<R, std::size_t(N)>> v(std::size_t(threads), std::array<R, std::size_t(N)>{});
+    for (int n = 0; n < part.count; ++n) add(part.first + n, v[std::size_t(n % threads)].data());
+    std::array<R, std::size_t(N)>      all{};
+    std::array<double, std::size_t(N)> out{};
+    for (std::size_t w = 0; w < v.size(); w += 32)
+    {
+        for (std::size_t o = 16; o > 0; o >>= 1)
+            for (std::size_t l = 0; l + o < 32; ++l)
+                for (std::size_t k = 0; k < std::size_t(N); ++k) v[w + l][k] = v[w + l][k] + v[w + l + o][k];
+        for (std::size_t k = 0; k < std::size_t(N); ++k) all[k] = all[k] + v[w][k];
+    }
+    for (std::size_t k = 0; k < std::size_t(N); ++k) out[k] = double(all[k]);
+    return out;
+}
+template<class R = double> // of everything that is done for each bead; the card takes FP32
 inline PullStep pullOnHost(const PullPlan& p, const std::vector<std::array<float, 3>>& x, const Cell<double>& cell, int64_t step, const std::vector<double>& before)
 {
     PullStep    out;
@@ -469,7 +536,15 @@ inline PullStep pullOnHost(const PullPlan& p, const std::vector<std::array<float
             const double*    old = before.data() + pullrow::centre(nc, g);
             const Vec<float> r   = p.previousCentre ? convert<float>(Vec<double>{ old[0], old[1], old[2] }) : at(q.reference);
             Vec<double>      sum{ 0, 0, 0 };
-            for (int n = q.first; n < q.first + q.count; ++n) sum = sum + convert<double>(p.weights[std::size_t(n)] * nearestOfAll(at(n) - r, cellF));
+            for (const PullChunk& part : p.chunks)
+            {
+                if (part.owner != g) continue;
+                const auto some = sumLikeBlock<R, 3>(part, 128, [&](int n, R* to) {
+                    const Vec<float> d = p.weights[std::size_t(n)] * nearestOfAll(at(n) - r, cellF);
+                    to[0] += R(d.x), to[1] += R(d.y), to[2] += R(d.z);
+                });
+                sum = sum + Vec<double>{ some[0], some[1], some[2] };
+            }
             centre[std::size_t(g)] = q.scale * sum + convert<double>(r);
         }
         for (int d = 0; d < 3; ++d) out.row[std::size_t(pullrow::centre(nc, g) + d)] = (&centre[std::size_t(g)].x)[d];
@@ -482,16 +557,25 @@ inline PullStep pullOnHost(const PullPlan& p, const std::vector<std::array<float
         const PullCoordPlan& c = p.coords[std::size_t(k)];
         Vec<double>          of[6];
         for (int n = 0; n < 6; ++n) of[n] = n < c.groups ? centre[std::size_t(c.group[n])] : Vec<double>{ 0, 0, 0 };
-        CylinderSums sums;
+        CylinderSums<double> sums;
         if (c.geometry == int(PullGeometry::Cylinder))
         {
             bool ok = true;
             places[std::size_t(k)] = convert<float>(cylinderPlace(c, pullReference(c, time, ok), of[1]));
-            const PullGroupPlan& q = p.groups[std::size_t(c.group[0])];
-            for (int n = q.first; n < q.first + q.count; ++n) addToCylinder(c, p.cylinderRadius, nearestOfAll(at(n) - places[std::size_t(k)], cellF), p.weights[std::size_t(n)], sums);
+            for (const PullChunk& part : p.cylinderChunks)
+            {
+                if (part.owner != k) continue;
+                const auto some = sumLikeBlock<R, 8>(part, 256, [&](int n, R* to) {
+                    CylinderSums<R> s{ to[0], to[1], { to[2], to[3], to[4] }, { to[5], to[6], to[7] } };
+                    addToCylinder(cylinderShape<R>(c, p.cylinderRadius), nearestOfAll(at(n) - places[std::size_t(k)], cellF), p.weights[std::size_t(n)], s);
+                    to[0] = s.mass, to[1] = s.axial, to[2] = s.slope.x, to[3] = s.slope.y, to[4] = s.slope.z, to[5] = s.slopeAxial.x, to[6] = s.slopeAxial.y, to[7] = s.slopeAxial.z;
+                });
+                sums.mass += some[0], sums.axial += some[1];
+                sums.slope = sums.slope + Vec<double>{ some[2], some[3], some[4] }, sums.slopeAxial = sums.slopeAxial + Vec<double>{ some[5], some[6], some[7] };
+            }
         }
         PullResult& r = results[std::size_t(k)];
-        if (!pullCoordinate(c, cell, time, of, sums, r) && out.ok) out.ok = false, out.undefined = k;
+        if (!pullCoordinate(c, cell, time, of, sums, true, r) && out.ok) out.ok = false, out.undefined = k;
         for (int n = c.geometry == int(PullGeometry::Cylinder); n < c.groups; ++n) force[std::size_t(c.group[n])] = force[std::size_t(c.group[n])] + r.f[n];
         out.energy += r.energy;
         for (int n = 0; n < 9; ++n) out.virial[n] += r.virial[n];
@@ -505,12 +589,12 @@ inline PullStep pullOnHost(const PullPlan& p, const std::vector<std::array<float
         {
             const PullShare& a  = p.shares[std::size_t(n)];
             Vec<double>&     to = out.force[std::size_t(p.target[t])];
-            if (a.group >= 0) to = to + (double(a.weight) * p.groups[std::size_t(a.group)].scale) * force[std::size_t(a.group)];
+            if (a.group >= 0) to = to + convert<double>(R(a.weight) * convert<R>(p.groups[std::size_t(a.group)].scale * force[std::size_t(a.group)]));
             else
             {
                 const std::size_t k = std::size_t(-1 - a.group);
                 const auto&       q = x[std::size_t(p.target[t])];
-                to = to + cylinderForce(p.coords[k], p.cylinderRadius, nearestOfAll(Vec<float>{ q[0], q[1], q[2] } - places[k], cellF), a.weight, results[k]);
+                to = to + convert<double>(cylinderForce(cylinderShape<R>(p.coords[k], p.cylinderRadius), nearestOfAll(Vec<float>{ q[0], q[1], q[2] } - places[k], cellF), a.weight, cylinderPush<R>(results[k])));
             }
         }
     return out;

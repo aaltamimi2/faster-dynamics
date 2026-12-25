@@ -175,9 +175,9 @@ inline Energy energyOf(Kind k) // of the terms; those of pairs have kEnCoul14, t
 // Which part of the update moves a bead, bead::owner()
 enum Owner : int
 {
-    kOwnerPlain,       // by itself
-    kOwnerSite,        // built from other beads afterwards
-    kOwnerConstrained  // with the others of its group of constraints
+    kOwnerPlain,  // by itself
+    kOwnerSite,   // built from other beads afterwards
+    kOwnerFamily  // with its molecule or the beads that constraints and sites tie to it, see kira_v79_motion.hpp
 };
 inline bool frozenWhole(uint32_t word) { return (word & 7u * bead::kFrozenX) == 7u * bead::kFrozenX; }
 // Between two beads that can't move there is nothing to hold.

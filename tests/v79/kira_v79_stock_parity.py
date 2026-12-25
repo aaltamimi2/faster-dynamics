@@ -16,6 +16,7 @@ import orion_v79_stock_parity as o
 
 BONDS, ANGLES, DIHEDRALS = (1, 2, 6, 7, 10), (1, 2, 5, 10), (1, 9, 3, 5, 4, 2, 11)
 SEMI, STILL = o.SEMI, {"pcoupl": "no"}
+SECOND = {"nsteps": "4", **{k: "2" for k in ("nstxout", "nstvout", "nstfout", "nstcalcenergy", "nstenergy", "nstlog")}}  # steps 1 and 3 have a virial, but no energies and no output. In coupled-energies they have energies, too: sites ride in the update then, bonded terms don't
 TERMS, SITES = {"terms", "pairs"}, {"sites", "bonds"}
 HALVES = {"tc-grps": "WARM COOL", "tau-t": "0.5 0.2", "ref-t": "300 300", "comm-grps": "WARM COOL"}  # random halves, so constraints and sites connect beads of both
 PULL = {"pull": "yes", "pull-ngroups": "7", "pull-cylinder-r": "1.2", "pull-nstxout": "0", "pull-nstfout": "0"}
@@ -41,8 +42,12 @@ CASES = {  # name: (box, charged, features, changes of the settings, stock)
     "network": ("cube", True, {"network"}, HALVES), "network-2-1": ("cube", True, {"network"}, {"lincs-order": "2", **STILL}),
     "network-8-2": ("octahedron", True, {"network"}, {"lincs-order": "8", "lincs-iter": "2", "pcoupl": "Berendsen"}),
     "frozen-rings": ("cube", True, {"rings", "bonds", "frozen"}, {"freezegrps": "HELD_1 HELD_2 HELD_3", "freezedim": "Y Y Y N Y N Y N Y", "comm-mode": "none", **STILL}),
+    "frozen-network": ("cube", True, {"network", "frozen"}, {"freezegrps": "HELD_1 HELD_2 HELD_3", "freezedim": "Y Y Y N Y N Y N Y", "comm-mode": "none", **STILL}),
     "pull": ("cube", True, {"pull", "bonds"}, {}), "pull-skewed": ("skewed", True, {"pull", "bonds", "moved"}, {"pull-pbc-ref-prev-step-com": "yes", **SEMI}), "pull-periodic": ("cube", False, {"pull", "bonds", "periodic"}, STILL),
     "everything": ("skewed", True, TERMS | SITES | {"restraints", "rings", "pull"}, {"refcoord-scaling": "com", "lincs-order": "6", "lincs-iter": "2", **SEMI, "pcoupl": "Berendsen"}, o.NEW),
+    "coupled": ("skewed", True, TERMS | SITES | {"rings", "pieces"}, {"lincs-order": "8", "lincs-iter": "2", "pcoupl": "Berendsen", "tau-p": "0.5", "nstpcouple": "1", "nsttcouple": "1", **SECOND}, o.NEW),
+    "coupled-energies": ("skewed", True, TERMS | SITES | {"rings", "pieces"}, {"lincs-order": "8", "lincs-iter": "2", "pcoupl": "Berendsen", "tau-p": "0.5", "nstpcouple": "1", "nsttcouple": "1", **SECOND, "nstcalcenergy": "1"}, o.NEW),
+    "molecules": ("skewed", True, TERMS | SITES | {"rings", "pieces"}, {"lincs-order": "8", "lincs-iter": "2", "pcoupl": "Berendsen", "tau-p": "0.5"}, o.NEW),
 }
 # Terms and sites are computed in FP32 and forces are rounded to 2^-11 kJ/(mol nm). The first frame of systems with sites or constraints starts from positions that are
 # no multiples of 1/128 nm, so they are rounded to floats there, too.
@@ -50,7 +55,9 @@ FIRST = 2e-5
 # Constraint forces are m dx / dt^2, and dx is a difference of positions that are rounded to floats: up to 4.8e-7 nm, 0.1 kJ/(mol nm) for 72 g/mol and 0.02 ps. So more
 # is allowed for the pressure of systems with constraints. The steps that follow start from positions and velocities that differ by that much.
 HELD = {"x": 4e-6, "v": 1e-4, "f": 5e-4, "p": 0.5, "E": 5e-6}
-PATCH = {"network": 200, "network-2-1": 128, "network-8-2": 400}  # constraints in a patch, so that these small networks are cut like large ones
+# An inverted flat bottom keeps its bead away from an axis. Next to that, the rounding of a place turns the force by more than elsewhere.
+TURNED = {"f": 4e-4}
+PATCH = {"network": 200, "network-2-1": 128, "network-8-2": 400, "frozen-network": 128}  # constraints in a patch, so that these small networks are cut like large ones
 
 
 def energies(path):
@@ -84,7 +91,7 @@ def unit(v):
 
 
 class Network:
-    """One large molecule with random terms between beads that are close to each other, and single beads around it"""
+    """One large molecule with random terms between beads that are close to each other, and single beads around it. "pieces": terms only inside of small pieces of the ball"""
 
     def __init__(self, shape, charged, want, seed):
         self.rng = rng = np.random.default_rng(seed)
@@ -100,6 +107,11 @@ class Network:
         self.mass = rng.choice([72.0, 54.0, 45.0, 36.0], size)
         self.type = rng.choice(list("ABCD"), size)
         self.q = np.where(rng.random(size) < 0.25, rng.choice([-1.0, 1.0, 0.5, -0.5], size), 0.0) if charged else np.zeros(size)
+        self.piece = np.zeros(size, int)
+        if "pieces" in want:
+            middle = self.x[rng.permutation(size)[:size // 14]]
+            self.piece = np.linalg.norm(nearest(self.x[:, None] - middle[None], self.box), axis=-1).argmin(1)
+        self.stars = "pieces" in want
         self.lines = {}  # section: lines
         self.held, self.exclude, self.links = set(), set(), []
         self.plain = size
@@ -121,11 +133,19 @@ class Network:
         self.groups = self.pull_groups() if "pull" in want else {}
         if "frozen" in want:
             still, order = set(), rng.permutation(self.plain)
-            for b in order:  # stock's pressure is nonsense if both beads of a constraint are frozen along all axes: it divides by 1e-30
-                if len(still) < self.plain // 6 and not any(b in link and still & set(link) for link in self.links):
+            for b in order:  # stock's pressure is nonsense if both beads of a constraint are frozen along all axes: it divides by 1e-30. With more of them in a network LINCS doesn't converge
+                if len(still) < self.plain // (40 if "network" in want else 6) and not any(b in link and still & set(link) for link in self.links):
                     still.add(int(b))
             others = [b for b in order if b not in still]
-            self.groups.update(HELD_1=np.array(sorted(still)), HELD_2=np.array(others[:self.plain // 5]), HELD_3=np.array(others[self.plain // 5:self.plain // 5 * 2]))
+            if "network" in want:  # few there, too, and no two of them in a constraint
+                near = [set(link) for link in self.links]
+                few = []
+                for b in others:
+                    if len(few) < 2 * (self.plain // 40) and not any(b in link and link & (still | set(few)) for link in near):
+                        few.append(b)
+                others = few
+            part = len(others) // 2 if "network" in want else self.plain // 5
+            self.groups.update(HELD_1=np.array(sorted(still)), HELD_2=np.array(others[:part]), HELD_3=np.array(others[part:part * 2]))
 
     def add(self, section, *words):
         self.lines.setdefault(section, []).append(" ".join(f"{w:.7g}" if isinstance(w, float) else str(w) for w in words))
@@ -135,8 +155,9 @@ class Network:
 
     def near(self):
         d = np.linalg.norm(nearest(self.x[:, None] - self.x[None], self.box), axis=-1)
-        self.close = [np.flatnonzero((r > 0.3) & (r < 0.64)) for r in d]
-        self.pairs_near = np.argwhere(np.triu((d > 0.35) & (d < 0.8), 1))
+        same = self.piece[:, None] == self.piece
+        self.close = [np.flatnonzero((r > 0.3) & (r < 0.64) & s) for r, s in zip(d, same)]
+        self.pairs_near = np.argwhere(np.triu((d > 0.35) & (d < 0.8) & same, 1))
         for i, j in np.argwhere(np.triu(d < 0.42, 1)):
             self.exclude.add((i, j))
 
@@ -256,7 +277,7 @@ class Network:
         return abs(1 - np.linalg.eigvalsh(same * np.outer(s, s) * (e @ e.T))).max()
 
     def rings(self):
-        """Pairs, chains, triangles, and pairs of triangles that share an edge"""
+        """Pairs, chains, triangles, and pairs of triangles that share an edge; with "pieces" also stars"""
         free = set(range(self.plain))
         for n, start in enumerate(self.rng.permutation(self.plain)):
             if start not in free or len(self.held) > 0.6 * self.plain:
@@ -267,6 +288,11 @@ class Network:
                     continue
                 last = [int(c) for c in self.close[a] if c in free and c not in (start, b) and np.linalg.norm(self.d(b, c)) < 0.64]
                 links = [[(start, a)], [(start, a), (start, b)], [(start, a), (start, b), (a, b)], [(start, a), (start, b), (a, b), (a, last[0]), (b, last[0])] if last else []][n % 4]
+                if self.stars and n % 5 == 0:  # up to seven constraints of one bead, so that each one is coupled to six others. LINCS doesn't converge if that bead is a light one
+                    links = [(start, c) for c in around[:7]]
+                    self.mass[start], self.mass[around[:7]] = 72.0, 36.0
+                    while self.lincs_range(links) > 0.8:
+                        links.pop()
                 if links:
                     self.constrain(links)
                     free -= {i for link in links for i in link}
@@ -289,6 +315,8 @@ class Network:
                 c = self.chain(2 if kind[0] == "2" else 4 if kind[0] == "4" else 3)
                 if kind in ("3", "n1") and built and n % 3 == 0:  # the first parent is a site of a lower kind
                     c[0] = int(built[int(rng.integers(len(built)))])
+                    if self.piece[c[0]] != self.piece[c[1]]:
+                        continue
                     if np.linalg.norm(self.d(c[0], c[1:]), axis=1).max() > 0.9 or np.linalg.norm(self.d(c[0], c[1:]), axis=1).min() < 0.1:
                         continue
                 e = self.d(c[0], c[1:])
@@ -329,7 +357,7 @@ class Network:
             if kind[0] == "n" and func == 2 and any(self.mass[b] == 0 for b in c):
                 func = 1
             me = len(self.x)
-            self.x = np.vstack([self.x, x])
+            self.x, self.piece = np.vstack([self.x, x]), np.append(self.piece, self.piece[c[0]])
             self.mass, self.type, self.q = np.append(self.mass, 0.0), np.append(self.type, rng.choice(list("ABCD"))), np.append(self.q, 0.0 if not self.q.any() else rng.choice([-0.5, 0, 0.5]))
             if kind in ("2", "2fd"):
                 built.append(me)
@@ -454,6 +482,8 @@ def main():
             limit["f0"] = limit["f"] if want & {"rings", "network", "sites"} else FIRST
             if want & {"rings", "network"}:
                 limit.update({k: max(v, limit[k]) for k, v in HELD.items()})
+            if "restraints" in want:
+                limit.update({k: max(v, limit[k]) for k, v in TURNED.items()})
         o.ENV["GMX5X_CONSTRAINT_PATCH"] = str(PATCH.get(name, 512))
         o.ENV.pop("CUDA_ON_CPU_SCATTER", None)
         try:

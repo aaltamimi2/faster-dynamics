@@ -35,7 +35,7 @@ static void below(double value, double limit, const std::string& what)
     ++g_checks;
     const bool ok = value <= limit;
     g_bad += !ok;
-    std::printf("  %-86s %9.2e (limit %.0e)%s\n", what.c_str(), value, limit, ok ? "" : "  FAIL");
+    std::printf("  %-92s %9.2e (limit %.0e)%s\n", what.c_str(), value, limit, ok ? "" : "  FAIL");
 }
 static std::mt19937_64 rng(79);
 static double          uniform(double a, double b) { return std::uniform_real_distribution<double>(a, b)(rng); }
@@ -76,7 +76,7 @@ struct Worst
 };
 
 // One random system with one or more coordinates of a geometry, stock and mine
-static void compare(const Shape& shape, bool tilted, bool previous, int coords, Worst& w)
+static void compare(const Shape& shape, bool tilted, bool previous, int coords, Worst (&worst)[2]) // of the formulas in FP64, of what the card does in FP32
 {
     matrix box = {};
     box[0][0] = float(uniform(11, 14)), box[1][1] = float(uniform(11, 14)), box[2][2] = float(uniform(11, 14));
@@ -201,14 +201,16 @@ static void compare(const Shape& shape, bool tilted, bool previous, int coords, 
 
     const PullPlan plan = pullPlan(s);
     const auto     row0 = pullRowOf(plan, step - 1, before);
-    const PullStep mine = pullOnHost(plan, s.x, cell, step, row0);
+    const PullStep both[2] = { pullOnHost<double>(plan, s.x, cell, step, row0), pullOnHost<float>(plan, s.x, cell, step, row0) }; // formulas; what the card does
+    for (const PullStep& mine : both)
+    {
+    Worst& w       = worst[&mine - both];
     double         biggest = 1.0, total = 0.0;
     for (const D& a : mine.force) biggest = std::max(biggest, norm(a));
     double stiff = 1.0; // the force of 1 nm or 1 rad. Places are floats, 1e-6 nm from 16 nm on: forces are wrong by that times the force constant, however small they are
     for (const auto& c : setup->coords) stiff = std::max(stiff, c.k);
     const double scale = std::max(biggest, 0.1 * stiff);
-    ++w.cases;
-    w.pushed += biggest > 1.0;
+    ++w.cases, w.pushed += biggest > 1.0;
     if (!mine.ok) w.value = 1e9;
     const auto worse = [](double& a, double b) { a = std::isfinite(b) ? std::max(a, b) : 1e9; };
     const auto apart = [&](D a, const gmx::DVec& b) { return norm(nearestOfAll(a - wide(b), cell)); }; // two places, any image
@@ -261,6 +263,7 @@ static void compare(const Shape& shape, bool tilted, bool previous, int coords, 
             const double g = -(pullOnHost(plan, up, cell, step, row0).energy - pullOnHost(plan, down, cell, step, row0).energy) / double(up[size_t(i)][size_t(axis)] - down[size_t(i)][size_t(axis)]);
             worse(w.slope, std::abs(g - (&mine.force[size_t(i)].x)[axis]) / biggest);
         }
+    }
     finish_pull(pull);
     mtop.moltype[0].atoms.atom = nullptr, mtop.moltype[0].atoms.nr = 0;
 }
@@ -272,17 +275,22 @@ int main()
         for (int tilted = 0; tilted < 2; ++tilted)
             for (int previous = 0; previous < 2; ++previous)
             {
-                Worst w;
-                for (int n = 0; n < 120; ++n) compare(shape, tilted, previous, shape.mine == PullGeometry::DirectionRelative ? 1 : 1 + n % 4, w);
-                const std::string s = std::string(shape.name) + (tilted ? ", tilted" : "") + (previous ? ", centre of the step before" : "") + ": ";
-                std::printf("%s%d systems, %d with forces\n", s.c_str(), w.cases, w.pushed);
-                below(w.centre, 4e-6, s + "centres, nm");
-                // direction-relative: an error of the direction, at least 0.4 nm long, counts as often as it fits into the distance, up to 4 nm
-                below(w.value, shape.mine == PullGeometry::DirectionRelative ? 2e-5 : 5e-6, s + "value of the coordinate, nm or rad");
-                below(w.row, 1e-5, s + "reference, force and distances of the row"), below(w.energy, 1e-5, s + "energy");
-                below(w.force, 4e-5, s + "forces on the beads, of the largest"), below(w.virial, 1e-5, s + "virial, of its largest element");
-                below(w.sum, 1e-6, s + "sum of all forces");
-                if (!previous) below(w.slope, 2e-2, s + "forces against -dV/dx, of the largest");
+                Worst both[2];
+                for (int n = 0; n < 120; ++n) compare(shape, tilted, previous, shape.mine == PullGeometry::DirectionRelative ? 1 : 1 + n % 4, both);
+                for (const Worst& w : both)
+                {
+                    const bool        card = &w == both + 1;
+                    const std::string s    = std::string(shape.name) + (tilted ? ", tilted" : "") + (previous ? ", centre of the step before" : "") + (card ? ", FP32: " : ": ");
+                    std::printf("%s%d systems, %d with forces\n", s.c_str(), w.cases, w.pushed);
+                    below(w.centre, 4e-6, s + "centres, nm");
+                    // direction-relative: an error of the direction, at least 0.4 nm long, counts as often as it fits into the distance, up to 4 nm.
+                    // the others: places are floats for stock and for mine, 2e-6 nm apart from 16 nm on, and mine are other images
+                    below(w.value, shape.mine == PullGeometry::DirectionRelative ? 2e-5 : 1e-5, s + "value of the coordinate, nm or rad");
+                    below(w.row, 1e-5, s + "reference, force and distances of the row"), below(w.energy, 1e-5, s + "energy");
+                    below(w.force, 4e-5, s + "forces on the beads, of the largest"), below(w.virial, 1e-5, s + "virial, of its largest element");
+                    below(w.sum, 1e-6, s + "sum of all forces");
+                    if (!previous) below(w.slope, 2e-2, s + "forces against -dV/dx, of the largest");
+                }
             }
     std::printf("%d checks, %d failed\n%s\n", g_checks, g_bad, g_bad ? "FAIL" : "PASS");
     return g_bad != 0;

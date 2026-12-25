@@ -2,6 +2,7 @@
 #ifndef GMX5X_KIRA_V79_INPUT_HPP
 #define GMX5X_KIRA_V79_INPUT_HPP
 
+#include "kira_v79_motion.hpp"
 #include "kira_v79_pull.hpp"
 #include "orion_v79_raw.hpp"
 
@@ -96,11 +97,11 @@ inline void markBeads(System& s)
             if (isSite(Kind(k))) owner(t.a[0], kOwnerSite);
         }
     for (const Term& t : s.of(Kind::Constraint))
-        for (int a = 0; a < 2; ++a)
-        {
-            demand(!(s.word[std::size_t(t.a[std::size_t(a)])] & bead::kSite), "constraints", "bead " + std::to_string(t.a[std::size_t(a)] + 1) + " is a virtual site and has a constraint");
-            if (holds(s, t)) owner(t.a[std::size_t(a)], kOwnerConstrained);
-        }
+        for (int a : { t.a[0], t.a[1] }) demand(!(s.word[std::size_t(a)] & bead::kSite), "constraints", "bead " + std::to_string(a + 1) + " is a virtual site and has a constraint");
+    const MotionPlan plan = planMotion(s);
+    for (int b : plan.beadInput)
+        if (b >= 0 && !(s.word[std::size_t(b)] & bead::kSite)) owner(b, kOwnerFamily);
+    for (int b : plan.networks.network) owner(b, kOwnerFamily);
     if (!s.pull) return;
     for (const PullGroup& g : s.pull->groups)
         for (int b : g.beads) flag(b, bead::kBonded);
