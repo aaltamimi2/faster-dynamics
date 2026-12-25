@@ -510,18 +510,23 @@ inline T __shfl_down_sync(unsigned mask, T v, int o) { return cuda_on_cpu::shuff
 template<typename T>
 inline T __shfl_up_sync(unsigned mask, T v, int o) { return cuda_on_cpu::shuffle(mask, v, (cuda_on_cpu::machine().current & 31) - o); }
 
+//! The types that the headers of CUDA 12.2 know for each function. int64_t and uint64_t aren't among them: these are long and unsigned long here, so cast the pointer
+template<typename T, typename... Known>
+constexpr bool c_isOneOf = (std::is_same_v<T, Known> || ...);
+#define CUDA_ON_CPU_KNOWN(...) static_assert(c_isOneOf<T, __VA_ARGS__>, "nvcc has no such atomic function for this type")
 template<typename T, typename U>
-inline T atomicAdd(T* p, U v) { const T old = *p; *p = T(old + T(v)); return old; }
+inline T atomicAdd(T* p, U v) { CUDA_ON_CPU_KNOWN(int, unsigned, unsigned long long, float, double); const T old = *p; *p = T(old + T(v)); return old; }
 template<typename T, typename U>
-inline T atomicOr(T* p, U v) { const T old = *p; *p = T(old | T(v)); return old; }
+inline T atomicOr(T* p, U v) { CUDA_ON_CPU_KNOWN(int, unsigned, long long, unsigned long long); const T old = *p; *p = T(old | T(v)); return old; }
 template<typename T, typename U>
-inline T atomicMin(T* p, U v) { const T old = *p; *p = std::min(old, T(v)); return old; }
+inline T atomicMin(T* p, U v) { CUDA_ON_CPU_KNOWN(int, unsigned, long long, unsigned long long); const T old = *p; *p = std::min(old, T(v)); return old; }
 template<typename T, typename U>
-inline T atomicMax(T* p, U v) { const T old = *p; *p = std::max(old, T(v)); return old; }
+inline T atomicMax(T* p, U v) { CUDA_ON_CPU_KNOWN(int, unsigned, long long, unsigned long long); const T old = *p; *p = std::max(old, T(v)); return old; }
 template<typename T, typename U>
-inline T atomicExch(T* p, U v) { const T old = *p; *p = T(v); return old; }
+inline T atomicExch(T* p, U v) { CUDA_ON_CPU_KNOWN(int, unsigned, unsigned long long, float); const T old = *p; *p = T(v); return old; }
 template<typename T, typename U, typename V>
-inline T atomicCAS(T* p, U compare, V v) { const T old = *p; if (old == T(compare)) { *p = T(v); } return old; }
+inline T atomicCAS(T* p, U compare, V v) { CUDA_ON_CPU_KNOWN(int, unsigned, unsigned long long, unsigned short); const T old = *p; if (old == T(compare)) { *p = T(v); } return old; }
+#undef CUDA_ON_CPU_KNOWN
 inline float    rsqrtf(float v) { return float(1.0 / std::sqrt(double(v))); }
 inline double   rsqrt(double v) { return 1.0 / std::sqrt(v); }
 inline float    __fmul_rn(float a, float b) { return a * b; }

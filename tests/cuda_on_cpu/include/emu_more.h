@@ -54,6 +54,7 @@ inline cudaError_t cudaGetDeviceProperties(cudaDeviceProp* p, int)
     p->sharedMemPerBlockOptin = std::size_t(cudaEmuShared());
     return cudaSuccess;
 }
+inline cudaError_t cudaMemGetInfo(std::size_t* unused, std::size_t* total) { return *unused = *total = cudaDeviceProp{}.totalGlobalMem, cudaSuccess; }
 // only compiled, never called on the CPU: the copy reports an error (ORION, for the whole program)
 constexpr unsigned cudaEventBlockingSync = 1;
 inline cudaError_t cudaMemcpy2DAsync(void*, std::size_t, const void*, std::size_t, std::size_t, std::size_t, cudaMemcpyKind, cudaStream_t) { return cudaErrorInvalidValue; }

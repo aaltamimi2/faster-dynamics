@@ -151,6 +151,7 @@ int main(int argc, char** argv)
             Step               s;
             s.offset = -1, s.couple.thermostat = last.thermostat, s.couple.boxSpeed = last.boxSpeed;
             launch(s);
+            if (cudaStreamSynchronize(stream) != cudaSuccess) std::exit(3); // before the host reads lambda or changes the step, both are in its memory
         };
         begin();
         StockCoupling* stock = stockStart(in);
@@ -270,7 +271,6 @@ int main(int argc, char** argv)
                 for (int d = 0; d < 3; ++d) now.edge[size_t(d)] = double(float(cs.box[d]) * (wrong == 9 ? 1.0000001f : 1.0f));
                 cs = startCoupling(now, c);
                 ++step, begin(), --step; // begins with the step after this one
-                if (cudaStreamSynchronize(stream) != cudaSuccess) return 3;
                 const auto same = [&](const auto& a, const auto& b) { otherBits += std::memcmp(&a, &b, sizeof a) != 0; };
                 same(went.box, cs.box), same(went.boxVelocity, cs.boxVelocity), same(went.pressure, cs.pressure), same(went.half, cs.half), same(went.barostatWork, cs.barostatWork);
                 same(went.thermostatWork, cs.thermostatWork), same(went.thermostatWorkBefore, cs.thermostatWorkBefore), same(went.boxVelocityBefore, cs.boxVelocityBefore);
