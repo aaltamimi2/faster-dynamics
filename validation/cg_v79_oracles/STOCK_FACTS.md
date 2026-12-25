@@ -7,7 +7,10 @@ Checked by numbers against 2021.7 in double precision and our own line (`05a553d
 3. **Virtual sites after a change of the box:** our line places them again at the start of the next step (md.cpp:960); 2021.7 only scales them with the box. For 2FD, 3FD, 3FAD, 3OUT and 4FDN these differ by up to 0.005 nm in a box change of 1 %. The engine has to place them again after the scaling, before the forces.
 4. **Parrinello-Rahman at the first step of a new run:** our line pushes the box there with the stored pressure zero (that is, with minus the reference pressure); 2021.7 waits. Seen only if `nstpcouple = 1`, else the step isn't a coupling step.
 5. **Beads frozen along some axes and held by constraints:** the constraint of the start positions (`do_constrain_first`) moves them along the frozen axes too; velocities along frozen axes stay zero. In all later steps they don't move along frozen axes, and LINCS uses their full inverse mass.
-6. **Beads outside all COM groups** (`comm-grps` that don't cover everything): nothing corrects their motion.
+6. **Beads outside all COM groups** (`comm-grps` that don't cover everything): nothing corrects their motion. **2021.7 has a bug there:** at every COM step it takes the velocity `group_v` of a "rest group"
+   off these beads, and that velocity is never set (vcm.cpp, `group_v.resize(size)`, and `BasicVector() {}` leaves the numbers as they are in memory). Mostly it is zero by luck. One of my mixtures got NaN
+   in step 0, or didn't, depending on the names of its files. With `GLIBC_TUNABLES=glibc.malloc.tcache_count=0 MALLOC_PERTURB_=1` (new memory is full of garbage) it always gets NaN, with 255 instead of 1
+   (full of zeros) it is always right, so whoever takes 2021.7 as a reference should set the two that way. The 2026 line sets the velocity to zero.
 7. **Inverted flat-bottomed restraints** (r < 0) at exactly the reference: no force and no energy.
 8. **Virtual sites built from sites:** grompp wants each parent site to be of a lower type. Its loop starts at the wrong index for type N, so the first parent of a type N site isn't checked.
 9. **Listed `[ pairs ]` beyond rlist + `table-extension`:** skipped only on steps with energies or virial. My inputs use `table-extension = 2`, so it never happens.
@@ -37,3 +40,12 @@ Checked by numbers against 2021.7 in double precision and our own line (`05a553d
 22. **The temperature of the bath for C-rescale and PLUMED** is `ensemble-temperature` of the run input (by itself the common `ref-t`), not `ref-t` of the first group.
 23. **`-noconfout` also switches off the checkpoint at the end,** after a SIGTERM and `-maxh`, too (`CheckpointHandler`: `writeFinalCheckpoint` is `writeConfout`). V79 does the same. A run that has to go on
    later must not be started with it.
+24. **`vdw-modifier = Force-switch` acts on excluded pairs: a bug in both versions.** Between `rvdw-switch` and the cutoff the kernels add the switched part of the Lennard-Jones force to excluded pairs, too
+   (kernel_ref_inner.h: `rinvsix` is masked by `interact`, the switch terms of `frLJ` aren't; the SIMD kernels do the same, and in the CUDA kernel `calculate_force_switch_F` isn't masked, either). The energy
+   leaves these pairs out (`VLJ = VLJ * interact`), so the force isn't the slope of the energy. On the CPU it happens only where the i-cluster holds a charge (`EXCL_FORCES` needs `CALC_COULOMB`), so it also
+   depends on which beads share a cluster. It shows only in molecules with excluded beads farther apart than `rvdw-switch`. In a molecule of 1 nm it changed forces by 1 kJ/(mol nm). The judge takes the
+   slope of the energy. `against_stock.py` copies the mistake, which is exact where all molecules concerned carry charges in every cluster (forces then agree to 2e-11).
+25. **`DispCorr` with `vdw-modifier = Potential-shift` uses another cutoff.** `dispersioncorrection.cpp` ("Round the cut-offs to exact table values for precision") rounds `rvdw` up to the next point of a table with
+   500 points per nm in single precision and 2,000 in double, and takes the shift and the tail from there. A cutoff that is a multiple of 0.002 nm (1.1, 1.2) stays as it is. With 1.1201 nm stock calculates the
+   tail for 1.122 nm, 0.5 % less energy and pressure of the tail; with 0.9352 nm and 23 types the pressure of one mixture was 1.6 bar off. The forces aren't touched. Without a modifier and with
+   Force-switch nothing is rounded. V79 copies this, and so does the judge (`P["rc_tail"]`; found on 2026-12-25 with random mixtures, whose cutoffs have four digits).

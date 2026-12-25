@@ -1,6 +1,5 @@
-"""Files of a run: .trr, .edr (single or double precision), .xvg, spot dumps. Own readers, fail on anything unexpected."""
+"""Files of a run: .trr, .edr (single or double precision), .xvg. Own readers, fail on anything unexpected."""
 import os
-import re
 import struct
 import time
 from pathlib import Path
@@ -58,60 +57,6 @@ def read_trr(path, want=None):
                 if out[key] is not None and len(out[key]) != natoms:
                     raise FileError(f"{path}: {key} has {len(out[key])} of {natoms} atoms")
             yield out
-
-
-def read_spots(folder, n):
-    """Spot dumps (GMX5X_SPOT_STEPS) of a folder as frames in the order of the input, by step: files v73-...-spot-STEP.bin with a line "V73LE1 spot STEP", records "KEY BYTES" with their
-    data, and END. They hold the state in front of a step and the force that its update used, also in the middle of a graph. spread: forces of sites have gone to their beads."""
-    found = {int(m[1]): p for p in Path(folder).iterdir() for m in [re.fullmatch(r"v73-.*-spot-(\d+)\.bin", p.name)] if m}
-    if not found:
-        raise FileError(f"{folder}: no spot dumps")
-    for s in sorted(found):
-        r, p = {}, found[s]
-        with open(p, "rb") as fh:
-            head = fh.readline(200).split()
-            if head[:2] != [b"V73LE1", b"spot"] or int(head[2]) != s:
-                raise FileError(f"{p}: not the spot dump of step {s}")
-            while True:
-                w = fh.readline(200).split()
-                if w == [b"END"]:
-                    break
-                if len(w) != 2 or w[0].decode() in r:
-                    raise FileError(f"{p}: cut off, or a record twice")
-                r[w[0].decode()] = fh.read(int(w[1]))
-                if len(r[w[0].decode()]) != int(w[1]):
-                    raise FileError(f"{p}: cut off in {w[0].decode()}")
-        out, o = {"step": s, "t": None, "double": False}, np.arange(n)
-        if "original" in r:                                         # slot -> bead of the input
-            o = np.frombuffer(r["original"], "<i4")
-            if len(o) != n or not np.array_equal(np.sort(o), np.arange(n)):
-                raise FileError(f"{p}: the order of the beads is no permutation")
-        for k in "xvf":
-            a = np.frombuffer(r[k], "<f4")
-            if a.size not in (3 * n, 4 * n):
-                raise FileError(f"{p}: {a.size} numbers in {k}")
-            out[k] = np.empty((n, 3))
-            out[k][o] = a.reshape(n, -1)[:, :3]
-        b = np.frombuffer(r["box"], "<f4").astype(float)
-        if b.size == 9 and np.abs(b.reshape(3, 3) - np.diag(b[::4])).max() == 0:
-            b = b[::4]
-        out["box"], flags = b.copy() if b.size == 3 else b.reshape(3, 3).copy(), int(np.frombuffer(r["flags"], "<i4")[0]) if "flags" in r else 0
-        out["spread"] = bool(flags & 16)
-        yield out
-
-
-def write_spots(folder, frames, seed=1):
-    """Frames as spot dumps, the beads in a random order and four numbers wide. For the self-test."""
-    rng = np.random.default_rng(seed)
-    for f in frames:
-        o, L = rng.permutation(len(f["x"])).astype("<i4"), np.asarray(f["box"])
-        wide = lambda a: np.c_[np.asarray(a)[o], np.zeros(len(o))].astype("<f4").tobytes()       # noqa: E731
-        with open(Path(folder) / f"v73-0-spot-{f['step']}.bin", "wb") as fh:
-            fh.write(f"V73LE1 spot {f['step']}\n".encode())
-            for k, d in (("x", wide(f["x"])), ("v", wide(f["v"])), ("f", wide(f["f"])), ("box", (np.diag(L) if L.ndim == 1 else L).astype("<f4").tobytes()), ("original", o.tobytes()),
-                         ("flags", np.array([16], "<i4").tobytes())):
-                fh.write(f"{k} {len(d)}\n".encode() + d)
-            fh.write(b"END\n")
 
 
 def write_trr(path, frames, double=False):

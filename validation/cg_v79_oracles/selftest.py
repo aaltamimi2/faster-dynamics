@@ -22,13 +22,20 @@ BIG = 5000                                                         # beads; larg
 
 
 def trial(d, tag, plant=None, steps=12, stop=0, seed=1):
-    """Runs the engine on the system in d and judges it. stop: ends there and starts again; -1: judged from spot dumps; -2: from frames 20 steps apart."""
-    if stop == -2:
+    """Runs the engine on the system in d and judges it. stop: ends there and starts again; -1: judged from frames 20 steps apart, each by itself and one from the other.
+    -2, -3: like 0 and -1, but the engine has pair lists that end 0.1 nm behind the cutoff and are made every ten steps, and says so."""
+    lists = None
+    if stop < -1:
+        P, stop = judge.System(Path(d) / "run.tpr").P, stop + 2
+        lists = judge.Lists(max(P["rc"], P["rq"] if P["kind"] == "field" else 0.0) + 0.1, 10)
+    if stop == -1:
         s = judge.System(Path(d) / "run.tpr")
-        e = Engine(s, plant, seed)
+        e = Engine(s, plant, seed, lists=lists)
         e.go(40)
-        return judge.Result(Path(d).name, "two stretches of 20 steps", [follow.Stretch(s, a, b["step"]).check(b) for a, b in zip(e.frames[:-20:20], e.frames[20::20])])
-    d, biased, dumps, stop = Path(d).resolve(), (Path(d) / "plumed.dat").exists(), stop < 0, max(stop, 0)
+        far = [follow.Stretch(s, a, b["step"], lists).check(b) for a, b in zip(e.frames[:-20:20], e.frames[20::20])]
+        s, book = judge.System(Path(d) / "run.tpr"), {k["step"]: k for k in e.records}
+        return judge.Result(Path(d).name, "two stretches of 20 steps", far + judge.verdict(s, [judge.frame(s, f, energies=book[f["step"]]) for f in e.frames[::20]]))
+    d, biased = Path(d).resolve(), (Path(d) / "plumed.dat").exists()
     work = d / f"trial_{tag}"
     shutil.rmtree(work, ignore_errors=True)
     work.mkdir()
@@ -40,7 +47,7 @@ def trial(d, tag, plant=None, steps=12, stop=0, seed=1):
     try:
         s = judge.System(d / "run.tpr")
         make = (lambda S, again: pl.Plumed(S, d / "plumed.dat", folders["engine"], restart=again)) if biased else None
-        e = Engine(s, plant, seed, make)
+        e = Engine(s, plant, seed, make, lists=lists)
         cpt = e.go(stop or steps)
         e.write(work / "a")
         parts = [work / "a"]
@@ -49,13 +56,11 @@ def trial(d, tag, plant=None, steps=12, stop=0, seed=1):
             e.go(steps)
             e.write(work / "b")
             parts.append(work / "b")
+        lists = e.lists if e.honest else lists
         s = judge.System(d / "run.tpr", plumed=(lambda S: pl.Plumed(S, d / "plumed.dat", folders["judge"], shadow=judge.energy_limit(S["tpr"].ir))) if biased else None)
         extra = [judge.start(s, next(files.read_trr(f"{parts[0]}.trr")))]
         try:
-            if dumps:
-                (work / "dumps").mkdir()
-                files.write_spots(work / "dumps", e.frames)
-            recs = list(judge.steps(s, work / "dumps" if dumps else [f"{p}.trr" for p in parts], [f"{p}.edr" for p in parts]))
+            recs = list(judge.steps(s, [f"{p}.trr" for p in parts], [f"{p}.edr" for p in parts], lists=lists))
         except judge.JudgeError as err:
             return judge.Result(d.name, "", [judge.Check("files", str(err), judge.yes(False))])
         extra.append(judge.length(s, recs, steps + stop))
@@ -85,8 +90,8 @@ def main():
     if "perfect" in what:
         jobs += [(k, None, 0) for k in have if not names or k in names]
         jobs += [(k, None, 11) for k in ("pr_semi", "sites_mesh", "bias_metad", "bias_walkers", "bias_opes", "pull_plate", "groups") if k in have and (not names or k in names)]
-        jobs += [(k, None, -1) for k in ("prism", "sites_mesh") if k in have and (not names or k in names)]
-        jobs += [(k, None, -2) for k in ("chains", "sites_mesh", "pr_semi", "pr_aniso", "groups", "intervals", "octahedron", "pull_plate") if k in have and (not names or k in names)]
+        jobs += [(k, None, -1) for k in ("chains", "sites_mesh", "pr_semi", "pr_aniso", "groups", "intervals", "octahedron", "pull_plate") if k in have and (not names or k in names)]
+        jobs += [(k, None, j) for k in ("plain", "salts", "sites_mesh", "prism", "pr_aniso", "types512") for j in (-2, -3) if k in have and (not names or k in names)]
         jobs += [(p.system, p, p.stop) for p in ALLOWED if not names or p.system in names]
     if "plants" in what:
         jobs += [(p.system, p, p.stop) for p in PLANTS if not names or any(k in p.name or k == p.system for k in names)]
@@ -96,14 +101,15 @@ def main():
             continue
         files.room()
         t = time.time()
-        title = p.name if p else "a perfect engine" + (", judged from spot dumps" if stop == -1 else ", judged from frames 20 steps apart" if stop < 0 else f", stopped after {stop} steps" if stop else "")
+        title = p.name if p else "a perfect engine" + {-1: ", judged from frames 20 steps apart", -2: " with pair lists for ten steps",
+                                                       -3: " with pair lists for ten steps, judged from frames 20 steps apart"}.get(stop, f", stopped after {stop} steps" if stop else "")
         if name not in have:
             print(f"??   {name}: {title}: no such system", flush=True)
             bad += 1
             continue
         try:
             large = judge.tpr.read(have[name] / "run.tpr").natoms > BIG
-            res = trial(have[name], f"{'p' if p else 's'}{k}", p, 2 if large else p.steps if p else 12, stop)
+            res = trial(have[name], f"{'p' if p else 's'}{k}", p, 2 if large else p.steps if p else 30 if stop == -2 else 12, stop)
             ok, text = res.ok, res.text
         except Exception:                                          # noqa: BLE001
             ok, text = None, traceback.format_exc()

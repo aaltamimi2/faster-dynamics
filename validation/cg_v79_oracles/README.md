@@ -32,14 +32,22 @@ NumPy, SciPy and g++ are needed. One thread and about 200 MB are enough for 3,50
 `suite.py receipt OUT CARD FOLDER` writes the receipts for `cg_v79_release_qual_gate.py`: every check with its value and its limit. `suite.py judge OUT KIT --like OTHER` takes over the verdict of
 another card for every run whose files have the same bits.
 
-PROGRAM is a `gmx` with V79, or ORION's `orion_v79_md`, which has no log, no spot dumps and no signal, and which starts from the input as it is (in mdrun GROMACS puts the start onto the constraints).
+PROGRAM is a `gmx` with V79, or ORION's `orion_v79_md`, which has no log and no signal, and which starts from the input as it is (in mdrun GROMACS puts the start onto the constraints).
 `J=4` runs four systems at a time on one card, `LOOP=universal` sets `GMX5X_LOOP` (default `auto`), `RUNS="energies steps"` makes only these runs; `suite.py judge` takes the same variable.
 SYSTEMS may also be a folder of plain `.tpr` files, such as those of `validation/cg_v79_qual`: each becomes a system under its file name, with output at every step written into it.
 
-`suite.py` runs each system with energies at every step, with forces only, twice, launch by launch instead of in graphs (`GMX5X_NATIVE=direct`), with a stop in between, without output, with V78's
-spot dumps, with a SIGTERM, and with the engine's rarer ways (`GMX5X_EWALD=mesh`, `GMX5X_EWALD=direct`, `GMX5X_CONSTRAINT_PATCH=8`); the line `GMX5X_PATH` of the log must show that way.
+`suite.py` runs each system with energies at every step, with forces only, twice, with a stop in between, with frames far apart, launch by launch instead of in graphs (`GMX5X_NATIVE=direct`),
+with a SIGTERM, and with the engine's rarer ways (`GMX5X_EWALD=mesh`, `GMX5X_EWALD=direct`, `GMX5X_CONSTRAINT_PATCH=8`); the line `GMX5X_PATH` of the log must show that way.
+
+A step that writes a frame normally gets new pair lists, so its forces say nothing about lists that have aged. Where every step is written, `GMX5X_OUTPUT_KEEPS_LISTS=1` leaves the lists alone, and the
+judge asks the log whether that has worked (`searches=`). One more run (`silent`) writes nothing at all in its first part and works in graphs, as production does. Where it stops, it has to have the same
+x, v and box as the run that was judged step by step, to the last bit. So what the judge says about each step holds for a run without output, too.
 `orion_v79_md` also gets a list that is said to be full in step 13: it has to go back, make new plans and be right at every step again. The bits may differ from there on, because a new search adds up the forces in another order.
-Repeats, single launches and restarts are compared bit by bit on the machine with the card, equal files are deleted there.
+Repeats, single launches and the steps after a restart are compared bit by bit on the machine with the card, equal files are deleted there.
+
+One run (`later`) is 5,000 steps long and writes eleven frames (fewer above 20,000 beads). Each of them is judged by itself: forces, sites, constraints, all energies and the pressure. Some errors need
+thousands of steps with the same plans to show: V79 once lost pairs in half-empty boxes only after 5,400 steps. Not with PLUMED, whose bias no single frame tells (there the run with a SIGTERM does it),
+and not for the systems in `RUNS_AWAY`, whose boxes or pulled molecules run away. That list comes from GROMACS itself: its CPU code ran 52 of the systems for 5,000 steps (those that get a SIGTERM for 100,000).
 
 The engine works in stretches of 100 steps and makes new plans in between if the box has changed. Nine systems therefore run 130 steps. In `stretch` each edge grows by
 about 2 % at every coupling, in `squeeze` and `bias_squeeze` it shrinks by 2.6 % at the first one and by less later.
@@ -51,9 +59,11 @@ about 2 % at every coupling, in `squeeze` and `bias_squeeze` it shrinks by 2.6 %
   that the run itself has written, to the last places; in runs without energies it may be off by what the limit of the pressure explains. Positions and velocities are compared in the box that the run really has.
 - **Energies, virial (nine components), pressure, temperatures, conserved energy**, on every step that has them.
 - **Pulling and PLUMED**: their files number by number; the judge runs PLUMED itself.
-- **Restarts**: the step across the gap, and the same bits as without a stop. The structure that mdrun writes at the end has to be the last frame.
+- **Pair lists** that are used for several steps: a pair within the cutoff may be missing only if it was farther apart than the radius in the log (`r=`) when the list was made. The energy and the pressure
+  of all missing pairs have to stay below the tolerances of the input (`verlet-buffer-tolerance`, `verlet-buffer-pressure-tolerance`).
+- **Restarts**: the step across the gap, and the same state as without a stop. The structure that mdrun writes at the end has to be the last frame.
 - **Frames that are far apart**: at most 3 times as far from FP64 as the farthest of up to ten runs in single precision, each with other roundings. Beads of a pair that passes the cutoff
-  within 4e-6 nm get one step of that pair's force as extra room, because rounding decides there whether the force acts.
+  within 4e-6 nm get one step of that pair's force as extra room, because rounding decides there whether the force acts. If old lists may lack a pair, every bead gets half more than what that changes in FP64.
 
 The engine may split an Ewald sum at a cutoff of its own. The judge finds the split from "Coul. recip." of the first record and then holds all others to it.
 
@@ -62,7 +72,8 @@ The engine may split an Ewald sum at a cutoff of its own. The judge finds the sp
 - Pulling: the judge always takes the slope of the energy. Stock doesn't with `direction-relative` (it adds a force that was never set, `force23` in `calculateVectorForces`), with a cylinder
   along anything but +x, +y or +z (`cyl_dev` in pullutil.cpp is summed over the axes), and with a fixed point in `angle` or `dihedral` (`low_get_pull_coord_dr`: the second and third distance
   begin at the origin, too). The 2026 line also stops if a cylinder isn't the first coordinate (`make_cyl_refgrps`).
+- `vdw-modifier = Force-switch`: excluded beads farther apart than `rvdw-switch` don't pull at each other. In stock's kernels they do, though the energy leaves them out.
 - PLUMED's `ENERGY`: stock never passes it on. The judge does.
 - `[ virtual_sites1 ]`: GROMACS 2021.7 loses the forces on these sites, the 2026 line hands them to the parent. The judge copies the loss only for comparisons with 2021.7.
 
-Where stock is wrong but V79 copies it, the judge does, too: excluded charges see each other on the mesh once they are farther apart than `rcoulomb` (`P["ex_reach"]`), Parrinello-Rahman divides a surface tension by the edge in the plane instead of the height (coupling.cpp), and the virial of the smooth charge behind a net charge is an energy per volume (ewald.cpp). `BEAD_NET=physics` asks for the derivative of the energy there instead.
+Where stock is wrong but V79 copies it, the judge does, too: the tail correction with a shifted potential is that of a cutoff rounded up to a multiple of 0.002 nm (`P["rc_tail"]`), excluded charges see each other on the mesh once they are farther apart than `rcoulomb` (`P["ex_reach"]`), Parrinello-Rahman divides a surface tension by the edge in the plane instead of the height (coupling.cpp), and the virial of the smooth charge behind a net charge is an energy per volume (ewald.cpp). `BEAD_NET=physics` asks for the derivative of the energy there instead.

@@ -6,7 +6,7 @@ from typing import Callable
 
 import numpy as np
 
-from beadjudge import noise, step
+from beadjudge import forces as fo, noise, step
 from beadjudge.bonded import TERMS, edges, near, pairs14, rows
 from beadjudge.fake import pair_force, pairs_between
 from beadjudge.forces import ewald_beta, force_switch
@@ -120,6 +120,11 @@ def _(e):
 @plant("cutoff 1 pm too long", "neutral", "input")
 def _(e):
     e.P["rc"] += 0.001
+
+
+@plant("force switch acts on excluded pairs, too, as in GROMACS", "switch_lump", "force", 3)
+def _(e, s, x, L, r):
+    fo.switch_on_excluded(e.S, e.P, r, L)
 
 
 @plant("force switch begins 5 pm late", "switch64", "input", 3)
@@ -254,6 +259,11 @@ def _(e, s, x, L, r):
 def _(e, s, x, L, r):
     r["vir"]["tail"] = np.zeros((3, 3))
     r["p_tail"] = 0.0
+
+
+@plant("dispersion correction with the cutoff as it is, not rounded up as in stock", "odd_cutoff", "input", 3)
+def _(e):
+    e.P["rc_tail"] = e.P["rc"]
 
 
 @plant("dispersion correction with the C6 of the first type", "plain", "input", 3)
@@ -947,6 +957,69 @@ def _(e, cpt):
 @plant("restart begins the sum of the conserved energy anew", "sites_mesh", "restart", 6, stop=11)
 def _(e, cpt):
     cpt["booked"] = 0.0
+
+
+# ---------------------------------------------------------------------------------------------------------------- pair lists that are used for ten steps
+def shorter(e, by):
+    e.lists = e.lists._replace(radius=e.lists.radius - by)
+
+
+def one_pair_gone(e, s, x, L, r):
+    """A pair within the cutoff that the list has had all the time is missing in steps 13 to 16 of every twenty."""
+    if s % 20 not in range(13, 17):
+        return
+    if s % 20 == 13:
+        rc = e.P["rc"]
+        pr = pairs_between(e.S, r["x"], L, 0.70 * rc, 0.85 * rc)
+        f = np.linalg.norm(pair_force(e.S, e.P, pr[:, 0], pr[:, 1], r["x"], L), axis=1)
+        e.memo = pr[np.argsort(f)[-len(f) // 3]][None]             # an ordinary one: a third of the others pull harder
+    pairs(e, r, x, L, e.memo, -1.0)
+
+
+for stop_, how_ in ((-2, ""), (-3, ", seen from frames 20 steps apart")):
+    plant(f"the pair lists end 0.03 nm earlier than the program says{how_}", "plain", "input", 30, stop=stop_)(lambda e: shorter(e, 0.03))
+    plant(f"the pair lists are made every 20 steps, not every ten as the program says{how_}", "salts", "input", 30, stop=stop_)(lambda e: setattr(e, "lists", e.lists._replace(every=20)))
+    plant(f"one pair is missing in the list for four steps{how_}", "sites_mesh", "force", 30, stop=stop_)(one_pair_gone)
+
+
+@plant("the pair lists end 0.05 nm behind the cutoff, and the program says so", "plain", "input", 30, stop=-2)
+def _(e):
+    shorter(e, 0.05)
+    e.honest = True
+
+
+# ---------------------------------------------------------------------------------------------------------------- frames judged by themselves, 20 steps apart
+@plant("a site stays behind in the step before a frame, seen in single frames", "sites_mesh", "after", stop=-1)
+def _(e, s, x, v, L, o):
+    if s == 19:
+        k = np.flatnonzero(e.S["sites"].is_site)[0]
+        o["x"][k] = x[k]
+
+
+@plant("one constraint is 0.001 nm too long in a frame, seen in single frames", "chains", "after", stop=-1)
+def _(e, s, x, v, L, o):
+    if s == 19:
+        c = e.q.lincs
+        d = near(x[c.i[:1]] - x[c.j[:1]], L)[0]
+        o["x"][c.i[0]] += (0.001 * d / np.linalg.norm(d)).astype(np.float32)
+
+
+@plant("one force in a frame is 0.1 % too small, seen in single frames", "pr_semi", "after", stop=-1)
+def _(e, s, x, v, L, o):
+    if s == 20:
+        f = e.frames[-1]["f"]
+        f[np.argsort(np.linalg.norm(f, axis=1))[len(f) // 2]] *= 0.999
+
+
+@plant("Lennard-Jones energy 0.003 % too large, seen in single frames", "pr_aniso", "record", stop=-1)
+def _(e, s, rec):
+    for k in ("LJ (SR)", "Potential", "Total Energy", "Conserved En."):
+        rec[k] += 3e-5 * abs(e.records[-1]["LJ (SR)"] if e.records else rec["LJ (SR)"])
+
+
+@plant("pressure from the kinetic energy of one half step, seen in single frames", "octahedron", "record", stop=-1)
+def _(e, s, rec):
+    rec["Pressure"] += 0.004 * 2 * step.PRESFAC / rec["Volume"] * rec["Kinetic En."] / 3
 
 
 # ---------------------------------------------------------------------------------------------------------------- split of the Ewald sum

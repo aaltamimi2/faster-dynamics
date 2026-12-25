@@ -414,6 +414,58 @@ int64_t bead_lost(int32_t n, const double* x, const double* box, double reach, c
     return total;
 }
 
+// Pairs within the cutoff that a list of the given radius doesn't have to hold, because they were farther apart than that at one of m earlier times, when the list may have been made.
+// xOld[3 n m], boxOld[9 m]: the positions then. out[10 nmax]: i, j, distance now, largest distance then, force / distance of Lennard-Jones and Coulomb, their energies, unused (2).
+// Returns how many there are, or -1/-2 as bead_pairs.
+int64_t bead_aged(int32_t n, const double* x, const double* box, const double* par, const double* q, const int32_t* type, int32_t nt, const double* c6m, const double* c12m,
+                 const int64_t* exStart, const int32_t* exJ, int32_t threads, int32_t m, const double* xOld, const double* boxOld, double radius, int64_t nmax, double* out)
+{
+    const Shape s = shapeOf(par);
+    Cells       cells;
+    if (const int bad = cells.build(n, x, box, s.reach)) return -bad;
+    const auto apart = [](const double* a, const double* b, const double* H) {
+        double d[3] = { b[0] - a[0], b[1] - a[1], b[2] - a[2] };
+        for (int k = 2; k >= 0; --k)
+        {
+            const double t = std::nearbyint(d[k] / H[4 * k]);
+            for (int e = 0; e <= k; ++e) d[e] -= t * H[3 * k + e];
+        }
+        return std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+    };
+    std::vector<double> went(size_t(n) * size_t(m)); // how far each bead has gone since: most pairs can be left out by that alone
+    for (int32_t k = 0; k < m; ++k)
+        for (int32_t i = 0; i < n; ++i) went[size_t(k) * n + i] = apart(xOld + 3 * (size_t(k) * n + i), x + 3 * size_t(i), box);
+    // the box may have changed in between: images of a bead are then a little farther apart than the bead has gone
+    double change = 0.0;
+    for (int32_t k = 0; k < 9 * m; ++k) change = std::max(change, std::abs(boxOld[k] - box[k % 9]));
+    threads = std::max(1, threads);
+    std::vector<std::vector<double>> hit(threads);
+    inParallel(threads, [&](int t) {
+        cells.each(t, threads, exStart, exJ, [&](int32_t i, int32_t j, double r2, double, double, double) {
+            const double r = std::sqrt(r2);
+            double       far = 0.0;
+            for (int32_t k = 0; k < m; ++k)
+            {
+                const double* w = went.data() + size_t(k) * n;
+                if (r + w[i] + w[j] + 3.0 * change <= radius) continue;
+                const double* y = xOld + 3 * size_t(k) * n;
+                far             = std::max(far, apart(y + 3 * size_t(i), y + 3 * size_t(j), boxOld + 9 * k));
+            }
+            if (!(far > radius)) return;
+            const size_t k = size_t(type[i]) * nt + type[j];
+            PairForce    p = pairForce(s, r, r2, c6m[k], c12m[k], s.fel * q[i] * q[j]);
+            if (!(r < s.rc)) p.lj = p.vlj = 0.0;
+            if (!(r < s.rq)) p.coul = p.vcoul = 0.0;
+            for (const double v : { double(i), double(j), r, far, p.lj, p.coul, p.vlj, p.vcoul, 0.0, 0.0 }) hit[t].push_back(v);
+        });
+    });
+    int64_t total = 0;
+    for (const auto& h : hit)
+        for (size_t k = 0; k + 10 <= h.size(); k += 10, ++total)
+            if (total < nmax) std::copy_n(h.data() + k, 10, out + 10 * total);
+    return total;
+}
+
 // Excluded pairs i < j (nearest image). reach: rcoulomb of the run input. A mesh has counted every pair; GROMACS takes an excluded one off again only if it is closer than that. Farther
 // apart the two charges see each other like all others, and if the real space of this splitting ends beyond `reach`, their share of it is added here.
 // e: energy; vir[6]; far: largest distance; edgeF[n] (may be null), edgeE: what hangs on the decision r < reach for pairs within `edge` of it

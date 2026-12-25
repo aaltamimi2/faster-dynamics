@@ -202,27 +202,32 @@ def judge_forces(sys_, x, L, r, err, var, body, parts):
 
 
 def frames_of(source, n):
-    """Frames of a .trr, of several of them one after the other, of a folder with spot dumps, or any other iterable of frames."""
+    """Frames of a .trr, of several of them one after the other, or any other iterable of frames."""
     if isinstance(source, (str, Path)):
         source = [source]
     for a in source:
         if isinstance(a, (str, Path)):
-            yield from files.read_spots(a, n) if Path(a).is_dir() else files.read_trr(a)
+            yield from files.read_trr(a)
         else:
             yield a
 
 
-def steps(sys_, source, edr=None, first=None, last=None, edge_ulps=3.0, on_step=None):
-    """Yields a record for each step that can be judged. A step that comes twice in a row is taken as the end of one part of the run and the start of the next: PLUMED starts anew there, too."""
-    q = sys_.step
+class Lists(NamedTuple):
+    """Pair lists that a program uses for several steps: their radius, and every how many steps they are made anew (at multiples of that, and at the start)."""
+    radius: float
+    every: int
+
+
+def steps(sys_, source, edr=None, first=None, last=None, edge_ulps=3.0, on_step=None, lists=None):
+    """Yields a record for each step that can be judged. A step that comes twice in a row is taken as the end of one part of the run and the start of the next: PLUMED starts anew there, too.
+    lists: the run has kept its lists over the steps it has written, so some pairs may be missing."""
+    q, made = sys_.step, None
     en = {}
     for e in ([edr] if isinstance(edr, (str, Path)) else edr or []):
         en.update({int(k["step"]): k for k in (files.read_edr(e) if isinstance(e, (str, Path)) else [e])})
     old, ek, ek_step, q.known = None, None, None, False
     for fr in frames_of(source, sys_.S["n"]):
         s = fr["step"]
-        if fr.get("spread") is False and sys_.S["sites"].any:                            # forces from before they were handed on: the velocities tell the rest
-            fr["f"] = None
         if last is not None and s > last + 1:
             break
         if first is not None and s < first:
@@ -236,24 +241,99 @@ def steps(sys_, source, edr=None, first=None, last=None, edge_ulps=3.0, on_step=
             if q.plumed is not None:                                                     # the end of the first part belongs to it, the start of the second one to the next
                 q.forces(s, fr["x"], fr["box"])
                 q.plumed = q.plumed.again()
+            old = made = {**old, "f": fr["f"]}                                               # the next part has made lists of its own
             continue
         if old is not None and s == old["step"] + 1 and all(f[k] is not None for f in (old, fr) for k in ("x", "v")):
             u = old["step"]
-            rec, ek = one(sys_, u, old, fr, ek if ek_step == u else None, en.get(u), edge_ulps)
+            rec, ek = one(sys_, u, old, fr, ek if ek_step == u else None, en.get(u), edge_ulps, (made, lists) if lists and made is not old else None)
             ek_step = u + 1
             if on_step:
                 on_step(rec)
             yield rec
         elif old is not None:
             q.known = False
+        if lists and (old is None or s != old["step"] + 1 or s % lists.every == 0):
+            made = fr
         old = fr
     if q.plumed is not None and old is not None and last is None:                        # PLUMED sees the last step as well
         q.forces(old["step"], old["x"], old["box"])
         q.plumed.close()
 
 
-def one(sys_, s, a, b, ek, energies, edge_ulps):
-    """Judges step s: frame a (time s) and frame b (time s + 1)."""
+def grown_old(sys_, r, L, f, s, made, lists):
+    """Pairs that were outside of the list when it was made and are within the cutoff now. Those that are missing in the forces of the file are taken out of r: the energies lack them, too."""
+    q, S = sys_.step, sys_.S
+    rows_ = fo.aged_pairs(S, r["x"], L, sys_.P, [(made["x"], made["box"])], lists.radius)
+    field, out = sys_.P["kind"] == "field", {"age": s - made["step"], "could": len(rows_), "missing": 0, "energy": 0.0, "pressure": 0.0}
+    if not len(rows_):
+        return out
+    size = np.abs(rows_[:, 4] + (rows_[:, 5] if field else 0.0)) * rows_[:, 2]
+    if f is None:                                                                        # nobody knows which: room for all of them
+        for k in (0, 1):
+            np.add.at(r["edge"], rows_[:, k].astype(int), size)
+        return out
+    # one factor for each of them, all at once: 1 if it is missing, 0 if it is there
+    w = r["noise"] ** 2 + r["edge"] ** 2
+    w = np.repeat(np.where(w > 0, 3.0 / np.where(w > 0, w, 1.0), 0.0), 3)
+    J = fo.pushes(S, r, L, rows_, field)
+    A = np.asarray((J.T @ J.multiply(w[:, None]).tocsr()).todense())
+    c = np.linalg.lstsq(A, J.T @ (w * np.where(q.has[:, None], f - r["near"] - r["mesh"], 0.0).ravel()), rcond=1e-10)[0]
+    gone = rows_[(np.diag(A) > 25.0) & (c > 0.5)]                                        # of a force that is lost in the rounding nobody knows, and it doesn't matter
+    if len(gone):
+        fo.without(S, r, L, gone, field)
+        more = field * gone[:, [5, 7]]
+        out.update(missing=len(gone), energy=float(np.abs(gone[:, 6] + more[:, 1]).sum()), pressure=float(((gone[:, 4] + more[:, 0]) * gone[:, 2] ** 2).sum()) / (3.0 * r["V"]) * fo.PRESFAC)
+    return out
+
+
+def kinds(sys_, r):
+    return {**{k: r[k] for k in ("lj", "coul", "mesh")}, **(r["parts"] if sys_.parts else {"bonded": r["bonded"]})}
+
+
+def file_force(sys_, x, L, r, f, parts):
+    full = r["near"] + r["mesh"]
+    err = np.where(sys_.step.has[:, None], f, 0.0) - full
+    return {**judge_forces(sys_, x, L, r, err, r["noise"] ** 2 + r["edge"] ** 2, np.arange(sys_.S["n"]), parts), "relF": float(np.sqrt((err ** 2).sum() / (full ** 2).sum()))}
+
+
+def frame(sys_, fr, made=None, lists=None, edge_ulps=3.0, energies=None):
+    """A record for one frame by itself: its forces, where its virtual sites sit, how long its constraints are, and its energies if they are given. made: positions and box when the lists were made."""
+    q, S, s, x, L = sys_.step, sys_.S, fr["step"], fr["x"], fr["box"]
+    ux = float(ulp(max(0.999 * np.max(L), np.abs(x).max())))
+    r = q.forces(s, x, L, edge=edge_ulps * ux, noise=True, parts=sys_.parts)
+    rec = {"step": s, "far": r["far"], **({"old": grown_old(sys_, r, L, fr["f"], s, made, lists)} if lists else {}), "file_force": file_force(sys_, x, L, r, fr["f"], kinds(sys_, r))}
+    if S["sites"].any:
+        rec.update(sites_of(sys_, x, L, fr["f"], ux))
+    if energies is not None:
+        o = q.advance(s, x, fr["v"], L, None, r)                                         # only for the kinetic energy and the pressure: they need the velocities half a step later
+        if q.lincs is not None:                                                          # a barostat that scales positions stretches the constraints for one step: not in this frame
+            back = np.linalg.inv(o["mu"]) if o.get("mu") is not None and q.p_step(s) else np.eye(3)
+            rec["bonds"] = lengths(q.lincs, x, L, {"x": o["x"] @ back, "L": rows(o["L"]) @ back})
+        if not no_history(q, s, None):
+            rec["energy"] = judge_energies(sys_, o, r, energies, L, *sys_.limits(volume(L)))
+    return rec
+
+
+def no_history(q, s, ek):
+    """The thermostat takes the kinetic energy that the step before has booked. After a step that has changed the velocities behind that, a frame doesn't tell it."""
+    return bool(ek is None and q.t_step(s) and s > q.r.init_step and ((q.p_step(s - 1) and q.epc == "c-rescale") or q.com_step(s - 1)))
+
+
+def sites_of(sys_, x, L, f, ux):
+    """A site is written, too: it has to sit where its beads put it, and no force may be left on it."""
+    k = sys_.S["sites"].is_site
+    d = np.linalg.norm(near(x - sys_.S["sites"].place(x, L), L)[k], axis=1)
+    return {"site": float(d.max()), "site_share": float((d / (ux * (1.5 + 2.5 * sys_.reach[k]))).max()), **({"site_force": float(np.abs(f[k]).max())} if f is not None else {})}
+
+
+def lengths(c, x, L, o):
+    """Constraints of a frame, against those of an FP64 step."""
+    d = [np.linalg.norm(near(y[c.i] - y[c.j], M), axis=1) / c.d - 1 for y, M in ((x, L), (o["x"], o["L"]))]
+    return float(np.sqrt((d[0] ** 2).mean())), float(np.sqrt((d[1] ** 2).mean())), float(np.abs(d[0] - d[1]).max())
+
+
+def one(sys_, s, a, b, ek, energies, edge_ulps, old=None):
+    """Judges step s: frame a (time s) and frame b (time s + 1). old: (frame at which the pair lists were made, Lists)."""
     q, S = sys_.step, sys_.S
     x, v, L, m, dt = a["x"], a["v"], a["box"], q.m, q.dt
     ux = float(ulp(max(0.999 * np.max(L), np.abs(x).max(), np.abs(b["x"]).max())))        # beads may sit outside of the box
@@ -262,6 +342,7 @@ def one(sys_, s, a, b, ek, energies, edge_ulps):
     if guess:                                                                           # history unknown: the box velocity is what the box did
         q.given = (np.array(rows(b["box"]), float) - rows(L)) / (q.r.nstpcouple * dt)
     r = q.forces(s, x, L, edge=edge_ulps * ux, noise=True, parts=sys_.parts)
+    aged = grown_old(sys_, r, L, a["f"], s, *old) if old else None
     # the barostat follows the pressure that the run itself has written, if there is one: that pressure has a check of its own, and what the box makes of it can be checked to the last place
     q.heard = np.array([[energies[f"Pres-{a}{b}"] for b in "XYZ"] for a in "XYZ"], float) if energies is not None and all(f"Pres-{k}" in energies for k in NINE) else None
     heard, o = q.heard is not None, q.advance(s, x, v, L, ek, r)
@@ -277,14 +358,15 @@ def one(sys_, s, a, b, ek, energies, edge_ulps):
             q.half_known = True
         elif q.p_stored(s) and getattr(q, "half_known", False):
             q.known = True
-    has, rec = q.has, {"step": s, **(pull_record(q, s) if q.extras else {}), "missing_history": bool(ek is None and q.t_step(s) and s > q.r.init_step and ((q.p_step(s - 1) and q.epc == "c-rescale") or q.com_step(s - 1)))}
+    has, rec = q.has, {"step": s, **(pull_record(q, s) if q.extras else {}), "missing_history": no_history(q, s, ek)}
+    if aged:
+        rec["old"] = aged
     # ---- velocities: net force on every body, then every bead
     dv = np.where(has[:, None], b["v"] - o["v"], 0.0)
     err = sys_.sum(dv * (m / dt)[:, None])
     uv = ulp(np.maximum(np.abs(b["v"]), np.abs(v)))
     var = sys_.sum(r["noise"] ** 2 + r["edge"] ** 2 + (m / dt) ** 2 * (4.0 * uv ** 2 / 12.0 + sys_.held_var[:, None] / dt ** 2).sum(1))
-    parts = {k: r[k] for k in ("lj", "coul", "mesh")}
-    parts.update(r["parts"] if sys_.parts else {"bonded": r["bonded"]})
+    parts = kinds(sys_, r)
     rec["F_rms"] = float(np.sqrt((sys_.sum(o["F"]) ** 2).sum(1).mean()))
     rec["force"] = judge_forces(sys_, x, L, r, err, var, sys_.body, {k: sys_.sum(f * q.free if q.frozen else f) for k, f in parts.items()})
     com = err / np.maximum(sys_.sum(m), 1e-30)[:, None] * dt                             # what the error of the net force explains
@@ -299,20 +381,14 @@ def one(sys_, s, a, b, ek, energies, edge_ulps):
     more = np.abs(dx) - dt * np.abs(dv[has])
     lim = 0.5 * sys_.rounds[has, None] * ux + (1.2e-7 * np.abs(b["x"][has]) if q.p_step(s) else 0.0)     # rounding of the scaling factor and of the edges
     rec["x"], rec["x_share"], rec["x_rms"] = float(more.max()), float((more / lim).max()), float(np.sqrt((dx ** 2).mean()) / ux)
-    if S["sites"].any:                                                                   # a site is written, too: it has to sit where its beads put it
-        k = S["sites"].is_site
-        d = np.linalg.norm(near(b["x"] - S["sites"].place(b["x"], b["box"]), b["box"])[k], axis=1)
-        rec["site"], rec["site_share"] = float(d.max()), float((d / (ux * (1.5 + 2.5 * sys_.reach[k]))).max())
-        if a["f"] is not None:
-            rec["site_force"] = float(np.abs(a["f"][k]).max())
+    if S["sites"].any:
+        rec.update(sites_of(sys_, b["x"], b["box"], a["f"], ux))
     if q.frozen:                                                                         # along a frozen axis: no velocity, and the position stays
         k = ~q.free & has[:, None]
         rec["frozen"] = (float(np.abs(b["v"][k]).max()), float(np.abs(near(b["x"] - x, L)[k]).max()) / ux)
     # ---- lengths of the constraints in the new frame, against those of the FP64 step
     if q.lincs is not None:
-        c = q.lincs
-        d = [np.linalg.norm(near(y[c.i] - y[c.j], M), axis=1) / c.d - 1 for y, M in ((b["x"], b["box"]), (o["x"], o["L"]))]
-        rec["bonds"] = (float(np.sqrt((d[0] ** 2).mean())), float(np.sqrt((d[1] ** 2).mean())), float(np.abs(d[0] - d[1]).max()))
+        rec["bonds"] = lengths(q.lincs, b["x"], b["box"], o)
     # ---- thermostat, box
     tc = S["tc"]
     g, se = [], []
@@ -341,9 +417,7 @@ def one(sys_, s, a, b, ek, energies, edge_ulps):
     rec["pairs"], rec["edge_pairs"], rec["far"], rec["closest"] = r["pairs"], r["edge_pairs"], r["far"], r["closest"]
     # ---- forces in the file
     if a["f"] is not None:
-        full, f = r["near"] + r["mesh"], np.where(has[:, None], a["f"], 0.0)
-        rec["file_force"] = judge_forces(sys_, x, L, r, f - full, r["noise"] ** 2 + r["edge"] ** 2, np.arange(S["n"]), parts)
-        rec["file_force"]["relF"] = float(np.sqrt(((f - full) ** 2).sum() / (full ** 2).sum()))
+        rec["file_force"] = file_force(sys_, x, L, r, a["f"], parts)
     if energies is not None:
         rec["energy"] = judge_energies(sys_, o, r, energies, L, tolE, tolP)
     return rec, o["ek"]
@@ -565,12 +639,22 @@ def verdict(sys_, recs, cycle=10):
                 add(what + f": {name} by step mod {cycle}", f"largest at {worst}: {a[worst][0]:+.4f}({a[worst][1]:.4f})", far(a.values()))
         n = sum(r[key]["single"] for r in rr)
         add(what + ": single lost pairs", f"{n}" + (f", first {[r[key]['found'][0] for r in rr if r[key]['single']][0]}" if n else ""), n, 0, "pairs")
-    if max(r["v_held"] for r in recs) > 0:
+    aged = [r["old"] for r in recs if "old" in r]
+    if aged:                                                                             # what stock promises for its lists: energy per bead and time, from the pairs that a new list finds; and the pressure
+        ir, n, age = sys_.step.r, sys_.S["n"], max(a["age"] for a in aged)
+        e = np.mean([a["energy"] for a in aged if a["age"] == age]) / (n * (age + 1) * sys_.step.dt)
+        p = abs(np.sum([a["pressure"] for a in aged])) / len(recs)
+        could, missing = (sum(a[k] for a in aged) for k in ("could", "missing"))
+        add("lists up to their full age", f"{age} steps; {missing} of {could} pairs are missing that were outside of the list when it was made; {e:.1e} kJ/mol per bead and ps, {p:.1e} bar",
+            e / (ir.verletbuf_tol if ir.verletbuf_tol > 0 else 0.005), 1, "energy, share of the tolerance", pressure=(p / (ir.verletbuf_pressure_tol if ir.verletbuf_pressure_tol > 0 else 0.1), 1))
+    whole = "x" in recs[0]                                                               # else single frames: nothing follows from one to the next
+    if whole and max(r["v_held"] for r in recs) > 0:
         w = max(recs, key=lambda r: r["v_held"] / r["v_limit"])
         add("velocities of beads in constraints", f"largest error {w['v_held']:.2e} nm/ps (limit {w['v_limit']:.1e}), rms {max(r['v_held_rms'] for r in recs):.1e}", most(r["v_held"] / r["v_limit"] for r in recs))
-    w = max(recs, key=lambda r: r["x_share"])
-    add("positions", f"largest error {max(r['x'] for r in recs):.2e} nm more than the velocities explain, "
-        f"{100 * w['x_share']:.0f} % of the limit (step {w['step']}); rms {max(r['x_rms'] for r in recs):.2f} units in the last place", most(r["x_share"] for r in recs))
+    if whole:
+        w = max(recs, key=lambda r: r["x_share"])
+        add("positions", f"largest error {max(r['x'] for r in recs):.2e} nm more than the velocities explain, "
+            f"{100 * w['x_share']:.0f} % of the limit (step {w['step']}); rms {max(r['x_rms'] for r in recs):.2f} units in the last place", most(r["x_share"] for r in recs))
     if "site" in recs[0]:
         w = max(recs, key=lambda r: r["site_share"])
         add("virtual sites", f"largest error {max(r['site'] for r in recs):.2e} nm, {100 * w['site_share']:.0f} % of the limit (step {w['step']})", most(r["site_share"] for r in recs))
@@ -584,11 +668,11 @@ def verdict(sys_, recs, cycle=10):
         ux = float(ulp(np.max(sys_.S["box"]) * 0.999))
         add("constraints", f"rms deviation {max(r['bonds'][0] for r in recs):.1e}, of the same LINCS in FP64 {max(r['bonds'][1] for r in recs):.1e}; largest difference {max(r['bonds'][2] for r in recs):.1e}",
             most(r["bonds"][0] / (1.1 * r["bonds"][1] + 6 * ux / sys_.step.lincs.d.min()) for r in recs))
-    known = [r for r in recs if not r["missing_history"]]
+    known = [r for r in recs if whole and not r["missing_history"]]
     if known:
         lam = [abs(e) for r in known for e in r["lambda_error"]]
         add("thermostat", f"{sum(r['scaled'] for r in recs)} couplings of {sys_.step.ngt} groups, error of the factor {max(lam):.1e}", max(most(r["lambda_over"] for r in known), 0.0), LAMBDA, "beyond 6 standard errors")
-    fixed = [r for r in recs if not r["box_guess"]]
+    fixed = [r for r in recs if whole and not r["box_guess"]]
     if fixed:
         add("box", f"{sum(r['moved'] > 0 for r in fixed)} changes, largest error {max(abs(d) for r in fixed for d in r['box']):.1f} units in the last place"
             + (f"; {len(recs) - len(fixed)} without known history" if len(fixed) < len(recs) else ""), most(r["box_share"] for r in fixed))

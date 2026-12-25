@@ -16,9 +16,10 @@ f32 = np.float32
 
 
 class Engine:
-    """plumed: a function (S, restart) -> plumed.Plumed. cpt: goes on from a checkpoint."""
+    """plumed: a function (S, restart) -> plumed.Plumed. cpt: goes on from a checkpoint. lists: judge.Lists; it then leaves out every pair that a list of that radius doesn't hold."""
 
-    def __init__(self, sys_, plant=None, seed=1, plumed=None, cpt=None):
+    def __init__(self, sys_, plant=None, seed=1, plumed=None, cpt=None, lists=None):
+        self.lists, self.made, self.honest = lists, None, False                                             # honest: what a plant makes of the lists is what the program says about them
         self.sys, self.S, self.P, self.plant, self.rng, self.make = sys_, dict(sys_.S), dict(sys_.P), plant, np.random.default_rng(seed), plumed
         self.told, self.deaf, self.hasty = self.S, False, False                                            # what PLUMED is told; deaf: ignores its stop flag; hasty: ends at once
         self.act("input")
@@ -59,6 +60,13 @@ class Engine:
         moved = x + self.rng.uniform(-0.5, 0.5, x.shape) * float(np.spacing(f32(max(np.max(L), np.abs(x).max()))))          # rounding of the positions inside of the kernels
         bias, q.plumed = q.plumed, None
         r = q.forces(s, moved, L)
+        if self.lists is not None:
+            if self.made is None or s % self.lists.every == 0:
+                self.made = r["x"], L
+            else:
+                gone = fo.aged_pairs(self.S, r["x"], L, self.P, [self.made], self.lists.radius)
+                if len(gone):
+                    fo.without(self.S, r, L, gone, self.P["kind"] == "field")
         self.act("force", s, x, L, r)
         q.plumed = bias
         if bias is not None:

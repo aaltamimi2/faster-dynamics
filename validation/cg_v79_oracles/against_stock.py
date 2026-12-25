@@ -36,13 +36,15 @@ CHANGES = {"step0": {"nsteps": 0, "continuation": 1}, "start10": {"nsteps": 2, "
            "every": {"nsteps": 2, "nsttcouple": 1, "nstpcouple": 1, "nstcomm": 1, "continuation": 0}}
 NOT_STOCK = {"pull_relative": "GROMACS adds a force to the reference groups that was never set (pull.cpp, calculateVectorForces: force23)",
              "pull_origin": "a fixed point is taken for the start of the second and third distance, too (pull.cpp, low_get_pull_coord_dr); a cylinder along -z (pullutil.cpp, cyl_dev)",
-             "bias_energy": "GROMACS never tells PLUMED the energy"}
+             "bias_energy": "GROMACS never tells PLUMED the energy",
+             "switch_lump": "the switched part of the force acts on excluded pairs, but only where a cluster has a charge (STOCK_FACTS.md, 24)"}
 
 
 def stock(gmx, d, name, threads=1, plumed=None):
     """Runs mdrun on the CPU in d. Returns energies and frames. plumed: folder in which PLUMED runs with the script d/plumed.dat."""
     top = Path(gmx).resolve().parents[1] / "share/gromacs"
-    env = {**os.environ, "GMX_NBNXN_EWALD_ANALYTICAL": "1", "GMX_DD_SINGLE_RANK": "0", "OMP_NUM_THREADS": str(threads), "GMX_MAXBACKUP": "-1", **({"GMXDATA": str(top), "GMXLIB": str(top / "top")} if top.exists() else {})}
+    # the first two: new memory holds zeros. 2021.7 moves beads outside of all COM groups by a velocity that it never sets (STOCK_FACTS.md, 6)
+    env = {**os.environ, "MALLOC_PERTURB_": "255", "GLIBC_TUNABLES": "glibc.malloc.tcache_count=0", "GMX_NBNXN_EWALD_ANALYTICAL": "1", "GMX_DD_SINGLE_RANK": "0", "OMP_NUM_THREADS": str(threads), "GMX_MAXBACKUP": "-1", **({"GMXDATA": str(top), "GMXLIB": str(top / "top")} if top.exists() else {})}
     more = []
     if plumed:
         env["PLUMED_KERNEL"], more = str(Path(pl.library()).parent / "libplumedKernel.so"), ["-plumed", str(d / "plumed.dat")]
@@ -99,6 +101,9 @@ def compare(d, kind, gmx, precision="double"):
             shutil.copytree(d / "plumed_start", k)
     en, fr = stock(gmx, d, name, plumed=here[0])
     S = fo.prepare(tpr.flatten(t))
+    if not single and len(S.get("PIDIHS", ())) and not len(S.get("IDIHS", ())):                      # 2021.7 has one name for both kinds of impropers
+        for w in en:
+            w["Per. Imp. Dih."] = w.pop("Improper Dih.")
     q = step.Stepper(S, fo.run_params(t, np.float32 if single else float, "input"), extras=pull.attach(S), real=np.float32 if single else np.float64, old=not single,
                      plumed=pl.Plumed(S, d / "plumed.dat", here[1]) if biased else None)
     t0, bad, text = time.time(), [], []
@@ -110,6 +115,7 @@ def compare(d, kind, gmx, precision="double"):
     for k, a in enumerate(fr):
         s, x, v, L = a["step"], a["x"], a["v"], a["box"]
         r = q.forces(s, x, L, edge=3e-6 if single else 0.0, noise=True)     # edge: a pair that close to the cutoff may fall on either side
+        fo.switch_on_excluded(S, q.P, r, L)                       # what GROMACS adds by mistake
         q.heard = np.array([[en[k][f"Pres-{a}{b}"] for b in "XYZ"] for a in "XYZ"]) if single and "Pres-XX" in en[k] else None     # as in the judge: the box follows GROMACS' own pressure
         o = q.advance(s, x, v, L, ek, r)
         ek = o["ek"]

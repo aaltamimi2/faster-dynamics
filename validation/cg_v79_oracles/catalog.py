@@ -229,9 +229,22 @@ def switch64():
 
 
 @system
+def switch_lump():
+    """Force-switch and a block of 125 beads that don't see each other, many of them between rvdw-switch and the cutoff. GROMACS leaves the switched part of the force on them."""
+    return System("switch_lump", np.array([6.4, 6.8, 7.0]), [(lump(T12, (5, 5, 5)), 1), (sites_1(T12), 4)], types(12), fill=["T0", "T3"], ions=(20, 20),
+                  mdp={"vdw-modifier": "Force-switch", "rvdw-switch": 0.8, "pcoupl": "C-rescale", **ISO})
+
+
+@system
 def plain():
     """No modifier, dispersion correction of the energy, another cutoff."""
     return base("plain", {"vdw-modifier": "None", "coulomb-modifier": "None", "DispCorr": "Ener", "rvdw": 1.2, "rcoulomb": 1.2})
+
+
+@system
+def odd_cutoff():
+    """A cutoff between two points of the table (0.002 nm apart) from which stock takes it for the dispersion correction: 1.122 nm there."""
+    return base("odd_cutoff", {"rvdw": 1.1201, "rcoulomb": 1.1201, "DispCorr": "EnerPres", "pcoupl": "C-rescale", **ISO})
 
 
 @system

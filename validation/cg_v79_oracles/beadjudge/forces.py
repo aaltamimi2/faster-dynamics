@@ -17,8 +17,9 @@ from pathlib import Path
 
 import numpy as np
 from scipy import fft as sfft
+from scipy.sparse import csr_matrix
 
-from .bonded import EPS, TERMS, Noise, PhysicsError, edges, pairs14, rows, volume
+from .bonded import EPS, TERMS, Noise, PhysicsError, edges, near, pairs14, rows, volume
 from .sites import Sites
 
 GRID = 2.0 ** -11                                                                       # kJ/(mol nm): forces of the engine are multiples of it
@@ -48,7 +49,7 @@ def _build():
         os.replace(part, so)
     lib = ctypes.CDLL(str(so))
     lib.bead_pairs.restype = ctypes.c_int
-    lib.bead_lost.restype = ctypes.c_int64
+    lib.bead_lost.restype = lib.bead_aged.restype = ctypes.c_int64
     for f in ("bead_excluded", "bead_spread", "bead_gather", "bead_spline_nodes"):
         getattr(lib, f).restype = None
     return lib
@@ -107,7 +108,7 @@ def force_switch(p, r1, rc):
 
 
 def run_params(t, real=np.float32, ewald="exact", net=None):
-    """Everything the energy function needs from the input parameters. real: the precision in which the program under test finds beta. net: whose virial the smooth charge behind a net
+    """Everything the energy function needs from the input parameters. real: the precision in which the program under test finds beta and the cutoff of the tail. net: whose virial the smooth charge behind a net
     charge gets, "stock" (an energy per volume, ewald.cpp) or "physics" (the derivative of its energy); default: BEAD_NET, else stock."""
     r = t.ir
     P = {"rc": r.rvdw, "rq": r.rcoulomb, "ex_reach": r.rcoulomb, "fel": FC / r.epsilon_r if r.epsilon_r else 0.0, "disp": r.disp_corr, "ewald": ewald, "beta": 0.0, "coul_shift": 0.0, "krf": 0.0, "crf": 0.0,
@@ -155,6 +156,9 @@ def run_params(t, real=np.float32, ewald="exact", net=None):
     else:
         c = 1.0 if P["mod"] == "shift" else 0.0
         P["d6"], P["d12"] = (0.0, 0.0, c * rc ** -6), (0.0, 0.0, c * rc ** -12)
+    # with a shifted potential GROMACS takes the cutoff of the tail correction from a table, 500 points per nm in single precision and 2,000 in double, and rounds it up to the next point
+    points = real(500.0 if real is np.float32 else 2000.0)
+    P["rc_tail"] = float(np.ceil(real(rc) * points) / points) if P["mod"] == "shift" else rc
     return P
 
 
@@ -372,8 +376,10 @@ def tail(S, P, V):
         return 0.0, 0.0, np.zeros((3, 3))
     if P["disp"] not in (1, 2):
         raise PhysicsError("only DispCorr = Ener and EnerPres")
-    rc, rho, C6, N = P["rc"], S["n"] / V, S["c6_mean"], S["n"]
+    rc, rho, C6, N = P["rc_tail"], S["n"] / V, S["c6_mean"], S["n"]
     A, B, C = P["d6"]
+    if P["mod"] == "shift":
+        C = rc ** -6
     r1 = P["rsw"] if "switch" in P["mod"] else rc
     gx, gw = np.polynomial.legendre.leggauss(40)
     r, w = 0.5 * (rc - r1) * gx + 0.5 * (rc + r1), 0.5 * (rc - r1) * gw
@@ -497,6 +503,74 @@ def lost_pairs(S, x, L, P, body, err, var, shells, sure=8.0, most=20, what="both
         raise PhysicsError("box or positions")
     ww = np.where(out[:, 1] > 0, out[:, 1], 1.0)
     return out[:, 0] / ww, np.where(out[:, 1] > 0, 1.0 / np.sqrt(ww), np.inf), out[:, 2].astype(int), int(k), found[: min(int(k), most)]
+
+
+def aged_pairs(S, x, L, P, then, radius):
+    """Pairs within the cutoff that were farther apart than radius at one of the times in then, a list of (positions, box): a pair list of that radius, made then, may lack them.
+    Returns one row for each: i, j, distance now, largest distance then, force / distance of Lennard-Jones and Coulomb, their energies."""
+    n = S["n"]
+    x, old = np.ascontiguousarray(x, float), np.ascontiguousarray([np.asarray(y, float) for y, _ in then], float)
+    H, G, q = _box(L), np.ascontiguousarray([_box(b) for _, b in then], float), np.ascontiguousarray(S["charge"], float)
+    most = 1000
+    while True:
+        out = np.zeros((most, 10))
+        k = lib().bead_aged(_i(n), _p(x, _d), _p(H, _d), _p(_par(P, 0.0), _d), _p(q, _d), _p(S["type"].astype(np.int32), _i), _i(S["natypes"]), _p(np.ascontiguousarray(S["c6"]), _d),
+                            _p(np.ascontiguousarray(S["c12"]), _d), _p(S["ex_start"], _l), _p(S["ex_j"], _i), _i(THREADS), _i(len(then)), _p(old, _d), _p(G, _d), _d(radius), _l(most), _p(out, _d))
+        if k < 0:
+            raise PhysicsError("box or positions")
+        if k <= most:
+            return out[:k, :8]
+        most = int(k)
+
+
+def pushes(S, r, L, rows_, field):
+    """What each of these pairs would change in the forces if it were left out: a sparse matrix (3 n, pairs)."""
+    n, m = S["n"], len(rows_)
+    i, j = rows_[:, 0].astype(int), rows_[:, 1].astype(int)
+    f = (rows_[:, 4] + (rows_[:, 5] if field else 0.0))[:, None] * near(r["x"][j] - r["x"][i], L)
+    site = S["sites"].is_site[i] | S["sites"].is_site[j] if S["sites"].any else np.zeros(m, bool)
+    k = np.flatnonzero(~site)
+    where, col, val = [3 * np.r_[i[k], j[k]][:, None] + np.arange(3)], [np.repeat(np.r_[k, k], 3)], [np.r_[f[k], -f[k]]]
+    for k in np.flatnonzero(site):                                                       # goes on to the beads that carry the site
+        a = np.zeros((n, 3))
+        a[i[k]], a[j[k]] = f[k], -f[k]
+        S["sites"].spread(a, r["x"], L)
+        b = np.flatnonzero(a.any(1))
+        where.append(3 * b[:, None] + np.arange(3)), col.append(np.full(3 * len(b), k)), val.append(a[b])
+    return csr_matrix((np.concatenate([v.ravel() for v in val]), (np.concatenate([v.ravel() for v in where]), np.concatenate(col))), shape=(3 * n, m))
+
+
+def without(S, r, L, rows_, field):
+    """Takes pairs (rows of aged_pairs) out of r, a result of evaluate(). field: their charges are in the same list. Returns the change of the forces."""
+    i, j = rows_[:, 0].astype(int), rows_[:, 1].astype(int)
+    d, total = near(r["x"][j] - r["x"][i], L), np.zeros((S["n"], 3))
+    for name, g, v in (("lj", rows_[:, 4], rows_[:, 6]), ("coul", rows_[:, 5], rows_[:, 7]))[: 2 if field else 1]:
+        if name in r["E"]:
+            push = np.zeros_like(total)
+            np.add.at(push, i, g[:, None] * d)
+            np.add.at(push, j, -g[:, None] * d)
+            r["E"][name] -= v.sum()
+            r["vir"][name] = r["vir"][name] + 0.5 * (g[:, None, None] * d[:, :, None] * d[:, None, :]).sum(0)
+            if S["sites"].any:
+                r["vir"]["sites"] = r["vir"]["sites"] + S["sites"].spread(push, r["x"], L, virial=True)
+            r[name] = r[name] + push
+            total += push
+    r["near"] = r["near"] + total
+    return total
+
+
+def switch_on_excluded(S, P, r, L):
+    """GROMACS' kernels leave the switched part of a Lennard-Jones force on excluded pairs, but not its energy (STOCK_FACTS.md, 24). Puts it into r, a result of evaluate(), as they do."""
+    if P["mod"] != "switch" or not len(S["excl32"]):
+        return
+    i, j = S["excl32"].T
+    d = np.linalg.norm(near(r["x"][j] - r["x"][i], L), axis=1)
+    k = np.flatnonzero((d > P["rsw"]) & (d < P["rc"]))
+    if len(k):
+        i, j, d, t = i[k], j[k], d[k], d[k] - P["rsw"]
+        a, b = S["type"][i], S["type"][j]
+        g = (S["c12"][a, b] * (P["d12"][0] + P["d12"][1] * t) - S["c6"][a, b] * (P["d6"][0] + P["d6"][1] * t)) * t * t / d
+        without(S, r, L, np.c_[i, j, d, d, -g, 0 * g, 0 * g, 0 * g], False)
 
 
 STOCK = {"bond": "Bond", "g96bond": "G96Bond", "harmonic": "Harmonic Pot.", "fene": "FENE Bonds", "restraint_bond": "Restraint Pot.", "angle": "Angle", "g96angle": "G96Angle", "restricted_angle": "Restr. Angles", "ub": "U-B", "proper": "Proper Dih.",
