@@ -94,7 +94,7 @@ def main():
     if "perfect" in what:
         jobs += [(k, None, 0) for k in have if not names or k in names]
         jobs += [(k, None, 11) for k in ("pr_semi", "sites_mesh", "bias_metad", "bias_walkers", "bias_opes", "bias_contacts", "pull_plate", "pull_prints", "groups") if k in have and (not names or k in names)]
-        jobs += [(k, None, -11) for k in ("sites_mesh", "slab", "groups", "pull_prints") if k in have and (not names or k in names)]
+        jobs += [(k, None, -11) for k in ("sites_mesh", "slab", "groups", "pull_prints", "pr_always") if k in have and (not names or k in names)]
         jobs += [(k, None, -1) for k in ("chains", "sites_mesh", "pr_semi", "pr_aniso", "groups", "intervals", "octahedron", "pull_plate", "long_cable", "cables", "frozen", "skew") if k in have and (not names or k in names)]
         jobs += [(k, None, j) for k in ("plain", "salts", "sites_mesh", "prism", "pr_aniso", "types512", "held_charges", "melt_2") for j in (-2, -3) if k in have and (not names or k in names)]
         jobs += [(k, None, -12) for k in ("plain", "salts") if k in have and (not names or k in names)]

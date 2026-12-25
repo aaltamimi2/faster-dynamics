@@ -703,8 +703,8 @@ def receipt(out, card, to):
     for w in (out / "verdicts.jsonl").read_text().splitlines():
         v = json.loads(w)
         last[v["name"]] = v
-    if stops := [k for k in last if k.startswith("stops ")]:
-        print("not in the receipts, as these runs have no closing line:", "; ".join(f"{k} ({'PASS' if last[k]['ok'] else 'FAIL'})" for k in stops))
+    if stops := [k for k in last if k.startswith("stops ") and last[k]["ok"]]:            # one that should have stopped and didn't, or for another reason, stays in and fails the gate
+        print("not in the receipts, as these runs stopped as they had to and have no closing line:", "; ".join(stops))
         last = {k: v for k, v in last.items() if k not in stops}
     for kind, keep in (("judge", lambda k: not k.startswith("refused ")), ("refusals", lambda k: k.startswith("refused "))):
         rows = {k.removeprefix("refused "): {a: b for a, b in v.items() if a not in ("name", "ok", "text", "bits") and b != ""} | {"verdict": "PASS" if v["ok"] else "FAIL"} for k, v in last.items() if keep(k)}

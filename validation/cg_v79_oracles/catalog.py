@@ -521,6 +521,12 @@ def pr_aniso():
 
 
 @system
+def pr_always():
+    """Thermostat, barostat and the correction of the common motion act in every step, so each of them follows right on the others."""
+    return base("pr_always", {"pcoupl": "Parrinello-Rahman", **SEMI, "nstpcouple": 1, "nsttcouple": 1, "nstcomm": 1})
+
+
+@system
 def ber_semi():
     return base("ber_semi", {"pcoupl": "Berendsen", **SEMI})
 

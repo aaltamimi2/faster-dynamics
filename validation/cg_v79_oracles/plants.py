@@ -1025,6 +1025,15 @@ def _(e, s, x, L, r):
         r["near"][k] += (0.0, 3.0, 0.0)
 
 
+@plant("a second part judged alone: the box is pushed twice in its third step", "pr_always", "step", 6, stop=-11)
+def _(e):
+    def push(f, H, bv, p):
+        e.memo = (e.memo or 0) + 1
+        bv = f(H, bv, p)
+        return f(H, bv, p) if e.memo == 3 else bv
+    wrap(e.q, "pr_push", push)
+
+
 # ---------------------------------------------------------------------------------------------------------------- files of the pulling
 def turns(e):
     """Columns with the value and the reference of the first dihedral."""

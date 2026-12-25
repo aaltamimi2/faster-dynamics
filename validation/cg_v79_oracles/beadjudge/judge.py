@@ -397,6 +397,7 @@ def one(sys_, s, a, b, ek, energies, edge_ulps, old=None):
     aged = grown_old(sys_, r, L, a["f"], s, *old) if old else None
     # the barostat follows the pressure that the run itself has written, if there is one: that pressure has a check of its own, and what the box makes of it can be checked to the last place
     q.heard = np.array([[energies[f"Pres-{a}{b}"] for b in "XYZ"] for a in "XYZ"], float) if energies is not None and all(f"Pres-{k}" in energies for k in NINE) else None
+    before = q.given, q.bv, q.pprev                                                     # Parrinello-Rahman: a step moves the velocities of the box, so whoever repeats one starts from the same
     heard, o, fitted = q.heard is not None, q.advance(s, x, v, L, ek, r), 0.0
     if no_history(q, s, ek):                                                            # nobody knows the kinetic energy that the thermostat has seen: its factors are those that fit the velocities best
         # the step before may have scaled the velocities by up to 1 % and taken away the common motion of a group, three of its degrees of freedom, with up to five times their usual energy
@@ -407,6 +408,7 @@ def one(sys_, s, a, b, ek, energies, edge_ulps, old=None):
             w, t = m[:, None] * v * q.free * q.has[:, None], np.diag(rows(b["box"])) / np.diag(rows(o["L"])) if q.p_step(s) and q.epc == "c-rescale" else 1.0
             more = [(float((w[k] * (b["v"][k] - (o["v"] / t)[k])).sum()), float((w[k] * v[k]).sum())) for k in (S["tc"] == g for g in range(q.ngt))]
             q.factor = o["lam"] + np.array([a / c if c > 0 else 0.0 for a, c in more])
+            q.given, q.bv, q.pprev = before
             o = q.advance(s, x, v, L, ek, r)
         fitted = float((np.abs(o["lam"] - lam0) / (np.abs(room - lam0) + 1e-6)).max())
     q.heard = None
