@@ -1,0 +1,743 @@
+"""The test systems: every kind of interaction, ensemble and box that the universal loop takes, each in a box of about 3,500 beads."""
+import numpy as np
+
+from beadjudge.bonded import near
+from systems import BOXES, Molecule, System, chain_a, chain_b, net_1, one, ring_1, rod_1, sites_1, slab_1
+
+MASS = (72.0, 54.0, 36.0)
+
+
+def types(n):
+    """n bead types with sigma 0.41 to 0.47 nm and epsilon 2.0 to 4.8 kJ/mol."""
+    return [(0.41 + 0.01 * (k % 7), 2.0 + 0.35 * (k % 9), MASS[k % 3]) for k in range(n)]
+
+
+def t(*k):
+    return [f"T{i}" for i in k]
+
+
+T12 = t(*range(12))
+MESH = {"coulombtype": "PME", "rcoulomb": 1.1, "epsilon-r": 15, "ewald-rtol": 1e-5, "pme-order": 4, "fourierspacing": 0.2}
+ISO = {"pcoupltype": "isotropic", "tau-p": 4.0, "compressibility": 3e-4, "ref-p": 1.0, "nstpcouple": 10}
+SEMI = {"pcoupltype": "semiisotropic", "tau-p": 4.0, "compressibility": "3e-4 2e-4", "ref-p": "1.0 3.0", "nstpcouple": 10}
+TENSION = {"pcoupltype": "surface-tension", "tau-p": 4.0, "compressibility": "3e-4 2e-4", "ref-p": "300.0 1.0", "nstpcouple": 10}
+ANISO = {"pcoupltype": "anisotropic", "tau-p": 4.0, "compressibility": "3e-4 2e-4 1e-4 0 0 0", "ref-p": "1.0 3.0 -2.0 0 0 0", "nstpcouple": 10}
+SHEAR = {**ANISO, "compressibility": "3e-4 2e-4 1e-4 5e-5 4e-5 3e-5", "ref-p": "1.0 3.0 -2.0 5.0 -4.0 2.0"}
+TWO = {"tc-grps": "CHAIN_A Rest", "tau-t": "1.0 0.7", "ref-t": "300 300"}
+
+
+def rest(*names):
+    """Beads of all other molecules."""
+    return lambda sp: np.concatenate([np.arange(a, b) for k, (a, b, _) in sp.items() if k not in names])
+
+
+def of(*names):
+    return lambda sp: np.concatenate([np.arange(*sp[k][:2]) for k in names])
+
+
+def renamed(m, name):
+    m.name = name
+    return m
+
+
+def hub(kinds, charge=0.0):
+    """64 beads of a small network with a site in the centre of all of them: the largest number of parents."""
+    m = net_1(kinds, (4, 4, 4), 0.47)
+    m.name = "NANO_1"
+    m.beads.append((kinds[0], charge, 0.0))
+    m.x = np.r_[m.x, m.x.mean(0)[None]]
+    m.add("virtual_sitesn", 65, 2, *range(1, 65))
+    m.add("exclusions", 65, *(1 + np.flatnonzero(np.linalg.norm(m.x[:64] - m.x[64], axis=1) < 0.9)))      # those within the cutoff: grompp wants it so
+    return m
+
+
+def twisted(kinds):
+    """A chain with torsion restraints, with and without a flat part."""
+    m = chain_a(kinds, terms={"angles:2", "dihedrals:9", "pairs:1"}, n=10)
+    m.name = "POLY_1"
+    for k in range(7):
+        m.add("dihedral_restraints", k + 1, k + 2, k + 3, k + 4, 1, (170.0, -60.0, 95.0)[k % 3], (0.0, 20.0)[k % 2], 40.0 + 5 * k)
+    return m
+
+
+def star(kinds, arms=6):
+    """One bead with many constraints."""
+    d = np.array([[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]], float)[:arms] * 0.41
+    m = Molecule("STAR_1", [(kinds[k % len(kinds)], 0.0, MASS[k % 3]) for k in range(arms + 1)], np.r_[np.zeros((1, 3)), d])
+    for k in range(arms):
+        m.add("constraints", 1, k + 2, 1, 0.41)
+        for j in range(k + 1, arms):
+            m.add("bonds", k + 2, j + 2, 6, float(np.linalg.norm(d[k] - d[j])), 900.0)
+    return m
+
+
+def contacts(kinds, n=14):
+    """A chain where every bead carries sites of its own at the same place, with both directives that do it: how contacts between two parts of a chain are written."""
+    m = chain_a(kinds, terms={"angles:2", "dihedrals:9"}, n=n, nrexcl=3)
+    m.name = "CHAIN_C"
+    m.add("bonds", 1, 9, 5)                                                                   # a connection without a force
+    for k in range(n):
+        for j in range(1 + k % 2):
+            m.beads.append((kinds[(3 * k + j) % len(kinds)], (0.0, 0.5, -0.5, 0.0)[(k + j) % 4], 0.0))
+            m.x = np.r_[m.x, m.x[k][None]]
+            s = len(m.beads)
+            m.add("virtual_sites1" if j else "virtual_sitesn", s, *((k + 1, 1) if j else (1, k + 1)))
+    first = n + 1                                                                              # sites of near neighbours along the chain don't see each other, nor the beads
+    of = [k for k in range(n) for _ in range(1 + k % 2)]
+    for a, k in enumerate(of):
+        m.add("exclusions", first + a, *(i + 1 for i in range(n) if abs(i - k) < 5), *(first + b for b, i in enumerate(of) if b != a and abs(i - k) < 5))
+    return m
+
+
+def lump(kinds, shape=(8, 8, 8)):
+    """A block of springs whose beads don't see each other at all: 511 exclusions each."""
+    m = net_1(kinds, shape, 0.47, charged=True)
+    m.name = "NANO_2"
+    m.sections.pop("exclusions", None)
+    for k in range(1, len(m.x)):
+        m.add("exclusions", k, *range(k + 1, len(m.x) + 1))
+    return m
+
+
+def cable(kinds, shape=(10, 10, 3), step=0.45):
+    """One chain of constraints folded into a block, held by springs across the folds: LINCS has to work over the borders of all parts into which a program may cut it."""
+    a, b, c = shape
+    path = [(i if (j + k * b) % 2 == 0 else a - 1 - i, j if k % 2 == 0 else b - 1 - j, k) for k in range(c) for j in range(b) for i in range(a)]
+    at, n = {p: k for k, p in enumerate(path)}, len(path)
+    m = Molecule("CABLE_1", [(kinds[k % len(kinds)], 0.0, (72.0, 54.0)[k % 2]) for k in range(n)], np.array(path, float) * step)
+    for k in range(n - 1):
+        m.add("constraints", k + 1, k + 2, 1, step)
+    for p, k in at.items():
+        for d in ((1, 0, 0), (0, 1, 0), (0, 0, 1), (1, 1, 0), (0, 1, 1), (1, 0, 1)):
+            j = at.get((p[0] + d[0], p[1] + d[1], p[2] + d[2]))
+            if j is not None and abs(j - k) > 1:
+                m.add("bonds", k + 1, j + 1, 6, step * float(np.linalg.norm(d)), 800.0)
+    return m
+
+
+def triangle(kinds, side=0.36):
+    """A rigid triangle by [ settles ]."""
+    m = Molecule("TRI_1", [(kinds[0], 0.6, 45.0), (kinds[1 % len(kinds)], -0.3, 36.0), (kinds[1 % len(kinds)], -0.3, 36.0)],
+                 [[0, 0, 0], [side, 0, 0], [side - 0.32 ** 2 / (2 * side), 0.32 * np.sqrt(1 - (0.16 / side) ** 2), 0]])
+    m.add("settles", 1, 1, side, 0.32)
+    m.add("exclusions", 1, 2, 3)
+    m.add("exclusions", 2, 3)
+    return m
+
+
+CATALOG = {}
+
+
+def system(f):
+    CATALOG[f.__name__] = f
+    return f
+
+
+def base(name, mdp=None, box=(7.0, 7.4, 7.8), charged=True, **more):
+    parts = [(chain_a(T12, charged), 6), (sites_1(T12, charged), 5), (ring_1(T12, charged=charged), 6), (rod_1(T12), 5)]
+    return System(name, np.array(box, float), parts, types(12), fill=["T0", "T3"], ions=(20, 20) if charged else 0, mdp={**TWO, **(mdp or {})},
+                  groups={"Rest": rest("CHAIN_A")}, **more)
+
+
+# ---- pair forces
+@system
+def chains():
+    """All bonded terms, sites, constraints; reaction field."""
+    return base("chains")
+
+
+@system
+def neutral():
+    """The same without any charge."""
+    return base("neutral", charged=False)
+
+
+@system
+def types512():
+    """512 types, a matrix without mixing rule; types above 32 and 256 in constraints, sites and groups."""
+    parts = [(ring_1(t(480, 33, 511, 64, 300), charged=True), 8), (rod_1(t(33, 65, 257, 400)), 6), (sites_1(t(100, 510, 255, 256, 31, 32)), 5), (chain_a(t(200, 33, 500, 1, 128)), 4)]
+    return System("types512", np.array([7.8, 7.8, 7.4]), parts, types(512), fill=t(*range(512)), matrix="free", ions=(15, 15),
+                  mdp={"tc-grps": "CHAIN_A RING_1 Rest", "tau-t": "1 1 1", "ref-t": "300 300 300", "pcoupl": "C-rescale", **SEMI}, groups={"Rest": rest("CHAIN_A", "RING_1")})
+
+
+@system
+def types1100():
+    """More types than ten bits can number."""
+    parts = [(ring_1(t(1099, 33, 1024, 64, 300), charged=True), 8), (rod_1(t(33, 1025, 257, 1090)), 6), (sites_1(t(100, 1023, 512, 256, 31, 1098)), 5), (chain_a(t(1000, 33, 500, 1, 1026)), 4)]
+    return System("types1100", np.array([7.8, 7.8, 7.4]), parts, types(1100), fill=t(*range(1100)), matrix="free", ions=(15, 15), mdp={"tc-grps": "CHAIN_A RING_1 Rest", "tau-t": "1 1 1", "ref-t": "300 300 300"},
+                  groups={"Rest": rest("CHAIN_A", "RING_1")})
+
+
+@system
+def springs():
+    """Bonds of functions 7 (never longer than b) and 10 (flat, parabola, straight line)."""
+    return System("springs", np.array([7.0, 7.4, 7.8]), [(chain_b(T12), 40)], types(12), fill=["T0", "T3"], ions=(20, 20), mdp={"pcoupl": "C-rescale", **ISO})
+
+
+@system
+def types34():
+    """34 types, but nearly all beads are of one of them: few types near any one bead."""
+    other = chain_a(t(*range(17, 33)), n=16)
+    other.name = "CHAIN_C"
+    return System("types34", np.array([7.0, 7.4, 7.8]), [(chain_a(t(*range(1, 17)), n=16), 3), (other, 3), (ring_1(t(33, 3, 34)), 5)], types(35), fill="T4", matrix="free", ions=(20, 20))
+
+
+@system
+def types64():
+    """64 types with 16 kinds of parameters: 136 different entries in a table of 4,096."""
+    few = [(0.41 + 0.02 * (k % 4), 2.0 + 0.7 * (k // 4 % 4), MASS[k % 3]) for k in range(64)]
+    return System("types64", np.array([7.0, 7.4, 7.8]), [(chain_a(t(40, 63, 5, 33)), 5), (ring_1(t(50, 36, 7)), 6)], few, fill=t(*range(64)), ions=(20, 20), keep_types=True, mdp={"pcoupl": "C-rescale", **ISO})
+
+
+@system
+def cables():
+    """300 constraints in one chain."""
+    return System("cables", np.array([7.4, 7.4, 7.6]), [(cable(T12), 1), (chain_a(T12), 2)], types(12), fill=["T0", "T3"], ions=(10, 10), mdp={"lincs-order": 12, "lincs-iter": 4, "pcoupl": "C-rescale", **ISO})
+
+
+@system
+def long_cable():
+    """2,079 constraints in one chain of 2,080 beads: whatever the program takes as the largest part, it has to cut this one."""
+    return System("long_cable", np.array([8.8, 7.4, 7.2]), [(cable(T12, (16, 13, 10)), 1)], types(12), fill="T4", mdp={"lincs-order": 12, "lincs-iter": 4, "pcoupl": "C-rescale", **ISO})
+
+
+@system
+def slab():
+    """Matter in the middle of a long box, 60 % of it empty: a hole longer than half of the box."""
+    return System("slab", np.array([6.4, 6.6, 21.0]), [(chain_a(T12), 3), (sites_1(T12), 3), (ring_1(T12, charged=True), 4)], types(12), fill=["T0", "T3"], ions=(20, 20), mdp=MESH,
+                  where=lambda f: np.abs(f[:, 2] - 0.5) < 0.2)
+
+
+@system
+def drop():
+    """A drop around the corner of a box that is empty otherwise: every molecule of it is close to an edge."""
+    return System("drop", np.array([12.4, 12.6, 12.8]), [(chain_a(T12), 3), (ring_1(T12, charged=True), 4), (rod_1(T12), 3)], types(12), fill=["T0", "T3"], ions=(20, 20),
+                  where=lambda f: ((f - np.rint(f)) ** 2).sum(1) < 0.28 ** 2)
+
+
+@system
+def torsion10():
+    """Restricted torsions, which the engine refuses so far."""
+    return System("torsion10", np.array([7.0, 7.4, 7.8]), [(chain_a(T12, torsions=(1, 10, 9)), 6)], types(12), fill=["T0", "T3"], ions=(20, 20))
+
+
+@system
+def switch64():
+    """64 types, force-switch, dispersion correction of energy and pressure, a finite dielectric."""
+    return System("switch64", np.array([7.2, 7.2, 7.6]), [(chain_a(t(40, 63, 5, 33)), 5), (ring_1(t(50, 36, 7)), 6)], types(64), fill=t(*range(64)), matrix="free", ions=(20, 20),
+                  mdp={"vdw-modifier": "Force-switch", "rvdw-switch": 0.9, "DispCorr": "EnerPres", "epsilon-rf": 60, "pcoupl": "C-rescale", **ISO})
+
+
+@system
+def plain():
+    """No modifier, dispersion correction of the energy, another cutoff."""
+    return base("plain", {"vdw-modifier": "None", "coulomb-modifier": "None", "DispCorr": "Ener", "rvdw": 1.2, "rcoulomb": 1.2})
+
+
+@system
+def long_charges():
+    """rvdw 1.0 without modifier, rcoulomb 1.6 with a mesh."""
+    return base("long_charges", {**MESH, "vdw-modifier": "None", "coulomb-modifier": "None", "rvdw": 1.0, "rcoulomb": 1.6, "fourierspacing": 0.28})
+
+
+# ---- charges
+@system
+def sites_mesh():
+    """Ewald sum with charged sites of every kind, one with 64 parents; surface tension free membrane coupling."""
+    return System("sites_mesh", np.array([7.2, 7.2, 7.6]), [(hub(T12, 2.0), 1), (sites_1(T12), 12), (chain_a(T12), 3)], types(12), fill=["T1", "T5"], ions=(20, 22),
+                  mdp={**MESH, "pcoupl": "C-rescale", **SEMI})
+
+
+@system
+def net_charge():
+    """Sixty charges too many: enough for the correction to show in the pressure."""
+    return System("net_charge", np.array([7.0, 7.4, 7.8]), [(chain_a(T12), 5), (sites_1(T12), 3)], types(12), fill="T2", ions=(80, 20), mdp={**MESH, "DispCorr": "EnerPres", "pcoupl": "C-rescale", **ISO})
+
+
+@system
+def all_waves():
+    """The Ewald sum without a mesh (coulombtype = Ewald), and constraints of which none makes an exclusion (function 2)."""
+    rod = rod_1(T12, 9)
+    for k, line in enumerate(rod.sections["constraints"]):
+        i, j, f, d = line.split()
+        rod.sections["constraints"][k] = f"{i} {j} 2 {d}"
+        if f == "1":
+            rod.add("exclusions", int(i), int(j))
+    return System("all_waves", np.array([6.0, 6.2, 6.4]), [(rod, 12)], types(12), fill="T4", ions=(41, 40), mdp={**MESH, "coulombtype": "Ewald", "epsilon-r": 8, "pcoupl": "C-rescale", **ISO})
+
+
+@system
+def salts():
+    """Six charges on one bead, charges on the types of the uncharged beads; a mesh of order 6 with a sharper split and a low dielectric constant."""
+    ions = [(renamed(one("I", f"T{k}", q), f"ION_{j + 1}"), n) for j, (k, q, n) in enumerate(((0, 6.0, 12), (3, -1.0, 90), (0, 1.0, 40), (5, -2.0, 11)))]
+    return System("salts", np.array([7.0, 7.4, 7.8]), [(chain_a(T12), 3)], types(12), fill=["T0", "T3"], charges=ions,
+                  mdp={**MESH, "pme-order": 6, "ewald-rtol": 1e-6, "epsilon-r": 8, "fourierspacing": 0.16, "pcoupl": "C-rescale", **ISO})
+
+
+@system
+def exclusions():
+    """Sites on single beads, 511 exclusions for each bead of a block, connections without a force, three bonds of exclusions along a chain."""
+    return System("exclusions", np.array([8.0, 8.2, 8.4]), [(lump(T12), 1), (contacts(T12), 8)], types(12), fill=["T0", "T3"], ions=(20, 20), mdp={"pcoupl": "Berendsen", **SEMI})
+
+
+@system
+def far_excluded():
+    """A charged block of 3.3 nm whose beads don't see each other, and a mesh. GROMACS takes excluded charges off the mesh only within the cutoff: farther apart they do see each other."""
+    return System("far_excluded", np.array([7.0, 7.2, 7.4]), [(lump(T12), 1)], types(12), fill=["T0", "T3"], ions=(20, 20), mdp={"pcoupl": "C-rescale", **ISO}, late=MESH, fold="NANO_2")
+
+
+@system
+def triangles():
+    """[ settles ]; the engine has only LINCS for them. A mesh of odd order."""
+    return System("triangles", np.array([7.0, 7.4, 7.8]), [(chain_a(T12), 2), (triangle(t(4, 1)), 120)], types(12), fill=["T0", "T3"], mdp={**MESH, "pme-order": 5, "lincs-iter": 3, "pcoupl": "C-rescale", **ISO})
+
+
+@system
+def small_box():
+    """Edges of less than three cutoffs."""
+    return System("small_box", np.array([2.9, 3.0, 3.1]), [(ring_1(T12), 3), (rod_1(T12, 5), 2)], types(12), fill=["T0", "T3"], ions=(6, 6), mdp={"pcoupl": "C-rescale", **ISO})
+
+
+@system
+def small_mesh():
+    """The same with a mesh and sites."""
+    return System("small_mesh", np.array([3.1, 2.9, 3.0]), [(sites_1(T12), 2), (ring_1(T12, charged=True), 3)], types(12), fill=["T0", "T3"], ions=(6, 6), mdp={**MESH, "pcoupl": "Parrinello-Rahman", **SEMI})
+
+
+@system
+def intervals():
+    """Intervals that don't fit each other."""
+    return base("intervals", {"nstlist": 7, "nsttcouple": 3, "nstcomm": 6, "pcoupl": "C-rescale", **SEMI, "nstpcouple": 4})
+
+
+SQUEEZE = {"tau-p": 1.0, "ref-p": 500.0}
+
+
+@system
+def squeeze():
+    """A box that is too large at first loses 1 to 2 % of each edge at every coupling: lists, bricks and the mesh made for one box don't fit the next one."""
+    return base("squeeze", {**MESH, "pcoupl": "C-rescale", **ISO}, late=SQUEEZE, swell=1.06)
+
+
+@system
+def stretch():
+    """A box that grows by 2 % at every coupling."""
+    return base("stretch", {**MESH, "pcoupl": "Berendsen", **ISO}, late={"tau-p": 1.0, "ref-p": -1200.0})
+
+
+@system
+def no_coupling():
+    """Neither thermostat nor barostat."""
+    return base("no_coupling", {"tcoupl": "no"})
+
+
+@system
+def melt():
+    """Nothing but charges: 17,600 of them."""
+    kinds = [(renamed(one("I", f"T{k}", q), f"ION_{k + 1}"), n) for k, (q, n) in enumerate(((1.0, 4400), (-1.0, 4400), (0.5, 4400), (-0.5, 4400)))]
+    return System("melt", np.array([12.8, 13.0, 13.2]), [], types(12), fill="T4", ions=0, charges=kinds, mdp={**MESH, "fourierspacing": 0.22, "epsilon-r": 15})
+
+
+# ---- boxes
+def tilted(name, shape, edge, mdp):
+    return System(name, BOXES[shape] * edge, [(chain_a(T12), 5), (sites_1(T12), 4), (ring_1(T12, charged=True), 5), (rod_1(T12), 4)], types(12), fill=["T0", "T3"], ions=(20, 20), mdp=mdp)
+
+
+@system
+def dodecahedron():
+    return tilted("dodecahedron", "dodecahedron", 8.2, {"pcoupl": "C-rescale", **ISO})
+
+
+@system
+def octahedron():
+    return tilted("octahedron", "octahedron", 8.0, {**MESH, "DispCorr": "EnerPres", "pcoupl": "Parrinello-Rahman", **ISO})
+
+
+@system
+def prism():
+    return tilted("prism", "prism", 7.8, {**MESH, "pcoupl": "C-rescale", **SEMI})
+
+
+@system
+def skew():
+    return tilted("skew", "skew", 7.8, {"pcoupl": "Parrinello-Rahman", **SEMI})
+
+
+# ---- constraints, networks
+@system
+def rods():
+    """Long chains of constraints, rings, one bead with six of them."""
+    return System("rods", np.array([7.0, 7.4, 7.8]), [(rod_1(T12, 12), 24), (ring_1(T12), 30), (star(T12), 10)], types(12), fill=["T0", "T3"], mdp={"lincs-order": 4, "lincs-iter": 1})
+
+
+@system
+def network():
+    """One molecule of 5,184 beads."""
+    return System("network", np.array([10.6, 10.6, 10.0]), [(net_1(T12, (18, 18, 16), charged=True), 1)], types(12), fill=["T0", "T3"], ions=(10, 10), mdp={"pcoupl": "Berendsen", **ISO})
+
+
+# ---- ensembles
+@system
+def groups():
+    """Eight temperature groups, one of them free; four groups for the motion of the centre of mass, and beads that belong to none."""
+    parts = [(chain_a(T12), 6), (sites_1(T12), 5), (ring_1(T12), 8), (rod_1(T12), 6), (slab_1(T12, (6, 6), k=0), 1)]
+    return System("groups", np.array([7.0, 7.4, 7.8]), parts, types(12), fill=["T0", "T3", "T5"], ions=(20, 20),
+                  mdp={"tc-grps": "CHAIN_A SITES_1 RING_1 ROD_1 SLAB_1 BEAD_1 BEAD_2 Rest", "tau-t": "1.0 0.5 0.8 1.2 1.0 2.0 -1 0.6", "ref-t": "300 310 290 300 305 300 300 295",
+                       "comm-grps": "CHAIN_A SLAB_1 BEAD_1 Rings", "nstcomm": 5, "nsttcouple": 5},
+                  groups={"Rest": rest("CHAIN_A", "SITES_1", "RING_1", "ROD_1", "SLAB_1", "BEAD_1", "BEAD_2"), "Rings": of("RING_1", "ROD_1")})
+
+
+@system
+def berendsen_t():
+    """Berendsen's thermostat with two groups, no centre of mass correction."""
+    return base("berendsen_t", {"tcoupl": "berendsen", "nsttcouple": 5, "comm-mode": "None"})
+
+
+@system
+def pr_iso():
+    return base("pr_iso", {"pcoupl": "Parrinello-Rahman", **ISO})
+
+
+@system
+def pr_semi():
+    return base("pr_semi", {**MESH, "pcoupl": "Parrinello-Rahman", **SEMI})
+
+
+@system
+def pr_aniso():
+    return base("pr_aniso", {"pcoupl": "Parrinello-Rahman", **ANISO})
+
+
+@system
+def ber_semi():
+    return base("ber_semi", {"pcoupl": "Berendsen", **SEMI})
+
+
+@system
+def ber_aniso():
+    return base("ber_aniso", {"pcoupl": "Berendsen", **ANISO})
+
+
+@system
+def tension_cr():
+    """C-rescale with a surface tension."""
+    return base("tension_cr", {"pcoupl": "C-rescale", **TENSION})
+
+
+@system
+def tension_ber():
+    return base("tension_ber", {"pcoupl": "Berendsen", **TENSION, "compressibility": "3e-4 0", "tau-p": 2.0})
+
+
+@system
+def tension_pr():
+    """Stock divides the tension by the edge in the plane; the box here is higher than wide, so that it shows."""
+    return base("tension_pr", {"pcoupl": "Parrinello-Rahman", **TENSION}, box=(6.6, 7.0, 9.0))
+
+
+# ---- restraints
+def held(name, scaling, mdp, groups=None):
+    parts = [(slab_1(T12, (7, 7)), 2), (renamed(slab_1(T12, (4, 4), 0.6, flat=range(1, 9)), "SLAB_2"), 3), (twisted(T12), 6), (ring_1(T12, charged=True), 4)]
+    return System(name, np.array([7.0, 7.4, 7.8]), parts, types(12), fill=["T0", "T3"], ions=(20, 20), mdp={"refcoord-scaling": scaling, **mdp}, groups=groups)
+
+
+@system
+def held_no():
+    """Position restraints, flat ones of every shape, torsion restraints; references fixed."""
+    return held("held_no", "no", {})
+
+
+@system
+def held_all():
+    return held("held_all", "all", {"pcoupl": "Parrinello-Rahman", **SEMI})
+
+
+@system
+def held_com():
+    return held("held_com", "com", {"pcoupl": "C-rescale", **ISO, "comm-grps": "SLAB_1 Rest"}, {"Rest": rest("SLAB_1")})
+
+
+@system
+def frozen():
+    """A plate that can't move and one that may slide in its plane only."""
+    parts = [(renamed(slab_1(T12, (7, 7), k=0), "SLAB_1"), 1), (renamed(slab_1(T12, (7, 7), k=0), "SLAB_2"), 1), (chain_a(T12), 5), (ring_1(T12), 6), (rod_1(T12), 5)]
+    return System("frozen", np.array([7.0, 7.4, 7.8]), parts, types(12), fill=["T0", "T3"], ions=(20, 20),
+                  mdp={"freezegrps": "SLAB_1 SLAB_2 RING_1", "freezedim": "Y Y Y N N Y Y N N", "comm-mode": "None", "nstcomm": 0})
+
+
+# ---- pulling
+def mol(name, k=0, beads=None):
+    """One molecule, or some beads of it."""
+    return lambda sp: (sp[name][0] + k * sp[name][2] + np.arange(sp[name][2]))[beads if beads is not None else slice(None)]
+
+
+def pulling(names, coords, **more):
+    """The settings for groups and coordinates. coords: (type, geometry, groups, settings)."""
+    out = {"pull": "yes", "pull-ngroups": len(names), "pull-ncoords": len(coords), "pull-nstxout": 1, "pull-nstfout": 1, **{k.replace("_", "-"): v for k, v in more.items()}}
+    for i, n in enumerate(names, 1):
+        n = n if isinstance(n, dict) else {"name": n}
+        out.update({f"pull-group{i}-{k}": v for k, v in n.items()})
+    for i, (kind, geometry, groups, c) in enumerate(coords, 1):
+        out.update({f"pull-coord{i}-type": kind, f"pull-coord{i}-geometry": geometry, f"pull-coord{i}-groups": groups, **{f"pull-coord{i}-{k}": v for k, v in c.items()}})
+    return out
+
+
+PULLED = {"P1": mol("CHAIN_A", 0), "P2": mol("CHAIN_A", 1, slice(0, 12)), "P3": mol("RING_1", 0), "P4": mol("CHAIN_A", 3), "P5": mol("ROD_1", 2), "P6": mol("SITES_1", 2, [11]), "P7": mol("RING_1", 4, [0])}
+
+
+def compact(a, pairs, points):
+    """The groups of PULLED again, from those molecules that make the longest distance between pulled groups as short as possible: grompp refuses more than 0.49 of the box."""
+    kind = {"P1": ("CHAIN_A", None), "P2": ("CHAIN_A", slice(0, 12)), "P3": ("RING_1", None), "P4": ("CHAIN_A", None), "P5": ("ROD_1", None), "P6": ("SITES_1", [11]), "P7": ("RING_1", [0])}
+    sp, L = a.spans(), a.H
+    c = [np.array([a.x[mol(n, k, b)(sp)].mean(0) for k in range((sp[n][1] - sp[n][0]) // sp[n][2])]) for n, b in kind.values()]
+    pick = np.array(list(np.ndindex(*map(len, c))))
+    pick = pick[(pick[:, 0] != pick[:, 1]) & (pick[:, 0] != pick[:, 3]) & (pick[:, 1] != pick[:, 3]) & (pick[:, 2] != pick[:, 6])]
+    far = np.zeros(len(pick))
+    for g, h in pairs:
+        far = np.maximum(far, np.linalg.norm(near(c[g - 1][:, None] - c[h - 1][None], L), axis=2)[pick[:, g - 1], pick[:, h - 1]])
+    for g, p in points:
+        far = np.maximum(far, np.linalg.norm(near(c[g - 1] - np.array(p), L), axis=1)[pick[:, g - 1]])
+    return {name: mol(n, int(k), b) for (name, (n, b)), k in zip(kind.items(), pick[far.argmin()])}
+
+
+@system
+def pull_all():
+    """Every geometry but cylinder and direction-relative, every potential, groups with weights and of one bead (also a site), a fixed point; a tilted box and a mesh."""
+    names = [f"P{k}" for k in range(1, 8)]
+    names[1] = {"name": "P2", "weights": " ".join(f"{0.5 + 0.1 * (k % 9):.1f}" for k in range(12))}
+    s = {"start": "yes"}
+    coords = [("umbrella", "distance", "1 2", {**s, "dim": "Y Y N", "init": 0.05, "rate": 0.002, "k": 300}),
+              ("constant-force", "distance", "3 4", {**s, "dim": "Y Y Y", "k": 25}),
+              ("umbrella", "direction", "1 3", {**s, "vec": "1 0.3 -0.2", "init": -0.04, "k": 400}),
+              ("umbrella", "direction-periodic", "2 4", {**s, "vec": "0 0 1", "init": 0.06, "rate": -0.003, "k": 250}),
+              ("flat-bottom", "distance", "2 5", {**s, "dim": "N Y Y", "rate": -0.4, "k": 350}),
+              ("flat-bottom-high", "distance", "3 5", {**s, "init": 0.08, "k": 330}), ("flat-bottom-high", "direction", "3 5", {**s, "vec": "1 0 0", "init": -0.08, "k": 330}),
+              ("flat-bottom", "distance", "1 5", {**s, "init": 0.08, "k": 330}),
+              ("umbrella", "angle", "1 2 3 4", {**s, "init": 5, "k": 200}),
+              ("umbrella", "dihedral", "4 3 3 1 1 2", {**s, "init": 7, "k": 150}),
+              ("constant-force", "dihedral", "4 2 2 1 1 6", {**s, "k": 9}),
+              ("umbrella", "angle-axis", "2 5", {**s, "vec": "0.2 1 0.4", "init": 6, "rate": 0.5, "k": 220}),
+              ("umbrella", "distance", "0 6", {**s, "origin": "3.1 2.9 3.3", "init": 0.1, "k": 280}),
+              ("umbrella", "direction", "0 7", {**s, "origin": "1.0 2.0 3.0", "vec": "0 1 1", "init": 0.03, "k": 260}),
+              ("constant-force", "angle", "3 6 6 7", {**s, "k": 14})]
+    a = tilted("pull_all", "skew", 7.8, {**MESH, **pulling(names, coords)})
+    a.groups.update(compact(a, [(1, 2), (3, 4), (1, 3), (2, 4), (2, 5), (3, 5), (1, 5), (2, 3), (1, 6), (3, 6), (6, 7)], [(6, (3.1, 2.9, 3.3)), (7, (1.0, 2.0, 3.0))]))
+    return a
+
+
+@system
+def pull_relative():
+    """Pulling along the line between two other groups. GROMACS adds a force to those two that nobody ever set (force23 of calculateVectorForces, 2021.7 and the 2026 line): whatever
+    another coordinate left there. So no comparison here; the judge takes the slope of the energy (Pull.check)."""
+    a = tilted("pull_relative", "skew", 7.8, pulling(list(PULLED), [("umbrella", "direction-relative", "5 6 3 1", {"start": "yes", "init": 0.05, "k": 310}),
+                                                                    ("constant-force", "direction-relative", "6 3 5 1", {"start": "yes", "dim": "Y Y N", "k": 25})]))
+    a.groups.update(PULLED)
+    return a
+
+
+@system
+def pull_plate():
+    """Two molecules pulled against the part of a plate below them, one more against the whole plate; centres seen from those one step earlier; membrane coupling."""
+    parts = [(slab_1(T12, (14, 14), 0.5, k=150.0), 1), (chain_a(T12), 4), (ring_1(T12, charged=True), 5)]
+    names = [{"name": "SLAB_1", "pbcatom": 106}, {"name": "P2", "pbcatom": 220}, {"name": "P3", "pbcatom": 252}, {"name": "P4", "pbcatom": 263}]
+    s = {"start": "yes"}
+    coords = [("umbrella", "cylinder", "1 2", {**s, "vec": "0 0 1", "init": 0.08, "rate": 0.001, "k": 500}), ("constant-force", "cylinder", "1 3", {**s, "vec": "0 0 1", "k": 30}),
+              ("umbrella", "direction", "1 4", {**s, "vec": "0 0 1", "init": -0.05, "k": 400})]
+    return System("pull_plate", np.array([7.0, 7.0, 7.8]), parts, types(12), fill=["T0", "T3"], ions=(20, 20),
+                  mdp={"pcoupl": "C-rescale", **SEMI, **pulling(names, coords, pull_cylinder_r=1.6, pull_pbc_ref_prev_step_com="yes")},
+                  groups={"P2": mol("CHAIN_A", 1), "P3": mol("CHAIN_A", 3), "P4": mol("RING_1", 0)})
+
+
+@system
+def pull_origin():
+    """An angle and a dihedral that begin at a fixed point. GROMACS (low_get_pull_coord_dr, 2021.7 and the 2026 line) lets the other two distances begin there as well, so no comparison;
+    the judge takes the slope of the energy. And a cylinder along -z: the radial forces of make_cyl_refgrps have the wrong sign in one term for every axis but +x, +y and +z. It has to
+    come first, for the same function of the 2026 line stops at any other order."""
+    parts = [(slab_1(T12, (14, 14), 0.5, k=150.0), 1), (chain_a(T12), 4), (ring_1(T12, charged=True), 5)]
+    names = [{"name": "SLAB_1", "pbcatom": 106}, {"name": "P2", "pbcatom": 220}, {"name": "P3", "pbcatom": 268}, {"name": "P4", "pbcatom": 278}]      # none farther from the next than 0.49 of the box
+    s, o = {"start": "yes"}, {"start": "no", "origin": "3.1 0.6 0.6"}                   # with start = yes grompp measures the angle in the same way and writes a wrong value into the input
+    coords = [("umbrella", "cylinder", "1 2", {**s, "vec": "0 0 -1", "init": 0.5, "rate": 0.001, "k": 400}), ("umbrella", "direction", "1 4", {**s, "vec": "0 0 1", "init": -0.05, "k": 400}),
+              ("umbrella", "angle", "0 2 3 4", {**o, "init": 115, "k": 210}), ("constant-force", "dihedral", "0 2 2 3 3 4", {**o, "k": 11})]
+    return System("pull_origin", np.array([7.0, 7.0, 7.8]), parts, types(12), fill=["T0", "T3"], ions=(20, 20), mdp=pulling(names, coords, pull_cylinder_r=1.6, pull_pbc_ref_prev_step_com="yes"),
+                  groups={"P2": mol("CHAIN_A", 1), "P3": mol("RING_1", 1), "P4": mol("RING_1", 3)})
+
+
+# ---- PLUMED
+def beads(name, k=0, pick=None):
+    """Numbers of the beads of one molecule as PLUMED counts them."""
+    def f(sp):
+        i = mol(name, k, pick)(sp) + 1
+        return f"{i[0]}-{i[-1]}" if len(i) > 1 and (np.diff(i) == 1).all() else ",".join(map(str, i))
+    return f
+
+
+def script(text, **who):
+    """A PLUMED script; {name} stands for the beads of who[name]."""
+    return lambda sp: text.format(**{k: v(sp) for k, v in who.items()})
+
+
+WHO = {"one": beads("CHAIN_A", 0), "two": beads("CHAIN_A", 1), "ring": beads("RING_1", 0), "rod": beads("ROD_1", 0), "sites": beads("SITES_1", 0, [11, 13, 16]), "tail": beads("CHAIN_A", 0, slice(0, 6)),
+       "head": beads("CHAIN_A", 0, slice(8, 16)), "atom": beads("CHAIN_A", 1, [3]), "solvent": beads("SITES_1", 1)}
+
+METAD_2D = """RESTART
+UNITS LENGTH=nm ENERGY=kj/mol TIME=ps
+all: GROUP NDX_FILE=../index.ndx NDX_GROUP=CHAIN_A
+WHOLEMOLECULES ENTITY0={one} ENTITY1={two}
+tail: COM ATOMS={tail}
+head: COM ATOMS={head}
+c1: COM ATOMS={one}
+c2: COM ATOMS={two}
+rg: GYRATION TYPE=RADIUS ATOMS={one}
+asph: GYRATION TYPE=ASPHERICITY ATOMS={one}
+acyl: GYRATION TYPE=ACYLINDRICITY ATOMS={two}
+wall: UPPER_WALLS ARG=rg AT=0.9 KAPPA=1000 EXP=2
+d: DISTANCE ATOMS=tail,head NOPBC
+z: DISTANCE ATOMS=c1,c2 COMPONENTS
+zz: COMBINE ARG=z.z PERIODIC=-3.9,3.9
+az: MATHEVAL ARG=z.z FUNC=abs(x) PERIODIC=NO
+cn: COORDINATION GROUPA={one} GROUPB={two},{solvent} R_0=0.6 NN=6 MM=12 NLIST NL_CUTOFF=1.6 NL_STRIDE=5
+ncn: MATHEVAL ARG=cn FUNC=x/30 PERIODIC=NO
+m: METAD ARG=az,ncn PACE=2 HEIGHT=1.0 SIGMA=1.0,0.1 GRID_MIN=0,-1 GRID_MAX=8,8 GRID_BIN=80,180 CALC_RCT RCT_USTRIDE=2 FILE=HILLS_METAD
+PRINT STRIDE=1 ARG=* FILE=COLVAR FMT=%14.8f
+DUMPMASSCHARGE FILE=mcfile ONLY_MASSES
+ENDPLUMED
+"""
+
+WALKERS = """UNITS LENGTH=nm ENERGY=kj/mol TIME=ps
+WHOLEMOLECULES ENTITY0={one}
+c1: COM ATOMS={one}
+s: CENTER ATOMS={sites} WEIGHTS=1,2,3
+z: DISTANCE ATOMS=c1,s COMPONENTS
+az: CUSTOM ARG=z.z FUNC=abs(x) PERIODIC=NO
+low: CUSTOM ARG=z.x,z.y FUNC=min(abs(x),abs(y)) PERIODIC=NO
+up: CUSTOM ARG=z.z FUNC=step(x) PERIODIC=NO
+zd: ZDISTANCES GROUPA={rod} GROUPB=c1 LOWEST HIGHEST LOWMEM
+cn: COORDINATION GROUPA={tail} GROUPB={head},{two} SWITCH={{RATIONAL R_0=0.6 NN=6 MM=12 D_MAX=1.6 NOSTRETCH}}
+vol: VOLUME
+cell: CELL
+w1: UPPER_WALLS ARG=az,low AT=0.9,0.3 KAPPA=400,300 EXP=2,2
+w2: LOWER_WALLS ARG=az,zd.lowest AT=2.8,1.0 KAPPA=300,20 EXP=2,2
+r1: RESTRAINT ARG=vol,cell.cz AT=380.0,7.4 KAPPA=0.4,120
+m: METAD ARG=az PACE=2 HEIGHT=1.2 SIGMA=0.15 BIASFACTOR=70 TEMP=300 GRID_MIN=0 GRID_MAX=6 GRID_BIN=600 CALC_RCT RCT_USTRIDE=2 FILE=HILLS WALKERS_N=4 WALKERS_ID=0 WALKERS_DIR=. WALKERS_RSTRIDE=4
+PRINT STRIDE=1 ARG=* FILE=COLVAR FMT=%14.8f
+"""
+
+LEARNED = """UNITS LENGTH=nm ENERGY=kj/mol TIME=ps
+WHOLEMOLECULES ENTITY0={one} ENTITY1={two}
+c1: COM ATOMS={one}
+c2: COM ATOMS={two}
+rg: GYRATION ATOMS={one}
+d1: DISTANCE ATOMS=c1,c2 COMPONENTS
+d2: DISTANCE ATOMS=c1,{atom}
+cn: COORDINATION GROUPA={one} GROUPB={two} R_0=0.6 NN=6 MM=12
+cv: PYTORCH_MODEL FILE=../model.ptc ARG=rg,d2,cn,d1.x,d1.y,d1.z
+up: UPPER_WALLS ARG=cv.node-0 AT=-0.3 KAPPA=200 EXP=2
+lo: LOWER_WALLS ARG=cv.node-0,cv.node-1 AT=0.3,0.4 KAPPA=200,150 EXP=2,2
+m: METAD ARG=cv.node-0,cv.node-1 PACE=2 HEIGHT=1.2 SIGMA=0.05,0.05 BIASFACTOR=200 FILE=HILLS
+PRINT STRIDE=1 ARG=* FILE=COLVAR FMT=%14.8f
+"""
+
+OPES = """UNITS LENGTH=nm ENERGY=kj/mol TIME=ps
+WHOLEMOLECULES ENTITY0={one} ENTITY1={two}
+c1: COM ATOMS={one}
+c2: COM ATOMS={two}
+d: DISTANCE ATOMS=c1,c2
+rg: GYRATION ATOMS={two}
+o: OPES_METAD ARG=d,rg PACE=2 BARRIER=40 SIGMA=0.1,0.05 TEMP=300 FILE=KERNELS STATE_WFILE=STATE STATE_WSTRIDE=4 STORE_STATES
+t: OPES_METAD_EXPLORE ARG=rg PACE=3 BARRIER=20 SIGMA=0.05 TEMP=300 FILE=KERNELS_2
+w: UPPER_WALLS ARG=d AT=2.0 KAPPA=100
+PRINT STRIDE=1 ARG=* FILE=COLVAR FMT=%14.8f
+"""
+
+PRINTS = """UNITS LENGTH=nm ENERGY=kj/mol TIME=ps
+WHOLEMOLECULES STRIDE=4 ENTITY0={one}
+c1: COM ATOMS={one}
+c2: COM ATOMS={two}
+d: DISTANCE ATOMS=c1,c2
+now: TIME
+PRINT STRIDE=4 ARG=d FILE=COLVAR FMT=%14.8f
+PRINT STRIDE=3 ARG=now FILE=TIMES FMT=%14.8f
+"""
+
+STOPS = """UNITS LENGTH=nm ENERGY=kj/mol TIME=ps
+c1: COM ATOMS={one}
+c2: COM ATOMS={two}
+d: DISTANCE ATOMS=c1,c2
+r: RESTRAINT ARG=d AT=1.5 KAPPA=300
+now: TIME
+PRINT STRIDE=1 ARG=d,r.bias FILE=COLVAR FMT=%14.8f
+COMMITTOR ARG=now STRIDE=1 BASIN_LL1=0.199 BASIN_UL1=1000 FILE=END
+"""
+
+ENERGY = """UNITS LENGTH=nm ENERGY=kj/mol TIME=ps
+e: ENERGY
+c1: COM ATOMS={one}
+c2: COM ATOMS={two}
+d: DISTANCE ATOMS=c1,c2
+r: RESTRAINT ARG=e AT={level} KAPPA=0.0001
+m: METAD ARG=e,d PACE=2 HEIGHT=1.2 SIGMA=100,0.1 BIASFACTOR=20 TEMP=300 FILE=HILLS
+PRINT STRIDE=1 ARG=* FILE=COLVAR FMT=%14.8f
+"""
+
+
+def hills(fields, centres, sigma, height, biasf):
+    """A HILLS file as METAD writes it."""
+    out = "#! FIELDS time " + " ".join(fields) + " " + " ".join("sigma_" + f for f in fields) + " height biasf\n#! SET multivariate false\n#! SET kerneltype stretched-gaussian\n"
+    for k, c in enumerate(centres):
+        out += f"{0.5 * (k + 1):22.16g} " + " ".join(f"{v:22.16g}" for v in (*c, *sigma, height, biasf)) + "\n"
+    return out
+
+
+def biased(name, text, mdp, start=None, late=None, swell=1.0, **more):
+    return base(name, mdp, plumed=script(text, **WHO, **more), start=start, late=late, swell=swell)
+
+
+@system
+def bias_metad():
+    """Metadynamics of two variables like the lab's script: grid, reweighting factor, walls, neighbour list, whole molecules; cubic pressure coupling."""
+    old = [(1.2 + 1.1 * np.sin(0.7 * k) + 0.03 * k, 0.05 + 0.2 * np.cos(0.31 * k)) for k in range(60)]
+    return biased("bias_metad", METAD_2D, {"pcoupl": "C-rescale", **ISO}, start={"HILLS_METAD": hills(("az", "ncn"), old, (1.0, 0.1), 1.0, -1)})
+
+
+@system
+def bias_walkers():
+    """Well-tempered metadynamics for four walkers that share a folder, three of them with some hills already; walls, sites under a bias, restraints on the volume and an edge; membrane
+    coupling."""
+    others = {f"HILLS.{k}": hills(("az",), [(0.7 + 0.4 * i + 0.13 * k,) for i in range(5)], (0.15,), 1.2 - 0.1 * k, 70) for k in (1, 2, 3)}
+    return biased("bias_walkers", WALKERS, {**MESH, "pcoupl": "C-rescale", **SEMI}, start=others)
+
+
+@system
+def bias_learned():
+    """A learned variable (TorchScript), walls and metadynamics on it; Parrinello-Rahman."""
+    return biased("bias_learned", LEARNED, {"pcoupl": "Parrinello-Rahman", **SEMI})
+
+
+@system
+def bias_opes():
+    """OPES in two flavours."""
+    return biased("bias_opes", OPES, {"pcoupl": "C-rescale", **ISO})
+
+
+@system
+def bias_squeeze():
+    """The box of squeeze under OPES: steps that have to be done again because a list was full are no new steps for PLUMED."""
+    return biased("bias_squeeze", OPES, {"pcoupl": "C-rescale", **ISO}, late=SQUEEZE, swell=1.06)
+
+
+@system
+def bias_nothing():
+    """A script that only prints, every fourth step; the time on others, for which PLUMED needs no bead."""
+    return biased("bias_nothing", PRINTS, {})
+
+
+@system
+def bias_stop():
+    """PLUMED asks for the end after 0.2 ps, in step 10. GROMACS ignores that, its patched versions and V79 end the run there."""
+    return biased("bias_stop", STOPS, {})
+
+
+@system
+def bias_energy():
+    """A bias on the potential energy: all forces and the virial are scaled. GROMACS' own interface can't do that, only its patched versions."""
+    return biased("bias_energy", ENERGY, {"pcoupl": "C-rescale", **ISO}, level=lambda sp: "-31000")

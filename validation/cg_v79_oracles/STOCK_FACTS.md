@@ -1,0 +1,39 @@
+# What GROMACS really does: facts from the judge's comparison (LYRA)
+
+Checked by numbers against 2021.7 in double precision and our own line (`05a553da8a`, single precision), whole steps with coupling, on 25 synthetic systems. Line numbers: `src/gromacs/pulling/pull.cpp` and so on of our line.
+
+1. **Pulling, `direction-relative`: a bug in GROMACS (both versions).** `calculateVectorForces` (pull.cpp:1258) never sets `force23` for this geometry, but `apply_forces_coord` and `add_virial_coord` use it, because the coordinate has four groups. Groups 3 and 4 and the virial get whatever an earlier coordinate left in memory. Right is `force23 = 0`; the turning forces of `apply_forces_vec_torque` are complete without it (they are the slope of the energy to 1e-10). The judge asks for that, so the engine will differ from GROMACS here, and rightly.
+2. **Virial of pulling:** `-1/2 f_j dr_m`, the row is the axis of the **force**. Between beads the matrix is symmetric, so this shows only in Vir-XY against Vir-YX (and Pres-XY, Pres-YX) of the `.edr`.
+3. **Virtual sites after a change of the box:** our line places them again at the start of the next step (md.cpp:960); 2021.7 only scales them with the box. For 2FD, 3FD, 3FAD, 3OUT and 4FDN these differ by up to 0.005 nm in a box change of 1 %. The engine has to place them again after the scaling, before the forces.
+4. **Parrinello-Rahman at the first step of a new run:** our line pushes the box there with the stored pressure zero (that is, with minus the reference pressure); 2021.7 waits. Seen only if `nstpcouple = 1`, else the step isn't a coupling step.
+5. **Beads frozen along some axes and held by constraints:** the constraint of the start positions (`do_constrain_first`) moves them along the frozen axes too; velocities along frozen axes stay zero. In all later steps they don't move along frozen axes, and LINCS uses their full inverse mass.
+6. **Beads outside all COM groups** (`comm-grps` that don't cover everything): nothing corrects their motion.
+7. **Inverted flat-bottomed restraints** (r < 0) at exactly the reference: no force and no energy.
+8. **Virtual sites built from sites:** grompp wants each parent site to be of a lower type. Its loop starts at the wrong index for type N, so the first parent of a type N site isn't checked.
+9. **Listed `[ pairs ]` beyond rlist + `table-extension`:** skipped only on steps with energies or virial. My inputs use `table-extension = 2`, so it never happens.
+10. Surface tension works with all three barostats, C-rescale included (grompp refuses only anisotropic C-rescale). Parrinello-Rahman divides `ref-p` by the box edge
+   in the plane (`box[d][d]`, coupling.cpp:835), Berendsen and C-rescale by the height `box[ZZ][ZZ]`. The height is right, so with Parrinello-Rahman stock's mean surface tension comes out as
+   gamma Lz / Lx. The box keeps no fixed shape with surface tension (`shouldPreserveBoxShape`: only isotropic and semi-isotropic).
+11. PLUMED 2.9 stops at `RESTART` if a hills file doesn't exist. Stock with `-plumed` needs `PLUMED_KERNEL=<...>/libplumedKernel.so`; our CPU build of the 2026 line has the option.
+12. **Pulling in a cylinder, order of the coordinates: a bug of the 2026 line (found by KIRA, confirmed here).** `make_cyl_refgrps` (pullutil.cpp) moves its buffer for every coordinate in the first loop, but only for
+   cylinders in the second. A cylinder behind any other coordinate stops grompp and mdrun with "The mass of the cylinder selection of pull group ... is zero". With the cylinder first it works; 2021.7 is right.
+13. **Pulling from a fixed point (group 0) in `angle` and `dihedral`: a bug in both versions (KIRA, confirmed here).** `low_get_pull_coord_dr` (pull.cpp:465) lets the distances 3-4 and 5-6 begin at the
+   origin, too, instead of groups 3 and 5. The judge takes the groups. `direction-relative` is right, it takes its direction from groups 3 and 4 directly (pull.cpp:556).
+14. **Pulling in a cylinder along anything but +x, +y or +z: wrong radial forces (KIRA, confirmed here).** `cyl_dev` is summed over x, y and z (`-vec[m] * ...`), so the radial forces are the slope of the energy only for
+   the three positive axes; for `pull-coord1-vec = 0 0 -1` they have the wrong sign. The judge takes the slope.
+15. **grompp merges bead types with equal parameters** and drops unused ones. To get a run input with many equal types, use `grompp -norenum`.
+16. **2021.7 loses the forces on `[ virtual_sites1 ]`.** The parent doesn't get the force of a site built from one bead; the file shows 0 on the site and the virial lacks the term, too. The 2026 line is right
+   (`spread_vsite1`: `f[ai] += f[av]`). The judge copies the loss only in comparisons with 2021.7; without the force both agree to 1e-12.
+17. **`pull-pbc-ref-prev-step-com = yes`, first step:** `initPullComFromPrevStep` computes the centre around `pbcatom`, step 0 computes it once more around that centre, later steps around the centre of the step before.
+   It matters for a plate as wide as the box: a few beads change sides, and the centre moves by L/N for each of them.
+18. **Meshes with an odd `pme-order` and an even number of points:** the modulus of the spline is zero at K/2 there. Stock (`make_dft_mod`) takes the mean of its two neighbours.
+19. **Excluded charges beyond the cutoff, with a mesh:** the mesh counts every pair of charges, and the kernels take an excluded pair off again only if it is closer than `rcoulomb`. Farther apart the
+   two see each other like any other pair (with a reaction field: not at all). At the cutoff the energy jumps by q1 q2 f / (epsilon r). `grompp` refuses a start frame with such a pair for dynamics,
+   mdrun says nothing if one comes about in a run (found by ATLAS and VERA; V79 does the same). Until 2026-12-25 the judge took them off at any distance.
+20. **The same bug in `grompp` (KIRA, confirmed here):** with `pull-coord?-start = yes`, group 0 first and `angle` or `dihedral`, the reference that grompp writes into the run input comes from the wrong
+   angle (68.9 where the angle is 109.2 and `init` 6). V79 refuses such inputs; use `start = no` and give the value in `init`.
+21. **PLUMED's stop flag:** the patches for GROMACS 2020 and 2021 make one more step after it (`nsteps = step_rel + 1`), those since 2022 end in the same step and write neither checkpoint nor `confout.gro`;
+   the 2026 line's own interface ignores the flag. V79 makes one more step and ends properly.
+22. **The temperature of the bath for C-rescale and PLUMED** is `ensemble-temperature` of the run input (by itself the common `ref-t`), not `ref-t` of the first group.
+23. **`-noconfout` also switches off the checkpoint at the end,** after a SIGTERM and `-maxh`, too (`CheckpointHandler`: `writeFinalCheckpoint` is `writeConfout`). V79 does the same. A run that has to go on
+   later must not be started with it.
