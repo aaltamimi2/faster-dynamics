@@ -203,8 +203,8 @@ PLANTED = [      # what is wrong, file, place in it, new value (None = delete), 
     ("long run has no end", "long/a100.json", ("cases", "a", "path_end"), [], "long/a100/a: path"),
     ("flag cured by new lists", "long/a100.json", ("cases", "b", "path_end", 0), MANY.replace("new_plans=0", "new_plans=1"), "long/a100/b: lists"),
     ("flag cured by new lists, and a new box", "long/a100.json", ("cases", "a", "path_end", 0), MANY.replace("new_plans=0 new_boxes=0", "new_plans=1 new_boxes=1"), "long/a100/a: lists"),
-    ("excluded charges too far apart in a long run", "long/v100.json", ("cases", "a", "complete", 0), DONE.replace("warnings=0", "warnings=131072"), "long/v100/a: lists"),
-    ("long run doesn't say if there were warnings", "long/v100.json", ("cases", "a", "complete"), None, "long/v100/a: lists"),
+    ("excluded charges too far apart in a long run", "long/v100.json", ("cases", "a", "complete", 0), DONE.replace("warnings=0", "warnings=131072"), "long/v100/a: warnings"),
+    ("long run doesn't say if there were warnings", "long/v100.json", ("cases", "a", "complete"), None, "long/v100/a: warnings"),
     ("steps repeated in a long run", "long/a100.json", ("cases", "b", "path_end", 0), MANY.replace("card_faults=0", "card_faults=1"), "long/a100/b: path"),
     ("only one ensemble", "drift/v100.json", ("rows", "bulk/a", "npt_minus_nvt"), None, "both ensembles"),
     ("workflow stage failed", "workflow/v100.json", ("cases", "SLAB_1", "stages", 0, "exit_code"), 1, "workflow/v100/SLAB_1/run"),
@@ -377,6 +377,23 @@ def main():
     r["compiler/report.json"]["targets"]["engine.cu"]["sm_90"]["spills"] = 4
     r["release.json"]["rulings"] = [{**rule, "check": "compiler: engine.cu sm_90"}]
     test("spills can't be ruled away", gate(r, shell=True)[0] == 1)
+    r = release()                                                                    # charges crowded together and filled a list: one long run made new ones and went on
+    b = r["long/a100.json"]["cases"]["b"]
+    b["path_end"] = [MANY.replace("new_plans=0", "new_plans=1")]
+    crowd = {"check": "long/a100/b: lists", "by": "NEON", "why": "345 partners by the positions alone"}
+    r["release.json"]["rulings"] = [crowd]
+    code, text = gate(r)
+    test("the searches of a run with new lists don't count", code == 1 and "long runs: searches: 3750000 of" in text and "1 failed, 1 accepted by a ruling" in text, text)
+    r["long/v100.json"]["cases"]["a"]["path_end"] = [MANY.replace("searches=1250000", "searches=2500000")]
+    code, text = gate(r)
+    test("a ruling accepts the new lists of one long run", code == 0 and "RULED  long/a100/b: lists" in text, text)
+    for what, name, key, value in (("a stop", "stops", "stops", 1), ("a warning", "warnings", "complete", [DONE.replace("warnings=0", "warnings=131072")]),
+                                   ("a card fault", "path", "path_end", [b["path_end"][0].replace("card_faults=0", "card_faults=1")])):
+        good, b[key] = b[key], value
+        r["release.json"]["rulings"] = [crowd, {**crowd, "check": f"long/a100/b: {name}"}]
+        code, text = gate(r)
+        test(f"{what} of a long run can't be ruled away", code == 1 and f"FAIL   long/a100/b: {name}" in text, text)
+        b[key] = good
     r = release()
     del r["judge/v100.json"]["cases"]
     r["judge/v100.json"]["engine"] = 5

@@ -40,6 +40,8 @@ Rules
     loop used the mesh and lists of charges: V78's loop, the direct sum and all pairs without lists (up to 384 charges) would test something else. A stop fails the release wherever it happens.
     If a flag comes back even with fresh tables, the loop makes new lists with more room and goes on with flags=0x0 card_faults=0. A sort that fails each time from the same state would end like that,
     and a mix-up that fills no list shows at most as a warning. So the long runs may have neither warnings nor new lists of this kind (new_plans). Those for a box that has changed its size (new_boxes) are harmless.
+    Charges that crowd together after the start fill a list, too (HELD_22, 2026-12-25). Then NEON may accept the new lists of this one run by a ruling, if a count of the partners from the positions alone
+    shows the crowding. The searches of such a run don't count.
   - GMX5X_LOOP=auto leaves V78's loop where its lists could run full, and V79's own loop can be slower. For boxes of V78's benchmark that gate_spec.json names (safer_loop) the floor of the speed counts for the
     run with GMX5X_LOOP=classic; the speed with auto has to be there as well and is printed beside it (NEON, 2026-12-25). In any other box a slower auto fails.
   - If a box was timed again, all rounds of both timings count, by their median. Which boxes are timed again depends on the scatter of either engine, never on who was faster.
@@ -56,7 +58,7 @@ import statistics
 import sys
 
 HERE = pathlib.Path(__file__).resolve().parent
-RULED = ("judge/", "drift/", "speed/", "plumed/")                    # only measured numbers can be accepted by a ruling
+RULED = re.compile(r"(judge|drift|speed|plumed)/|long/[^:]*: lists$")  # what a ruling can accept: measured numbers, and new lists of a long run, but never its stops, faults or warnings
 HASHES = ("image_sha256", "sif_sha256", "binary_sha256", "libgromacs_sha256")
 VERDICTS = ("pass", "passed", "verdict", "status", "ok", "all_pass", "gate_pass", "complete", "detected")
 
@@ -115,6 +117,8 @@ def counted_searches(case, box, want):
     starts = [path_line(q) for q in case.get("path", [])]
     lists = starts and all(p.get("loop") == "universal" and p.get("ewald", "").startswith("mesh(") and p.get("chargebricks", "none") != "none" for p in starts)
     if not lists or not box.get("charged_constraints", 0) > 0 or box["charged"] < want["charges"]:
+        return 0
+    if any(path_line(q).get("new_plans") != "0" for q in case["path_end"]):              # the new plan may have no lists of charges, and the log doesn't say how many searches came after it
         return 0
     return sum(int(path_line(q).get("searches", 0)) for q in case["path_end"])
 
@@ -334,7 +338,8 @@ class Gate:
                 self.chain(f"long/{card}/{name}", c.get("path_end"))
                 self.tell(f"long/{card}/{name}: stops", c.get("stops") == 0, f"{c.get('stops')} stops")
                 plans, warnings = ([path_line(q).get(k) for q in c.get(part) or []] for part, k in (("path_end", "new_plans"), ("complete", "warnings")))
-                self.tell(f"long/{card}/{name}: lists", len(plans) == len(warnings) and {*plans, *warnings} == {"0"}, f"new lists {plans}, warnings {warnings}")
+                self.tell(f"long/{card}/{name}: lists", set(plans) == {"0"}, f"new lists {plans}")
+                self.tell(f"long/{card}/{name}: warnings", len(plans) == len(warnings) and set(warnings) == {"0"}, f"warnings {warnings}")
                 searches += counted_searches(c, self.features.get(c.get("tpr_sha256"), {}), want)
             total += searches
             self.lines.append(f"long runs  {card:9s} {len(r['cases'])} runs, {searches / 1e6:.1f} million searches with mesh and charge lists")
@@ -498,7 +503,7 @@ class Gate:
         rulings, open_, ruled = {r["check"]: r for r in self.release.get("rulings", [])}, [], []
         for name, why in self.bad:
             r = rulings.pop(name, None)
-            (ruled if r and name.startswith(RULED) and r.get("by") and r.get("why") else open_).append((name, why, r))
+            (ruled if r and RULED.match(name) and r.get("by") and r.get("why") else open_).append((name, why, r))
         open_ += [(f"ruling: {name}", "nothing failed there, or the check can't be ruled", None) for name in rulings]
         return open_, ruled
 
