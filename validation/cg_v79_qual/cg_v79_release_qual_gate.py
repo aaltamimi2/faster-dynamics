@@ -10,6 +10,7 @@ RELEASE is a folder:
     census/*.json             census.py --json of every run input that was used as a test
     judge/CARD.json           double-precision judge: cases with "tpr_sha256" and "checks" {name: {"value", "limit"}}
     judge/CARD.NAME.json      more receipts of the same card. If gate_spec.json lists NAME under "whole_program", every case also needs "path_end", the line with which the engine ends
+    judge/CARD.boxes.json     v78_boxes.py: LYRA's checks B to D of V78's loop, cases with "bits", a checksum over the results
     drift/CARD.json           energy drift, rows with mean and limit, and "paths" {field: {value: how often}} over all starts: "loop" from the GMX5X_ROUTE lines, "flags", "fallbacks" and "card_faults"
                               from the GMX5X_PATH_END lines
     long/CARD.json            long_runs.py: runs that only look for rare faults, cases with "tpr_sha256", "stops", and the lines GMX5X_PATH, GMX5X_PATH_END and
@@ -25,6 +26,7 @@ Rules
   - Limits may not be wider than those in gate_spec.json.
   - What a test covers is read from the run input or the PLUMED script itself (census), not from its name. Every feature in support.json needs evidence.
   - Whatever the last release was tested with has to be there again on the same card (--previous). An input that it had to refuse is refused again, or it is judged now, under its old name.
+  - A case without numbers, but with "bits", keeps the verdict of the last release if it has the same bits there, on the same card (NEON, 2026-12-25). The gate then compares the numbers of then with their limits.
   - All receipts have to name this image or its libgromacs.
   - A run without the engine's closing line fails: if mdrun quietly fell back to GROMACS's own loop, all numbers would be right.
   - After a flag the universal loop repeats the same steps. If the flag doesn't come again, the loop goes on and counts a fault of the card (card_faults); the flags stay 0x0. A race between our own kernels
@@ -220,11 +222,13 @@ class Gate:
             for c in f.values():
                 self.features[c["sha256"]] = c
         got = self.receipts("judge")
-        ceilings = list(self.spec["judge"]["ceilings"].items())
+        ceilings, last = list(self.spec["judge"]["ceilings"].items()), collections.defaultdict(dict)
+        for k, r in self.receipts("judge", self.old).items() if self.old else ():
+            last[k.split(".")[0]].update(cases(r))
         for card in self.spec["cards"]:
             mine = {k: r for k, r in got.items() if k.split(".")[0] == card}
             self.tell(f"judge/{card}: receipts", mine, "none")
-            total, n_cases, top = 0, 0, 0.0
+            total, n_cases, top, same = 0, 0, 0.0, 0
             for k, r in mine.items():
                 self.image(f"judge/{k}", r)
                 whole = k.split(".")[-1] in self.spec["judge"]["whole_program"]
@@ -233,6 +237,10 @@ class Gate:
                         self.refusal(f"judge/{k}/{name}", c)
                         continue
                     before = len(self.bad)
+                    if "bits" in c and not c.get("checks"):
+                        old = last[card].get(name, {})
+                        if self.tell(f"judge/{k}/{name}: bits of the last release", c["bits"] and c["bits"] == old.get("bits"), "other bits, or not known from then: has to be judged again"):
+                            c, same = {**{q: v for q, v in old.items() if q != "path_end"}, **c, "checks": old.get("checks", {})}, same + 1
                     n, t = self.numbers(f"judge/{k}/{name}", c, ceilings)
                     self.tell(f"judge/{k}/{name}: has numbers", n > 0, "no value with a limit")
                     if whole or "path_end" in c:
@@ -243,7 +251,7 @@ class Gate:
                     if len(self.bad) == before:
                         for feature in self.features.get(c.get("tpr_sha256"), {}).get("features", []):
                             self.covered[feature].add(card)
-            self.lines.append(f"judge      {card:9s} {n_cases} cases, {total} checks, closest to a limit {top:.0%}")
+            self.lines.append(f"judge      {card:9s} {n_cases} cases, {total} checks, closest to a limit {top:.0%}" + (f", {same} with the bits of the last release" if same else ""))
         self.known("judge", got, lambda r: {n for n, c in cases(r).items() if not must_be_refused(c)})
         self.refused_before(got)
 

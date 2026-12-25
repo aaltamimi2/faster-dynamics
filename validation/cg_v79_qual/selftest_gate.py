@@ -35,8 +35,14 @@ def old_kit(*names):
     return {"body": {"engine": {"binary_sha256": "4" * 64}, "items": [{"id": f"OLD:{n}", "pass": True, **({"kind": "refusal"} if n[0] == "n" else {}), "checks": checks[n[0]]} for n in names]}}
 
 
+def boxes(**bits):
+    """Receipt of v78_boxes.py: box1 judged, box2 with the bits of the last release and nothing else."""
+    judged = {"verdict": "PASS", "path_end": CLASSIC, "checks": {"relF": {"value": 2e-6, "limit": 1e-5}, "beads left out": {"value": 0.004, "limit": 0.01}}}
+    return {"image_sha256": IMAGE, "cases": {"spot:box1": {**judged, "bits": "a" * 64}, "spot:box2": {**(judged if bits.get("judged") else {}), "bits": "b" * 64}}}
+
+
 def last_release():
-    return {**release(), **{f"judge/{c}.old.json": old_kit("s1", "no_a", "no_b", "r_c", "r_d") for c in CARDS}}
+    return {**release(), **{f"judge/{c}.old.json": old_kit("s1", "no_a", "no_b", "r_c", "r_d") for c in CARDS}, **{f"judge/{c}.boxes.json": boxes(judged=True) for c in CARDS}}
 
 
 def release():
@@ -52,7 +58,7 @@ def release():
         r[f"judge/{c}.json"] = {"engine": {"libgromacs_sha256": "4" * 64}, "cases": {
             f"a{i}": {"tpr_sha256": tpr(f"a{i}"), "pass": True, "path_end": END, "checks": {"relF": {"value": 2e-6, "limit": 1e-5, "pass": True}, "energy": {"value": -0.2, "limit": 0.5, "pass": True}}} for i in range(4)}}
         r[f"judge/{c}.lyra.json"] = {"image_sha256": IMAGE, "cases": {f"b{i}": {"tpr_sha256": tpr(f"a{i}"), "path_end": END, "checks": {"forces": {"relF": {"value": 2e-6, "limit": 1e-5}}}} for i in range(2)}}
-        r[f"judge/{c}.kits.json"] = old_kit("s1", "r_d")
+        r[f"judge/{c}.kits.json"], r[f"judge/{c}.boxes.json"] = old_kit("s1", "r_d"), boxes()
         r[f"judge/{c}.lyra.json"]["cases"]["no_a-energies"] = {"path_end": END, "checks": {"forces": {"relF": {"value": 2e-6, "limit": 1e-5}}}}
         r[f"refusals/{c}.lyra.json"] = {"image_sha256": IMAGE, "cases": {n: {"exit_code": 1, "reason": n, "files_written": 0} for n in ("no_b", "r_c")}}
         r[f"speed/{c}.json"] = {"sifs": {"v79": {"sha256": IMAGE}, "v78": {"sha256": OTHER}}, "rows": [
@@ -127,6 +133,12 @@ PLANTED = [      # what is wrong, file, place in it, new value (None = delete), 
     ("old refusal gone from its receipt", "judge/v100.kits.json", ("body", "items", 1), None, "judge/v100.old: all inputs that the last release refused"),
     ("input that the last release refused runs now, with wrong forces", "judge/v100.lyra.json", ("cases", "no_a-energies", "checks", "forces", "relF", "value"), 2e-5, "judge/v100.lyra/no_a-energies/checks/forces/relF"),
     ("refusal with a number beyond its limit, own verdict PASS", "judge/v100.kits.json", ("body", "items", 1, "checks", "stopped", "value"), 1.0, "judge/v100.kits/OLD:r_d/checks/stopped"),
+    ("box with other bits than in the last release, not judged again", "judge/v100.boxes.json", ("cases", "spot:box2", "bits"), "c" * 64, "judge/v100.boxes/spot:box2: bits of the last release"),
+    ("box without bits and without numbers", "judge/v100.boxes.json", ("cases", "spot:box2", "bits"), None, "judge/v100.boxes/spot:box2: has numbers"),
+    ("box with empty bits", "judge/v100.boxes.json", ("cases", "spot:box2", "bits"), "", "judge/v100.boxes/spot:box2: bits of the last release"),
+    ("box with the bits of another box", "judge/v100.boxes.json", ("cases", "spot:box2", "bits"), "a" * 64, "judge/v100.boxes/spot:box2: bits of the last release"),
+    ("box with the same bits, but judged wrong now", "judge/v100.boxes.json", ("cases", "spot:box1", "checks", "relF", "value"), 2e-5, "judge/v100.boxes/spot:box1/checks/relF"),
+    ("box missing", "judge/v100.boxes.json", ("cases", "spot:box2"), None, "judge/v100.boxes: all cases of the last release"),
     ("another engine was judged", "judge/v100.json", ("engine", "libgromacs_sha256"), OTHER, "judge/v100: image"),
     ("branched graph", "judge/v100.json", ("cases", "a0", "path_end"), END.replace("edges=132", "edges=133"), "judge/v100/a0: path"),
     ("silent fallback", "judge/v100.json", ("cases", "a0", "path_end"), END.replace("fallbacks=0", "fallbacks=1"), "judge/v100/a0: path"),
@@ -227,6 +239,22 @@ def main():
         del r[f"judge/{c}.json"]["cases"]["a2"]
     code, text = gate(r, previous=r)
     test("feature judged on one card only", code == 1 and f"coverage: {V79['accept'][2]}" in text, text)
+    old, r = last_release(), release()                                                # the last release failed there: the same bits fail again, and the same ruling is needed
+    old["judge/v100.boxes.json"]["cases"]["spot:box2"]["checks"]["beads left out"]["value"] = 0.012
+    code, text = gate(r, previous=old)
+    test("same bits as a box that failed then", code == 1 and "judge/v100.boxes/spot:box2/checks/beads left out" in text, text)
+    r["release.json"]["rulings"] = [{"check": "judge/v100.boxes/spot:box2/checks/beads left out", "by": "NEON", "why": "all of them are right with every pair present"}]
+    code, text = gate(r, previous=old)
+    test("the same with NEON's ruling", code == 0 and "1 accepted by a ruling" in text, text)
+    old, r = last_release(), release()
+    del old["judge/v100.boxes.json"]["cases"]["spot:box2"]["bits"]
+    code, text = gate(r, previous=old)
+    test("bits of the last release not known", code == 1 and "judge/v100.boxes/spot:box2: bits of the last release" in text, text)
+    old["judge/a100.boxes.json"]["cases"]["spot:box2"]["bits"], old["judge/v100.boxes.json"]["cases"]["spot:box2"]["bits"] = "c" * 64, "d" * 64
+    code, text = gate(r, previous=old)
+    test("bits of the last release on another card", code == 1 and all(f"judge/{c}.boxes/spot:box2: bits of the last release" in text for c in ("a100", "v100")) and "judge/h100.boxes" not in text, text)
+    code, text = gate(release(), previous=release())                                  # nothing to compare with: box2 has no numbers there either
+    test("last release without numbers for the same bits", code == 1 and "judge/v100.boxes/spot:box2: has numbers" in text, text)
     r = release()
     r["judge/a100.lyra.json"]["cases"]["no_z-energies"] = r["judge/v100.lyra.json"]["cases"].pop("no_a-energies")
     code, text = gate(r)
