@@ -8,7 +8,7 @@ import math
 
 import numpy as np
 
-from .bonded import PhysicsError, near
+from .bonded import PhysicsError, near, rows
 
 GEOMETRY = ("distance", "direction", "cylinder", "direction-periodic", "direction-relative", "angle", "dihedral", "angle-axis")
 DEGREES = ("angle", "dihedral", "angle-axis")
@@ -63,10 +63,10 @@ class Pull:
     def forces(self, s, x, L, F):
         """Adds the forces to F. Returns "pull", energy, virial. self.values, self.scalars: coordinate and force of each one. self.columns: the numbers of a line of the file pullx, for every
         coordinate its value, its reference, the parts of its vectors and the centres of its groups, as far as the input asks for them; self.what: what each of them is, "nm", "degrees", "turn" (degrees
-        that begin again after 360), or (number of the centre, axis)."""
+        that begin again after 360), or (number of the centre, axis). self.reach: see too_long."""
         t, X, V, W, cs = self.t0 + s * self.dt, self.centres(s, x, L), 0.0, np.zeros((3, 3)), self.p.coords
         self.seen = {**{k: v for k, v in self.seen.items() if k == s - 1}, s: {k: v for k, v in enumerate(X) if v is not None}}
-        self.values, self.scalars, self.columns, self.what, seen = [], [], [], [], 0
+        self.values, self.scalars, self.columns, self.what, self.reach, seen = [], [], [], [], [], 0
 
         def push(group, f):
             if len(self.p.groups[group].atoms):
@@ -131,6 +131,7 @@ class Pull:
                 ga, ge = -ga, ge                                   # a runs towards the axis, e away from it
                 gb = -(float(a @ b) * ga + float(e @ b) * ge) / nb ** 2
                 vectors, slopes = [a, b, e], [ga, gb, ge]
+            self.reach.append(too_long(c, vectors, slopes[0], L))
             dev = xi - ref
             if c.geometry == "dihedral":
                 dev = (dev + math.pi) % (2 * math.pi) - math.pi
@@ -184,6 +185,20 @@ class Pull:
                     big = max(big, abs(-(e[0] - e[1]) / (2 * h) - F[i, k]))
         self.seen = keep
         return big / size
+
+
+def too_long(c, vectors, along, L):
+    """The longest vector between the groups of a coordinate, by the length at which GROMACS ends the run: 0.98 times half the shortest length of the box that counts (max_pull_distance2 and
+    low_get_pull_coord_dr in pull.cpp). Above 1 the run can't go on. along: the direction, for geometries that have one; axes on which it has no part don't count."""
+    if c.geometry == "direction-periodic":
+        return 0.0
+    B, on, straight = rows(L), [m for m in range(3) if c.dim[m]], c.geometry in ("direction", "direction-relative", "cylinder")
+    if straight:
+        box = [B[m, m] ** 2 - sum(B[d, m] ** 2 for d in range(m + 1, 3)) for m in range(3) if along[m] != 0]
+        on = [m for m in on if along[m] != 0]
+    else:
+        box = [B[m, m] ** 2 + sum(B[m, d] ** 2 for d in range(m) if c.dim[d]) for m in on]
+    return max(math.sqrt(sum(d[m] ** 2 for m in on)) for d in vectors) / (0.49 * math.sqrt(min(box)))
 
 
 def attach(S):

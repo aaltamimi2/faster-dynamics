@@ -3,9 +3,10 @@
 
     BEAD_PLUMED=.../libplumed.so python3 -B selftest.py FOLDER [perfect|plants] [PART/PARTS] [NAME ...] [--json FILE]        FOLDER as systems.py wrote it (with run.tpr)
 
-perfect: a perfect engine in single precision on every system, also stopped and started again; must PASS. plants: plants.py; each run must FAIL.
+perfect: a perfect engine in single precision on every system, also stopped and started again; must PASS. plants: plants.py; each run must FAIL. Both also with a run that has to stop (suite.STOPS).
 Takes about 10 s for each run; PART/PARTS (1/2, 2/2) splits the work. NAME: only systems, or planted errors with this text in their name. --json: planted errors for the release gate."""
 import json
+import re
 import shutil
 import sys
 import time
@@ -17,6 +18,8 @@ sys.path.insert(0, str(HERE))
 from beadjudge import files, follow, judge, plumed as pl  # noqa: E402
 from beadjudge.fake import SEARCH, Engine  # noqa: E402
 from plants import ALLOWED, PLANTS  # noqa: E402
+import numpy as np  # noqa: E402
+import suite  # noqa: E402
 
 BIG = 5000                                                         # beads; larger systems get two steps
 
@@ -25,13 +28,16 @@ def trial(d, tag, plant=None, steps=12, stop=0, seed=1):
     """Runs the engine on the system in d and judges it. stop: ends there and starts again; -1: judged from frames 20 steps apart, each by itself and one from the other.
     -11: stops after step 11 and starts again, and only the second part is judged: its first step couples the temperature right after one that moved the box, and no frame tells what the thermostat has seen.
     -2, -3: like 0 and -1, but the engine has pair lists that end 0.1 nm behind the cutoff and are made every ten steps, and says so. More than 384 charges have lists of their own then, made every 20 steps.
-    -12: like -2, but it stops after step 11, and the second part has a plan of its own: lists that end 0.08 nm behind the cutoff and are made every seven steps. V79 plans anew if the second part has another run input."""
-    lists, later, alone, stop = None, None, stop == -11, abs(stop) if stop == -11 else stop
+    -12: like -2, but it stops after step 11, and the second part has a plan of its own: lists that end 0.08 nm behind the cutoff and are made every seven steps. V79 plans anew if the second part has another run input.
+    -22, -23: like -2 and -3, but the engine makes such a plan on the way, in step 13, and says so. With -23 its lists are new every five steps, because on a card each step that writes a frame has new ones."""
+    lists, later, alone, anew, stop = None, None, stop == -11, {-22: 7, -23: 5}.get(stop), abs(stop) if stop == -11 else stop + 20 if stop < -20 else stop
     if stop < -1:
         s, other, stop = judge.System(Path(d) / "run.tpr"), stop == -12, 11 if stop == -12 else stop + 2
         own = (s.P["rq"] + 0.1, 20, s.P["rq"], s.P["beta"]) if len(s.S["charged"]) > 384 else None
         lists = judge.Lists(max(s.P["rc"], s.P["rq"] if s.P["kind"] == "field" and not own else 0.0) + 0.1, 10, own)
         later = lists._replace(radius=lists.radius - 0.02, every=7) if other else None
+        if anew:
+            lists = judge.Plans(lists, None, [(13, lists._replace(radius=lists.radius - 0.02, every=anew, charges=own and (own[0] - 0.02, 2 * anew, *own[2:])), None)])
     if stop == -1:
         s = judge.System(Path(d) / "run.tpr")
         e = Engine(s, plant, seed, lists=lists)
@@ -86,6 +92,60 @@ def trial(d, tag, plant=None, steps=12, stop=0, seed=1):
         shutil.rmtree(d / f"trial_{tag}_judge_shadow", ignore_errors=True)
 
 
+def said(a, b):
+    def do(d):
+        text = (d / "out.txt").read_text()
+        assert re.search(a, text), a
+        (d / "out.txt").write_text(re.sub(a, b, text))
+    return do
+
+
+def left(**to):
+    """Another last state in run_stop.trr."""
+    def do(d):
+        end = list(files.read_trr(d / "run_stop.trr"))
+        end[0].update({k: f(end[0][k]) for k, f in to.items()})
+        files.write_trr(d / "run_stop.trr", end)
+    return do
+
+
+STOPPED = (                                                        # what is wrong with a run that has to stop, how, and its exit code
+    ("it ends with exit code 0", None, 0), ("it crashes", None, 139), ("it doesn't write its last good state", lambda d: (d / "run_stop.trr").unlink(), 1),
+    ("it leaves no frames", lambda d: (d / "run.trr").unlink(), 1), ("it stops 30 steps too early", said(r"in step (\d+)", lambda m: f"in step {int(m[1]) - 30}"), 1),
+    ("it stops 30 steps too late", said(r"in step (\d+)", lambda m: f"in step {int(m[1]) + 30}"), 1), ("it gives another reason", said("pull groups are", "a constraint is"), 1), ("it gives no reason", said("go on:", "go home:"), 1),
+    ("it sets another flag", said("=0x4", "=0x200"), 1), ("it sets one flag more", said("=0x4", "=0x204"), 1), ("its last state is 40 steps older than it says", left(step=lambda k: k - 40), 1),
+    ("its last state isn't finite", left(v=lambda v: np.where(np.arange(len(v))[:, None] == 5, np.float32(np.nan), v)), 1), ("its last state has no velocities", left(v=lambda v: 0 * v), 1),
+    ("a force in its files is wrong by 1 kJ/(mol nm)", lambda d: files.write_trr(d / "run.trr", [dict(f, f=f["f"] + np.float32(1) * (np.arange(len(f["f"])) == 7)[:, None]) for f in files.read_trr(d / "run.trr")]), 1))
+
+
+def stops(d, perfect, plants):
+    """A run that can't come to its end: the engine pulls two molecules apart until they are too far apart, and writes what V79 writes then. Yields (what, right?, result) for it and for copies with an error."""
+    name, work = d.name, d / "trial_stop"
+    shutil.rmtree(work, ignore_errors=True)
+    try:
+        for k in ("kit/cases", "good", "bad"):
+            (work / k / name).mkdir(parents=True)
+        shutil.copyfile(d / "run.tpr", work / "kit/cases" / name / "later.tpr")
+        e = Engine(judge.System(d / "run.tpr"))
+        e.step()
+        while max(e.q.extras[0].reach) <= 1 and e.s < 1000:
+            e.step()
+        last, good = e.s - 1, work / "good" / name / "later"
+        good.mkdir()
+        files.write_trr(good / "run.trr", e.frames[:last:100])
+        files.write_trr(good / "run_stop.trr", [e.frames[last // 100 * 100]])
+        (good / "out.txt").write_text(f"GMX5X_V79 STOP step={last // 100 * 100} failure_flags=0x4\nFatal error:\nThe run can't go on: a virtual site has no defined position, {follow.PULL}, or a FENE bond is\n"
+                                      f"longer than it can be in step {last} (after step {last // 100 * 100})\n")
+        for what, do, code in ([(None, None, 1)] if perfect else []) + (list(STOPPED) if plants else []):
+            shutil.rmtree(work / "bad" / name / "later", ignore_errors=True)
+            shutil.copytree(good, work / "bad" / name / "later")
+            if do:
+                do(work / "bad" / name / "later")
+            yield what, suite.stopped(name, work / "kit", work / "bad" / name, "later", [code])
+    finally:
+        shutil.rmtree(work)
+
+
 def main():
     a, book, found = sys.argv[1:], None, {}
     if "--json" in a:
@@ -105,6 +165,7 @@ def main():
         jobs += [(k, None, -1) for k in ("chains", "sites_mesh", "pr_semi", "pr_aniso", "groups", "intervals", "octahedron", "pull_plate", "long_cable", "cables", "frozen", "skew") if k in have and (not names or k in names)]
         jobs += [(k, None, j) for k in ("plain", "salts", "sites_mesh", "prism", "pr_aniso", "types512", "held_charges", "melt_2") for j in (-2, -3) if k in have and (not names or k in names)]
         jobs += [(k, None, -12) for k in ("plain", "salts") if k in have and (not names or k in names)]
+        jobs += [(k, None, j) for k in ("plain", "salts", "melt_2") for j in (-22, -23) if k in have and (not names or k in names)]
         jobs += [(p.system, p, p.stop) for p in ALLOWED if not names or p.system in names]
     if "plants" in what:
         jobs += [(p.system, p, p.stop) for p in PLANTS if not names or any(k in p.name or k == p.system for k in names)]
@@ -115,14 +176,15 @@ def main():
         files.room()
         t = time.time()
         title = p.name if p else "a perfect engine" + {-1: ", judged from frames 20 steps apart", -2: " with pair lists for ten steps", -11: ", only its second part", -12: ", stopped after 11 steps, with other pair lists after that",
-                                                       -3: " with pair lists for ten steps, judged from frames 20 steps apart"}.get(stop, f", stopped after {stop} steps" if stop else "")
+                                                       -3: " with pair lists for ten steps, judged from frames 20 steps apart", -22: " that makes new plans for its lists on the way",
+                                                       -23: " that makes new plans for its lists on the way, judged from frames 20 steps apart"}.get(stop, f", stopped after {stop} steps" if stop else "")
         if name not in have:
             print(f"??   {name}: {title}: no such system", flush=True)
             bad += 1
             continue
         try:
             large = judge.tpr.read(have[name] / "run.tpr").natoms > BIG
-            res = trial(have[name], f"{'p' if p else 's'}{k}", p, 2 if large else p.steps if p else 30 if stop == -2 else 12, stop)
+            res = trial(have[name], f"{'p' if p else 's'}{k}", p, 2 if large else p.steps if p else 30 if stop in (-2, -22) else 12, stop)
             ok, text = res.ok, res.text
         except Exception:                                          # noqa: BLE001
             ok, text = None, traceback.format_exc()
@@ -135,6 +197,16 @@ def main():
         print(f"{'ok  ' if right else 'BAD '} {name}: {title}: " + ("PASS" if ok else "ERROR" if ok is None else f"found by {len(fails)} checks: " + " | ".join(f[:110] for f in fails[:3])) + f" ({time.time() - t:.0f} s)", flush=True)
         if not right:
             print("     " + "\n     ".join(lines[-12:] if ok is None else lines), flush=True)
+    if i == 1 and "pull_prints" in have and (not names or "pull_prints" in names):
+        t = time.time()
+        for wrong, res in stops(have["pull_prints"], "perfect" in what, "plants" in what):
+            title, right = f"a run that has to stop: {wrong or 'a perfect engine'}", res.ok == (wrong is None)
+            good, bad = good + right, bad + (not right)
+            fails = [c for c in res.checks if not c.ok]
+            if wrong:
+                found[f"pull_prints: {title}"] = {"detected": not res.ok, "by": [c.name for c in fails]}
+            print(f"{'ok  ' if right else 'BAD '} pull_prints: {title}: " + ("PASS" if res.ok else f"found by {len(fails)} checks: " + " | ".join(f"{c.name}: {c.text}"[:110] for c in fails[:3])) + f" ({time.time() - t:.0f} s)", flush=True)
+            t = time.time()
     print(f"{good} of {good + bad} right", flush=True)
     if book:
         book.write_text(json.dumps(found, indent=1))

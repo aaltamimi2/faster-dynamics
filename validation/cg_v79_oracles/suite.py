@@ -336,8 +336,8 @@ def one_run(name, kit, folder, mode):
         elif mode == "takeover":
             want -= first["step"] - s.t.ir.init_step
             extra += handed_over(s, c, folder, first)
-        plans = [next(iter(lines_of(k.with_suffix(".log"))), "") or path_line(d) for k in parts]            # with another run input a second part makes new plans: judge each part by its own
-        recs = list(judge.steps(s, parts, [k.with_suffix(".edr") for k in parts] if mode not in ("steps", "restart", "silent") else None, lists=[judge.Lists.read(w) for w in plans], search=searches(plans[-1])))
+        plans = [pair_lists(d, k.with_suffix(".log")) for k in parts]                                       # with another run input a second part makes new plans: judge each part by its own
+        recs = list(judge.steps(s, parts, [k.with_suffix(".edr") for k in parts] if mode not in ("steps", "restart", "silent") else None, lists=plans))
         if mode == "signal" and recs:
             extra.append(Check("stopped by the signal", f"at step {recs[0]['step']}", yes(recs[0]["step"] > 0)))
             if (d / "again").is_dir():                             # the launcher once more, with the same command
@@ -407,15 +407,11 @@ def card_faults(d):
     return max(found, default=None)
 
 
-def pair_lists(d):
-    """The lists that the program names in its log; None if it takes all pairs without a list."""
-    return judge.Lists.read(path_line(d))
-
-
-def searches(line):
-    """Every how many steps the program looks for the neighbours anew and puts all beads into the box for that, from its line GMX5X_PATH; None if it doesn't say."""
-    n = re.search(r"\bsearch=(\d+)", line)
-    return int(n[1]) if n else None
+def pair_lists(d, log=None):
+    """The lists that the program names in the log of one part of a run (the first one): in its line GMX5X_PATH, and in a line GMX5X_PLANS for each new plan on the way."""
+    log = log or d / "run.log"
+    own = lines_of(log)
+    return judge.Plans.read(own[0] if own else path_line(d), lines_of(log if own else d / "out.txt", "GMX5X_PLANS "))
 
 
 def quiet(name, kit, folder, mode="quiet"):
@@ -427,32 +423,47 @@ def quiet(name, kit, folder, mode="quiet"):
         w = follow.Stretch(s, a, b["step"], lists)
         out.append(w.check(b))
         if mode == "aged":
-            out += judge.verdict(s, [judge.frame(s, a), judge.frame(s, b, w.made, lists)])
+            out += judge.verdict(s, [judge.frame(s, a), judge.frame(s, b, w.made, lists.at(b["step"]))])
     out.append(Check("comes to its last step", f"{fr[-1]['step']} of {s.t.ir.nsteps}", {"steps missing": (s.t.ir.nsteps - fr[-1]["step"], 0)}))
     return Result(f"{name} {mode}", f"{len(fr)} frames, {s.S['n']} beads", out)
 
 
-# Runs that can't come to their end: (step in which FP64 stops, the reason). pull_prints: a constant force pulls two molecules apart, until they are farther apart than GROMACS allows, 0.98 times half the shortest
-# length of the box that counts (max_pull_distance2). FP64 passes that in step 307, from the input on and from the last good state of the engine (step 300) on (25 December 2026). The engine has one flag and
-# one sentence for three causes (0x4: a site without a place, pull groups too far apart, a FENE bond too long); FP64 says which one it is
-STOPS = {("pull_prints", "later"): (307, "pull groups are further apart than 0.49 of the box")}
+# Runs that can't come to their end, the reason, and the engine's flags that go with it. pull_prints: a constant force pulls two molecules apart, until they are farther apart than GROMACS allows, 0.98 times half the
+# shortest length of the box that counts. no_atom_reference: a spring pulls two molecules to a distance that the box doesn't have, and the box shrinks. no_charge_5: one bead has 5 charges, and a constraint next
+# to it bursts after 49 steps. The engine has one flag and one sentence for three causes (0x4: a site without a place, pull groups too far apart, a FENE bond too long); FP64 says which one it is. A burst
+# constraint (0x2) may bring its warning (0x40000) and numbers that aren't finite (0x1) with it
+FAR, BURST = (follow.PULL, (0x4,)), (follow.HELD, (0x2, 0x3, 0x40002, 0x40003))
+STOPS = {("pull_prints", "later"): FAR, ("no_atom_reference", "later"): FAR, ("no_charge_5", "later"): BURST}
 
 
 def stopped(name, kit, folder, mode, codes):
-    """A run that has to stop (STOPS): within 10 steps of the one where FP64 stops, with a reason that covers FP64's, exit code 1, no other flag, and its last good state on the disk. What it wrote until then is judged."""
-    d, (step_, why) = folder / mode, STOPS[name, mode]
+    """A run that has to stop (STOPS): for that reason and no other, with exit code 1, and with its last good state on the disk. FP64 goes on from this state and has to end within 10 steps of the program and
+    for the same reason. A fixed step won't do: after some hundred steps each card has a path of its own (no_atom_reference on 25 December 2026: step 571 on one card, 2599 on another, and FP64 ends in the
+    same two steps from their states). What the program wrote until then is judged as usual, and in none of these frames the pull groups may be too far apart already."""
+    d, (why, allowed) = folder / mode, STOPS[name, mode]
     said = " ".join((d / "out.txt").read_text(errors="replace").split()) if (d / "out.txt").exists() else ""
-    at = re.search(r"The run can't go on: (.*?) in step (\d+)", said)
-    ok = bool(at and why in at[1] and abs(int(at[2]) - step_) <= 10 and codes == [1] and "failure_flags=0x4" in said.split())
-    checks = [Check("stops where FP64 does, with a reason that covers it", f"in step {at[2]}, FP64 in step {step_} ({why}): {at[1]}" if at else f"no reason given, exit code {codes}", yes(ok))]
+    at, flags = re.search(r"The run can't go on: (.*?) in step (\d+)", said), re.search(r"GMX5X_V79 STOP step=\d+ failure_flags=0x([0-9a-f]+)", said)
+    ok = bool(at and why in at[1] and codes == [1] and flags and int(flags[1], 16) in allowed)
+    checks = [Check("stops for the reason that it has to", f"in step {at[2]}: {at[1]}; exit code {codes}, flags 0x{flags[1] if flags else '?'}" if at else f"no reason given, exit code {codes}", yes(ok))]
     s = judge.System(kit / "cases" / name / f"{MODES[mode]}.tpr")
     fr = [f for f in files.read_trr(d / "run.trr") if f["x"] is not None] if (d / "run.trr").exists() else []
     end = [f for f in files.read_trr(d / "run_stop.trr")] if (d / "run_stop.trr").exists() else []
-    good = len(end) == 1 and end[0]["step"] <= step_ and all(end[0][k] is not None and np.isfinite(end[0][k]).all() for k in ("x", "v"))
+    good = len(end) == 1 and all(end[0][k] is not None and np.isfinite(end[0][k]).all() for k in ("x", "v"))
     checks.append(Check("last good state", f"step {end[0]['step']}" if end else "none written", yes(good)))
+    if good and at:
+        far = int(at[2]) - end[0]["step"]
+        there, because = follow.end(judge.System(kit / "cases" / name / f"{MODES[mode]}.tpr"), end[0], far + 11) if 0 <= far <= 300 else (None, "")
+        checks.append(Check("FP64 from that state ends there, too", f"in step {there}: {because}" if there is not None else f"no: it goes on for {far + 11} steps" if 0 <= far <= 300 else f"that state is {far} steps away",
+                            yes(there is not None and because == why and end[0]["step"] < there and abs(int(at[2]) - there) <= 10)))
     if not fr:
         return Result(f"{name} {mode}", "stops", [*checks, Check("frames until then", "none", yes(False))])
-    return Result(f"{name} {mode}", "stops as it has to", checks + judge.verdict(s, [judge.frame(s, f) for f in fr]))
+    recs, reach = [], [0.0]
+    for f in fr:
+        recs.append(judge.frame(s, f))
+        reach += [k for p in s.step.extras for k in getattr(p, "reach", ())]
+    if len(reach) > 1:
+        checks.append(Check("pull groups in the frames", f"at most {max(reach):.3f} of the distance at which GROMACS ends the run", {"distance": (max(reach), 1.0)}))
+    return Result(f"{name} {mode}", "stops as it has to", checks + judge.verdict(s, recs))
 
 
 def later(name, kit, folder):

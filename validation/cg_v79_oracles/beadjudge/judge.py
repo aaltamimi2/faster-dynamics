@@ -222,14 +222,16 @@ def frames_of(source, n):
 
 class Lists(NamedTuple):
     """Pair lists that a program uses for several steps: their radius, and every how many steps they are made anew (at multiples of that, and at the start).
-    charges: the same for lists of the charges, if they have some of their own, and the cutoff and splitting (1/nm) of the program's Ewald sum. The first two numbers are for Lennard-Jones then."""
+    charges: the same for lists of the charges, if they have some of their own, and the cutoff and splitting (1/nm) of the program's Ewald sum. The first two numbers are for Lennard-Jones then.
+    search: every how many steps the program looks for the neighbours anew; the lists of the charges count from the last search on."""
     radius: float
     every: int
     charges: tuple = None
+    search: int = None
 
-    @property
-    def periods(self):
-        return self.every, self.charges[1] if self.charges else self.every
+    def due(self, step):
+        """Does the program make the lists for Lennard-Jones and those of the charges in this step? It counts by the step alone, not from the start of the run."""
+        return step % self.every == 0, (step % self.search if self.search else step) % (self.charges[1] if self.charges else self.every) == 0
 
     @classmethod
     def read(cls, line):
@@ -237,14 +239,59 @@ class Lists(NamedTuple):
         a, b = (re.search(what + r"bricks=\S*?,r=([\d.]+),every=(\d+)", line) for what in ("(?<!charge)", "charge"))
         e = re.search(r" rcoulomb=([\d.]+) beta=([\d.]+)", line)
         b = (float(b[1]) - 5.1e-4, int(b[2]), *(map(float, e.groups()) if e else (0.0, 0.0))) if b else None
-        return cls(float(a[1]) - 5.1e-4, int(a[2]), b) if a else cls(math.inf, 1, b) if b else None
+        n = searches(line)
+        return cls(float(a[1]) - 5.1e-4, int(a[2]), b, n) if a else cls(math.inf, 1, b, n) if b else None
+
+
+def searches(line):
+    """Every how many steps the program looks for the neighbours anew and puts all beads into the box for that, from its line GMX5X_PATH; None if it doesn't say."""
+    n = re.search(r"\bsearch=(\d+)", line)
+    return int(n[1]) if n else None
+
+
+class Plans:
+    """The plans that one part of a run follows: the first one, and those that the program makes on the way when a list has no more room or the box has changed too much. V79.1 writes a line
+    GMX5X_PLANS step=N ... for each of these, in the form of GMX5X_PATH: from step N on the new lists hold, and they are made in that step. RC1 only counts them, so there the first plan stands for all."""
+
+    def __init__(self, lists, search=None, later=()):
+        """later: (step, lists, search) of each new plan, in the order in which the program made them: of two for the same step the second one holds."""
+        self.all = [(-math.inf, lists, search), *sorted(later, key=lambda k: k[0])]
+
+    @classmethod
+    def read(cls, path, later=()):
+        """path: the line GMX5X_PATH; later: the lines GMX5X_PLANS."""
+        return cls(Lists.read(path), searches(path), [(int(re.search(r"\bstep=(\d+)", w)[1]), Lists.read(w), searches(w)) for w in later])
+
+    def at(self, step):
+        """The lists that hold in this step (None: the program takes all pairs)."""
+        return self.now(step)[1]
+
+    def search(self, step):
+        return self.now(step)[2]
+
+    def now(self, step):
+        return [k for k in self.all if k[0] <= step][-1]
+
+    def begins(self, step):
+        """Is this the first step of a new plan?"""
+        return any(k[0] == step for k in self.all)
+
+    def due(self, step):
+        """Are new lists made in this step, for Lennard-Jones and for the charges?"""
+        k = self.at(step)
+        return (True, True) if k is None or self.begins(step) else k.due(step)
+
+
+def plans(k):
+    """What a caller may give as the lists of a part: nothing, one judge.Lists for all of its steps, or judge.Plans."""
+    return k if isinstance(k, Plans) else Plans(k)
 
 
 def as_seen(before, fr, begin, search):
     """The positions of the last step of a part as PLUMED has seen them. V79 puts all beads into the box when it reads out the state at the end of a part, and then PLUMED has already done its work; only in a
-    step that makes new lists (every search steps, counted from the first one of the part) it does so before. Whole edges of the box matter to variables that know no periodic images (NOPBC).
+    step that looks for the neighbours anew (the first one of the part, and all multiples of search) it does so before. Whole edges of the box matter to variables that know no periodic images (NOPBC).
     before: the frame of the step before; search: None if the frames show what PLUMED has seen."""
-    if search is None or before is None or fr["step"] != before["step"] + 1 or (fr["step"] - begin) % search == 0 or any(k is None for k in (before["x"], fr["v"])):
+    if search is None or before is None or fr["step"] != before["step"] + 1 or fr["step"] == begin or fr["step"] % search == 0 or any(k is None for k in (before["x"], fr["v"])):
         return fr["x"]
     d = fr["x"].astype(float) - before["x"] - fr["v"] * (fr["t"] - before["t"])
     return fr["x"] + (near(d, np.asarray(fr["box"], float)) - d)
@@ -252,9 +299,10 @@ def as_seen(before, fr, begin, search):
 
 def steps(sys_, source, edr=None, first=None, last=None, edge_ulps=3.0, on_step=None, lists=None, search=None):
     """Yields a record for each step that can be judged. A step that comes twice in a row is taken as the end of one part of the run and the start of the next: PLUMED starts anew there, too.
-    lists: the run has kept its lists over the steps it has written, so some pairs may be missing; a list of them if the parts of the run have plans of their own. search: see as_seen."""
+    lists: the run has kept its lists over the steps it has written, so some pairs may be missing: judge.Lists, or judge.Plans if it has planned anew on the way; a list of them if the parts of the run have
+    plans of their own. search: see as_seen; if it isn't given, what the plans say."""
     q, made = sys_.step, [None, None]
-    lists, *others = lists if isinstance(lists, list) and lists else [lists]
+    now, *others = map(plans, lists if isinstance(lists, list) and lists else [lists])
     en = {}
     for e in ([edr] if isinstance(edr, (str, Path)) else edr or []):
         en.update({int(k["step"]): k for k in (files.read_edr(e) if isinstance(e, (str, Path)) else [e])})
@@ -273,27 +321,26 @@ def steps(sys_, source, edr=None, first=None, last=None, edge_ulps=3.0, on_step=
                 raise JudgeError(f"step {s} is in the files twice, with different numbers")
             if q.plumed is not None:                                                     # the end of the first part belongs to it, the start of the second one to the next
                 sys_.ends.append(s * q.dt)
-                q.forces(s, as_seen(before, old, begin, search), fr["box"])
+                q.forces(s, as_seen(before, old, begin, search or now.search(s)), fr["box"])
                 q.plumed = q.plumed.again(s * q.dt)
             old, begin = {**old, "f": fr["f"]}, s
             made = [old, old]                                                                # the next part has made lists of its own
-            lists = others.pop(0) if others else lists
+            now = others.pop(0) if others else now
             continue
         if old is not None and s == old["step"] + 1 and all(f[k] is not None for f in (old, fr) for k in ("x", "v")):
             u = old["step"]
-            rec, ek = one(sys_, u, old, fr, ek if ek_step == u else None, en.get(u), edge_ulps, (made, lists) if lists and any(k is not old for k in made) else None)
+            rec, ek = one(sys_, u, old, fr, ek if ek_step == u else None, en.get(u), edge_ulps, (made, now.at(u)) if now.at(u) and any(k is not old for k in made) else None)
             ek_step = u + 1
             if on_step:
                 on_step(rec)
             yield rec
         elif old is not None:
             q.known = False
-        if lists:
-            made = [fr if old is None or s != old["step"] + 1 or s % every == 0 else k for k, every in zip(made, lists.periods)]
+        made = [fr if old is None or s != old["step"] + 1 or due else k for k, due in zip(made, now.due(s))]
         before, old, begin = old, fr, s if begin is None else begin
     if q.plumed is not None and old is not None and last is None:                        # PLUMED sees the last step as well
         sys_.ends.append(old["step"] * q.dt)
-        q.forces(old["step"], as_seen(before, old, begin, search), old["box"])
+        q.forces(old["step"], as_seen(before, old, begin, search or now.search(old["step"])), old["box"])
         q.plumed.close()
 
 

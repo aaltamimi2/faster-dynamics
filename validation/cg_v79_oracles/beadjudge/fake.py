@@ -19,7 +19,7 @@ SEARCH = 50                                                        # steps from 
 
 
 class Engine:
-    """plumed: a function (S, restart) -> plumed.Plumed. cpt: goes on from a checkpoint. lists: judge.Lists; it then leaves out every pair that a list of that radius doesn't hold."""
+    """plumed: a function (S, restart) -> plumed.Plumed. cpt: goes on from a checkpoint. lists: judge.Lists or judge.Plans; it then leaves out every pair that a list of that radius doesn't hold."""
 
     def __init__(self, sys_, plant=None, seed=1, plumed=None, cpt=None, lists=None):
         self.lists, self.made, self.honest = lists, [None, None], False                                             # honest: what a plant makes of the lists is what the program says about them
@@ -73,20 +73,21 @@ class Engine:
         self.x = x
 
     def step(self):
-        if self.q.plumed is not None and self.s > self.begin and (self.s - self.begin) % SEARCH == 0:
+        if self.q.plumed is not None and self.s > self.begin and self.s % SEARCH == 0:
             self.into_box()
         q, s, x, v, L = self.q, self.s, self.x.astype(float), self.v.astype(float), self.L.astype(float)
         moved = x + self.rng.uniform(-0.5, 0.5, x.shape) * float(np.spacing(f32(max(np.max(L), np.abs(x).max()))))          # rounding of the positions inside of the kernels
         bias, q.plumed = q.plumed, None
         r = q.forces(s, moved, L)
-        if self.lists is not None:
+        lists = judge.plans(self.lists)
+        if lists.at(s) is not None:
             old = [[], []]
-            for k, every in enumerate(self.lists.periods):
-                if self.made[k] is None or s % every == 0:
+            for k, due in enumerate(lists.due(s)):
+                if self.made[k] is None or due:
                     self.made[k] = r["x"], L
                 else:
                     old[k] = [self.made[k]]
-            gone, _ = fo.old_pairs(self.S, r["x"], L, self.P, self.lists, *old)
+            gone, _ = fo.old_pairs(self.S, r["x"], L, self.P, lists.at(s), *old)
             if len(gone):
                 fo.without(self.S, r, L, gone)
         self.act("force", s, x, L, r)

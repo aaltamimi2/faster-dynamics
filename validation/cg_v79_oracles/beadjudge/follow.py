@@ -19,19 +19,44 @@ import numpy as np
 
 from .bonded import near, rows, volume
 from .fake import Engine
-from .judge import Check, box_ulp, most, ulp
+from .judge import Check, box_ulp, most, plans, ulp
+from .pull import Pull
 from . import forces as fo
 
 FACTOR, TWINS, EDGE = 3.0, 10, 4e-6                                                         # EDGE in nm: twice as far as a bead gets from FP64 in a usual stretch
 NAMES = ("x rms", "x max", "v rms", "v max")
 
 
+PULL, HELD = "pull groups are further apart than 0.49 of the box", "a constraint can't be held"           # the program's own words for two reasons to end a run
+
+
+def end(sys_, state, most_steps):
+    """FP64 from a state that a program has written (step, x, v, box): the first step in which it can't go on, and why. (None, "") if it can for that many steps. A constraint can't be held: it is
+    10 % off after LINCS; where a molecule bursts that comes within a step or two of every other limit."""
+    q, S = sys_.step, sys_.S
+    x, v, L, ek = state["x"].astype(float), state["v"].astype(float), np.asarray(state["box"], float), None
+    pull = next((k for k in q.extras if isinstance(k, Pull)), None)
+    for s in range(state["step"], state["step"] + most_steps):
+        with np.errstate(all="ignore"):
+            r = q.forces(s, x, L)
+            if pull is not None and max(pull.reach, default=0.0) > 1:
+                return s, PULL
+            o = q.advance(s, x, v, L, ek, r, energies=False)
+        v, L, ek = o["v"], np.asarray(o["L"], float), o["ek"]
+        x = S["sites"].place(o["x"], L)
+        if not (np.isfinite(x).all() and np.isfinite(v).all()):
+            return s, "numbers that aren't finite"
+        if q.lincs is not None and np.abs(np.linalg.norm(near(x[q.lincs.j] - x[q.lincs.i], L), axis=1) / q.lincs.d - 1).max() > 0.1:
+            return s, HELD
+    return None, ""
+
+
 class Stretch:
-    """The FP64 path and its twins from one frame to a later step."""
+    """The FP64 path and its twins from one frame to a later step. lists: judge.Lists, or judge.Plans if the program has planned anew on the way."""
 
     def __init__(self, sys_, start, end, lists=None):
         q, S = sys_.step, sys_.S
-        self.sys, self.start, self.end, self.twins, self.lists, self.lost, self.first, self.widened = sys_, start["step"], end, 0, lists, 0, start, False
+        self.sys, self.start, self.end, self.twins, self.plans, self.lost, self.first, self.widened = sys_, start["step"], end, 0, plans(lists), 0, start, False
         self.cpt = {"x": start["x"], "v": start["v"], "L": start["box"], "s": start["step"], "booked": 0.0, "ek": None, "bv": q.bv, "pprev": q.pprev, "ratio": q.ratio,
                     "pull": [dict(p.seen) for p in q.extras]}
         least = np.full(sys_.nb, np.inf)                                                # smallest mass of each body: constraints hand a push on to the others in it
@@ -104,12 +129,13 @@ class Stretch:
             if r["edge"].any() and count:
                 push = (self.sys.sum(r["edge"]) * dt / least)[self.sys.body]
                 self.room += push * np.array([[(self.end - s) * dt], [1.0]])
-            if self.lists is not None:
-                for k, every in enumerate(self.lists.periods):                          # those for Lennard-Jones and those of the charges
-                    if s <= self.start + 1 or s % every == 0:                           # new lists for a frame, and perhaps again for the graphs that follow it: both are possible then
-                        new[k] = [(r["x"], L)] if s != self.start + 1 or s % every == 0 else [*new[k], (r["x"], L)]
+            lists, due = self.plans.at(s), self.plans.due(s)
+            if lists is not None:
+                for k in (0, 1):                                                        # those for Lennard-Jones and those of the charges
+                    if s <= self.start + 1 or due[k]:                                   # new lists for a frame, and perhaps again for the graphs that follow it: both are possible then
+                        new[k] = [(r["x"], L)] if s != self.start + 1 or due[k] else [*new[k], (r["x"], L)]
                         made[k] = {"step": s, "x": r["x"], "box": L}
-                k, _ = fo.old_pairs(S, r["x"], L, self.sys.P, self.lists, *(w if s > self.start and s % every else [] for w, every in zip(new, self.lists.periods)))
+                k, _ = fo.old_pairs(S, r["x"], L, self.sys.P, lists, *([] if s == self.start or d else w for w, d in zip(new, due)))
                 if len(k) and without:
                     fo.without(S, r, L, k)
                 elif len(k) and count:

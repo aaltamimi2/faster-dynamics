@@ -60,13 +60,16 @@ def main():
     s = judge.System(a.tpr)
     S, q = s.S, s.step
     text = Path(a.log).read_text(errors="replace") if a.log else ""
-    lists = judge.Lists.read((re.findall(r"^.*GMX5X_PATH .*$", text, re.M) or [""])[-1])
+    said = re.findall(r"^.*GMX5X_(?:PATH|PLANS) .*$", text, re.M)                       # the last start in the log, and the new plans that it made on the way
+    k = max((i for i, w in enumerate(said) if "GMX5X_PATH " in w), default=len(said))
+    plans = judge.Plans.read("".join(said[k : k + 1]), said[k + 1 :])
     fr, why = read(a.trr)
     if len(fr) < 2:
         raise SystemExit(f"{len(fr)} whole frames, then {why}")
     print(f"{S['n']} beads, steps {fr[0]['step']} to {fr[-1]['step']} ({len(fr)} frames), then: {why}")
-    print("lists: " + (f"radius {lists.radius + 5.1e-4:.3f} nm, new ones every {lists.every} steps" if lists else "every pair has to be there" + ("" if a.log else " (no log given)"))
-          + (f"; those of the charges {lists.charges[0] + 5.1e-4:.3f} nm, every {lists.charges[1]} steps" if lists and lists.charges else ""))
+    for n, lists, _ in plans.all:
+        print("lists: " + (f"radius {lists.radius + 5.1e-4:.3f} nm, new ones every {lists.every} steps" if lists else "every pair has to be there" + ("" if a.log else " (no log given)"))
+              + (f"; those of the charges {lists.charges[0] + 5.1e-4:.3f} nm, every {lists.charges[1]} steps" if lists and lists.charges else "") + (f"; from step {n} on" if n > 0 else ""))
     for w in re.findall(r"^.*(?:STOP|card_faults|constraint_warnings|REFUSE).*$", text, re.M)[-4:]:
         print("log:", w.strip()[:300])
 
@@ -75,7 +78,7 @@ def main():
     thermal = np.sqrt(3 * fo.BOLTZ * s.T / np.where(q.has, q.m, 1.0))
     first, speeds = None, {f["step"]: np.linalg.norm(f["v"], axis=1) / thermal * q.has for f in fr if f["v"] is not None}
     try:
-        for r in judge.steps(s, fr, lists=lists):
+        for r in judge.steps(s, fr, lists=plans):
             bad = [c for c in judge.verdict(s, [r]) if not c.ok]
             z, f = r["force"], r.get("file_force")
             v = speeds[r["step"] + 1]

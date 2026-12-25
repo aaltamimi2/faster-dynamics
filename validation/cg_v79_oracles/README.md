@@ -8,7 +8,7 @@ FP64 physics for everything the universal loop takes, written from the formulas 
 | `systems.py`, `catalog.py` | small systems of synthetic beads, one for each group of features; no file from anywhere is needed |
 | `mixtures.py` | random mixtures of molecules, settings, boxes and ensembles |
 | `against_stock.py` | is the judge right? Against GROMACS 2021.7 in double and the 2026 line in single precision, at most two steps on the CPU |
-| `selftest.py`, `plants.py` | does it pass a perfect engine, and does it find planted errors? |
+| `selftest.py`, `plants.py` | does it pass a perfect engine, and does it find planted errors? Also in a run that has to stop |
 | `suite.py`, `refused.py` | runs V79 on all systems and judges it; also inputs that V79 has to refuse |
 | `diagnose.py` | a run that stopped: which step was the first wrong one, which bead, which force? For a trajectory with x, v and f of every step up to the stop |
 | `options.py` | 109 inputs, each with one setting or one line of the topology changed: V79 has to refuse it with the reason or to be right at every step. Nothing may be left out silently. Five of them need a file besides the run input (a table or a density map); it is written, too, otherwise mdrun itself stops before it asks V79 |
@@ -47,8 +47,9 @@ box has become too small for V78. The state has to be as close to FP64 as after 
 
 A step that writes a frame normally gets new pair lists, so its forces say nothing about lists that have aged. Where every step is written, `GMX5X_OUTPUT_KEEPS_LISTS=1` leaves the lists alone, and the
 judge asks the log whether that has worked (`searches=`). Which pairs such a list may lack depends on its radius, and that comes from the log of the same part of the run: a second part with another run
-input makes a plan of its own (`no_nested_site` on 25 December: first 1.281 nm for ten steps, then 1.213 nm for seven). If the engine plans anew in the middle of a part, the log doesn't name the new
-radius; the judge then goes on with the old one. One more run (`silent`) writes nothing at all in its first part and works in graphs, as production does. Where it stops, it has to have the same
+input makes a plan of its own (`no_nested_site` on 25 December: first 1.281 nm for ten steps, then 1.213 nm for seven). If the engine plans anew in the middle of a part, V79.1 writes a line
+`GMX5X_PLANS step=N ...` in the form of `GMX5X_PATH`, and from step N on the judge takes the radius and the intervals from there. RC1 only counts such plans (`new_plans=`); the judge then goes on with
+the old ones. One more run (`silent`) writes nothing at all in its first part and works in graphs, as production does. Where it stops, it has to have the same
 x, v and box as the run that was judged step by step, to the last bit; only beads that the end of a part puts back into the box are rounded once more. So what the judge says about each step holds for a
 run without output, too. The contract (section 6) promises these bits if all forces are on the engine's grid. If the bits differ, it is an error, except in the following cases, where the state has to be
 as close to FP64 as after any other stretch (with PLUMED: as close to the run that wrote every step). The first three were seen on a card on 25 December 2026:
@@ -70,8 +71,10 @@ A minimization (`refused/steep.tpr`) isn't counted if `gmx` made the run: GROMAC
 One run (`later`) is 5,000 steps long and writes eleven frames (fewer above 20,000 beads). Each of them is judged by itself: forces, sites, constraints, all energies and the pressure. Some errors need
 thousands of steps with the same plans to show: V79 once lost pairs in half-empty boxes only after 5,400 steps. Not with PLUMED, whose bias no single frame tells (there the run with a SIGTERM does it),
 and not for the systems in `RUNS_AWAY`, whose boxes or pulled molecules run away. That list comes from GROMACS itself: its CPU code ran 52 of the systems for 5,000 steps (those that get a SIGTERM for 100,000).
-`pull_prints` can't come to its end, either (`suite.STOPS`): a constant force pulls two molecules apart, and in step 307 of an FP64 run they are farther apart than GROMACS allows. There the engine has to
-stop within 10 steps of that one, with a reason that covers FP64's, exit code 1 and its last good state on the disk, and what it has written until then has to be right.
+`pull_prints` can't come to its end, either (`suite.STOPS`): a constant force pulls two molecules apart until they are farther apart than GROMACS allows. There the engine has to stop with a reason that
+covers this one, with exit code 1 and its last good state on the disk. FP64 goes on from that state and has to end within 10 steps of the engine, for the same reason. The step itself isn't fixed, because
+after some hundred steps each card has a path of its own: `no_atom_reference`, one of the inputs that V78 refused, ended in step 571 on one card and in step 2,599 on another, and FP64 ended in the same two
+steps. What the engine has written until then has to be right.
 
 The engine works in stretches of 100 steps and makes new plans in between if the box has changed. Nine systems therefore run 130 steps. In `stretch` each edge grows by
 about 2 % at every coupling, in `squeeze` and `bias_squeeze` it shrinks by 2.6 % at the first one and by less later.

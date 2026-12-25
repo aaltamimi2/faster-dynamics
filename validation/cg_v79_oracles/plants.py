@@ -7,7 +7,7 @@ from typing import Callable
 
 import numpy as np
 
-from beadjudge import forces as fo, noise, step
+from beadjudge import forces as fo, judge, noise, step
 from beadjudge.bonded import TERMS, edges, near, pairs14, rows
 from beadjudge.fake import pair_force, pairs_between
 from beadjudge.forces import ewald_beta, force_switch
@@ -1166,6 +1166,21 @@ for stop_, how_ in ((-2, ""), (-3, ", seen from frames 20 steps apart")):
 def _(e):
     if e.lists.every == 7:                                         # the plan of the second part
         shorter(e, 0.03)
+
+
+def later_plan(e, **what):
+    """Changes the plan that the engine makes on the way."""
+    (_, first, _), (n, later, _) = e.lists.all
+    e.lists = judge.Plans(first, None, [(n, later._replace(**what), None)])
+
+
+for stop_, how_ in ((-22, ""), (-23, ", seen from frames 20 steps apart")):
+    plant(f"after new plans on the way the pair lists end 0.03 nm earlier than the program says{how_}", "plain", "input", 30, stop=stop_)(lambda e: later_plan(e, radius=e.lists.at(13).radius - 0.03))
+
+
+@plant("new plans on the way, with lists that end 0.05 nm earlier, and the program doesn't say so", "plain", "input", 30, stop=-2)
+def _(e):
+    e.lists = judge.Plans(e.lists, None, [(13, e.lists._replace(radius=e.lists.radius - 0.05), None)])
 
 
 @plant("the lists of the charges are planned for 2.5 times the energy that they may lose, and the program says so", "melt_2", "input", 30, stop=-2)
