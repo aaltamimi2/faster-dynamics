@@ -74,6 +74,7 @@ inline void notePulling(System& s)
         const std::string     name = "pull coordinate " + std::to_string(c + 1) + ": ";
         const int             axes = int(k.vec[0] != 0.0) + int(k.vec[1] != 0.0) + int(k.vec[2] != 0.0);
         if (k.groups > 2 && k.group[0] == 0 && k.geometry != PullGeometry::DirectionRelative) s.notes.push_back(name + "only its first vector starts at the origin, as the manual says; GROMACS measures the others from there, too");
+        if (k.geometry == PullGeometry::DirectionRelative) s.notes.push_back(name + "the two groups that give the direction only get the forces that turn it; GROMACS adds a second one to them that was never set");
         if (k.geometry == PullGeometry::Cylinder && (axes != 1 || k.vec[0] + k.vec[1] + k.vec[2] < 0.0))
             s.notes.push_back(name + "the radial forces are the slope of the energy; those of GROMACS are only right if vec is the positive x, y or z axis");
     }

@@ -12,9 +12,12 @@
 
 #ifdef __CUDACC__
 #    define KIRA_HD __host__ __device__ __forceinline__
-#    define KIRA_UNROLL _Pragma("unroll")
 #else
 #    define KIRA_HD inline
+#endif
+#ifdef __CUDA_ARCH__ // the host's compiler doesn't know this hint and warns
+#    define KIRA_UNROLL _Pragma("unroll")
+#else
 #    define KIRA_UNROLL
 #endif
 
