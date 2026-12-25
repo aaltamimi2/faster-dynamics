@@ -18,6 +18,7 @@ RELEASE is a folder:
                               GMX5X_NATIVE complete of all starts as "path", "path_end" and "complete"
     speed/CARD.json           paired timing against the last release
     speed/CARD.classic.json   the same with GMX5X_LOOP=classic, for the boxes named under safer_loop
+    speed/CARD.repeats.json   boxes timed again because the rounds of one engine differed by more than 1 % (also CARD.classic.repeats.json)
     workflow/CARD.json        qualify.py: whole workflows of all archetypes
     plumed/CARD.json          plumed_kit.py check: "plumed" {"version", "libtorch"}, cases with "script_sha256", "path_end" (one line per start) and "checks" {name: {"value", "limit"}}
     refusals/*.json           inputs that the engine has to refuse: "tpr_sha256", "exit_code", "reason", "files_written"
@@ -41,6 +42,7 @@ Rules
     and a mix-up that fills no list shows at most as a warning. So the long runs may have neither warnings nor new lists of this kind (new_plans). Those for a box that has changed its size (new_boxes) are harmless.
   - GMX5X_LOOP=auto leaves V78's loop where its lists could run full, and V79's own loop can be slower. For boxes of V78's benchmark that gate_spec.json names (safer_loop) the floor of the speed counts for the
     run with GMX5X_LOOP=classic; the speed with auto has to be there as well and is printed beside it (NEON, 2026-12-25). In any other box a slower auto fails.
+  - If a box was timed again, all rounds of both timings count, by their median. Which boxes are timed again depends on the scatter of either engine, never on who was faster.
   - A failed number may be accepted by a ruling in release.json: {"check": exact name, "by": who, "why": reason}. It stays visible in the verdict.
 """
 import argparse
@@ -50,6 +52,7 @@ import json
 import math
 import pathlib
 import re
+import statistics
 import sys
 
 HERE = pathlib.Path(__file__).resolve().parent
@@ -341,17 +344,27 @@ class Gate:
     def own_loop(self, row):
         return any(path_line(leg["path_end"]).get("loop") == "universal" for leg in row["variants"][self.engine]["leg_metas"])
 
-    def timed(self, where, row, last, asked="auto"):
+    def timed(self, got, receipt, name, last, asked="auto"):
         """How many times as fast as the last release this engine is in one box. None: nothing to compare. asked: the setting of GMX5X_LOOP that the receipt has to show."""
-        new, old = row["variants"].get(self.engine), row["variants"].get(last)
-        if not self.tell(f"{where}: measured", new, "no measurement"):
-            return None
-        for leg in new["leg_metas"]:
-            self.chain(f"{where}/{leg['round']}-{leg['leg']}", leg["path_end"])
-        if self.engine in self.spec["speed"]["names_loop"]:
-            said = sorted({path_line(leg.get("route_line")).get("asked", "nothing") for leg in new["leg_metas"]})
-            self.tell(f"{where}: GMX5X_LOOP", said == [asked], f"asked for {' and '.join(said) or 'nothing'}, it has to be {asked}")
-        return old["us_per_step_med"] / new["us_per_step_med"] if old and row.get("compare", True) else None
+        news, olds = [], []
+        for part in (receipt, f"{receipt}.repeats"):
+            where, row = f"speed/{part}/{name}", next((q for q in got.get(part, {"rows": []})["rows"] if q["id"] == name), None)
+            if row is None and part != receipt:                # not timed again
+                break
+            new, old = (row["variants"].get(e) if row else None for e in (self.engine, last))
+            if not self.tell(f"{where}: measured", new and (old or part == receipt), "no measurement"):          # the last release may not know a new box, but a repeat is one of both
+                return None
+            for leg in new["leg_metas"]:
+                self.chain(f"{where}/{leg['round']}-{leg['leg']}", leg["path_end"])
+            if self.engine in self.spec["speed"]["names_loop"]:
+                said = sorted({path_line(leg.get("route_line")).get("asked", "nothing") for leg in new["leg_metas"]})
+                self.tell(f"{where}: GMX5X_LOOP", said == [asked], f"asked for {' and '.join(said) or 'nothing'}, it has to be {asked}")
+            if not old or not row.get("compare", True):
+                return None
+            news.append(new)
+            olds.append(old)
+        us = [q[0]["us_per_step_med"] if len(q) == 1 else statistics.median(u for v in q for u in v["us_per_step_legs"]) for q in (olds, news)]
+        return us[0] / us[1]
 
     def speed(self):
         want, got, last = self.spec["speed"], self.receipts("speed"), self.release.get("previous_engine")
@@ -359,17 +372,18 @@ class Gate:
             self.tell(f"speed/{card}: receipt", card in got, "none")
         for card, r in got.items():
             self.image(f"speed/{card}", r)
-            if card.endswith(".classic"):                      # read together with the main receipt of the card
+            if "." in card:                                    # read together with the main receipt of the card
+                self.tell(f"speed/{card}: name", card.split(".", 1)[1] in ("classic", "repeats", "classic.repeats") and card.split(".")[0] in got, "nothing reads a receipt with this name")
                 continue
-            ratios, beside = {}, ""
+            ratios, beside, twice = {}, "", {row["id"] for q in (f"{card}.repeats", f"{card}.classic.repeats") for row in got.get(q, {"rows": []})["rows"]}
             for row in r["rows"]:
                 name, where = row["id"], f"speed/{card}/{row['id']}"
-                ratio = self.timed(where, row, last)
+                ratio = self.timed(got, card, name, last)
                 if ratio and name in want["safer_loop"] and self.own_loop(row):
                     beside += f", {name} with auto {ratio:.2f}"
                     where = f"speed/{card}.classic/{name}"
-                    row = next((q for q in got.get(f"{card}.classic", {"rows": []})["rows"] if q["id"] == name), {"variants": {}})
-                    ratio = self.timed(where, row, last, "classic")
+                    row = next((q for q in got.get(f"{card}.classic", {"rows": []})["rows"] if q["id"] == name), None)
+                    ratio = self.timed(got, f"{card}.classic", name, last, "classic")
                     self.tell(f"{where}: loop", ratio and not self.own_loop(row), f"this has to be a run in the loop of {last}, next to {last} itself")
                 if ratio:
                     ratios[name] = ratio
@@ -377,6 +391,7 @@ class Gate:
             if self.tell(f"speed/{card}: rows compared", len(ratios) >= want["rows"], f"{len(ratios)} of {want['rows']}"):
                 mean = math.exp(sum(map(math.log, ratios.values())) / len(ratios))
                 self.tell(f"speed/{card}: mean", mean >= want["card_mean"], f"{mean:.3f}, at least {want['card_mean']}")
+                beside += f", timed again: {', '.join(sorted(twice))}" if twice else ""
                 self.lines.append(f"speed      {card:9s} {len(ratios)} systems, {mean:.3f} times {last} (slowest {min(ratios.values()):.3f}){beside}")
         self.known("speed", got, lambda r: {row["id"] for row in r["rows"]})
 

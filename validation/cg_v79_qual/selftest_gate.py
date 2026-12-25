@@ -293,6 +293,21 @@ def main():
         test(name, code == 1 and any(line.startswith("FAIL") and need in line for line in text.splitlines()), text)
     code, text = slower_box("R03")
     test("auto is slower in a box that nobody has named", code == 1 and "speed/a100/R03: 0.741 times" in text, text)
+    def noisy_box(new=(20.0, 20.1), end=CLASSIC, image=IMAGE, name="a100.repeats", route=AUTO):
+        """R03 was disturbed in one round of V79, 21 instead of 20 us per step, and has been timed again."""
+        q = release()
+        legs = lambda med, us, end=CLASSIC, route=AUTO: {"us_per_step_med": med, "us_per_step_legs": list(us), "leg_metas": [{"round": 0, "leg": "long", "path_end": end, "route_line": route}]}
+        q["speed/a100.json"]["rows"][3]["variants"] = {"v79": legs(21.0, (20.0, 22.0)), "v78": legs(20.0, (20.0, 20.0))}
+        if name:
+            q[f"speed/{name}.json"] = {"sifs": {"v79": {"sha256": image}}, "rows": [{"id": "R03", "variants": {"v79": legs(20.05, new, end, route), "v78": legs(20.1, (20.1, 20.1))}}]}
+        return gate(q)
+    code, text = noisy_box()
+    test("box with a disturbed round, timed again", code == 0 and "timed again: R03" in text, text)
+    for name, need, how in (("the same without the repeat", "speed/a100/R03: 0.952 times", {"name": None}), ("the repeat shows that it's really slower", "speed/a100/R03: 0.9", {"new": (21.0, 21.1)}), ("the repeat ended with a flag", "speed/a100.repeats/R03/0-long: path", {"end": CLASSIC.replace("0x0", "0x4")}),
+                            ("repeat of another image", "speed/a100.repeats: image", {"image": OTHER}), ("repeat with the loop set by hand", "speed/a100.repeats/R03: GMX5X_LOOP", {"route": BY_HAND}), ("timing under a name that nothing reads", "speed/a100.second: name", {"name": "a100.second"}),
+                            ("repeat of a card without a receipt", "speed/a30.repeats: name", {"name": "a30.repeats"})):
+        code, text = noisy_box(**how)
+        test(name, code == 1 and any(line.startswith("FAIL") and need in line for line in text.splitlines()), text)
     c = CARDS[-1]
     for name, part, now in (("part of LYRA's kit from one card only", "d", None), ("first part of LYRA's kit from one card only", "a", None), ("part of LYRA's kit without a case", "b_2", (c, {})), ("part of LYRA's kit under a name that is no card", "c_2", (f"kit2_{c}", None))):
         r = release()
