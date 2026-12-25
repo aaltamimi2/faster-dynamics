@@ -23,10 +23,14 @@ Build **`CG-V79`** as a universal, peer-reviewed-grade Martini 3 (and standard M
 
 ## 3. Lane Ownership & Deliverables
 
-### `ORION` (`:0.11`) — Interface Contract, Single-Chain Step Loop, Auto-Replan, Triclinic Geometry & 64-Bit `1M–2M` Scaling
+### `ORION` (`:0.11`) — Interface Contract, Single-Chain Step Loop, Auto-Replan, Triclinic Geometry, Native PLUMED Bridge & 64-Bit `1M–2M` Scaling
 - **Step 0 (Lock First with `ATLAS`, `SOLIS`, `KIRA`):** Author and lock `docs/CG_V79_INTERFACE_CONTRACT.md` + shared types/headers, integrating the feature matrix and design study from `.work/cg_v79_planning/`.
 - Port `AA-v3`'s **dynamic box-aware auto-replan** (eliminating manual `EXTRA_BRICKS` and equilibration box-shrink stops).
 - Implement **triclinic periodic box geometry** (lower-triangular `H`, rhombic dodecahedron, hexagonal prism) across planner, PBC wrapping, and host/device state.
+- **Native GPU + PLUMED `2.9+` Bridge (`gmx mdrun -plumed plumed.dat`, zero full-CPU fallback):**
+  - Support ALL lab PLUMED scripts verbatim (`METAD`, `WT-METAD` `BIASFACTOR` + `WALKERS_DIR` multi-walker, `OPES_METAD`, `PYTORCH_MODEL .ptc` ML-CVs via CPU `libtorch`, `UPPER_WALLS`/`LOWER_WALLS`, `COORDINATION`, `GYRATION`, `ZDISTANCES`, `WHOLEMOLECULES`, `CUSTOM`/`MATHEVAL`).
+  - Sparse active-atom GPU<->PLUMED bridge (`prepareCalc` / `getFullList` gather -> pinned D2H right before single sequential GPU force stream -> concurrent host CPU `plumed_cmd("calc")` with `PLUMED_NUM_THREADS` / CPU `libtorch` -> scatter bias forces H2D into `fNb` + add exact `3×3` bias virial `setVirial` into GPU virial before `stepKernel`).
+  - Honor `isEnergyNeeded`, `setStopFlag`, `RESTART`/`-cpi`/`SIGTERM -> 99 -> auto-resume` (`HILLS`/`COLVAR`/`WALKERS_DIR` continuity), and stride-aware multi-step GPU graph replay between active PLUMED steps (`prepareDependencies`).
 - Audit and upgrade all host/device offsets and pair counters to **64-bit** (`1M–2M` beads) with fail-closed bounds checks and single-chain CUDA graph validation (`roots==1 && edges+1==nodes`).
 
 ### `ATLAS` (`:0.9`) — Universal `512`-Type Nonbonded, Arbitrary Cutoffs, Triclinic SHD Bricks & Scalable Charge Pairs
@@ -38,7 +42,7 @@ Build **`CG-V79`** as a universal, peer-reviewed-grade Martini 3 (and standard M
 ### `SOLIS` (`:0.8`) — Scalable Custom 3D PME (`12³–256³`), Triclinic Reciprocal Lattice, Net-Charge Correction & Universal Coupling
 - Port `AA-v3`'s scalable custom multi-radix 3D PME (`12³–256³`, `0`-spill `sm_70–sm_90`, zero `cuFFT`, arbitrary `> 16,384` charges) to `CG-V79`.
 - Add **triclinic reciprocal lattice (`H^{-T}`)**, **non-zero net-charge background energy & virial**, arbitrary reaction-field `epsilon_rf`, and unified direct-vs-mesh cost planner.
-- Expand thermal/pressure/COM coupling to **`1..8` temperature groups** (`V-rescale`), **`1..4` COM groups** (`linear`/`none`), **isotropic + semi-isotropic** `C-rescale` (stock GROMACS `2026.4` `grompp` refuses anisotropic `C-rescale`), and **isotropic + semi-isotropic + anisotropic** `Parrinello-Rahman` and `Berendsen` (equilibration and parameter-fitting workflows).
+- Expand thermal/pressure/COM coupling to **`1..8` temperature groups** (`V-rescale`), **`1..4` COM groups** (`linear`/`none`), **isotropic + semi-isotropic** `C-rescale` (stock GROMACS `2026.4` `grompp` refuses anisotropic `C-rescale`), and **isotropic + semi-isotropic + anisotropic** `Parrinello-Rahman` and `Berendsen` (equilibration and parameter-fitting workflows), including exact incorporation of PLUMED's external `3×3` bias virial (`setVirial`) into NPT pressure/box updates.
 
 ### `KIRA` (`:0.7`) — Complete Martini 3 Bonded, `[ pairs ]`, Virtual Sites, Flexible LINCS, Restraints & Graph Partitioning
 - Add **`[ pairs ]` (`LJ-14`, funcs 1 & 2)** for native-contact / cross-linked bead networks.
@@ -50,10 +54,14 @@ Build **`CG-V79`** as a universal, peer-reviewed-grade Martini 3 (and standard M
 - Extend COM pulling beyond 1D umbrella (distance/direction/cylinder/flat-bottom, umbrella + constant-force) and scope `walls` / `freeze` groups cleanly.
 
 ### `LYRA` (`:0.4`) — Independent FP64 Oracle & Mutation Suite (`validation/cg_v79_oracles/`)
-- Build an independent FP64 oracle judge covering every new `CG-V79` primitive: `512`-type LJ, arbitrary cutoffs/modifiers/`DispCorr`, triclinic boxes, `> 16k` scalable charges & net-charge background, `ReB` (angle 10), `[ pairs ]`, concurrent dihedrals (`1,2,3,4,5,9,11`), `vsites3`/`vsites4`/`vsitesn`, `fbposres`/position/dihedral restraints, flexible `lincs-order`/`lincs-iter`, graph-partitioned large bead networks, multi-group coupling, and `1M`-bead scale, with planted-error mutation tests (CPU-only while `RC4` closes).
+- Build an independent FP64 oracle judge covering every new `CG-V79` primitive: `512`-type LJ, arbitrary cutoffs/modifiers/`DispCorr`, triclinic boxes, `> 16k` scalable charges & net-charge background, `ReB` (angle 10), `[ pairs ]`, concurrent dihedrals (`1,2,3,4,5,9,11`), `vsites3`/`vsites4`/`vsitesn`, `fbposres`/position/dihedral restraints, flexible `lincs-order`/`lincs-iter`, graph-partitioned large bead networks, multi-group coupling, `1M`-bead scale, and **step-by-step PLUMED `2.9+` parity** (`2D METAD`, `1D WT-METAD` + `WALKERS_DIR` multi-walker restart, `PYTORCH_MODEL .ptc` ML-CV + `UPPER/LOWER_WALLS`, `OPES_METAD`, NPT bias-virial exactness, `SIGTERM -> 99 -> auto-resume`), with planted-error mutation tests (CPU-only while `RC4` closes).
 
 ### `VERA` (`:0.3`) — Universal Qualification Suite, Release Gate & Multi-Archetype Benchmark Harness
-- After completing the `5-min` `SURF1123` trial-90 verification for `RC4`, build the `CG-V79` universal qualification harness, `cg_v79_release_qual_gate.py`, and sanitized multi-archetype benchmark suite (leveraging `.work/cg_v79_planning/stress_suite/generate_martini3_stress_suite.py`; CPU-only until `RC4` closes).
+- After completing the `5-min` `SURF1123` trial-90 verification for `RC4`, build the `CG-V79` universal qualification harness, `cg_v79_release_qual_gate.py`, and sanitized multi-archetype benchmark suite (leveraging `.work/cg_v79_planning/stress_suite/generate_martini3_stress_suite.py` plus PLUMED `METAD` / `WT-METAD` / `PYTORCH_MODEL` regression harnesses; Stock equilibration & GPU runs strictly on cheap Vast.ai under `VAST_LEASE_CG_V79.json`).
+
+### `NOVA` (`:0.5`) — Container Build (`PLUMED 2.9+` + `libtorch`) & Cheap Vast Lease Operator
+- Bake **PLUMED `2.9+` (`--enable-modules=all` + CPU `libtorch` for `PYTORCH_MODEL`)** cleanly into the single-SHA `CG-V79` `.sif` container (reference host build: `/home/aaltamimi2/plumed/bin/plumed`).
+- Serve as single-operator Vast.ai lease executor under `/home/aaltamimi2/gmx5x-lab/VAST_LEASE_CG_V79.json` (`$5.00` total cumulative cap, immediate `gone ×2` destroy).
 
 ### `OPUS` (`:0.2`) — Energy Drift & Stock Parity (Joins Post-`RC4`)
-- Finishes `CG-V78 RC4` `#3b` (`8` kits + `270k` neutral) tonight first, then joins `CG-V79` to build the multi-archetype energy-drift and stock-parity suite (`validation/cg_v79_drift/`).
+- Finishes `CG-V78 RC4` `#3b` (`8` kits + `270k` neutral) + `V77`/`RC4` `row 113` `direct` checks tonight first, then joins `CG-V79` to build the multi-archetype energy-drift and stock-parity suite (`validation/cg_v79_drift/`, including PLUMED NPT bias-virial drift/parity).
