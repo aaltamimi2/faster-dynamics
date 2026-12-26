@@ -47,7 +47,7 @@ Energy minimization (`steep`, `cg`, `l-bfgs`) and `-rerun` run with stock's code
 
 - PLUMED computes on the CPU while the GPU computes the forces, and only the beads that it asks for are copied. Steps without work for PLUMED cost nothing extra, so a `STRIDE` for biases helps where the method allows one.
 - PLUMED takes as many threads as `-ntomp` says. The launcher's default is 1; `OMP_NUM_THREADS=4` in front of it gives four.
-  `-ntomp 4` alone ends with an error, because the launcher has set `OMP_NUM_THREADS` to 1 by then. With one thread a restarted run has the same bits as one that never stopped.
+  `-ntomp 4` alone ends with an error, because the launcher has set `OMP_NUM_THREADS` to 1 by then. With one thread in a rectangular box, a restarted run has the same bits as one that never stopped; in tilted boxes (dodecahedron, octahedron, ...) a restarted run can differ in the last bits (both are equally right; CG-V79.1 cures it).
   With more threads the last digits differ, which is harmless.
 - `HILLS`, `COLVAR`, grids and `WALKERS_DIR` go on at a restart. The script stays the same, `RESTART` isn't needed.
 - If a script wants to end the run (`COMMITTOR`), the next step is the last one: last frame, checkpoint, `confout.gro`, exit code 0. If PLUMED fails, for example because a variable leaves its grid,
@@ -61,6 +61,7 @@ Energy minimization (`steep`, `cg`, `l-bfgs`) and `-rerun` run with stock's code
 - With pulling and `-deffnm`, stock's own rule applies: name the files with `-px md_pullx.xvg -pf md_pullf.xvg`, otherwise a restart can't append to them.
 - A checkpoint can be continued on another kind of card, with the launcher's option `--allow-arch-mismatch`. The run is then as good, but not the same bit for bit.
 - Checkpoints hold the plan of the lists, so large boxes lose no time with them. `GMX5X_PLAN_LIFE=0` makes a new plan at every checkpoint, which only helps if the structure changes quickly.
+- If a run stops at a checkpoint because no new plan for its lists fits, restart it from the last checkpoint with `GMX5X_PLAN_LIFE=1000000000`. If it stops at the start, restart it with `GMX5X_CHARGES=all`.
 
 ## Compared with stock GROMACS
 
