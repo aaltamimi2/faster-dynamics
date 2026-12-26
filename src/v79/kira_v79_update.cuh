@@ -482,7 +482,7 @@ __device__ __forceinline__ bool moveBlock(const State& st, const Step& k, const 
             {
                 const int kind = q.a[0] >> 10;
                 q.a[0] &= 1023;
-                if (kind != kNoTerm) tie<Full, false>(Kind(kind), beadsOf(Kind(kind)), q.p, BeadsInBlock<Tilted>{ sm, st, step, q, push }, sums);
+                if (kind != kNoTerm) tie<Full, false>(Kind(kind), beadsOf(Kind(kind)), q.p, BeadsInBlock<Tilted>{ sm, st, step, q, push }, sums, Full && k.couple.pressure);
                 n += kUpdateBlock;
                 if (n < end) q = U.terms[n];
             }

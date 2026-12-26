@@ -285,7 +285,8 @@ Whoever can take one of these later says so, and the line goes.
 - `GMX5X_PATH` names every choice. Switches for tests force the rare ways in small systems: table of 512 types, mesh, rows for large networks, two and more bricks per multiprocessor, one overflow.
   `GMX5X_SEARCH=N`: a new order of beads and charges every N steps, or as soon after that as the inner lists end; never less often than planned. For long runs that count sorts (VERA's gate).
 - The loop is built for the CPU emulator from the first day (section 2), so each lane can test its part inside the real loop.
-- We differ from stock on purpose in two places. Pulling with `direction-relative`: stock never sets `force23` for this geometry, so groups 3 and 4 and the virial get what an earlier coordinate has left in memory;
+- We differ from stock on purpose in three places. Dihedrals within 4.9e-4 nm of their axis (V79.1, universal loop, signed by the PI on 2026-12-26): stock limits the force softly only for functions 1, 3, 4, 5 and 9 in
+  steps without energies and virial, and cuts it off at 3.5e-4 nm otherwise; we have the soft limit in every step and for all kinds (`kSoftAlways`, KIRA). Pulling with `direction-relative`: stock never sets `force23` for this geometry, so groups 3 and 4 and the virial get what an earlier coordinate has left in memory;
   we take 0, which fits the energy (LYRA's `STOCK_FACTS.md`). PLUMED's stop flag ends the run (section 9).
 
 ## 13. Changes

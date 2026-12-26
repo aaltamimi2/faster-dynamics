@@ -60,6 +60,9 @@ Energy minimization (`steep`, `cg`, `l-bfgs`) and `-rerun` run with stock's code
 - **Networks** (`PYTORCH_MODEL`, V79.1): a model of simple operations, such as layers with the usual activation functions, is calculated without LibTorch in every step. PLUMED's log says
   `N operations, calculated without LibTorch`, and `the same as LibTorch at N points` after a comparison before the first use. LibTorch goes on calculating all other models, and the log says why.
   `GMX5X_PLUMED_MODEL=0` leaves all of them to LibTorch.
+- **What it costs:** two metadynamics scripts of our lab with 117,495 beads take 145 and 150 µs per step on an RTX 4000 SFF Ada, against 105 without PLUMED. GROMACS 2021.7 with PLUMED 2.9.2 and
+  8 threads needed 8,447 µs per step for the first one on the same type of card. More than one thread for PLUMED made no difference with these scripts.
+- **Several walkers:** one card for each is best. Four walkers on one card made 6,100 to 6,200 ns/day together, a single one 11,500 to 11,900.
 - `HILLS`, `COLVAR`, grids and `WALKERS_DIR` go on at a restart. The script stays the same, `RESTART` isn't needed.
 - If a script wants to end the run (`COMMITTOR`), the next step is the last one: last frame, checkpoint, `confout.gro`, exit code 0. If PLUMED fails, for example because a variable leaves its grid,
   the run ends with exit code 1 and PLUMED's own message, and all files are good up to that step.
@@ -105,8 +108,12 @@ The last frames show which molecule goes wrong. If the short run doesn't stop, t
 
 What makes a system blow up although it ran fine at first:
 
-- **Torsions over angles that can become straight.** The force of a proper dihedral has no limit when one of its two angles reaches 180 degrees, and at 20 fs one such moment can tear a chain apart. This hits stock
-  and all versions of this engine alike. `python3 src/screen_dihedrals.py molecule.itp` estimates how often it happens. Restricted bending (angle type 10) prevents it, and a time step of 10 fs makes it much rarer.
+- **Torsions over angles that can become straight.** The force of a dihedral has no limit when one of its two angles reaches 180 degrees, and at 20 fs one such moment can tear a chain apart.
+  `python3 src/screen_dihedrals.py molecule.itp` estimates how often it happens. Restricted bending (angle type 10) prevents it, and a time step of 10 fs makes it much rarer.
+  Since V79.1 the universal loop weakens these kicks: it limits the force within 0.0005 nm of the axis, in every step and for all kinds of dihedrals. GROMACS and the classic loop do that only for torsions in steps
+  without energies and pressure; otherwise they leave the force out within 0.00035 nm. So here the universal loop differs from GROMACS on purpose. By calculation, the four stiff ring models we looked at stop half as
+  often or less with it at 10 fs. `auto` leaves many runs in the classic loop, for example ring models with the direct sum: `GMX5X_LOOP=universal` gives them the new limit. In the universal loop of V79.0 such stops can
+  come up to 10 times as often as in V78 (calculated, too).
 - **Improper dihedrals over a soft angle.** An improper turns a bead around the axis through two others. If the angle between this bead and the axis can become straight, the same happens as with torsions.
   Put the improper around another edge, one that the bead stands at right angles to.
 - **Position restraints with fixed reference positions** (`refcoord-scaling = no`) together with pressure coupling and a short `tau-p`: they amplify each other. Use `refcoord-scaling = com` or a much longer `tau-p`.

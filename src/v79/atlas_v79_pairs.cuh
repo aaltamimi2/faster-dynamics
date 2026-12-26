@@ -178,8 +178,8 @@ public:
     }
     // Room for a run of 500 ns, which makes 500,000 lists: at most 0.01 of them may be full. The slopes are the steepest of V78's dense boxes; `own`: those of this
     // box alone. And at most one list in a hundred may need the third pass of the prune, which takes long. A full column loses beads; its tail falls by a factor e
-    // in 0.2 to 0.5 beads per brick and counts as 0.7 or more. `room`: by how much everything has to be smaller, because it has been full before. `slopes` and `spare`:
-    // those of the frames across the faces, nm.
+    // in 0.2 to 0.5 beads per brick and counts as 0.7 or more. `room`: by how much everything has to be smaller, because it has been full before; not the second pass,
+    // where that costs time and no pairs. `slopes` and `spare`: those of the frames across the faces, nm.
     static constexpr double kLists = 5e5, kMost = 0.01;
     // A brick has 64 groups, one for each of its tiles and more for tiles that are split. Only where tiles are split, or have been, can that be too few.
     static bool countsGroups(const Needs& n, double room) { return n.splits > 0 || room > 1; }
@@ -191,7 +191,7 @@ public:
                 && fullByMost(n.frames[d], -1000 * spare[d], 1000 * slopes[d], lists) > 1)
                 return false;
         return fullLists(n.slots, k.slotStride / room, own ? 0 : 57.3, lists) <= most && fullLists(n.raw, k.rawStride / room, own ? 0 : 26, lists) <= most
-               && fullLists(n.tiles, kHaloTiles / room, own ? 0 : 7.4, lists) <= most && fullLists(n.second, k.slotStride / room, own ? 0 : 57.3, 1) <= most
+               && fullLists(n.tiles, kHaloTiles / room, own ? 0 : 7.4, lists) <= most && fullLists(n.second, k.slotStride, own ? 0 : 57.3, 1) <= most
                && fullLists(n.columns, 16 * 2 * kLeaf / std::min(room, 1.1), 16 * 0.7, lists) <= most
                && (!countsGroups(n, room) || fullLists(n.groups, 64 / room, own ? 0 : 1, lists) <= most);
     }
@@ -237,13 +237,17 @@ public:
     };
     // As few bricks as pass, from `y.nBricks` on in steps of `step`, and for them the weight with the shortest force kernel. Sizes that a few trials have shown to be
     // hopeless are passed over. The choice depends on the points, the radius and the card alone. The bricks are launched in the order of their work at the start.
-    static Found choose(const Points& h, double radius, Layout y, int step, int sms, double room, double frameRoom, bool fourth = false, int upTo = 1 << 30)
+    // `worth`: from so many cycles on (as in Found) the way without lists is faster. Every further round of bricks costs about as much as the one before, so a size that
+    // is full and slower than that ends the search.
+    static Found choose(const Points& h, double radius, Layout y, int step, int sms, double room, double frameRoom, bool fourth = false, int upTo = 1 << 30,
+                        double worth = std::numeric_limits<double>::infinity())
     {
         Found f;
         for (int nB = y.nBricks, tries = 0, enough = 0; nB <= upTo; ++tries)
         {
             if (nB > h.size() || tries > 24) break;
-            enough = 0;
+            enough            = 0;
+            long long fastest = 0;
             for (const Shape& cut : stripsFor(h.heights(), radius, h.size(), nB))
             {
                 bool wide = cut.tail < 5; // the trials would only confirm it
@@ -253,7 +257,7 @@ public:
                     at.nBricks = nB, at.kx = cut.kx, at.ky = cut.ky, at.even = cut.even;
                     std::unique_ptr<Builder> b    = std::make_unique<Builder>(h, radius, at, fourth);
                     int                      rows = 0;
-                    const long long          time = tried(h, *b, sms, room, frameRoom, wide, rows, enough);
+                    const long long          time = tried(h, *b, sms, room, frameRoom, wide, rows, enough, fastest);
                     if (time > 0 && b->fits(h, 0)) // the last lists of a builder are those of the start
                     {
                         at.other = b->g.other, at.first = b->k.first, at.groupRows = rows;
@@ -266,6 +270,7 @@ public:
                 }
                 f.frame = f.frame || wide;
             }
+            if (nB >= sms && static_cast<double>(fastest) > worth) break;
             const int more = std::max(enough - nB, tries < 6 ? 1 : nB / 8);
             nB += (more + step - 1) / step * step;
         }
@@ -300,9 +305,9 @@ private:
         return water && other;
     }
     // Whether the lists of `b` fit at all origins and have room for a long run. If so its weight is now the one with the shortest force kernel, its prune starts
-    // with the right pass, and the return value is the time of that kernel in cycles, added up over the first origins. Else 0, and `enough` is the next number of
-    // bricks that is worth a try.
-    static long long tried(const Points& h, Builder& b, int sms, double room, double frameRoom, bool& frame, int& rows, int& enough)
+    // with the right pass, and the return value is the time of that kernel in cycles, added up over the first origins. Else 0, `enough` is the next number of bricks
+    // that is worth a try, and `fastest` the least time that the kernel would have needed at this size (0: no trial yet), as far as lists that are full can tell it.
+    static long long tried(const Points& h, Builder& b, int sms, double room, double frameRoom, bool& frame, int& rows, int& enough, long long& fastest)
     {
         const int  few    = rated(), many = std::max(few, origins());
         // A height may shrink by 1 % before the loop asks for a new plan. After a stop for the frame: 0.1 nm more, then 0.25.
@@ -316,23 +321,27 @@ private:
             for (std::size_t d = 0; d < 3; ++d) s[d] = b.g.even ? kFrameSlopeEven : kFrameSlope[d](weight) * apart;
             return s;
         };
-        const auto passes = [&](int from, int upTo, long long* cycles, Needs& needs) {
+        const auto seen   = [&fastest](long long cycles) { fastest = fastest > 0 ? std::min(fastest, cycles) : cycles; };
+        const auto passes = [&](int from, int upTo, long long* cycles, Needs& needs) { // with `cycles`: from the first origin on
             std::vector<Need> need;
             for (int k = from; k < upTo; ++k)
             {
                 const bool ok = b.fits(h, kLeafRoom, k, kSpread, frameRoom, &need);
                 frame         = frame || (b.lastStatus & lists::kFailFrame) != 0;
                 needs.add(need, b.fullest, L, b.radius());
-                if (const int m = wanted(needs, b, volume, room); !ok || m > b.g.nBrick)
+                if (cycles)
                 {
-                    least = std::min(least, m);
-                    return false;
+                    auto w = b.work();
+                    std::sort(w.begin(), w.end(), std::greater<int>());
+                    *cycles += Builder::span(w, sms);
                 }
-                if (!cycles) continue;
-                auto w = b.work();
-                std::sort(w.begin(), w.end(), std::greater<int>());
-                *cycles += Builder::span(w, sms);
+                const int m = wanted(needs, b, volume, room);
+                if (ok && m <= b.g.nBrick) continue;
+                least = std::min(least, m);
+                if (cycles) seen(*cycles * few / (k + 1));
+                return false;
             }
+            if (cycles) seen(*cycles);
             return true;
         };
         const bool mixed = isMixed(h);
@@ -472,17 +481,27 @@ inline PairPlan planPairs(const System& s, const Frame& f, const ChargePlan& c, 
     const double round = card.arch < 75 ? 4200 : 0; // cycles that a round of bricks costs on Volta beyond those that Builder::work() counts
     double       best  = 0;
     bool         frame = false;
-    for (std::size_t i = 0; i < periods.size(); ++i)
+    // In a small box one round of bricks is enough, and a second one costs far more than the next smaller radius. So there every period is tried with one round first,
+    // and with more only if none has room.
+    const bool   small  = y.nBricks <= card.sms;
+    const double direct = ways.pairs == 0 && n <= kDirectMost ? directCycles(n, card.sms, card.arch) : std::numeric_limits<double>::infinity(); // all pairs, without lists
+    for (int more = small ? 0 : 1; more < 2 && best == 0; ++more)
     {
-        const auto found = Planner::choose(h, periods[i].radius, y, card.sms, card.sms, static_cast<double>(room.lists), frameRoom, false, best > 0 ? p.beads.nBricks - 1 : 1 << 30);
-        frame            = frame || found.frame;
-        if (found.cycles == 0) continue;
-        const double cost = (static_cast<double>(found.cycles) / Planner::rated() + round * found.layout.nBricks / card.sms) * (1 + 4.0 / periods[i].renew);
-        if (best > 0 && cost > 0.97 * best) continue;
-        best = cost, p.beads = found.layout, p.renew = periods[i].renew, p.search = periods[i].search, p.radius = static_cast<float>(periods[i].radius);
-        if (found.layout.nBricks <= card.sms || (i == 0 && found.layout.nBricks > 5 * card.sms)) break; // one round of bricks less out of many saves little
+        if (small && more) y.nBricks += card.sms;
+        for (std::size_t i = 0; i < periods.size(); ++i)
+        {
+            const double each  = 1 + 4.0 / periods[i].renew;
+            const int    upTo  = !more ? y.nBricks : best > 0 ? p.beads.nBricks - 1 : 1 << 30;
+            const auto   found = Planner::choose(h, periods[i].radius, y, card.sms, card.sms, static_cast<double>(room.lists), frameRoom, false, upTo, Planner::rated() * direct / each);
+            frame              = frame || found.frame;
+            if (found.cycles == 0) continue;
+            const double cost = (static_cast<double>(found.cycles) / Planner::rated() + round * found.layout.nBricks / card.sms) * each;
+            if (best > 0 && cost > 0.97 * best) continue;
+            best = cost, p.beads = found.layout, p.renew = periods[i].renew, p.search = periods[i].search, p.radius = static_cast<float>(periods[i].radius);
+            if (found.layout.nBricks <= card.sms || (i == 0 && found.layout.nBricks > 5 * card.sms)) break; // one round of bricks less out of many saves little
+        }
     }
-    if (ways.pairs == 0 && n <= kDirectMost && (best == 0 || directCycles(n, card.sms, card.arch) < best)) return allPairs();
+    if (ways.pairs == 0 && n <= kDirectMost && (best == 0 || direct < best)) return allPairs();
     if (best == 0) throw NoRoom(frame ? "the box is too small for cutoff and lists" : "no number of bricks has room for the Lennard-Jones lists");
     // ---- Charges
     if (c.form == Coulomb::None || s.charge.empty()) return p;
@@ -517,8 +536,9 @@ inline PairPlan planPairs(const System& s, const Frame& f, const ChargePlan& c, 
         if (!std::isfinite(r)) break;
         options.push_back({ k, r });
     }
-    PairPlan listed = p;
-    double   least5 = 0, bestQ = 0; // five times the cycles of the forces with the smallest radius, and the fewest cycles per step
+    PairPlan     listed = p;
+    double       least5 = 0, bestQ = 0; // five times the cycles of the forces with the smallest radius, and the fewest cycles per step
+    const double directQ = ways.charges == 0 && nQ <= kDirectMost ? directCycles(nQ, card.sms, card.arch) : std::numeric_limits<double>::infinity();
     for (const Option& o : options)
     {
         if (bestQ > 0 && least5 / 5.0 + least5 / o.renew > 0.97 * bestQ) continue;
@@ -529,7 +549,8 @@ inline PairPlan planPairs(const System& s, const Frame& f, const ChargePlan& c, 
         Planner::Found found;
         try
         {
-            found = Planner::choose(e, o.radius, at, at.nBricks < card.sms ? std::max(1, card.sms / 4) : card.sms, card.sms, static_cast<double>(room.charges), frameRoom, true);
+            found = Planner::choose(e, o.radius, at, at.nBricks < card.sms ? std::max(1, card.sms / 4) : card.sms, card.sms, static_cast<double>(room.charges), frameRoom, true, 1 << 30,
+                                    Planner::rated() * directQ);
         }
         catch (const NoRoom& e) // trials with very many bricks can need more memory than the card has left: that says nothing about all pairs
         {
@@ -544,7 +565,7 @@ inline PairPlan planPairs(const System& s, const Frame& f, const ChargePlan& c, 
         bestQ = cost, listed.charges = found.layout, listed.renewCharges = o.renew, listed.chargeRadius = static_cast<float>(o.radius);
     }
     if (bestQ == 0 && (nQ > kDirectMost || ways.charges == 1)) throw NoRoomForCharges("no number of bricks has room for the lists of the charges" + tooBig);
-    p.directCharges = bestQ == 0 || (ways.charges == 0 && nQ <= kDirectMost && directCycles(nQ, card.sms, card.arch) < bestQ);
+    p.directCharges = bestQ == 0 || directQ < bestQ;
     return p.directCharges ? p : listed;
 }
 

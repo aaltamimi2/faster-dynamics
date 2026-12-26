@@ -19,8 +19,9 @@ struct TermSums
     int   flags;
 };
 // p: the numbers of the term as in TermRow. g.at(m): place of bead m as fractions of the box. g.apart(a, b): the nearest image of a - b. g.push(m, f): a force on bead m, already on the grid
+// Virial: add it up. withVirial: a step with energies or the virial, dihedral() wants to know. The update adds it up on other steps, too, so it says which one it is.
 template<bool Virial, bool Energies, class Beads>
-__device__ __forceinline__ void tie(const Kind kind, const int beads, const float (&p)[6], const Beads& g, TermSums& sum)
+__device__ __forceinline__ void tie(const Kind kind, const int beads, const float (&p)[6], const Beads& g, TermSums& sum, const bool withVirial = Virial || Energies)
 {
     if (beads == 2)
     {
@@ -55,7 +56,7 @@ __device__ __forceinline__ void tie(const Kind kind, const int beads, const floa
         const auto       p1 = g.at(1), p2 = g.at(2);
         const Vec<float> a = g.apart(g.at(0), p1), b = g.apart(p2, p1), c = g.apart(p2, g.at(3));
         Vec<float>       f[4];
-        const float      v = dihedral(kind, p, a, b, c, f);
+        const float      v = dihedral(kind, p, a, b, c, f, withVirial);
         f[0] = onGrid(f[0]), f[2] = onGrid(f[2]), f[3] = onGrid(f[3]);
         g.push(0, f[0]), g.push(1, -(f[0] + f[2] + f[3])), g.push(2, f[2]), g.push(3, f[3]);
         if (Virial) addVirial(sum.vir, a, f[0]), addVirial(sum.vir, b, f[2]), addVirial(sum.vir, b - c, f[3]);

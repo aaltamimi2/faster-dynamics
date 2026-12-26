@@ -308,8 +308,17 @@ KIRA_HD R bendingTorsion(const float* p, Vec<R> xij, Vec<R> xkj, Vec<R> xkl, Vec
     f[0] = da, f[1] = db - da, f[2] = dc - db, f[3] = -dc;
     return w * s2 * s * value;
 }
+// When one of its two angles becomes straight, the force of a dihedral on the outer bead grows as 1 / distance from the axis, and at a long time step such a kick can tear a molecule
+// apart. Stock has two rules for that, and V78 has the same ones:
+//   soft  |m|^2 and |n|^2 count as at least 2 GMX_REAL_EPS |b|^2 (4.9e-4 nm from the axis), so that the force falls to zero again. Ordinary dihedrals (functions 1, 3, 4, 5, 9) in steps
+//         without energies and virial, where stock runs its SIMD kernels.
+//   hard  no force at all if one of them is below half of that (3.5e-4 nm), which lets through 1.4 times as much. All other steps, and harmonic impropers and dihedral restraints in every
+//         step: stock has only plain C for these.
+// true: soft always, for fewer stops. This departs from stock's forces within 4.9e-4 nm of the axis; the PI signed it for V79.1 on 2026-12-26. false: stock's two rules, tested as well.
+constexpr bool kSoftAlways = true;
+// withVirial: a step with energies or the virial (Step::couple.pressure)
 template<class R>
-KIRA_HD R dihedral(Kind kind, const float* p, Vec<R> a, Vec<R> b, Vec<R> c, Vec<R> (&f)[4])
+KIRA_HD R dihedral(Kind kind, const float* p, Vec<R> a, Vec<R> b, Vec<R> c, Vec<R> (&f)[4], bool withVirial)
 {
     if (kind == Kind::CombinedBendingTorsion) return bendingTorsion(p, a, b, c, f);
     const Vec<R> m = cross(a, b), n = cross(b, c), mn = cross(m, n);
@@ -344,14 +353,15 @@ KIRA_HD R dihedral(Kind kind, const float* p, Vec<R> a, Vec<R> b, Vec<R> c, Vec<
             v = times(R(p[1]), R(1) + cosine(t)), slope = -R(p[1]) * R(p[2]) * sine(t);
         }
     }
-    const R limit = bb * R(1.1920929e-07); // stock's GMX_REAL_EPS: no force without a plane
-    if (!(mm > limit && nn > limit))
+    if (!(bb > R(0)))
     {
         f[0] = f[1] = f[2] = f[3] = { R(0), R(0), R(0) };
         return v;
     }
-    const R      lb = root(bb);
-    const Vec<R> fi = (-slope * lb / mm) * m, fl = (slope * lb / nn) * n;
+    const bool hard = !kSoftAlways && (withVirial || kind == Kind::ImproperDihedral || kind == Kind::DihedralRestraint);
+    const R    lb = root(bb), least = bb * (hard ? R(1.1920929e-07) : R(2.3841858e-07));
+    if (hard && !(mm > least && nn > least)) slope = R(0);
+    const Vec<R> fi = (-slope * lb / (mm > least ? mm : least)) * m, fl = (slope * lb / (nn > least ? nn : least)) * n;
     const Vec<R> t  = fused(dot(a, b) / bb, fi, -((dot(c, b) / bb) * fl));
     f[0] = fi, f[1] = t - fi, f[2] = -(fl + t), f[3] = fl;
     return v;

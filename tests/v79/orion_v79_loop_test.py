@@ -178,7 +178,9 @@ def system(program, root, name):
     check("  three times three results: the run stops because of the card", code == 4 and re.search("stopped: this card makes errors: steps .* yet another result", text), text.strip().splitlines()[-1][:110])
     code, text = go(program, out, "loud_twice", "-fault", "60", "8", "1", "100", "0", env=twice, ok=False)
     check("  a short fault with a flag, every step twice: same bits", code == 0 and same("loud_twice") and text.count(AGAIN) == text.count("CARD FAULT") == 1, last(code, text))
-    code, text = go(program, out, "blown", "-fail", "160", "0+8", ok=False)
+    # Each of the four new plans needs more room than any lists have, and the planner finds that out by up to 25 sizes of bricks: seconds on a card, an hour on the CPU. There with all pairs from the start.
+    quick = {"GMX5X_PAIRS": "all", "GMX5X_CHARGES": "all"} if b"CUDA_ON_CPU_SCATTER" in pathlib.Path(program).read_bytes() else None  # the emulator is in the program
+    code, text = go(program, out, "blown", "-fail", "160", "0+8", env=quick, ok=False)
     check("flags 0 and 8 in every attempt: the physics is the reason", code == 4 and re.search(r"stopped: a position, force or energy is no number.*the lists were full then, too, also with more room", text)
           and text.count("back to this step with new plans") == 4, text.strip().splitlines()[-1][:110])
     go(program, out, "short", "-nsteps", "25")

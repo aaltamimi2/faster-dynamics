@@ -280,7 +280,7 @@ int main(int argc, char** argv)
         std::optional<Loop<Parts>> held(std::in_place, oldPlans ? before : s, card);
         Loop<Parts>& loop = *held;
         loop.graphs = graphs, loop.log = log;
-        const auto withPlumed = [&](Loop<Parts>& l, const char* log, bool again) {
+        const auto withPlumed = [&]([[maybe_unused]] Loop<Parts>& l, [[maybe_unused]] const char* log, [[maybe_unused]] bool again) {
 #ifdef WITH_PLUMED
             const double t = s.coupling.ensembleT;
             if (!plumed.empty()) l.usePlumed(loadPlumed(plumed.c_str(), (name + log).c_str(), s.size(), float(s.periods.dt), t > 0.0 ? float(t) * float(coupling::kBoltz) : 0.0f, again));

@@ -38,6 +38,8 @@ small     n=700 types=8 charged=0.05 ions=1
 sm75      n=20000 types=40 charged=0.05 ions=1 shared=65536 sms=48 arch=75
 sm70      n=20000 types=32 charged=0.05 ions=1 shared=98304 sms=80 arch=70
 room      n=9000 types=20 charged=0.08 ions=1 room=1.5
+# ---- after a full list in a very small box: one round of bricks fits with the next smaller radius, so the planner must not look for more bricks first (minutes)
+again     n=1290 rho=9.17 types=6 solute=0.1 room=1.5
 # ---- all pairs without lists
 tiny      n=335 types=6 charged=0.03 ions=1 coulomb=ewald
 tinytilt  n=900 types=300 charged=0.5 ions=1 shape=1,1,0.70710678 tilt=0,0.5,0.5 modifier=switch

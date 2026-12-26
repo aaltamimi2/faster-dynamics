@@ -19,6 +19,7 @@ PLUMED = pathlib.Path(os.environ.get("PLUMED", HOME / "plumed/lib"))  # for the 
 PATCHES = pathlib.Path(os.environ.get("PATCHES", "/mnt/r/gmx5x-lab/cg_v79_scratch/orion/plumed_patches"))  # for the step plumedlib
 SMALL = pathlib.Path(os.environ.get("SMALL", "/mnt/r/gmx5x-lab/cg_v79_scratch/orion/small_boxes"))  # for the step small
 RIDERS = pathlib.Path(os.environ.get("RIDERS", "/mnt/r/gmx5x-lab/cg_v79_scratch/orion/riders"))  # for the step cards: NAME/md.tpr, made by biased_systems.py
+STRAIGHT = pathlib.Path(os.environ.get("STRAIGHT", "/mnt/r/gmx5x-lab/cg_v79_scratch/kira/straight/straight"))  # for the step parity: md.tpr and stock's st.trr
 FIELD = pathlib.Path(os.environ.get("FIELD", "/mnt/r/gmx5x-lab/cg_v79_scratch/kira/field/systems"))  # for the step field: NAME/md.tpr
 LAB = os.environ.get("LAB")  # for the step bias: a folder NAME/{run.tpr,plumed.dat,...} per system. Lab files go to rented cards only with NEON's OK for each system
 TORCH = pathlib.Path(os.environ.get("TORCH", HOME / "software/libtorch/lib"))
@@ -60,6 +61,8 @@ def members(patch):
             yield f, f"small/{f.relative_to(SMALL)}"
     for f in sorted(RIDERS.glob("*/md.tpr")):
         yield f, f"riders/{f.relative_to(RIDERS)}"
+    for name in ("md.tpr", "st.trr"):
+        yield STRAIGHT / name, f"straight/{name}"
     for f in sorted(FIELD.glob("*/md.tpr")):
         yield f, f"field/{f.relative_to(FIELD)}"
     for f in sorted(pathlib.Path(LAB).rglob("*")) if LAB else ():

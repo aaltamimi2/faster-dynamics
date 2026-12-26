@@ -88,7 +88,8 @@ gmx)
   [ $x = 0 ] || { grep -E 'error|Error|FAILED' logs/cmake.log logs/gmx.log 2> /dev/null | cut -c1-300 | head -30 | tee -a results.txt; say "=== stopped $(date -u +%FT%TZ)"; exit 1; } ;;
 loop)   check loop_real python3 tests/v79/orion_v79_loop_test.py bin/md work/loop_real; check loop_plain python3 tests/v79/orion_v79_loop_test.py bin/md_plain work/loop_plain
   check asks bash tests/v79/orion_v79_asks.sh bin/md work/asks suite/{FILM_1,NET_1,SLAB_1,BRANCH_1,CHARGED_1,EWALD_1,ION_1}.tpr $(ls held/HELD_22*.tpr small/W3_*.tpr 2> /dev/null) ;; # what a full list is said to need
-parity) check parity python3 tests/v79/orion_v79_stock_parity.py bin/md work/parity ;;
+parity) check parity python3 tests/v79/orion_v79_stock_parity.py bin/md work/parity
+  mkdir -p work/straight && cp straight/* work/straight/ && RULE=soft check straight python3 tests/v79/kira_v79_straight_test.py work/straight bin/md ;; # dihedrals over nearly straight angles (KIRA)
 field)  # reaction field and few charges: their forces and the excluded pairs in the launch of the bonded terms (KIRA with ATLAS). The same bits as in launches of their own, and what it saves. 4 min
   WAYS=GMX5X_CHARGES=all PROCESSES=1 SCATTERS=1 STEPS=300 FRAMES=100 ONLY=ride_apart,off_apart,ride_single,restart_apart check field python3 -B -I tests/v79/kira_v79_field_test.py bin/md work/field field/*/
   for what in GMX5X_FIELD_JOINT=1,0 GMX5X_TERMS=auto,ride,apart; do
