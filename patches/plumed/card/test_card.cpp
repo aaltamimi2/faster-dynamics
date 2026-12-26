@@ -298,7 +298,7 @@ int main()
     const Result always = run("always", script(""), true, 1);
     std::snprintf(line, sizeof line, "comparing in every step, PLUMED goes on with its own numbers: forces %.1e of the largest one; virial %.1e", apart(always.forces, plain.forces), apart(always.virial, plain.virial));
     tell(always.error.empty() && apart(always.forces, plain.forces) < 1e-9 && apart(always.virial, plain.virial) < 1e-9, line);
-    const std::string other  = "dh: DHENERGY GROUPA=1-20 GROUPB=300-330 EPSILON=80 I=0.1 TEMP=300\n";
+    const std::string other  = "WRAPAROUND ATOMS=300-330 AROUND=1-20\n"; // moves beads for all lines behind it
     const Result      left   = run("left", script(other), true), left0 = run("left0", script(other), false);
     tell(left.taken == 0 && left.error.empty() && left.forces == left0.forces, "a script with an action that isn't known to be harmless: everything stays with PLUMED");
     std::printf("%s\n", bad ? "FAILED" : "PASS");
