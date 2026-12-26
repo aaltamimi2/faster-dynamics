@@ -131,13 +131,15 @@ def same_form(H, L):
 
 
 class Stepper:
-    """extras: objects with .forces(s, x, L, F) -> (name, energy, virial), such as pulling; they may remember what happened before."""
+    """extras: objects with .forces(s, x, L, F) -> (name, energy, virial), such as pulling; they may remember what happened before.
+    self.soft: a function step -> kinds of dihedrals with the soft limit close to their axis (forces.evaluate), or None."""
 
     def __init__(self, S, P, order=None, iterations=None, extras=(), real=np.float32, old=False, plumed=None):
         self.S, self.P, self.extras, self.real, self.plumed, r = S, P, list(extras), real, plumed, S["tpr"].ir                 # real: precision of the random numbers of the program under test
         S["sites"].lost = ("VSITE1",) if old else ()                                   # GROMACS 2021 forgets the forces of [ virtual_sites1 ]
         self.old = old                                                                 # GROMACS 2021: sites move with the box instead of being placed again; no Parrinello-Rahman at a run's first step
-        self.r, self.dt = r, r.dt
+        self.r, self.dt, self.soft = r, r.dt, None
+        self.shares = None                                                             # function step -> what judge.shares says about the program's plan, if it is known
         if r.integrator != 0:
             raise PhysicsError("only integrator = md")
         self.etc, self.epc, self.shape = THERMOSTAT.get(r.etc), BAROSTAT.get(r.epc), SHAPE.get(r.epct)
@@ -328,9 +330,18 @@ class Stepper:
         return m if np.any(self.beta - np.diag(np.diag(self.beta))) else np.diag(np.diag(m))
 
     # ---- all of it
+    def plain(self, s):
+        """Does GROMACS calculate neither energies nor a virial in step s (md.cpp: bCalcEner, bCalcVir)? None: nobody can tell, because PLUMED has asked for the energy. Where a run is interrupted, the last step
+        of the first part has them, too; but it is done once more in the second part, and only that one counts here."""
+        r, due = self.r, lambda n: n > 0 and s % n == 0
+        if any(due(r.out.get(k, 0)) for k in ("nstcalcenergy", "nstenergy", "nstlog")) or (self.epc != "no" and due(r.nstpcouple)) or s in (r.init_step, r.init_step + r.nsteps):
+            return False
+        return None if self.plumed is not None and self.plumed.scaled else True
+
     def forces(self, s, x, L, edge=0.0, noise=False, parts=False):
         fun = [lambda S, y, B, F, e=e: e.forces(s, y, B, F) for e in self.extras]
-        r = evaluate(self.S, x, L, self.P, edge=edge, noise=noise, extras=fun, place=not self.old, parts=parts)
+        more = self.shares(s)[0 if self.plain(s) else 1] if noise and self.shares else 0
+        r = evaluate(self.S, x, L, self.P, edge=edge, noise=noise, extras=fun, place=not self.old, parts=parts, soft=self.soft and self.soft(s), shares=more)
         return r if self.plumed is None else self.plumed.finish(s, x, L, r, lambda: gromacs_terms(r["E"])["Potential"])
 
     def advance(self, s, x, v, L, ek=None, r=None, energies=True):

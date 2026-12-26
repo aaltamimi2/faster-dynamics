@@ -358,6 +358,11 @@ def _last_digit(w):
     return 10.0 ** (int(m.group(2) or 0) - len(m.group(1))) if m else 0.0
 
 
+def _largest(rows, j):
+    """The largest number of a column, or 1 if all are smaller."""
+    return max([1.0] + [abs(float(r[j])) for r in rows if len(r) > j and _NUMBER.match(r[j]) and math.isfinite(float(r[j]))])
+
+
 def _change(rows, j):
     """The largest change of a column from one line to the next."""
     v = [float(r[j]) for r in rows if len(r) > j and _NUMBER.match(r[j])]
@@ -365,12 +370,24 @@ def _change(rows, j):
     return max((d for d in v if math.isfinite(d)), default=0.0)
 
 
-def compare_files(mine, theirs, units=2.0, shadow=None, ends=()):
+# V79.1 adds up centres, gyration tensors and contacts on the card and gives PLUMED only the sums, so the last digits aren't those of PLUMED's own sums. This share of the largest number of a column is
+# allowed then, and at least this much of 1: contacts are added as whole numbers, whose rounding doesn't shrink with the sum. The positions, in single precision, leave a variable hundreds of times more uncertain.
+CARD = 1e-10
+
+
+def _same_settings(a, b, card):
+    """The lines "#! SET" of a block: the same text. With sums from the card the numbers there (weights of OPES) may be as far apart as those in the lines."""
+    return a == b or bool(card) and a.keys() == b.keys() and all(
+        a[k] == b[k] or _NUMBER.match(a[k]) and _NUMBER.match(b[k]) and abs(float(a[k]) - float(b[k])) <= 2 * max(_last_digit(a[k]), _last_digit(b[k])) + card * max(1.0, abs(float(a[k]))) for k in a)
+
+
+def compare_files(mine, theirs, units=2.0, shadow=None, ends=(), card=0.0):
     """Every number of theirs (but the time of day) against mine, within some units of the last digit; shadow: the same file of a run with another energy, whose distance is allowed on top. Returns (lines
     compared, list of what is wrong). The time may come from a time step in single precision, as in GROMACS, or in double precision.
     In a file with the outputs of a network (NAME.node-0, ...) it is the largest distance within three lines: a bias depends on the distance of two outputs, and where both are off by the same it isn't seen.
     ends: times (ps) at which a part of the run ended. V79 puts the beads into the box there after PLUMED has seen them, so that the last frame and the checkpoint hold the same numbers. Each bead
-    that crosses the boundary is rounded once more, by about a ten-thousandth of what it moves in a step. So there a number may be off by a thousandth of its largest change from line to line."""
+    that crosses the boundary is rounded once more, by about a ten-thousandth of what it moves in a step. So there a number may be off by a thousandth of its largest change from line to line.
+    card: CARD if the program has added up on the card for PLUMED, otherwise 0."""
     a, b, c = read_fields(mine), read_fields(theirs), {}
     for k, ((names, _, rs), (_, _, ts)) in enumerate(zip(a, read_fields(shadow) if shadow else ())):
         far = {(i, j): abs(float(w) - float(p)) for i, (u, v) in enumerate(zip(rs, ts)) for j, (p, w) in enumerate(zip(u, v)) if _NUMBER.match(p) and _NUMBER.match(w)}
@@ -380,7 +397,7 @@ def compare_files(mine, theirs, units=2.0, shadow=None, ends=()):
     if [x[0] for x in a] != [x[0] for x in b]:
         bad.append(f"{len(b)} blocks with fields {[' '.join(x[0])[:80] for x in b][:3]}, not {len(a)} with {[' '.join(x[0])[:80] for x in a][:3]}")
     for k, ((names, sa, ra), (_, sb, rb)) in enumerate(zip(a, b)):
-        if sa != sb:
+        if not _same_settings(sa, sb, card):
             bad.append(f"block {k + 1}: settings {sb} instead of {sa}")
         if len(ra) != len(rb):
             bad.append(f"block {k + 1}: {len(rb)} lines instead of {len(ra)}")
@@ -400,6 +417,8 @@ def compare_files(mine, theirs, units=2.0, shadow=None, ends=()):
                         room += abs(want) * 2.0 ** -24
                     if last:
                         room += 1e-3 * _change(ra, j)
+                    if card:
+                        room += card * _largest(ra, j)
                     same = abs(want - float(q)) <= room
                 if not same:
                     bad.append(f"block {k + 1}, line {i + 1}, {name}: {q} instead of {p}")

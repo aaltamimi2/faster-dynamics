@@ -3,7 +3,9 @@
 
     python3 -B suite.py prepare KIT SYSTEMS [NAME ...]          one folder: run inputs, PLUMED's scripts and run.sh. SYSTEMS: what systems.py wrote
     O=OUT bash KIT/run.sh PROGRAM [NAME ...]                    on the machine with the card, no Python needed. PROGRAM: a gmx with V79, or tests/v79/orion_v79_md
-    python3 -B suite.py judge OUT KIT [NAME ...] [--part K/N] [-v] [--like OTHER]        OTHER: results of another card, judged before. The same files have the same verdict
+    python3 -B suite.py judge OUT KIT [NAME ...] [--part K/N] [-v] [--like OTHER] [--dihedrals soft|cut]
+                                                                OTHER: results of another card, judged before. The same files have the same verdict
+                                                                soft, cut: how the universal loop has to limit dihedrals with an end on their axis, soft as V79.1 or cut as V79.0
                                                                 Inputs of options.py: refused with a reason, or right at every step
     python3 -B suite.py receipt OUT CARD FOLDER                 FOLDER/judge/CARD.lyra.json and FOLDER/refusals/CARD.lyra.json for the release gate: every value with its limit (CARD.a, CARD.b for the parts of a card)
 
@@ -56,9 +58,10 @@ MODES = {"energies": "energies", "steps": "steps", "repeat": "steps", "restart":
 REFUSED_BY_V79 = ("torsion10", "berendsen_t")                        # systems of the comparison with GROMACS that V79 doesn't take; refused.py asks for the reason
 # no long runs. squeeze and stretch change by 1 to 2 % in every coupling step. The others don't last 5,000 steps with GROMACS itself, either (its CPU code on all these systems, 2026-12-25): small_mesh, 233 beads
 # of a fluid whose shape drifts, gets narrower than two cutoffs; tension_pr evaporates (455 nm^3 become 1.8 million); the pulling moves a distance beyond 0.49 of the box or its reference below zero
-RUNS_AWAY = ("squeeze", "stretch", "small_mesh", "tension_pr", "pull_all", "pull_origin", "pull_plate", "pull_relative")
+RUNS_AWAY = ("squeeze", "stretch", "small_mesh", "tension_pr", "pull_all", "pull_origin", "pull_plate", "pull_relative", "straight")
 SIGNAL = ("chains", "sites_mesh", "pr_semi", "pr_aniso", "groups", "octahedron", "types512", "bias_metad", "bias_walkers", "bias_opes")
 ACROSS = ("chains", "sites_mesh", "pr_semi", "groups", "octahedron", "squeeze", "stretch", "bias_metad", "bias_squeeze")       # 130 steps: the engine works in stretches of 100, with new plans in between
+BORDER = ("every_bath", "every_step")                                 # 330 steps, stopped after 300: coupling in every step, over the end of a set of 256 random numbers
 TAKEOVER = ("small_1375_65", "small_457_75", "small_c10s", "mem18_dope", "mem23_sc")         # from the tests of V78, unchanged
 OFF = 1000000
 # ways that a small system doesn't go by itself: switches, and how the program's GMX5X_PATH line shows it
@@ -167,7 +170,7 @@ def prepare(kit, source, names):
         size, ewald = t.natoms, t.ir.coulombtype in (3, 4) and any((m.charge != 0).any() for m in t.moltypes)
         ways = [m for m in WAYS if run.name == "run.tpr" and (name in PATCHED if m == "patches" else ewald and size < HUGE)]     # a plain .tpr goes the way that the program chooses
         (c / "ways").write_text("".join(f"{m} {WAYS[m][0]}\n" for m in ways))
-        e, n, q = (2, 0, 9) if size > HUGE else (4, 24, 10) if size > LARGE else (4, 60, 10) if size > MEDIUM else (24, 130 if name in ACROSS else 60, 20)
+        e, n, q = (2, 0, 9) if size > HUGE else (4, 24, 10) if size > LARGE else (4, 60, 10) if size > MEDIUM else (24, 330 if name in BORDER else 130 if name in ACROSS else 60, 20)
         every = {"nstxout": 1, "nstvout": 1, "nstfout": 1, "nstxout-compressed": 0, "nstlog": 0}
         tpr.edit(run, c / "energies.tpr", {**every, "nsteps": e, "nstenergy": 1, "nstcalcenergy": 1})
         if n:
@@ -194,7 +197,7 @@ def prepare(kit, source, names):
             slow = {"tau-p": 10 * t.ir.tau_p} if t.ir.epc == 2 and t.ir.epct in (1, 2) else {}
             tpr.edit(run, c / "long.tpr", {"nstxout": 500, "nstvout": 0, "nstfout": 0, "nstxout-compressed": 0, "nstlog": 0, "nsteps": 10 ** 8, "nstenergy": 0, "nstcalcenergy": 100, **slow})
             tpr.edit(run, c / "after.tpr", {**every, "nsteps": 10 ** 8, "nstenergy": 1, "nstcalcenergy": 1, **slow})
-        (c / "half").write_text(f"{4 if name == 'bias_stop' else 50 if n >= 60 else n // 2 - 7}\n")            # at 50 the lists are made anew anyway: then all bits can be the same
+        (c / "half").write_text(f"{4 if name == 'bias_stop' else 300 if name in BORDER else 50 if n >= 60 else n // 2 - 7}\n")            # at 50 the lists are made anew anyway: then all bits can be the same
         print(name, flush=True)
     (kit / "run.sh").write_text(RUN)
     if not names and os.environ.get("GMX"):
@@ -273,7 +276,9 @@ def silent_part(s, tpr_, steps_, first, lists, biased):
     tilted = np.size(first["box"]) == 9 and bool(np.abs(first["box"] - np.diag(np.diag(first["box"]))).max() > 0)
     if w is None:
         return Check(what, f"step {at}, {good}", yes(True))
-    k = follow.Stretch(judge.System(tpr_), zero, at, lists)
+    t = judge.System(tpr_)
+    t.axis = s.axis                                                 # the same run
+    k = follow.Stretch(t, zero, at, lists)
     if not (biased or s.P["kind"] == "ewald" or s.step.extras or tilted or s.step.epc != "no" or k.lost):
         return Check(what, w, yes(False))
     k = k.pair(first, same) if biased else k.check(first)
@@ -295,7 +300,7 @@ def handed_over(s, c, folder, first):
     if zero is None:
         out.append(Check("the state that the first loop hands over", "no run energies, whose first frame is the start", yes(False)))
     else:
-        k = follow.Stretch(judge.System(c / "second.tpr"), zero, at, judge.Lists(float(m[1]), int(m[2])) if m else judge.Lists.read(said)).check(first)
+        k = follow.Stretch(system(d, c / "second.tpr", said), zero, at, judge.Lists(float(m[1]), int(m[2])) if m else judge.Lists.read(said)).check(first)
         out.append(k._replace(name="the state that the first loop hands over", text=f"step {at}: {k.text}"))
     a, b = (files.read_edr(d / k) if (d / k).exists() else [] for k in ("run.edr", "run.part0002.edr"))
     a, b = [e for e in a if e["step"] == at], [e for e in b if e["step"] == at]
@@ -321,7 +326,7 @@ def one_run(name, kit, folder, mode):
     if biased:
         shutil.rmtree(mine, ignore_errors=True)
         shutil.copytree(d / "at_stop" if mode == "signal" else c / "plumed_start", mine)
-    s = judge.System(c / f"{MODES.get(mode, 'energies')}.tpr", plumed=(lambda S: pl.Plumed(S, c / "plumed.dat", mine, restart=mode == "signal", shadow=judge.energy_limit(S["tpr"].ir), program=d)) if biased else None)
+    s = system(d, c / f"{MODES.get(mode, 'energies')}.tpr", plumed=(lambda S: pl.Plumed(S, c / "plumed.dat", mine, restart=mode == "signal", shadow=judge.energy_limit(S["tpr"].ir), program=d)) if biased else None)
     want, extra = 24 if mode == "signal" else s.t.ir.nsteps, []
     mdrun = (d / "run.log").exists() or bool(list(d.glob("run.part*.log")))                  # orion_v79_md writes none
     try:
@@ -361,8 +366,9 @@ def one_run(name, kit, folder, mode):
     last = d / (parts[-1].stem + ".gro")
     if mdrun and (last.exists() or mode in ("energies", "steps", "restart", "silent") and int((c / "half").read_text()) > 0):
         extra.append(last_structure(last, parts[-1]))
-    if biased:
-        extra += judge.plumed_files(mine, d, s.ends)
+    if biased:                                                     # V79.1 says so if it adds up for PLUMED on the card; mdrun wraps its lines
+        card = any("PLUMED leaves to the card: " in " ".join(p.read_text(errors="replace").split()) for p in d.glob("run*.log"))
+        extra += judge.plumed_files(mine, d, s.ends, card=pl.CARD if card else 0.0)
     if recs and recs[0].get("pull"):                               # orion_v79_md needn't write them
         px, pf = ([p.with_name(f"{p.stem}_{k}.xvg") for p in parts] for k in ("pullx", "pullf"))
         if all(p.exists() for p in (*px, *pf)):
@@ -383,6 +389,17 @@ def last_structure(gro, trr):
         return Check("last structure", f"{len(x)} beads instead of {len(f['x'])}", yes(False))
     off = [np.abs(a).max() for a in (near(x - f["x"], f["box"]), v - f["v"], L - f["box"])]
     return Check("last structure", f"off by {off[0]:.1e} nm, {off[1]:.1e} nm/ps, box {off[2]:.1e}", {"nm": (off[0], 6e-4), "nm/ps": (off[1], 6e-5), "box": (off[2], 6e-6)})
+
+
+UNIVERSAL = ["cut", "soft"]                                        # --dihedrals takes away one of them
+
+
+def system(d, tpr_, said=None, **more):
+    """judge.System for the run in folder d, or for one whose line GMX5X_PATH is said. What it may do with dihedrals that have an end on their axis (judge.AXIS) depends on the loop: the universal loop cuts them off
+    in every step (V79.0) or has the soft limit in every step (V79.1); V78's loop, which V79 calls classic, does as GROMACS on a CPU."""
+    s = judge.System(tpr_, **more)
+    s.axis[:] = UNIVERSAL if "loop=universal" in (path_line(d) if said is None else said) else ["stock"]
+    return s
 
 
 def path_line(d, word="GMX5X_PATH ", last=False):
@@ -415,12 +432,21 @@ def pair_lists(d, log=None):
     return judge.Plans.read(own[0] if own else path_line(d), new_plans(d, log if own else d / "out.txt")[0])
 
 
+def in_order(lines):
+    """(step, what) line by line -> step: what. Each line replaces those of its step and of all later ones."""
+    out = {}
+    for n, what in lines:
+        out = {**{k: v for k, v in out.items() if k < n}, n: what}
+    return out
+
+
 def new_plans(d, log):
     """The plans that the program made on the way in one part of a run: a line GMX5X_PLANS for each of them, and the steps of those that it doesn't name. V79.1 writes these lines into its log. RC1 says there only in
-    which step it has made new plans and for which box, but the last ones stand in the checkpoint that the run leaves behind. For a plan that nothing names the judge goes on with the one before it."""
+    which step it has made new plans and for which box, but the last ones stand in the checkpoint that the run leaves behind. For a plan that nothing names the judge goes on with the one before it.
+    After an overflow the run goes back to an older step, so a later line can name an earlier one. It holds from there on, and plans of later steps that stand before it have never been used."""
     text = log.read_text(errors="replace") if log.exists() else ""
-    named = {int(re.search(r"\bstep=(\d+)", w)[1]): w for w in lines_of(log, "GMX5X_PLANS ")}
-    made = {int(n): float(z) for n, z in re.findall(r"GMX5X_V79 step (\d+): new plans for a box of [\d.]+ x [\d.]+ x ([\d.]+) nm", text)}
+    named = in_order((int(re.search(r"\bstep=(\d+)", w)[1]), w) for w in lines_of(log, "GMX5X_PLANS "))
+    made = in_order((int(n), float(z)) for n, z in re.findall(r"GMX5X_V79 step (\d+): new plans for a box of [\d.]+ x [\d.]+ x ([\d.]+) nm", text))
     if made.keys() - named.keys():
         for p in sorted(d.rglob("*.cpt")):
             k = files.read_plan(p)
@@ -439,7 +465,8 @@ def told(d, logs):
 
 
 def quiet(name, kit, folder, mode="quiet"):
-    s, lists = judge.System(kit / "cases" / name / f"{mode}.tpr"), pair_lists(folder / mode)
+    s, lists = system(folder / mode, kit / "cases" / name / f"{mode}.tpr"), pair_lists(folder / mode)
+    s.step.shares = lists.shares
     fr, out = [f for f in files.read_trr(folder / mode / "run.trr") if f["x"] is not None], told(folder / mode, [folder / mode / "run.log"])
     if not fr:
         return lost(name, mode, "the trajectory is empty")
@@ -470,7 +497,8 @@ def stopped(name, kit, folder, mode, codes):
     at, flags = re.search(r"The run can't go on: (.*?) in step (\d+)", said), re.search(r"GMX5X_V79 STOP step=\d+ failure_flags=0x([0-9a-f]+)", said)
     ok = bool(at and why in at[1] and codes == [1] and flags and int(flags[1], 16) in allowed)
     checks = [Check("stops for the reason that it has to", f"in step {at[2]}: {at[1]}; exit code {codes}, flags 0x{flags[1] if flags else '?'}" if at else f"no reason given, exit code {codes}", yes(ok))]
-    s = judge.System(kit / "cases" / name / f"{MODES[mode]}.tpr")
+    s = system(d, kit / "cases" / name / f"{MODES[mode]}.tpr")
+    s.step.shares = pair_lists(d).shares
     fr = [f for f in files.read_trr(d / "run.trr") if f["x"] is not None] if (d / "run.trr").exists() else []
     end = [f for f in files.read_trr(d / "run_stop.trr")] if (d / "run_stop.trr").exists() else []
     good = len(end) == 1 and all(end[0][k] is not None and np.isfinite(end[0][k]).all() for k in ("x", "v"))
@@ -495,7 +523,8 @@ def stopped(name, kit, folder, mode, codes):
 def later(name, kit, folder):
     """The frames of a long run, each by itself."""
     d = folder / "later"
-    s = judge.System(kit / "cases" / name / "later.tpr")
+    s = system(d, kit / "cases" / name / "later.tpr")
+    s.step.shares = pair_lists(d).shares
     fr, en = [f for f in files.read_trr(d / "run.trr") if f["x"] is not None], {int(e["step"]): e for e in files.read_edr(d / "run.edr")}
     if not fr or any(f[k] is None or not np.isfinite(f[k]).all() for f in fr for k in ("x", "v", "f")):
         return lost(name, "later", "no frames, or numbers that aren't finite")
@@ -787,6 +816,12 @@ def main():
     if "--like" in sys.argv:
         like = sys.argv[sys.argv.index("--like") + 1]
         a.remove(like)
+    if "--dihedrals" in sys.argv:                                   # what the universal loop has to do with dihedrals that have an end on their axis; without it both ways are possible, but only one in a run
+        way = sys.argv[sys.argv.index("--dihedrals") + 1]
+        a.remove(way)
+        if way not in UNIVERSAL:
+            raise SystemExit(f"--dihedrals {' or '.join(UNIVERSAL)}")
+        UNIVERSAL[:] = [way]
     if "--part" in sys.argv:
         p = sys.argv[sys.argv.index("--part") + 1]
         part = tuple(map(int, p.split("/")))

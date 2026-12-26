@@ -412,6 +412,24 @@ def intervals():
     return base("intervals", {"nstlist": 7, "nsttcouple": 3, "nstcomm": 6, "pcoupl": "C-rescale", **SEMI, "nstpcouple": 4})
 
 
+def every(name, mdp):
+    """Coupling in every step. V79.1 draws the random numbers of 256 couplings at a time, so the 330 steps of these runs need two sets of them, and a run without output takes 300 steps in graphs over that border."""
+    return System(name, np.array([2.9, 3.0, 3.1]), [(ring_1(T12), 3), (rod_1(T12, 5), 2)], types(12), fill=["T0", "T3"], ions=(6, 6), groups={"Rest": rest("RING_1")},
+                  mdp={"tc-grps": "RING_1 Rest", "tau-t": "1.0 0.6", "ref-t": "300 300", "nsttcouple": 1, "nstcomm": 1, **mdp})
+
+
+@system
+def every_bath():
+    """Two thermostats in every step. Without a barostat all bits have to stay the same, with and without output."""
+    return every("every_bath", {})
+
+
+@system
+def every_step():
+    """Two thermostats and C-rescale in every step."""
+    return every("every_step", {"pcoupl": "C-rescale", **ISO, "nstpcouple": 1})
+
+
 SQUEEZE = {"tau-p": 1.0, "ref-p": 500.0}
 
 
@@ -659,6 +677,16 @@ def pull_prints():
 
 
 @system
+def pull_turns():
+    """Two dihedrals whose references turn by 94 degrees forward and by 62 degrees backward in each step, so that they are many turns away from the molecules soon. The force has to follow from the angle between
+    the two directions alone. GROMACS takes back one turn at most (STOCK_FACTS.md, 27), and so did V79.0: beyond 720 degrees their forces have the wrong size and sign. V79.1 takes back all turns."""
+    a = tilted("pull_turns", "skew", 7.8, pulling(list(PULLED), [("umbrella", "dihedral", "4 3 3 1 1 2", {"init": 175, "rate": 4700, "k": 60}), ("umbrella", "dihedral", "2 4 4 3 3 5", {"init": -60, "rate": -3100, "k": 50})],
+                                                  pull_print_ref_value="yes"))
+    a.groups.update(compact(a, [(3, 4), (1, 3), (1, 2), (2, 4), (3, 5)], []))
+    return a
+
+
+@system
 def pull_relative():
     """Pulling along the line between two other groups. GROMACS adds a force to those two that nobody ever set (force23 of calculateVectorForces, 2021.7 and the 2026 line): whatever
     another coordinate left there. So no comparison here; the judge takes the slope of the energy (Pull.check)."""
@@ -898,3 +926,45 @@ def bias_stop():
 def bias_energy():
     """A bias on the potential energy: all forces and the virial are scaled. GROMACS' own interface can't do that, only its patched versions."""
     return biased("bias_energy", ENERGY, {"pcoupl": "C-rescale", **ISO}, level=lambda sp: "-31000")
+
+
+# ---------------------------------------------------------------------------------------------------------------- dihedrals over straight angles
+AXIS = (1.0e-4, 2.0e-4, 3.0e-4, 3.35e-4, 3.6e-4, 4.0e-4, 4.5e-4, 4.8e-4, 5.0e-4, 6.0e-4, 1.0e-3, 3.0e-3)      # nm: stock has limits at 3.45e-4 and 4.88e-4
+TURNS = ([("dihedrals", 1, 35.0, 0.6, 2)], [("dihedrals", 9, 10.0, 0.45, 1), ("dihedrals", 9, 80.0, 0.25, 3)], [("dihedrals", 2, 60.0, 0.35)], [("dihedrals", 3, 0.25, 0.4, -0.2, 0.15, 0.0, 0.0)],
+         [("dihedrals", 4, 180.0, 1.0, 1)], [("dihedrals", 5, 0.6, -0.15, 0.1, 0.02)], [("dihedral_restraints", 1, 90.0, 5.0, 0.35)])      # weak, so that no force passes 8,192, where sums on the engine's grid end to be exact
+
+
+def on_axis(k, bent):
+    """One kind of dihedral over straight angles. bent: five beads, the ends in line with their neighbours, the middle with an angle of 120 degrees. Else four beads in one line. A million times
+    heavier than others, so that they stay where they are."""
+    b, c = 0.40, np.array([0.5, np.sqrt(0.75), 0.0])
+    x = b * np.array([[-2, 0, 0], [-1, 0, 0], [0, 0, 0], c, 2 * c]) if bent else b * np.arange(4)[:, None] * [1.0, 0.0, 0.0]
+    m = Molecule(f"{'POLY' if bent else 'ROD'}_{k + 1}", [(T12[j], 0.0, 7.2e7) for j in range(len(x))], x, 3)
+    for j in range(len(x) - 1):
+        m.add("bonds", j + 1, j + 2, 1, b, 1250.0)
+    for j in range(len(x) - 3):
+        for section, *how in TURNS[k]:
+            m.add(section, j + 1, j + 2, j + 3, j + 4, *how)
+    return m
+
+
+def ends_on_axes(spans, x, v):
+    """Puts the ends of these molecules beside the axis through the next two beads: every copy has distances and angles of its own."""
+    for name, (first, last, n) in spans.items():
+        for copy, k in enumerate(range(first, last, n) if name[:4] in ("POLY", "ROD_") else ()):
+            y, a = x[k : k + n], np.radians(17.0 + 37.0 * copy)
+            v[k : k + n] = 0.0
+            for end, mid, far, turn, d in ((0, 1, 2, a, AXIS[copy % 12]), (n - 1, n - 2, n - 3, -0.4 * a, AXIS[(copy + 5) % 12])):
+                e = (y[mid] - y[far]) / np.linalg.norm(y[mid] - y[far])
+                u = y[n - 2] - y[1] if n == 5 else np.eye(3)[np.abs(e).argmin()]
+                u = u - (u @ e) * e
+                u /= np.linalg.norm(u)
+                y[end] = y[mid] + np.sqrt(0.16 - d * d) * e + d * (np.cos(turn) * u + np.sin(turn) * np.cross(e, u))
+
+
+@system
+def straight():
+    """Dihedrals of every kind with one or both ends so close to the axis that stock limits the force, in two ways (beadjudge/bonded.py, SOFT). In real molecules this happens once in millions of steps.
+    Which way depends on the step: some have energies (every fourth), some only a virial (every fifth, for the barostat), the others neither."""
+    return System("straight", np.array([7.0, 7.2, 7.4]), [(on_axis(k, bent), 12) for bent in (True, False) for k in range(len(TURNS))], types(12), fill=["T0", "T3"], density=8.7, shape=ends_on_axes,
+                  mdp={"pcoupl": "C-rescale", "tau-p": 5.0, "compressibility": 3e-4, "ref-p": 1.0, "nstpcouple": 5, "nstenergy": 4, "nstcalcenergy": 4})

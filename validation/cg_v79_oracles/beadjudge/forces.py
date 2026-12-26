@@ -19,7 +19,7 @@ import numpy as np
 from scipy import fft as sfft
 from scipy.sparse import csr_matrix
 
-from .bonded import EPS, TERMS, Noise, PhysicsError, edges, near, pairs14, rows, volume
+from .bonded import EPS, TERMS, Axis, Noise, PhysicsError, edges, near, other_rule, pairs14, rows, volume
 from .sites import Sites
 
 GRID = 2.0 ** -11                                                                       # kJ/(mol nm): forces of the engine are multiples of it
@@ -399,12 +399,17 @@ def tail(S, P, V):
 
 
 # ------------------------------------------------------------------------------------------------------------------------- everything
-def evaluate(S, x, L, P, edge=0.0, with_mesh=True, sites=True, noise=False, extras=(), place=True, parts=False):
+def evaluate(S, x, L, P, edge=0.0, with_mesh=True, sites=True, noise=False, extras=(), place=True, parts=False, soft=None, shares=0):
     """Energies and forces at positions x (any image) in the box L. Returns a dict: E (terms), near, mesh, vir (terms), edge, pairs, far, closest.
     noise: adds "noise", the size of the error (all three components) that a careful program in single precision makes in the force on each bead.
+    edge: how far from the cutoff (nm) rounding decides whether a pair is inside. If it isn't zero, "edge" is what that means for the force on each bead, together with dihedrals whose sign rounding decides
+    (bonded.LOST), and "poor" marks these beads and those of dihedrals with an end on their axis. "turned": what those signs mean for the energies, by their names in GROMACS, and for the virial.
+    shares: into how many more parts than one, each rounded to the grid, the program divides the force that a charge gets from the others (judge.shares).
     extras: functions (S, x, L, F) -> (name, energy, virial) for forces from elsewhere or with a history, such as pulling. They may push virtual sites, too.
     sites: move the forces of virtual sites to their beads. place: put the sites in place first.
-    parts: adds "parts", the forces of every kind of bonded term and extra on its own (after the sites have given theirs away)."""
+    parts: adds "parts", the forces of every kind of bonded term and extra on its own (after the sites have given theirs away).
+    soft: the kinds of dihedrals for which stock's soft rule holds if an outer atom is close to the axis (bonded.SOFT), all others are cut off there. None: all of them, and if there are such terms "hard" is
+    added: for each kind what the hard rule changes in the forces, in the virial and in that of the sites. "met": how many such terms there are."""
     if "ex_start" not in S:
         prepare(S)
     n, st = S["n"], S["sites"]
@@ -431,14 +436,21 @@ def evaluate(S, x, L, P, edge=0.0, with_mesh=True, sites=True, noise=False, extr
         E["self"] = -P["fel"] * q2 * (P["beta"] / math.sqrt(math.pi) if P["kind"] == "ewald" else 0.5 * P["crf"])
     sx = float(np.spacing(np.float32(max(L.max() * 0.999, np.abs(x).max())))) / math.sqrt(12.0)
     Noise.on, Noise.sx = np.zeros(n) if noise else None, sx
-    own = {}
+    Axis.met, Axis.at, Axis.edge = 0, *((np.zeros(n, bool), np.zeros(n)) if edge else (None, None))                 # edge: the caller wants to know what rounding decides
+    own, turns, turn_w = {}, {}, 0.0
     total = lambda name: own.setdefault(name, np.zeros((n, 3))) if parts else Fb
     for key, (name, fun) in TERMS.items():
         if key in S:
+            Axis.rule, Axis.turn = "soft" if soft is None or name in soft else "hard", [0.0, 0.0]
             E[name], W[name] = fun(S, x, L, total(name))
+            if Axis.turn[0]:
+                turns[STOCK[name]], turn_w = turns.get(STOCK[name], 0.0) + Axis.turn[0], turn_w + Axis.turn[1]
     if "LJ14" in S or "LJC14_Q" in S:
         E["lj14"], E["coul14"], W["14"] = pairs14(S, x, L, P, total("14"))
     bonded_noise, Noise.on = Noise.on, None
+    (at, turned), Axis.at, Axis.edge = (Axis.at, Axis.edge), None, None
+    Axis.rule = "soft"
+    met, hard = Axis.met, other_rule(S, x, L) if Axis.met and soft is None else None
     for fun in extras:
         name, e_x, w_x = fun(S, x, L, total("pull"))
         E[name], W[name] = E.get(name, 0.0) + e_x, W.get(name, 0.0) + w_x
@@ -460,18 +472,23 @@ def evaluate(S, x, L, P, edge=0.0, with_mesh=True, sites=True, noise=False, extr
         else:
             del E["background"], W["background"]
     E["tail"], pt, W["tail"] = tail(S, P, V)
+    if edge:
+        ed = ed + turned
     if sites and st.any:
         W["sites"] = st.spread(Flj + Fc + Fb + Fm, x, L, virial=True)
         for f in (Flj, Fc, Fb, Fm, *own.values()):
             st.spread(f, x, L)
         ed = np.sqrt(st.spread_size(ed * ed, x, L))
-    out = {}
+        at = at | (st.spread_size(1.0 * at, x, L) > 0) if edge else None
+    out = {"met": met, "poor": (ed > 0) | at if edge else None, "turned": (turns, turn_w)}
+    if hard is not None:
+        out["hard"] = {k: (d, w, st.spread(d, x, L, virial=True) if sites and st.any else 0.0) for k, (d, w) in hard.items()}
     if noise:
         # positions get rounded once when a program moves them into its box; every pair force is good to about 2 EPS, the sum of a few hundred of them
         # collects another 6 EPS of its size; the mesh part to 1e-5 of its size; and the engine rounds every sum of forces to a grid, so that their order doesn't matter
         h2 = (nz[:, :3] ** 2).sum(1) + 2.0 * (nz[:, 3:6] ** 2).sum(1)
         far2 = (Fm ** 2).sum(1)
-        var = S["grid"] + sx * sx * (h2 + nz[:, 6]) + (6.0 * EPS) ** 2 * nz[:, 7] + bonded_noise + 1e-5 ** 2 * (far2 + (far2[S["charged"]].mean() if P["charged"] else 0.0) * (q != 0))
+        var = S["grid"] + GRID ** 2 / 4 * shares * (q != 0) + sx * sx * (h2 + nz[:, 6]) + (6.0 * EPS) ** 2 * nz[:, 7] + bonded_noise + 1e-5 ** 2 * (far2 + (far2[S["charged"]].mean() if P["charged"] else 0.0) * (q != 0))
         if sites and st.any:
             st.spread_size(var, x, L, GRID)
         out["noise"] = np.sqrt(var)

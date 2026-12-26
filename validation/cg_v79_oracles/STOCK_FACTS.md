@@ -54,8 +54,9 @@ Checked by numbers against 2021.7 in double precision and our own line (`05a553d
    in the order of the file. So the parent has already handed on its force when it gets its share from the other site, and that share moves nothing. The energies are right, the momentum isn't kept (forces off
    by 20 % of their rms in the system `nested`). The judge hands on everything; `against_stock.py` copies the order (`Sites.forward`) and then agrees to 1e-13. A first parent of any other type is fine.
 27. **A dihedral whose reference moves by more than two turns gets a wrong force.** `make_periodic_2pi` (pull.cpp) folds an angle back by one turn at most. VERA found it on 2026-12-25: one direction written as 175, 535
-   and 895 degrees gives the forces -341.4, -341.4 and +915.2. V79 copies this (NEON: parity, a line in the user guide). The judge folds completely, so beyond 720 degrees it calls both wrong; none of its systems
-   turns that far.
+   and 895 degrees gives the forces -341.4, -341.4 and +915.2. V79.0 copies this (NEON: parity, a line in the user guide), V79.1 takes back all turns. So does the judge, and beyond 720 degrees it calls stock and
+   V79.0 wrong. The system `pull_turns` goes that far within 12 steps: at step 0 stock and the judge agree;
+   in steps 10 to 12 the energy of the pulling in stock is off by up to 1,700 kJ/mol, and the largest error of a force is 0.7 of the rms of all forces.
 28. **In a long chain of constraints a single step started from a frame doesn't have the pressure of the run.** LINCS in single precision leaves lengths that are off by about 1e-8 of themselves, all in the same
    direction, and keeps them so. A step in FP64 that starts from such a frame corrects all of them at once. In `long_cable` (2,079 constraints in one chain) this makes -0.35 bar, for GROMACS (-0.39, -0.49) as for V79
    (-0.28 to -0.38). FP64 that runs on by itself agrees with V79's pressure to 0.1 bar after seven steps. So nothing is wrong there; the limits know it (`System.held_pressure`).
@@ -68,3 +69,13 @@ Checked by numbers against 2021.7 in double precision and our own line (`05a553d
    smallest box[k][k]^2 - sum over d > k of box[d][k]^2 of the axes k along which the vector points, for all others the smallest box[k][k]^2 + sum over d < k of box[k][d]^2 of the axes in `dim`.
    `direction-periodic` has no limit. A constant force between two molecules can carry them there (`pull_prints`, step 307).
 31. `mdrun -cpi X -append` stops at once if a file that X names, such as the trajectory, isn't there any more. So nothing of a first part may be deleted before the last one has begun.
+32. **A dihedral over a straight angle has two rules.** Its force on an outer bead is 1 / the distance of this bead from the axis through the two inner ones, so close to a straight angle it would grow without end. In
+   single precision stock limits it (`listed_forces/bonded.cpp`). In plain steps, with the bonded forces on the CPU, the square of the distance counts as at least 2^-22 nm^2, so the force gets smaller again within
+   4.9e-4 nm (`dih_angle_simd`: proper dihedrals, periodic impropers, Ryckaert-Bellemans, Fourier). In steps with energies or a virial, and always for harmonic impropers and dihedral restraints, the whole term
+   has no force within 2^-23 nm^2, 3.5e-4 nm (`do_dih_fup`). Steps with a virial are those that change the box, too, and the first and the last step have energies whatever the input says. Function 11 has no limit. With
+   these rules the judge has stock's forces for the 224 such terms of `straight` in every kind of step (`against_stock.py SYSTEMS straight`; error at most 0.8 of the rounding to expect, with a wrong rule hundreds of times
+   as much). In double precision the limits lie at 1.5e-8 and 2.1e-8 nm.
+   The sign of the angle is that of r_ij . (r_kj x r_kl). If both ends are close to the axis at once, rounding decides it in single precision, and the term can get the force of the other sign. That follows from the
+   formula in `dih_angle`; it didn't happen in the steps compared here.
+33. `mdrun` on the CPU has a second pair list inside the first. In `straight` it reached 0.014 nm beyond the cutoff and was made every five steps, so in step 2 two pairs were missing that had come in from outside of it.
+   Forces of single beads are then off by a few tenths of a kJ/(mol nm). That is the planned buffer, not an error: compare forces with stock only in steps that make lists, or allow for it.

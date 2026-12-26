@@ -30,7 +30,7 @@ from scipy.sparse import coo_matrix
 from scipy.sparse.csgraph import connected_components
 from scipy.sparse.linalg import lsmr
 
-from . import files, forces as fo, pull, tpr
+from . import bonded, files, forces as fo, pull, tpr
 from .bonded import near, rows, volume
 from .step import Stepper
 
@@ -102,6 +102,14 @@ def energy_limit(r):
     return 0.002 * fo.BOLTZ * ((float(r.ref_t.max()) if r.etc else 0.0) or 300.0) * math.sqrt(float(r.nrdf.sum()) / 2)
 
 
+# What a program may do with dihedrals that have an outer bead on their axis (bonded.SOFT). A whole run has to go one of these ways. Name -> function (does the step have neither energies nor a virial?) that
+# gives the kinds of dihedrals with the soft limit; all others are cut off. stock: mdrun with bonded forces on the CPU. cut: mdrun with bonded forces on a GPU, and the universal loop of V79.0.
+# soft: V79.1, by a decision of the PI on 26 December 2026.
+AXIS = {"stock": lambda plain: bonded.SIMD if plain else (), "cut": lambda plain: (), "soft": lambda plain: bonded.EVERY}
+SAID = {"stock": "as GROMACS on a CPU", "cut": "cut off in every step as GROMACS on a GPU", "soft": "soft limit in every step as V79.1"}
+ALLOWED = list(AXIS)                                                                     # suite.py --dihedrals takes away all but one
+
+
 class System:
     """Everything about a .tpr that doesn't change during a run. plumed: a function (S) -> plumed.Plumed, if the run had a bias."""
 
@@ -140,6 +148,15 @@ class System:
         self.parts = n <= 200000
         self.ends = []                                                                  # times of the last frames of the parts of a run, noted by steps()
         self.split = None                                                               # (1/nm) where the program splits its Ewald sum, if not where the input does
+        self.axis = list(ALLOWED)                                                       # the ways in AXIS that this run may still have gone
+
+    def plain(self, s):
+        """See Stepper.plain."""
+        return self.step.plain(s)
+
+    def soft(self, s, way=None):
+        """The kinds of dihedrals that get the soft limit in step s if the program goes this way."""
+        return AXIS[way or self.axis[0]](self.plain(s))
 
     def whole(self, e, x, L):
         """Positions of the beads of each body relative to one of them."""
@@ -249,18 +266,30 @@ def searches(line):
     return int(n[1]) if n else None
 
 
+def shares(line):
+    """V79.1 lets several blocks of a launch add up the force on a charge, and each block rounds its share to the grid. Into how many more parts than one that force falls, in steps with neither energies nor a
+    virial and in all others, from the line GMX5X_PATH. Direct Ewald sum: one for each block of waves, the first number of inside=. A mesh inside of that launch: one for each of 6 planes, none if they are
+    joined (inside+join). So SOLIS, who has written these sums. Reaction field without lists: 32 ranges of partners in place of one sum (contract, section 6)."""
+    m = re.search(r"\bewald=direct\([^)]*\binside=(\d+)x", line)
+    if m:
+        return int(m[1]), 0
+    if re.search(r"\bewald=mesh\([^)]*,inside\)", line):
+        return 6, 0
+    return (31, 31) if "chargebricks=none,with-terms" in line else (0, 0)
+
+
 class Plans:
     """The plans that one part of a run follows: the first one, and those that the program makes on the way when a list has no more room or the box has changed too much. V79.1 writes a line
     GMX5X_PLANS step=N ... for each of these, in the form of GMX5X_PATH: from step N on the new lists hold, and they are made in that step. RC1 only counts them, so there the first plan stands for all."""
 
-    def __init__(self, lists, search=None, later=()):
-        """later: (step, lists, search) of each new plan, in the order in which the program made them: of two for the same step the second one holds."""
-        self.all = [(-math.inf, lists, search), *sorted(later, key=lambda k: k[0])]
+    def __init__(self, lists, search=None, later=(), shares=(0, 0)):
+        """later: (step, lists, search, shares) of each new plan, in the order in which the program made them: of two for the same step the second one holds. shares: see above."""
+        self.all = [(-math.inf, lists, search, shares), *sorted(later, key=lambda k: k[0])]
 
     @classmethod
     def read(cls, path, later=()):
         """path: the line GMX5X_PATH; later: the lines GMX5X_PLANS."""
-        return cls(Lists.read(path), searches(path), [(int(re.search(r"\bstep=(\d+)", w)[1]), Lists.read(w), searches(w)) for w in later])
+        return cls(Lists.read(path), searches(path), [(int(re.search(r"\bstep=(\d+)", w)[1]), Lists.read(w), searches(w), shares(w)) for w in later], shares(path))
 
     def at(self, step):
         """The lists that hold in this step (None: the program takes all pairs)."""
@@ -268,6 +297,9 @@ class Plans:
 
     def search(self, step):
         return self.now(step)[2]
+
+    def shares(self, step):
+        return self.now(step)[3]
 
     def now(self, step):
         return [k for k in self.all if k[0] <= step][-1]
@@ -306,7 +338,7 @@ def steps(sys_, source, edr=None, first=None, last=None, edge_ulps=3.0, on_step=
     en = {}
     for e in ([edr] if isinstance(edr, (str, Path)) else edr or []):
         en.update({int(k["step"]): k for k in (files.read_edr(e) if isinstance(e, (str, Path)) else [e])})
-    before, old, begin, ek, ek_step, q.known = None, None, None, None, None, False
+    before, old, begin, ek, ek_step, q.known, q.shares = None, None, None, None, None, False, now.shares
     for fr in frames_of(source, sys_.S["n"]):
         s = fr["step"]
         if last is not None and s > last + 1:
@@ -326,6 +358,7 @@ def steps(sys_, source, edr=None, first=None, last=None, edge_ulps=3.0, on_step=
             old, begin = {**old, "f": fr["f"]}, s
             made = [old, old]                                                                # the next part has made lists of its own
             now = others.pop(0) if others else now
+            q.shares = now.shares
             continue
         if old is not None and s == old["step"] + 1 and all(f[k] is not None for f in (old, fr) for k in ("x", "v")):
             u = old["step"]
@@ -382,6 +415,33 @@ def grown_old(sys_, r, L, f, s, made, lists):
     return out
 
 
+def by_their_rules(sys_, s, r, f):
+    """Stock has two rules for a dihedral with an outer bead closer to the axis than 4.9e-4 nm (bonded.SOFT). For each kind of dihedral in step s this finds the one that fits the forces f of the frame better.
+    Returns r with the forces and the virial by these rules, and r["rules"]: kind -> rule, for all kinds where rounding can't hide which one it is. Whether the program may do so: verdict()."""
+    if "hard" not in r:
+        return r
+    if f is None:                                                                        # no forces in the file: as the run is known or allowed to do it
+        hard, sure = {k: k not in sys_.soft(s) for k in r["hard"]}, {}
+    else:
+        hard, sure, err = dict.fromkeys(r["hard"], False), {}, f - r["near"] - r["mesh"]
+        for k in 2 * list(hard):                                                         # twice, since two kinds may push the same bead
+            d = r["hard"][k][0]
+            at = d.any(1)
+            turned = err[at] + (d[at] if hard[k] else -d[at])                            # the error with the other rule for this kind
+            sure[k] = float((((turned ** 2).sum(1) - (err[at] ** 2).sum(1)) / (r["noise"][at] ** 2 + r["edge"][at] ** 2)).sum())
+            if sure[k] < 0:
+                err[at], hard[k] = turned, not hard[k]
+    r = {**r, "rules": {k: "hard" if h else "soft" for k, h in hard.items() if abs(sure.get(k, 0.0)) > 25}, "vir": dict(r["vir"])}
+    for k in (k for k, h in hard.items() if h):
+        d, w, turn = r["hard"][k]
+        r["near"], r["bonded"], r["vir"][k] = r["near"] + d, r["bonded"] + d, r["vir"][k] + w
+        if "sites" in r["vir"]:
+            r["vir"]["sites"] = r["vir"]["sites"] + turn
+        if "parts" in r:
+            r["parts"] = {**r["parts"], k: r["parts"][k] + d}
+    return r
+
+
 def kinds(sys_, r):
     return {**{k: r[k] for k in ("lj", "coul", "mesh")}, **(r["parts"] if sys_.parts else {"bonded": r["bonded"]})}
 
@@ -389,15 +449,17 @@ def kinds(sys_, r):
 def file_force(sys_, x, L, r, f, parts):
     full = r["near"] + r["mesh"]
     err = np.where(sys_.step.has[:, None], f, 0.0) - full
-    return {**judge_forces(sys_, x, L, r, err, r["noise"] ** 2 + r["edge"] ** 2, np.arange(sys_.S["n"]), parts), "relF": float(np.sqrt((err ** 2).sum() / (full ** 2).sum()))}
+    k = slice(None) if r.get("poor") is None else ~r["poor"]
+    return {**judge_forces(sys_, x, L, r, err, r["noise"] ** 2 + r["edge"] ** 2, np.arange(sys_.S["n"]), parts), "relF": float(np.sqrt((err[k] ** 2).sum() / (full[k] ** 2).sum())),
+            "poor": 0 if r.get("poor") is None else int((r["poor"] & sys_.step.has).sum())}
 
 
 def frame(sys_, fr, made=None, lists=None, edge_ulps=3.0, energies=None):
     """A record for one frame by itself: its forces, where its virtual sites sit, how long its constraints are, and its energies if they are given. made: as for grown_old."""
     q, S, s, x, L = sys_.step, sys_.S, fr["step"], fr["x"], fr["box"]
     ux = float(ulp(max(0.999 * np.max(L), np.abs(x).max())))
-    r = q.forces(s, x, L, edge=edge_ulps * ux, noise=True, parts=sys_.parts)
-    rec = {"step": s, "far": r["far"], **({"old": grown_old(sys_, r, L, fr["f"], s, made, lists)} if lists else {}), "file_force": file_force(sys_, x, L, r, fr["f"], kinds(sys_, r))}
+    r = by_their_rules(sys_, s, q.forces(s, x, L, edge=edge_ulps * ux, noise=True, parts=sys_.parts), fr["f"])
+    rec = {"step": s, "far": r["far"], **({"axis": (r["met"], r["rules"], sys_.plain(s))} if "rules" in r else {}), **({"old": grown_old(sys_, r, L, fr["f"], s, made, lists)} if lists else {}), "file_force": file_force(sys_, x, L, r, fr["f"], kinds(sys_, r))}
     if S["sites"].any:
         rec.update(sites_of(sys_, x, L, fr["f"], ux))
     if energies is not None:
@@ -407,7 +469,7 @@ def frame(sys_, fr, made=None, lists=None, edge_ulps=3.0, energies=None):
             partly = q.free.any(1) & ~q.free.all(1)                                      # LINCS knows nothing of frozen axes: those lengths go their own way, another one in every step
             keep = ~(sys_.sum(partly.astype(float)) > 0)[sys_.body][q.lincs.i]
             if keep.any() and (s > q.r.init_step or not q.r.continuation):               # the first frame of a continuation is the input: another program has made those lengths
-                rec["bonds"] = lengths(q.lincs, x, L, {"x": o["x"] @ back, "L": rows(o["L"]) @ back}, keep)
+                rec["bonds"] = lengths(q.lincs, *relaxed(q, s, x, L, keep), {"x": o["x"] @ back, "L": rows(o["L"]) @ back}, keep)
         if not no_history(q, s, None):
             rec["energy"] = judge_energies(sys_, o, r, energies, L, *sys_.limits(volume(L)))
     return rec
@@ -425,6 +487,22 @@ def sites_of(sys_, x, L, f, ux):
     return {"site": float(d.max()), "site_share": float((d / (ux * (1.5 + 2.5 * sys_.reach[k]))).max()), **({"site_force": float(np.abs(f[k]).max())} if f is not None else {})}
 
 
+def relaxed(q, s, x, L, keep):
+    """A frame that follows a scaling of the box, without that scaling. C-rescale and Berendsen's barostat scale the positions at the end of a step, after the constraints, so all constraints of the next frame are
+    longer or shorter together. A single frame doesn't tell by how much: the strain is taken that explains its lengths best, one number for isotropic coupling, two for semi-isotropic, else one for each axis.
+    Only up to 1 %; what is left is judged as in any other frame."""
+    if q.epc not in ("c-rescale", "berendsen") or s <= q.r.init_step or not q.p_step(s - 1):
+        return x, L
+    c = q.lincs
+    d2 = near(x[c.i] - x[c.j], L)[keep] ** 2 / c.d[keep, None] ** 2
+    A = 2 * np.stack({0: [d2.sum(1)], 1: [d2[:, 0] + d2[:, 1], d2[:, 2]]}.get(q.r.epct, list(d2.T)), axis=1)
+    e = np.linalg.lstsq(A, d2.sum(1) - 1, rcond=None)[0]
+    if np.abs(e).max() > 0.01:
+        return x, L
+    back = np.diag(1 - e[{0: [0, 0, 0], 1: [0, 0, 1]}.get(q.r.epct, [0, 1, 2])])
+    return x @ back, rows(L) @ back
+
+
 def lengths(c, x, L, o, keep=slice(None)):
     """Constraints of a frame, against those of an FP64 step."""
     d = [(np.linalg.norm(near(y[c.i] - y[c.j], M), axis=1) / c.d - 1)[keep] for y, M in ((x, L), (o["x"], o["L"]))]
@@ -440,7 +518,7 @@ def one(sys_, s, a, b, ek, energies, edge_ulps, old=None):
     guess = pr and q.p_step(s) and not (q.known or new_run)
     if guess:                                                                           # history unknown: the box velocity is what the box did
         q.given = (np.array(rows(b["box"]), float) - rows(L)) / (q.r.nstpcouple * dt)
-    r = q.forces(s, x, L, edge=edge_ulps * ux, noise=True, parts=sys_.parts)
+    r = by_their_rules(sys_, s, q.forces(s, x, L, edge=edge_ulps * ux, noise=True, parts=sys_.parts), a["f"])
     aged = grown_old(sys_, r, L, a["f"], s, *old) if old else None
     # the barostat follows the pressure that the run itself has written, if there is one: that pressure has a check of its own, and what the box makes of it can be checked to the last place
     q.heard = np.array([[energies[f"Pres-{a}{b}"] for b in "XYZ"] for a in "XYZ"], float) if energies is not None and all(f"Pres-{k}" in energies for k in NINE) else None
@@ -473,6 +551,8 @@ def one(sys_, s, a, b, ek, energies, edge_ulps, old=None):
     has, rec = q.has, {"step": s, **(pull_record(q, s) if q.extras else {}), "missing_history": no_history(q, s, ek), "fitted": fitted}
     if aged:
         rec["old"] = aged
+    if "rules" in r:
+        rec["axis"] = r["met"], r["rules"], sys_.plain(s)
     # ---- velocities: net force on every body, then every bead
     dv = np.where(has[:, None], b["v"] - o["v"], 0.0)
     err = sys_.sum(dv * (m / dt)[:, None])
@@ -597,8 +677,8 @@ def in_any_image(off, what, H):
     return off
 
 
-def plumed_files(mine, theirs, ends=(), skip=("PLUMED.OUT", "judge_plumed.err", "judge_rounded.dat")):
-    """What the two runs of PLUMED wrote, number by number, as checks for report(). ends: times at which parts of the run ended (System.ends)."""
+def plumed_files(mine, theirs, ends=(), skip=("PLUMED.OUT", "judge_plumed.err", "judge_rounded.dat"), card=0.0):
+    """What the two runs of PLUMED wrote, number by number, as checks for report(). ends: times at which parts of the run ended (System.ends). card: plumed.CARD if the program has added up on the card."""
     from . import plumed
     out = []
     for a in sorted(Path(mine).iterdir()):
@@ -609,8 +689,8 @@ def plumed_files(mine, theirs, ends=(), skip=("PLUMED.OUT", "judge_plumed.err", 
             out.append(Check(f"PLUMED: {a.name}", "the program's PLUMED didn't write it", yes(False)))
             continue
         twin = Path(f"{mine}_shadow") / a.name
-        lines, bad = plumed.compare_files(a, b, shadow=twin if twin.exists() else None, ends=ends)
-        out.append(Check(f"PLUMED: {a.name}", f"{lines} lines" + (f"; {len(bad)} differ, first: {bad[0][:160]}" if bad else " agree"), {"lines that differ": (len(bad), 0)}))
+        lines, bad = plumed.compare_files(a, b, shadow=twin if twin.exists() else None, ends=ends, card=card)
+        out.append(Check(f"PLUMED: {a.name}", f"{lines} lines" + (f"; {len(bad)} differ, first: {bad[0][:160]}" if bad else " agree") + (f"; sums from the card, {card:.0e} allowed" if card else ""), {"lines that differ": (len(bad), 0)}))
     return out
 
 
@@ -677,6 +757,8 @@ MAY_LACK = ("Volume", "Density", "Box-", "T-", "Pres-YX", "Pres-ZX", "Pres-ZY", 
 
 def judge_energies(sys_, o, r, e, L, tolE, tolP):
     q, V, out, bad, two = sys_.step, volume(L), {}, [], ("Coulomb (SR)", "Coul. recip.")
+    turns, turn_w = r.get("turned") or ({}, 0.0)                                         # dihedrals whose sign single precision can't know (bonded.LOST)
+    room = sum(turns.values())
     mine = energy_terms(q, o, r, L)
     if "charges" in r and all(k in e for k in two):                                      # forces don't depend on the split, these two energies do: found once, then fixed
         if sys_.split is None and abs(e[two[1]] - mine[two[1]]) > tolE + 2 * float(ulp(e[two[1]])):
@@ -695,6 +777,7 @@ def judge_energies(sys_, o, r, e, L, tolE, tolP):
         d, tol = e[k] - y, tolE + 2 * float(ulp(y))
         if k in ("LJ (SR)", "Coulomb (SR)", "Potential", "Total Energy"):
             tol += float(np.abs(r["edgeE"]).sum())
+        tol += room if k in ("Potential", "Total Energy") else turns.get(k, 0.0)
         if k == "Temperature":
             tol = 2 * tolE / (sys_.ndf * fo.BOLTZ) + 2 * float(ulp(y))
         elif k.startswith("T-"):
@@ -703,9 +786,9 @@ def judge_energies(sys_, o, r, e, L, tolE, tolP):
         elif k in ("Pressure", "Pres. DC"):
             tol = tolP + 2 * float(ulp(y))
         elif k.startswith("Pres-"):
-            tol = 3 * tolP + 2 * float(ulp(y))
+            tol = 3 * tolP + 2 * float(ulp(y)) + 2 * fo.PRESFAC / V * turn_w
         elif k.startswith("Vir-"):
-            tol = 3 * tolP * V / (2 * fo.PRESFAC) + 2 * float(ulp(y))
+            tol = 3 * tolP * V / (2 * fo.PRESFAC) + 2 * float(ulp(y)) + turn_w
         elif k.startswith("Box-"):
             tol = 2 * float(ulp(y))
         elif k in ("Volume", "Density"):
@@ -718,7 +801,7 @@ def judge_energies(sys_, o, r, e, L, tolE, tolP):
         if k not in mine and k not in OTHERS and y != 0 and k[:5] not in ("Lamb-", "Box-V") and k[:4] not in ("T-Re", "Mu-X", "Mu-Y", "Mu-Z") and k[:2] != "T-":
             bad.append(f"{k} = {y:.4g}, but nothing in the input gives it")
     now = mine["Potential"] + o["ekin"] + o["box_energy"]
-    return {"terms": out, "bad": bad, "conserved": e.get("Conserved En."), "now": now, "heat": o["heat"], "work": o["work"]}
+    return {"terms": out, "bad": bad, "conserved": e.get("Conserved En."), "now": now, "heat": o["heat"], "work": o["work"], "room": room}
 
 
 # ------------------------------------------------------------------------------------------------------------------------- verdict of a run
@@ -763,7 +846,7 @@ def verdict(sys_, recs, cycle=10):
         z = max(r[key]["z_rms"] for r in rr)
         add(what,
             f"{len(rr)} steps, error / expected rounding: rms {z:.2f} (worst step), largest {zm[key]['z_max']:.1f} (step {zm['step']}, {'body' if key == 'force' else 'bead'} {zm[key]['z_at']})"
-            + (f", relF {max(r[key]['relF'] for r in rr):.1e}" if key == "file_force" else ""), most(r[key]["z_rms"] for r in rr), ZRMS, "rms", largest=(most(r[key]["z_max"] for r in rr), ZMAX))
+            + (f", relF {max(r[key]['relF'] for r in rr):.1e}" + (f" without the up to {n} beads that rounding decides" if (n := max(r[key]["poor"] for r in rr)) else "") if key == "file_force" else ""), most(r[key]["z_rms"] for r in rr), ZRMS, "rms", largest=(most(r[key]["z_max"] for r in rr), ZMAX))
         t = pool_terms(rr, key)
         share = {k: abs(b) / (TERM + 6 * se) for k, (b, se) in t.items()}
         top = sorted(t, key=lambda k: -share[k])
@@ -781,6 +864,21 @@ def verdict(sys_, recs, cycle=10):
                 add(what + f": {name} by step mod {cycle}", f"largest at {worst}: {a[worst][0]:+.4f}({a[worst][1]:.4f})", far(a.values()))
         n = sum(r[key]["single"] for r in rr)
         add(what + ": single lost pairs", f"{n}" + (f", first {[r[key]['found'][0] for r in rr if r[key]['single']][0]}" if n else ""), n, 0, "pairs")
+    if close := [(r["step"], *r["axis"]) for r in recs if "axis" in r]:                  # the forces fit the rules that the program has used; are they the ones that this kind of step has to have?
+        used, wrong = {}, {}
+        for _, _, rules, _ in close:
+            for k, rule in rules.items():
+                used.setdefault(rule, {}).setdefault(k, []).append(1)
+        for way, soft in AXIS.items():
+            wrong[way] = [f"{k} {'soft' if rule == 'soft' else 'cut off'} in step {s}" for s, _, rules, plain in close for k, rule in sorted(rules.items())
+                          if (rule == "soft") != (k in soft(plain)) and not (plain is None and way == "stock")]
+        fits = [way for way in sys_.axis if not wrong[way]]
+        said = [f"{what}: " + ", ".join(f"{k} in {len(v)}" for k, v in sorted(used[rule].items())) for rule, what in (("soft", "soft limit"), ("hard", "cut off")) if rule in used]
+        out.append(Check("dihedrals with an end on their axis", f"{sum(n for _, n, _, _ in close)} terms in {len(close)} steps within 4.9e-4 nm, {sum(p is True for *_, p in close)} of them without energies and virial; "
+                         + ("; ".join(said) + " steps" if said else "no force that tells the rules apart") + "; "
+                         + (" or ".join(SAID[way] for way in fits) if fits else "; ".join(f"not {SAID[way]}: {', '.join(wrong[way][:3])}{f' and {len(wrong[way]) - 3} more' if len(wrong[way]) > 3 else ''}" for way in sys_.axis)),
+                         yes(fits)))
+        sys_.axis[:] = fits or sys_.axis                                                 # in place: other parts of the same run share the list
     aged = [r["old"] for r in recs if "old" in r]
     if aged:                                                                             # what stock promises for its lists: energy per bead and time, from the pairs that a new list finds; and the pressure
         ir, p = sys_.step.r, abs(np.sum([a["pressure"] for a in aged])) / len(recs)
@@ -843,7 +941,7 @@ def verdict(sys_, recs, cycle=10):
         for r in ee:                                                                     # the conserved energy books heat and work of the steps in between
             if last is not None and r["step"] == last["step"] + 1 and r["energy"]["conserved"] is not None and last["energy"]["conserved"] is not None and not r["missing_history"] and not r["box_guess"]:
                 a, b = last["energy"], r["energy"]
-                off.append((abs(b["conserved"] - a["conserved"] - (b["now"] - a["now"] - b["heat"] + b["work"])), r["step"], 4 * float(ulp(b["conserved"]))))
+                off.append((abs(b["conserved"] - a["conserved"] - (b["now"] - a["now"] - b["heat"] + b["work"])), r["step"], 4 * float(ulp(b["conserved"])) + a["room"] + b["room"]))
             last = r
         if off:
             w = max(off, key=lambda t: t[0] - t[2])

@@ -253,7 +253,7 @@ class System:
             "coulombtype": "Reaction-Field", "epsilon-r": 15, "epsilon-rf": 0, "nstxout": 1, "nstvout": 1, "nstfout": 1, "nstenergy": 1, "nstcalcenergy": 1, "nstlog": 0, "tcoupl": "v-rescale", "tc-grps": "System",
             "tau-t": 1.0, "ref-t": 300, "nsttcouple": 10, "pcoupl": "no", "gen-vel": "yes", "gen-temp": 300, "gen-seed": 1379, "ld-seed": 2468, "constraint-algorithm": "lincs", "lincs-order": 8, "lincs-iter": 2, "table-extension": 2}
 
-    def __init__(self, name, box, parts, types, fill="T0", mdp=None, seed=7, density=8.2, matrix="mixed", groups=None, gen_pairs="no", fudge=(0.6, 0.75), ions=0, comb=2, charges=(), plumed=None, start=None, where=None, keep_types=False, late=None, fold=None, swell=1.0, expect=None):
+    def __init__(self, name, box, parts, types, fill="T0", mdp=None, seed=7, density=8.2, matrix="mixed", groups=None, gen_pairs="no", fudge=(0.6, 0.75), ions=0, comb=2, charges=(), plumed=None, start=None, where=None, keep_types=False, late=None, fold=None, swell=1.0, expect=None, shape=None):
         self.name, self.parts, self.types, self.mdp, self.matrix, self.gen_pairs, self.fudge, self.comb = name, list(parts), types, {**self.BASE, **(mdp or {})}, matrix, gen_pairs, fudge, comb
         self.rng, self.H, self.groups = np.random.default_rng(seed), np.asarray(box, float), dict(groups or {})
         self.hollow, self.keep_types = where is not None, keep_types                             # keep_types: grompp leaves equal bead types apart (-norenum)
@@ -261,6 +261,7 @@ class System:
         if any(texts.setdefault(m.name, m.text(comb)) != m.text(comb) for m, _ in self.parts):
             raise ValueError(f"{name}: two different molecules have the same name")
         self.late, self.fold, self.swell = late or {}, fold, swell                               # settings that come after the system has settled; molecule to fold up for grompp; factor by which the settled box is blown up
+        self.shape = shape                                                                       # function (spans, x, v) that changes positions and velocities of the settled system
         self.expect = expect                                                                     # "loud": may stop with a word about it, but nothing it writes may be wrong (suite.py)
         self.plumed, self.start = plumed, start or {}                                            # function of the spans that gives the script; files that PLUMED finds at the start
         self.H = np.diag(self.H) if self.H.ndim == 1 else self.H
@@ -408,8 +409,8 @@ class Stay:
         return "pull", V, np.zeros((3, 3))
 
 
-def relax(d, names, seconds=60.0, seed=3, hollow=False):
-    """Lets the beads of d/conf.gro settle: downhill first, then dynamics at constant volume, then with Berendsen's coupling (not if hollow: a box with empty space would shrink), in the
+def relax(d, names, seconds=60.0, seed=3, hollow=False, fixed=False):
+    """Lets the beads of d/conf.gro settle: downhill first, then dynamics at constant volume, then with Berendsen's coupling (not if hollow: a box with empty space would shrink; fixed: nor if beads heavier than 1e6 stay where they are), in the
     judge's own step. Rewrites conf.gro, with velocities; ref.gro, the references of the restraints, keeps the old positions, stretched with the box. Returns a line of text."""
     grompp(d, d / "relax.tpr", True, 20)
     lines = (d / "ref.gro").read_text().split("\n")
@@ -422,6 +423,9 @@ def relax(d, names, seconds=60.0, seed=3, hollow=False):
         r.epct, r.compress, r.ref_p = 0, 3e-4 * np.eye(3), np.eye(3)
     r.epc, r.nstpcouple, r.tau_p, r.comm_mode, r.nstcomm = 1, 5, 1.0, 0 if not r.freeze.any() else 2, 10
     q = step.Stepper(S, fo.run_params(S["tpr"], float, "input"), extras=[Stay(S, x0, S["box"])])
+    if fixed:
+        q.free = q.free & (q.m < 1e6)[:, None]
+        q.frozen, hollow = True, True
     x, L, h = S["sites"].place(q.prepare(x0, np.zeros_like(x0), S["box"], converged=True)[0], S["box"]), np.array(S["box"], float), 0.01
     f = q.forces(0, x, L)
     for _ in range(400):
@@ -435,7 +439,7 @@ def relax(d, names, seconds=60.0, seed=3, hollow=False):
         if h < 1e-6:
             break
     v = rng.normal(size=x.shape) * np.sqrt(np.where(q.has, fo.BOLTZ * 300.0 / np.maximum(q.m, 1e-30), 0.0))[:, None]
-    x, v = q.prepare(x, v, L, converged=True)
+    x, v = q.prepare(x, v * q.free, L, converged=True)
     ek, s, t0, dt = None, 0, time.time(), q.dt
     for part, q.dt, n in ((0, 0.1 * dt, 200), (1, 0.4 * dt, 500), (2, dt, 1500)):
         ek, q.epc = None, "berendsen" if part == 2 and not hollow else "no"
@@ -468,7 +472,7 @@ def build(name, out, old=None, seconds=60.0):
         if len(text.split("\n", 2)[2].split("\n")) != len(a.names) + 2:
             raise SystemExit(f"{name}: {old} has another number of beads")
         (d / k).write_text(text)
-    text = relax(d, a.names, 8.0 if settled else seconds, hollow=a.hollow)
+    text = relax(d, a.names, 8.0 if settled else seconds, hollow=a.hollow, fixed=a.shape is not None)
     a.mdp.update({**a.late, "gen-vel": "no"})
     (d / "grompp.mdp").write_text("".join(f"{k} = {' '.join(map(str, v)) if isinstance(v, (list, tuple)) else v}\n" for k, v in a.mdp.items()))
     if a.swell != 1:                                                                         # an airy start: the molecules as they are, but farther apart
@@ -480,6 +484,11 @@ def build(name, out, old=None, seconds=60.0):
         H = a.swell * np.diag([float(k) for k in w[len(x) + 2].split()[:3]])
         write_gro(d / "conf.gro", x, H, a.names, v)
         write_gro(d / "ref.gro", x, H, a.names)
+    if a.shape:
+        w = (d / "conf.gro").read_text().split("\n")
+        x, v = read_gro(w), read_gro(w, 62)
+        a.shape(a.spans(), x, v)
+        write_gro(d / "conf.gro", x, np.diag([float(k) for k in w[len(x) + 2].split()[:3]]), a.names, v)
     true = (d / "conf.gro").read_text().split("\n")
     if a.fold:                                                                               # grompp takes no mesh if excluded charges are farther apart than the cutoff, a run does
         first, last, m = a.spans()[a.fold]

@@ -19,7 +19,7 @@ import numpy as np
 
 from .bonded import near, rows, volume
 from .fake import Engine
-from .judge import Check, box_ulp, most, plans, ulp
+from .judge import SAID, Check, box_ulp, most, plans, ulp
 from .pull import Pull
 from . import forces as fo
 
@@ -67,16 +67,19 @@ def late(sys_, state):
 
 
 class Stretch:
-    """The FP64 path and its twins from one frame to a later step. lists: judge.Lists, or judge.Plans if the program has planned anew on the way."""
+    """The FP64 path and its twins from one frame to a later step. lists: judge.Lists, or judge.Plans if the program has planned anew on the way. way: what the program does with dihedrals that have an end on
+    their axis (judge.AXIS)."""
 
-    def __init__(self, sys_, start, end, lists=None):
+    def __init__(self, sys_, start, end, lists=None, way=None):
         q, S = sys_.step, sys_.S
+        self.way = way or sys_.axis[0]
+        self.soft = lambda s: sys_.soft(s, self.way)
         self.sys, self.start, self.end, self.twins, self.plans, self.lost, self.first, self.widened = sys_, start["step"], end, 0, plans(lists), 0, start, False
         self.cpt = {"x": start["x"], "v": start["v"], "L": start["box"], "s": start["step"], "booked": 0.0, "ek": None, "bv": q.bv, "pprev": q.pprev, "ratio": q.ratio,
                     "pull": [dict(p.seen) for p in q.extras]}
         least = np.full(sys_.nb, np.inf)                                                # smallest mass of each body: constraints hand a push on to the others in it
         np.minimum.at(least, sys_.body[q.has], q.m[q.has])
-        self.least = least
+        self.least, self.met = least, 0                                                 # met: steps with a dihedral that has an end on its axis
         self.room = np.zeros((2, S["n"]))                                               # nm and nm/ps, for the pairs on the cutoff
         self.exact = self.path(start, least)
         self.spare = np.zeros_like(self.exact[2])                                       # nm, the same for the box
@@ -140,7 +143,10 @@ class Stretch:
         q, S, dt, new, made = self.sys.step, self.sys.S, self.sys.step.dt, [[], []], [None, None]
         x, v, L, ek = start["x"].astype(float), start["v"].astype(float), np.asarray(start["box"], float), None
         for s in range(self.start, self.end):
+            q.soft = self.soft
             r = q.forces(s, x, L, edge=EDGE)
+            q.soft = None
+            self.met += count and r["met"] > 0
             if r["edge"].any() and count:
                 push = (self.sys.sum(r["edge"]) * dt / least)[self.sys.body]
                 self.room += push * np.array([[(self.end - s) * dt], [1.0]])
@@ -168,6 +174,7 @@ class Stretch:
         """One more twin."""
         self.twins += 1
         e = Engine(self.sys, seed=self.twins, cpt=self.cpt)
+        e.q.soft = self.soft
         for _ in range(self.start, self.end):
             e.step()
             e.frames, e.before, e.o = [], None, None                                     # only its last state counts; two million beads have no room for all of its steps
@@ -198,8 +205,34 @@ class Stretch:
         return Check(f"steps {self.start} to {self.end}", f"{what} {run[0]:.1e} nm, {run[2]:.1e} nm/ps; at most {worst:.1f} times the {'twin' if self.twins == 1 else f'farthest of {self.twins} twins'}"
                      + (f"; room for {self.lost} pairs that were outside of an old list" if self.lost else "") + ("; room for pairs on the cutoff that rounding may decide" if self.widened else "") + ("; TOO FAR: " + "; ".join(bad) if bad else ""), {n: (run[i], factor * self.two[i] + slack[i]) for i, n in enumerate(NAMES)})
 
+    def every_way(self, look, one_run=True):
+        """The check look(self). If dihedrals came close to their axis (bonded.SOFT), also for each other way in which this run may have treated them. One of them has to fit, and the others are out of the
+        question from then on, for the rest of the run as well. one_run: False if two runs are compared, which says nothing about their common way."""
+        c = look(self)
+        if not self.met or (c.ok and not one_run):
+            return c
+        q, found = self.sys.step, {self.way: c}
+        for way in self.sys.axis:
+            if way not in found:
+                later = q.bv, q.pprev, q.ratio, [dict(p.seen) for p in q.extras]
+                q.bv, q.pprev, q.ratio = (self.cpt[k] for k in ("bv", "pprev", "ratio"))
+                for p, a in zip(q.extras, self.cpt["pull"]):
+                    p.seen = dict(a)
+                found[way] = look(Stretch(self.sys, self.first, self.end, self.plans, way))
+                q.bv, q.pprev, q.ratio = later[:3]
+                for p, a in zip(q.extras, later[3]):
+                    p.seen = a
+        fits = [way for way in self.sys.axis if found[way].ok]
+        if one_run and fits:
+            self.sys.axis[:] = fits
+        c = found[fits[0]] if fits else c
+        return c._replace(text=c.text + f"; dihedrals with an end on their axis in {self.met} steps, " + (" or ".join(SAID[way] for way in fits) if fits else "in no way that is possible"))
+
     def check(self, b):
         """A run against FP64: b is its frame at the end."""
+        return self.every_way(lambda s: s.own_check(b))
+
+    def own_check(self, b):
         exact, open_ = self.fitting(b["box"])
         c = self.compare(lambda: self.distance((b["x"], b["v"]), exact), FACTOR, "from FP64 by", b)
         off = np.abs(np.asarray(b["box"], float) - exact[2])
@@ -213,4 +246,4 @@ class Stretch:
 
     def pair(self, b, c):
         """Two runs of the same input against each other."""
-        return self.compare(lambda: self.distance((b["x"], b["v"]), (c["x"], c["v"])), FACTOR * math.sqrt(2.0), "apart by", b)
+        return self.every_way(lambda s: s.compare(lambda: s.distance((b["x"], b["v"]), (c["x"], c["v"])), FACTOR * math.sqrt(2.0), "apart by", b), one_run=False)

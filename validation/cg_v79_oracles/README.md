@@ -7,7 +7,7 @@ FP64 physics for everything the universal loop takes, written from the formulas 
 | `beadjudge/` | the judge: run inputs (`tpr`), pair forces and mesh (`forces`, `kernels.cpp`), bonded terms, sites, pulling, PLUMED, the step (`step`), checks and limits (`judge`), stretches without output (`follow`), an emulated engine (`fake`) |
 | `systems.py`, `catalog.py` | small systems of synthetic beads, one for each group of features; no file from anywhere is needed |
 | `mixtures.py` | random mixtures of molecules, settings, boxes and ensembles |
-| `against_stock.py` | is the judge right? Against GROMACS 2021.7 in double and the 2026 line in single precision, at most two steps on the CPU |
+| `against_stock.py` | is the judge right? Against GROMACS 2021.7 in double and the 2026 line in single precision, at most two steps on the CPU, with and without energies |
 | `selftest.py`, `plants.py` | does it pass a perfect engine, and does it find planted errors? Also in a run that has to stop |
 | `suite.py`, `refused.py` | runs V79 on all systems and judges it; also inputs that V79 has to refuse |
 | `diagnose.py` | a run that stopped: which step was the first wrong one, which bead, which force? For a trajectory with x, v and f of every step up to the stop |
@@ -24,7 +24,7 @@ python3 -B selftest.py SYSTEMS                      # SYSTEMS plants --json FILE
 python3 -B options.py SYSTEMS OPTIONS               # OPTIONS is a folder of systems, too
 python3 -B suite.py prepare KIT SYSTEMS
 O=OUT bash KIT/run.sh PROGRAM                       # on the machine with the card, needs no Python; PACK=1 packs the results
-python3 -B suite.py judge OUT KIT
+python3 -B suite.py judge OUT KIT                   # V79.1: --dihedrals soft, V79.0: --dihedrals cut
 ```
 
 NumPy, SciPy and g++ are needed. One thread and about 200 MB are enough for 3,500 beads. `BEAD_ROOM=4400` lets each run of `selftest.py` and `suite.py judge` wait until 4,400 MB of memory are free, and for boxes above about 700,000 beads accordingly more (the judge needs 1.4 kB for each bead).
@@ -83,6 +83,12 @@ steps. What the engine has written until then has to be right.
 The engine works in stretches of 100 steps and makes new plans in between if the box has changed. Nine systems therefore run 130 steps. In `stretch` each edge grows by
 about 2 % at every coupling, in `squeeze` and `bias_squeeze` it shrinks by 2.6 % at the first one and by less later.
 
+V79.1 draws the random numbers of 256 couplings at a time. `every_bath` (two thermostats) and `every_step` (C-rescale as well) couple in every step and run 330 steps, so every step on both sides of that border is
+judged. Their run without output (`silent`) makes its first 300 steps in graphs; without a barostat it has to end with the same bits as the run that writes every step.
+
+In `pull_turns` the references of two dihedrals turn by 94 and 62 degrees in each step. The force must depend on the angle between the two directions alone. GROMACS takes back one full turn at most and is wrong beyond
+720 degrees (`STOCK_FACTS.md`, 27), V79.0 as well. V79.1 takes back all of them.
+
 Four systems are far denser than any real one, because V79 once lost pairs there without a flag (25 December 2026: the number of partners that two beads share was kept in 8 bits). Beads of normal size have
 75 partners, in `dense` 200, in the grain of `grain_2` 430, where every bead has a site at its own place. `grain_3` (645) and `grain_4` (860) are more than the lists can hold. They may stop, but only with a
 word about it, and everything they have written until then has to be right.
@@ -100,6 +106,35 @@ lines of the program's files (`plumed.take_over`). They are compared like all th
 `PYTORCH_MODEL` calculates in single precision, and LibTorch adds up in an order that depends on the vector instructions of the CPU. Two machines differed by up to 6.4e-8 in outputs of about 0.2, both as
 far from FP64 as the other (rms 2e-8). So the judge lets a second PLUMED run with a network that is off by 1.2e-7, one unit in the last place of 1, now up, now down (`data/model_rounded.ptc`), and allows
 each number the distance between the two. In the self-test outputs that are off by a millionth are found. A network without such a twin in `data` gets no allowance.
+
+**Sums from the card (V79.1).** RC1 gives PLUMED all positions, and PLUMED's files agree with those of the judge to the last printed digit (2 units are allowed). V79.1 adds up centres, gyration tensors
+and contacts itself and gives PLUMED the sums, in double precision but in another order, so the last digits differ. If the program's log says so ("PLUMED leaves to the card: ..."), a number may be off by
+1e-10 of the largest one in its column, and at least by 1e-10, also in the head of a file (`#! SET`, the weights of OPES). On the CPU emulator at most 9e-12 was seen. The rounding of the positions alone
+leaves a variable hundreds of times more uncertain. Without that line in the log the strict rule holds.
+
+**Dihedrals over straight angles.** A dihedral with an outer bead less than 4.9e-4 nm beside the axis through its two inner ones has a force that no program follows without a limit, and stock has two of them
+(`STOCK_FACTS.md`, 32): a soft limit, and a hard one that cuts the term off. A whole run has to go one of these ways, and the log says which loop has made it:
+
+| Run | Soft limit | Cut off |
+|---|---|---|
+| V78's loop, as stock with the bonded forces on a CPU | functions 1, 3, 4, 5 and 9 in steps without energies and virial | the same ones in all other steps; function 2 and dihedral restraints always |
+| universal loop of V79.0, as stock on a GPU | never | always |
+| universal loop from V79.1 on | always, all kinds | never |
+
+The third one differs from stock on purpose, because it stops fewer runs (signed by the PI on 26 December 2026). No log tells V79.0 from V79.1, so `suite.py judge ... --dihedrals soft` demands the way of V79.1, and
+`--dihedrals cut` that of V79.0; without it the universal loop may go either, but only one of them in the whole run. The judge reads from the forces which rule each kind of dihedral has followed in each step, wherever
+rounding can't hide it. In real molecules a bead comes that close once in millions of steps. So there is a system for it: in `straight` 224 terms are that close all the time, because their beads are a million times
+heavier than others, and it has steps with energies, steps with nothing but a virial, and plain ones. A limit at 4.5e-4 instead of 4.9e-4 nm is found there. Its beads stay where they are for some hundred steps only,
+so it has no run `later`.
+
+If both ends of a dihedral are on the axis at once, single precision can't know the sign of its angle, because that comes from the triple product of the three bonds. Where this product is less than 2^-23 of the product of
+their lengths, a program may take the angle with the other sign; the judge allows what that changes (`bonded.LOST`). In 60 steps of `straight` on the CPU emulator it changed a force by more than 5 kJ/(mol nm) nine
+times, and the product was never above 0.13 of that limit. A wrong sign just outside of it is found.
+
+**Forces in rounded shares (V79.1).** Each kernel rounds the force on a bead once to the grid of 2^-11 kJ/(mol nm). In V79.1 the waves of a direct Ewald sum are shared among up to 55 blocks of threads in steps with
+neither energies nor a virial, those of a mesh that works inside the launch of the bonded terms among 6, and a reaction field without lists among 32 in every step, each of them with a rounding of its own. The error stays harmless, at
+most 1e-3 kJ/(mol nm) (rms of a component). The log names these numbers (`ewald=direct(columns=169,inside=55x4x2)`, `chargebricks=none,with-terms`), and the judge counts them into the rounding that it expects
+(`judge.shares`). The limits are still 3 and 10 times what it expects. A single share that is missing on one charge in one step is found.
 
 ## What the judge looks at
 

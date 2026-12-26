@@ -43,6 +43,11 @@ class Pull:
             v = math.radians(v)
         return v
 
+    @staticmethod
+    def fold(dev):
+        """How far a dihedral is from its reference, less all full turns. GROMACS takes back one at most (make_periodic_2pi), and so did V79.0; from V79.1 on the engine takes back all of them."""
+        return (dev + math.pi) % (2 * math.pi) - math.pi
+
     def centres(self, s, x, L):
         """The centre of each group: the images of its beads next to pbcatom, or with pull-pbc-ref-prev-step-com next to the centre one step before. A run begins with the centre next to
         pbcatom in its place; so does a look into the middle of a run, where a group as wide as the box may have had another centre."""
@@ -134,7 +139,7 @@ class Pull:
             self.reach.append(too_long(c, vectors, slopes[0], L))
             dev = xi - ref
             if c.geometry == "dihedral":
-                dev = (dev + math.pi) % (2 * math.pi) - math.pi
+                dev = self.fold(dev)
             if (c.type == "flat-bottom" and dev < 0) or (c.type == "flat-bottom-high" and dev > 0) or (c.geometry == "distance" and xi == 0):
                 dev = 0.0
             if c.type == "constant-force":

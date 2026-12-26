@@ -7,6 +7,16 @@ import math
 import numpy as np
 
 EPS = 2.0 ** -24                                                                      # half a unit in the last place of single precision, relative
+# The force of a dihedral on an outer atom is 1 / its distance from the axis through the two inner ones. Stock in single precision has two rules for an atom that comes close to it (listed_forces/bonded.cpp).
+# In plain steps, with the bonded forces on the CPU, the square of the distance counts as at least SOFT (dih_angle_simd). In steps with energies or a virial, on a GPU in every step, and for impropers and
+# restraints always, the whole term has no force if one of the two squares is HARD or less (do_dih_fup).
+SOFT, HARD = 2.0 ** -22, 2.0 ** -23                                                   # nm^2: 4.9e-4 and 3.5e-4 nm
+SIMD = ("proper", "periodic_improper", "rb", "fourier")                               # the kinds that have a soft limit in stock's plain steps (functions 1 and 9, 4, 3, 5)
+EVERY = (*SIMD, "improper", "dihres")                                                  # with function 2 and dihedral restraints: all kinds that have a limit at all
+# The sign of phi is that of the triple product of the three bonds (dih_angle). The cross product in it loses all its digits if both outer atoms are close to the axis: a component of it is off by at most
+# 2^-24 (|y1 z2| + |z1 y2|), the triple product therefore by 0.6 LOST |a| |b| |c|, and the rounding of the bonds adds as much again. Within LOST |a| |b| |c| a program in single precision may take -phi for phi.
+LOST = 2.0 ** -23
+NEARLY = 0.005                                                                         # nm: so close to the axis the rounding of a position changes the force on it by 3e-5 and more
 
 
 class PhysicsError(Exception):
@@ -46,6 +56,13 @@ class Noise:
     def book(cls, ix, k, size):
         if cls.on is not None:
             cls.on += np.bincount(ix[:, k], weights=np.broadcast_to(size * size, len(ix)), minlength=len(cls.on))
+
+
+class Axis:
+    """rule: which of the two rules holds now for dihedrals with an outer atom close to the axis. met: how many terms have been calculated for which they differ. While they are arrays: at marks the atoms of
+    dihedrals with an end within NEARLY of the axis, and edge collects how much stronger or weaker the force on each atom gets with -phi in the place of phi, where single precision can't tell the two (LOST); turn: the same for the energy and for one
+    component of the virial. Its trace can't change: no angle depends on the size of the molecule."""
+    rule, met, at, edge, turn = "soft", 0, None, None, [0.0, 0.0]
 
 
 def _add(F, ix, u, f):
@@ -201,21 +218,45 @@ def urey_bradley(S, x, L, F):
 
 
 # ------------------------------------------------------------------------------------------------------------------------- torsions
-def _torsion(x, ix, L):
-    """phi (IUPAC: trans = 180 degrees) and its gradient on the four atoms; positions relative to atom j."""
+class Slopes(tuple):
+    """The gradient of a torsion on its four atoms, by the rule for atoms close to the axis. close: None, or for the terms where the rules differ (index, 1 / distance of both outer atoms, the size
+    of the forces on them, how fast these change with the position, the shares of them that the inner atoms take). lost: None, or the terms whose sign of phi nobody knows in single precision, and how far
+    phi and -phi are apart."""
+    close = lost = None
+
+
+def _torsion(x, ix, L, limit=True):
+    """phi (IUPAC: trans = 180 degrees) and its gradient on the four atoms; positions relative to atom j. limit: False for the kinds that stock doesn't limit close to the axis."""
     xj = x[ix[:, 1]]
     ui, uk = near(x[ix[:, 0]] - xj, L), near(x[ix[:, 2]] - xj, L)
     ul = uk + near(x[ix[:, 3]] - x[ix[:, 2]], L)
     b1, b2, b3 = -ui, uk, ul - uk                                                      # i->j, j->k, k->l
     n1, n2 = np.cross(b1, b2), np.cross(b2, b3)
     lb = _norm(b2)
-    phi = np.arctan2(lb * _dot(b1, n2), _dot(n1, n2))
+    triple = _dot(b1, n2)
+    phi = np.arctan2(lb * triple, _dot(n1, n2))
     gi = -(lb / np.maximum(_dot(n1, n1), 1e-300))[:, None] * n1
     gl = (lb / np.maximum(_dot(n2, n2), 1e-300))[:, None] * n2
     s, t = _dot(b1, b2) / lb ** 2, _dot(b3, b2) / lb ** 2
+    d2 = np.stack([_dot(n1, n1), _dot(n2, n2)]) / lb ** 2                               # squares of the distances of the outer atoms from the axis
+    k = np.flatnonzero(d2.min(0) < SOFT) if limit else ()
+    if limit and Axis.at is not None:
+        Axis.at[ix[d2.min(0) < NEARLY ** 2].ravel()] = True
+    if len(k):
+        Axis.met += len(k)
+        d2 = d2[:, k]
+        part = d2 / np.maximum(d2, SOFT) if Axis.rule == "soft" else np.where(d2.min(0) > HARD, 1.0, 0.0) * np.ones((2, 1))
+        gi[k], gl[k] = gi[k] * part[0][:, None], gl[k] * part[1][:, None]
     gj = -(1.0 + s)[:, None] * gi + t[:, None] * gl
     gk = -(1.0 + t)[:, None] * gl + s[:, None] * gi
-    return phi, (ui, None, uk, ul), (gi, gj, gk, gl)
+    g = Slopes((gi, gj, gk, gl))
+    w = np.flatnonzero(np.abs(triple) < LOST * _norm(b1) * lb * _norm(b3)) if Axis.edge is not None else ()
+    if len(w):
+        g.lost = w, 2.0 * np.minimum(np.abs(phi[w]), math.pi - np.abs(phi[w]))
+    if len(k):
+        d2, far = np.maximum(d2, 1e-300), d2 > HARD                                    # the larger one of the two rules at each distance: the error must not depend on the rule
+        g.close = k, 1.0 / np.sqrt(d2), np.where(far, 1.0 / np.sqrt(d2), np.sqrt(d2) / SOFT), np.where(far, 1.0 / d2, 1.0 / SOFT), np.abs(s[k]), np.abs(t[k])
+    return phi, (ui, None, uk, ul), g
 
 
 def _torsion_forces(F, ix, u, g, dV, curve=0.0):
@@ -225,8 +266,24 @@ def _torsion_forces(F, ix, u, g, dV, curve=0.0):
         size = [np.linalg.norm(a, axis=1) for a in g]
         e = curve * np.hypot(4 * math.pi * EPS, Noise.sx * np.sqrt(sum(a * a for a in size)))
         steep = np.abs(dV) * np.hypot(2.0 * Noise.sx * np.maximum(size[0], size[3]), 4 * EPS)
+        error = [np.hypot(e, steep) * a for a in size]
+        if g.close:                                                                    # the limit makes the forces smaller, but the angle still has the error that belongs to the true distance
+            k, sharp, big, rate, s, t = g.close
+            e = np.broadcast_to(curve, len(ix))[k] * np.hypot(4 * math.pi * EPS, 2.0 * Noise.sx * np.hypot(*sharp))
+            fi, fl = (np.hypot(e * a, np.abs(dV[k]) * np.hypot(2.0 * Noise.sx * b, 4 * EPS * a)) for a, b in zip(big, rate))
+            for a, b in enumerate((fi, np.hypot((1 + s) * fi, t * fl), np.hypot((1 + t) * fl, s * fi), fl)):
+                error[a][k] = b
         for k in range(4):
-            Noise.book(ix, k, np.hypot(e, steep) * size[k])
+            Noise.book(ix, k, error[k])
+    if g.lost and Axis.edge is not None:
+        w, gap = g.lost
+        c = np.broadcast_to(curve, len(ix))[w]
+        Axis.turn[0] += float((np.abs(dV[w]) * gap + 0.5 * c * gap ** 2).sum())
+        for k in range(4):
+            change = np.linalg.norm(g[k][w], axis=1) * c * gap
+            np.add.at(Axis.edge, ix[w, k], change)
+            if u[k] is not None:
+                Axis.turn[1] += 0.5 * float((change * _norm(u[k][w])).sum())
     return _add(F, ix, u, [-dV[:, None] * v for v in g])
 
 
@@ -268,7 +325,7 @@ def ryckaert(S, x, L, F, key="RBDIHS"):
 def restricted_torsions(S, x, L, F):
     """Function type 10: 1/2 k (cos phi - cos phi0)^2 / sin^2 phi."""
     ix, p = S["RESTRDIHS"], S["RESTRDIHS_p"]
-    phi, u, g = _torsion(x, ix, L)
+    phi, u, g = _torsion(x, ix, L, limit=False)
     c0, c, s = np.cos(np.radians(p[:, 0])), np.cos(phi), np.sin(phi)
     d, w = c - c0, 1.0 - c * c0
     curve = p[:, 1] * np.abs((w - c0 * d) / s ** 2 + 3.0 * d * w * c / s ** 4)
@@ -279,7 +336,7 @@ def bending_torsions(S, x, L, F):
     """Function type 11: k sin^3 a sin^3 b (c0 + c1 cos phi + .. + c4 cos^4 phi), a and b the angles at the two middle atoms. The forces go to zero when three atoms get in line."""
     ix, p = S["CBTDIHS"], S["CBTDIHS_p"]
     k, c = p[:, 0], p[:, 1:6]
-    phi, u, g = _torsion(x, ix, L)
+    phi, u, g = _torsion(x, ix, L, limit=False)
     ta, a1, a3, ga1, ga3 = _angle(x, ix[:, :3], L)
     tb, b1, b3, gb1, gb3 = _angle(x, ix[:, 1:], L)
     y = np.cos(phi)
@@ -304,8 +361,8 @@ def cmap(S, x, L, F):
     ix, kind, G = S["CMAP"], S["CMAP_p"][:, 0].astype(int), S["cmap"]
     m = G.shape[1]
     h = 360.0 / m
-    p1, u1, g1 = _torsion(x, ix[:, :4], L)
-    p2, u2, g2 = _torsion(x, ix[:, 1:], L)
+    p1, u1, g1 = _torsion(x, ix[:, :4], L, limit=False)
+    p2, u2, g2 = _torsion(x, ix[:, 1:], L, limit=False)
     out = []
     for p in (p1, p2):
         s = (np.degrees(p) + 180.0) / h
@@ -413,6 +470,22 @@ def dihedral_restraints(S, x, L, F):
     s = _around(phi - np.radians(p[:, 0]))
     s = np.sign(s) * np.maximum(np.abs(s) - np.radians(p[:, 1]), 0.0)
     return float(0.5 * (p[:, 2] * s * s).sum()), _torsion_forces(F, ix, u, g, p[:, 2] * s, p[:, 2])
+
+
+def other_rule(S, x, L):
+    """For each kind of dihedral: forces and virial by the hard rule for atoms close to the axis, less those by the soft one."""
+    out, before = {}, Axis.rule
+    for key in ("PDIHS", "PIDIHS", "IDIHS", "RBDIHS", "FOURDIHS", "DIHRES"):
+        if key in S:
+            name, fun = TERMS[key]
+            F, W = np.zeros((2, *x.shape)), []
+            for k, rule in enumerate(("soft", "hard")):
+                Axis.rule = rule
+                W.append(fun(S, x, L, F[k])[1])
+            if (F[0] != F[1]).any():
+                out[name] = F[1] - F[0], W[1] - W[0]
+    Axis.rule = before
+    return out
 
 
 # key in the run input -> (name of the energy here, function)

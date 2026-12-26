@@ -5,7 +5,8 @@ Order of one step: forces - bias - update, coupling, sites - rounding. A plant h
   force    do(e, s, x, L, r)           the result r of forces.evaluate, before the bias           bias     do(e)     the PLUMED object e.q.plumed, once
   after    do(e, s, x, v, L, o)        the new state in single precision: o["x"], o["v"], o["L"]   record   do(e, s, rec)     the energy record
   restart  do(e, cpt)                  the checkpoint; cpt["undo"]: functions to call when the next part has begun
-  script   do(text) -> text            the script that the engine gives to PLUMED"""
+  script   do(text) -> text            the script that the engine gives to PLUMED
+A plant has random numbers of its own, so that one that changes nothing leaves every bit as it is (selftest.idle)."""
 import copy
 
 import numpy as np
@@ -25,8 +26,11 @@ class Engine:
         self.lists, self.made, self.honest = lists, [None, None], False                                             # honest: what a plant makes of the lists is what the program says about them
         self.sys, self.S, self.P, self.plant, self.rng, self.make = sys_, dict(sys_.S), dict(sys_.P), plant, np.random.default_rng(seed), plumed
         self.told, self.deaf, self.hasty = self.S, False, False                                            # what PLUMED is told; deaf: ignores its stop flag; hasty: ends at once
+        self.dice = np.random.default_rng((seed, 1))
+        self.shares = (0, 0)                                                                                # what its log says (judge.shares); a plant that sets it has to round its forces like that
         self.act("input")
         self.q = q = Stepper(self.S, self.P, sys_.step.order, sys_.step.iterations, extras=pull.attach(self.S), plumed=plumed(self.told, cpt is not None) if plumed else None)
+        q.soft = lambda s: sys_.soft(s, "stock")                                                             # dihedrals with an end on their axis: as GROMACS on a CPU
         self.act("step")
         self.act("bias")
         S, self.ek, self.booked, self.s = self.S, None, 0.0, q.r.init_step
@@ -47,7 +51,11 @@ class Engine:
 
     def act(self, stage, *more):
         if self.plant is not None and self.plant.stage == stage:
-            return self.plant.do(self, *more)
+            mine, self.rng = self.rng, self.dice
+            try:
+                return self.plant.do(self, *more)
+            finally:
+                self.rng = mine
 
     def own_input(self):
         """Run parameters that may be changed without the judge knowing."""
@@ -141,9 +149,11 @@ class Engine:
         return cpt
 
     def write(self, out):
-        """out.trr, out.edr, and for pulling out_pullx.xvg and out_pullf.xvg."""
+        """out.trr with every step, out.edr with those that the input asks for and the last one, and for pulling out_pullx.xvg and out_pullf.xvg."""
         files.write_trr(f"{out}.trr", self.frames)
-        files.write_edr(f"{out}.edr", [k for k in self.records[0] if k not in ("step", "t")], [{k: v if k in ("step", "t") else float(f32(v)) for k, v in r.items()} for r in self.records])
+        n = self.q.r.out.get("nstenergy", 0)
+        due = [r for r in self.records if r is self.records[-1] or (n > 0 and r["step"] % n == 0)]
+        files.write_edr(f"{out}.edr", [k for k in due[0] if k not in ("step", "t")], [{k: v if k in ("step", "t") else float(f32(v)) for k, v in r.items()} for r in due])
         for lines, name in zip(self.pulls, ("pullx", "pullf")) if self.q.extras else ():
             files.write_xvg(f"{out}_{name}.xvg", [str(i) for i in range(1, len(lines[0]) if lines else 1)], lines)
 

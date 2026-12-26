@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The judge itself against GROMACS, on the CPU: energies, forces, virial and pressure of whole systems, and whole steps with coupling, constraints, frozen beads.
 
-    GMX_D=.../gmx_d GMX=.../gmx python3 -B against_stock.py FOLDER [NAME ...] [step0|start10|every] [double|single]       FOLDER as systems.py wrote it
+    GMX_D=.../gmx_d GMX=.../gmx python3 -B against_stock.py FOLDER [NAME ...] [step0|start10|every|plain] [double|single]       FOLDER as systems.py wrote it
 
   double   GMX_D, double precision, 2021.7: how exact the judge is. That version moves virtual sites along with the box instead of placing them again, and Parrinello-Rahman
            rests at the first step of a run; the judge does the same here.
@@ -10,6 +10,7 @@
   start10  two steps from step 10 on, with the settings of the input: step 10 moves the box (Berendsen, C-rescale) and stores the pressure, step 11 couples the temperature
            and pushes the box (Parrinello-Rahman)
   every    two steps of a new run from step 0, coupling and removal of the centre of mass motion at each one: also what a new run does before its first step
+  plain    two steps of a new run without energies, virial or coupling in step 1: GROMACS then calculates the bonded forces with other code, which treats dihedrals with an end on their axis in another way
   Every step starts from GROMACS' own frame. Systems of more than 5,000 beads: only step0, in double precision. See LIMITS."""
 import os
 import shutil
@@ -22,22 +23,25 @@ import numpy as np
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-from beadjudge import files, forces as fo, plumed as pl, pull, step, tpr  # noqa: E402
+from beadjudge import bonded, files, forces as fo, plumed as pl, pull, step, tpr  # noqa: E402
 from beadjudge.bonded import near, rows, volume  # noqa: E402
 from beadjudge.judge import MAY_LACK, energy_limit, energy_terms  # noqa: E402
 
-KINDS = ("step0", "start10", "every")
+KINDS = ("step0", "start10", "every", "plain")
 SUMS = ("Coulomb (SR)", "Coul. recip.", "Potential", "Total Energy")
 # energies, conserved (its change from step to step): share of the potential energy; temperature: of 300 K; virial, pressure: share of the kinetic part; forces: share of their rms; noise: worst error of a force over what single precision explains; nm, nm/ps
 LIMITS = {"double": {"energies": 2e-9, "conserved": 4e-9, "temperature": 1e-9, "virial": 1e-6, "pressure": 1e-6, "forces": 1e-6, "noise": 0.01, "x": 1e-9, "v": 1e-7, "box": 2e-9},
           "single": {"energies": 3e-6, "conserved": 6e-6, "temperature": 3e-6, "virial": 3e-5, "pressure": 3e-5, "forces": 1e-3, "noise": 15.0, "x": 5e-6, "v": 5e-4, "box": 5e-6}}
 ALL = {k: 1 for k in ("nstxout", "nstvout", "nstfout", "nstenergy", "nstcalcenergy", "nstlog")}
 CHANGES = {"step0": {"nsteps": 0, "continuation": 1}, "start10": {"nsteps": 2, "init-step": 10, "continuation": 1},
-           "every": {"nsteps": 2, "nsttcouple": 1, "nstpcouple": 1, "nstcomm": 1, "continuation": 0}}
+           "every": {"nsteps": 2, "nsttcouple": 1, "nstpcouple": 1, "nstcomm": 1, "continuation": 0},
+           "plain": {"nsteps": 2, "nsttcouple": 10, "nstpcouple": 10, "nstcomm": 10, "continuation": 0, "nstenergy": 100, "nstcalcenergy": 100, "nstlog": 100}}
 NOT_STOCK = {"pull_relative": "GROMACS adds a force to the reference groups that was never set (pull.cpp, calculateVectorForces: force23)",
              "pull_origin": "a fixed point is taken for the start of the second and third distance, too (pull.cpp, low_get_pull_coord_dr); a cylinder along -z (pullutil.cpp, cyl_dev)",
+             "pull_turns": "a dihedral's reference is taken back by one turn only (pull.cpp, make_periodic_2pi)",
              "bias_energy": "GROMACS never tells PLUMED the energy",
              "switch_lump": "the switched part of the force acts on excluded pairs, but only where a cluster has a charge (STOCK_FACTS.md, 24)"}
+ONLY_DOUBLE = {"melt_2": "GROMACS adds up the Coulomb energy of its thousands of charges in single precision, which leaves it off by 0.75 kJ/mol, 5e-6 of all energies"}
 
 
 def stock(gmx, d, name, threads=1, plumed=None):
@@ -112,7 +116,7 @@ def by_mistake(S, P, r, L, left):
 
 
 def compare(d, kind, gmx, precision="double"):
-    name, lim, single = {"step0": "p0", "start10": "p10", "every": "p1"}[kind], LIMITS[precision], precision == "single"
+    name, lim, single = {"step0": "p0", "start10": "p10", "every": "p1", "plain": "p2"}[kind], LIMITS[precision], precision == "single"
     d = d.resolve()
     source, biased = d / ("run.tpr" if single else "double.tpr"), (d / "plumed.dat").exists()
     if biased and not single:                                      # 2021.7 has no interface to PLUMED
@@ -132,6 +136,7 @@ def compare(d, kind, gmx, precision="double"):
             shutil.rmtree(k, ignore_errors=True)
             shutil.copytree(d / "plumed_start", k)
     en, fr = stock(gmx, d, name, plumed=here[0])
+    book = {int(e["step"]): e for e in en}
     S = fo.prepare(tpr.flatten(t))
     S["sites"].forward = True                                      # GROMACS' order when it hands on the forces of sites (STOCK_FACTS.md, 26): matters only for type N built from type N
     if not single and len(S.get("PIDIHS", ())) and not len(S.get("IDIHS", ())):                      # 2021.7 has one name for both kinds of impropers
@@ -139,24 +144,27 @@ def compare(d, kind, gmx, precision="double"):
             w["Per. Imp. Dih."] = w.pop("Improper Dih.")
     q = step.Stepper(S, fo.run_params(t, np.float32 if single else float, "input"), extras=pull.attach(S), real=np.float32 if single else np.float64, old=not single,
                      plumed=pl.Plumed(S, d / "plumed.dat", here[1]) if biased else None)
+    bonded.SOFT, bonded.HARD = (2.0 ** -22, 2.0 ** -23) if single else (2.0 ** -51, 2.0 ** -52)                        # the limits near the axis of a dihedral are roundings of the precision
+    q.soft = lambda s: bonded.SIMD if q.plain(s) else ()
     t0, bad, text = time.time(), [], []
     worst, ek, before = {}, None, 0.0
-    if kind == "every":                                            # what a new run does before its first step
+    if kind in ("every", "plain"):                                            # what a new run does before its first step
         px, pv = q.prepare(S["x"].astype(float), S["v"].astype(float), S["box"])
         worst["start x"] = (np.abs(near(px - fr[0]["x"], S["box"]))[q.has].max(), lim["x"])
         worst["start v"] = (np.abs(pv - fr[0]["v"])[q.has].max(), lim["v"])
     for k, a in enumerate(fr):
         s, x, v, L = a["step"], a["x"], a["v"], a["box"]
+        e = book.get(s)                                            # None: a step without energies
         r = q.forces(s, x, L, edge=3e-6 if single else 0.0, noise=True)     # edge: a pair that close to the cutoff may fall on either side
         by_mistake(S, q.P, r, L, np.where(q.has[:, None], a["f"], 0.0) - r["near"] - r["mesh"])
-        q.heard = np.array([[en[k][f"Pres-{a}{b}"] for b in "XYZ"] for a in "XYZ"]) if single and "Pres-XX" in en[k] else None     # as in the judge: the box follows GROMACS' own pressure
+        q.heard = np.array([[e[f"Pres-{a}{b}"] for b in "XYZ"] for a in "XYZ"]) if single and e and "Pres-XX" in e else None     # as in the judge: the box follows GROMACS' own pressure
         o = q.advance(s, x, v, L, ek, r)
         ek = o["ek"]
-        w, missing, more = energies(q, o, r, en[k], L)
+        w, missing, more = energies(q, o, r, e, L) if e else ({}, [], [])
         now = fo.gromacs_terms(r["E"])["Potential"] + o["ekin"] + o["box_energy"]
-        if k and "Conserved En." in en[k]:                         # its change: the sum of heat and work begins somewhere
-            miss = en[k]["Conserved En."] - en[k - 1]["Conserved En."] - (now - before - o["heat"] + o["work"])
-            w["conserved"] = (abs(miss) / abs(en[k]["Potential"]), "Conserved En.", miss)
+        if e and s - 1 in book and "Conserved En." in e:           # its change: the sum of heat and work begins somewhere
+            miss = e["Conserved En."] - book[s - 1]["Conserved En."] - (now - before - o["heat"] + o["work"])
+            w["conserved"] = (abs(miss) / abs(e["Potential"]), "Conserved En.", miss)
         before = now
         for key, (share, term, diff) in w.items():
             worst[key] = worse(worst.get(key, (0.0, lim[key], "")), (share, lim[key], f"{term} {diff:+.1e}"))
@@ -167,7 +175,9 @@ def compare(d, kind, gmx, precision="double"):
         off = np.maximum(np.linalg.norm(F - f, axis=1) - r["edge"], 0.0)
         if off[~q.has].any():
             bad.append(f"step {s}: force left on a site")
-        worst["forces"] = worse(worst.get("forces", (0.0, lim["forces"], "")), (off.max() / np.sqrt((F ** 2).sum(1).mean()), lim["forces"], f"bead {off.argmax()}"))
+        size = np.sqrt((F ** 2).sum(1).mean())
+        fine = np.where(r["noise"] < 0.1 * lim["forces"] * size, off, 0.0) if single else off          # a bead next to the axis of a dihedral has a force with large rounding: that one only against what it has to be
+        worst["forces"] = worse(worst.get("forces", (0.0, lim["forces"], "")), (fine.max() / size, lim["forces"], f"bead {fine.argmax()}"))
         z = np.where(q.has, off, 0.0) / np.where(r["noise"] > 0, r["noise"], 1.0)
         worst["noise"] = worse(worst.get("noise", (0.0, lim["noise"], "")), (z.max(), lim["noise"], f"bead {z.argmax()}"))
         if k + 1 < len(fr):
@@ -210,7 +220,9 @@ def main():
     for n in names:
         if n in NOT_STOCK:
             print(f"--   {n:13s} left out: {NOT_STOCK[n]}")
-    good = [compare(Path(a[0]) / n, k, have[p], p) for n in names if n not in NOT_STOCK for p in precisions for k in kinds]
+        elif n in ONLY_DOUBLE and "single" in precisions:
+            print(f"--   {n:13s} left out in single precision: {ONLY_DOUBLE[n]}")
+    good = [compare(Path(a[0]) / n, k, have[p], p) for n in names if n not in NOT_STOCK for p in precisions if p == "double" or n not in ONLY_DOUBLE for k in kinds]
     good = [g for g in good if g is not None]
     print(f"{sum(good)} of {len(good)} agree")
     return 0 if all(good) else 1

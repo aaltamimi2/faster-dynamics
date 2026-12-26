@@ -7,7 +7,7 @@ from typing import Callable
 
 import numpy as np
 
-from beadjudge import forces as fo, judge, noise, step
+from beadjudge import bonded, forces as fo, judge, noise, step
 from beadjudge.bonded import TERMS, edges, near, pairs14, rows
 from beadjudge.fake import pair_force, pairs_between
 from beadjudge.forces import ewald_beta, force_switch
@@ -22,14 +22,16 @@ class Plant:
     stage: str
     do: Callable
     stop: int = 0                                                  # restart after so many steps
+    way: str = ""                                                  # what the judge asks for where dihedrals have an end on their axis (judge.AXIS), if only one way is allowed
+    every: int = 0                                                 # energies only every so many steps instead of what the run input says; the steps between them are plain ones (step.Stepper.plain)
 
 
 PLANTS, ALLOWED = [], []                                           # errors; things that a program may do differently and that have to pass
 
 
-def plant(name, system, stage, steps=12, stop=0, where=PLANTS):
+def plant(name, system, stage, steps=12, stop=0, where=PLANTS, way="", every=0):
     def put(f):
-        where.append(Plant(name, system, steps, stage, f, stop))
+        where.append(Plant(name, system, steps, stage, f, stop, way, every))
         return f
     return put
 
@@ -653,6 +655,20 @@ def _(e):
     wrap(e.q, "lambdas", next_one)
 
 
+@plant("a constraint is too long by 1e-4 of its length in a frame that follows a scaling of the box, seen from frames 20 steps apart", "every_step", "after", stop=-1)
+def _(e, s, x, v, L, o):
+    if (s + 1) % 20 == 0:
+        c, y = e.q.lincs, o["x"].astype(float)
+        d = near(y[c.i[0]] - y[c.j[0]], np.asarray(o["L"], float))
+        o["x"][c.i[0]] = (y[c.i[0]] + 1e-4 * d).astype(np.float32)
+
+
+for _what, _name, _which, _step in (("the random numbers of the thermostat begin again after 256 couplings", "every_bath", "lambdas", lambda s: s % 256),
+                                    ("the first coupling after 256 has the random numbers of the last one before it", "every_bath", "lambdas", lambda s: s - (s == 256)),
+                                    ("the random numbers of the barostat begin again after 256 couplings", "every_step", "mu", lambda s: s % 256)):
+    plant(_what, _name, "step", 262)(lambda e, which=_which, step_=_step: wrap(e.q, which, lambda f, s, *a: f(step_(s), *a)))
+
+
 @plant("thermostat at every second of its steps", "intervals", "step")
 def _(e):
     e.q.r = e.own_input()
@@ -852,6 +868,11 @@ def _sum_of_axes(e, p, s, x, L, F, V, W):
 plant("pulling in a cylinder along -z with the radial forces of GROMACS (cyl_dev)", "pull_origin", "step", 3)(_pull(_sum_of_axes))
 
 
+@plant("pulling: the reference of a dihedral taken back by one turn only, as by GROMACS and V79.0", "pull_turns", "step")
+def _(e):
+    e.q.extras[0].fold = lambda d: d - math.copysign(2 * math.pi, d) if abs(d) > math.pi else d
+
+
 @plant("pulling: moving reference one step late", "pull_all", "step", 3)
 def _(e):
     p = e.q.extras[0]
@@ -988,6 +1009,163 @@ def network(name):
 
 plant("a network calculated on another kind of CPU, so with other last digits", "bias_learned", "script", where=ALLOWED)(network("model_other_cpu.ptc"))
 plant("the outputs of a network are off by a millionth", "bias_learned", "script")(network("model_wrong.ptc"))
+
+
+def written(name, column, change):
+    """Changes the numbers of one column in the last block of a file of PLUMED, the one of this run: change(value, line) -> value."""
+    def do(folder):
+        lines = (folder / name).read_text().split("\n")
+        head = max(i for i, w in enumerate(lines) if w.startswith("#! FIELDS"))
+        j = lines[head].split()[2:].index(column)
+        for k, i in enumerate(i for i in range(head + 1, len(lines)) if lines[i].strip() and lines[i].lstrip()[0] != "#"):
+            w = lines[i].split()
+            lines[i] = " ".join([*w[:j], repr(change(float(w[j]), k)), *w[j + 1:]])
+        (folder / name).write_text("\n".join(lines))
+    return do
+
+
+for _what, _stage, _where in (("sums from the card with other last digits", "card", ALLOWED), ("the same other last digits, though the engine leaves all sums to PLUMED", "files", PLANTS)):
+    plant(f"PLUMED: {_what}", "bias_metad", _stage, where=_where)(written("HILLS_METAD", "ncn", lambda v, k: v + 5e-12 * (-1) ** k))
+@plant("PLUMED: a weight in the head of the last state of OPES is off by a billionth", "bias_opes", "card")
+def _(folder):
+    a, b, c = (p := folder / "STATE").read_text().rpartition("#! SET sum_weights ")
+    v, new, rest = c.partition("\n")
+    p.write_text(a + b + repr(float(v) + 1e-9 * max(1.0, float(v)) * 1.5) + new + rest)
+
+
+plant("PLUMED: one sum of contacts from the card is off by a billionth", "bias_metad", "card")(written("HILLS_METAD", "ncn", lambda v, k: v + 1e-9 * (k == 3)))
+
+
+# ---------------------------------------------------------------------------------------------------------------- dihedrals with an end on their axis
+def soft_limit(kinds):
+    """kinds: function (step, does it have neither energies nor a virial?) -> the kinds of dihedrals that get the soft limit (bonded.SOFT); all others are cut off."""
+    def do(e):
+        e.q.soft = lambda s: kinds(s, e.q.plain(s))
+    return do
+
+
+def other_limits(soft, hard, only=slice(None), rule=None):
+    """These numbers in the place of stock's, for all dihedrals or for some terms of each kind. rule: "soft" or "hard" in every step, or None: the one that the kind has in this step."""
+    def do(e, s, x, L, r):
+        for key in ("PDIHS", "PIDIHS", "IDIHS", "RBDIHS", "FOURDIHS", "DIHRES"):
+            (name, fun), some = TERMS[key], {**e.S, key: e.S[key][only], key + "_p": e.S[key + "_p"][only]}
+            own = "soft" if name in e.q.soft(s) else "hard"
+
+            def by(*how):
+                def do_(F):
+                    before = bonded.Axis.rule, bonded.SOFT, bonded.HARD
+                    bonded.Axis.rule, bonded.SOFT, bonded.HARD = how
+                    try:
+                        return fun(some, r["x"], L, F)
+                    finally:
+                        bonded.Axis.rule, bonded.SOFT, bonded.HARD = before
+                return do_
+            replace(e, r, x, L, name, by(own, bonded.SOFT, bonded.HARD), by(rule or own, soft, hard))
+    return do
+
+
+def turned(e, s, x, L, r, of):
+    """Proper dihedrals of the numbers of(products, sizes) get the forces that belong to -phi. products: their triple products (bonded.LOST) in units of what rounding can hide; sizes: how much this changes the force."""
+    ix, p, fun, x = e.S["PDIHS"], e.S["PDIHS_p"], TERMS["PDIHS"][1], r["x"]
+    b1, b2, b3 = (near(x[ix[:, k + 1]] - x[ix[:, k]], L) for k in range(3))
+    size = lambda v: np.linalg.norm(v, axis=1)
+    t = np.abs((b1 * np.cross(b2, b3)).sum(1)) / (bonded.LOST * size(b1) * size(b2) * size(b3))
+
+    def wrong(k):
+        def do_(F):
+            G = np.zeros_like(F)
+            v, w = fun({**e.S, "PDIHS": ix[k], "PDIHS_p": p[k] * np.where(np.arange(p.shape[1]) == 0, -1.0, 1.0)}, x, L, G)          # V'(-phi; phi0) = -V'(phi; -phi0)
+            F -= G
+            return v, -w
+        return do_
+
+    def right(k):
+        return lambda F: fun({**e.S, "PDIHS": ix[k], "PDIHS_p": p[k]}, x, L, F)
+    change = np.zeros(len(ix))
+    for k in np.flatnonzero(t < 20):
+        A, B = np.zeros_like(x), np.zeros_like(x)
+        right([k])(A), wrong([k])(B)
+        change[k] = np.linalg.norm(A - B, axis=1).max()
+    k = of(t, change)
+    if len(k):
+        replace(e, r, x, L, "proper", right(k), wrong(k))
+
+
+@plant("the sign of phi is lost in the rounding where both ends of a dihedral are on its axis, as in every program in single precision", "straight", "force", where=ALLOWED)
+def _(e, s, x, L, r):
+    if e.q.plain(s):
+        turned(e, s, x, L, r, lambda t, change: np.flatnonzero((t < 0.5) & (e.rng.random(len(t)) < 0.5)))
+
+
+@plant("the sign of phi is wrong in one dihedral with both ends close to the axis, though rounding doesn't explain it", "straight", "force")
+def _(e, s, x, L, r):
+    if e.q.plain(s) and s >= ONCE and e.memo is None:
+        def one(t, change):
+            k = np.flatnonzero((t > 1.5) & (t < 20) & (change > 1))
+            e.memo = k[np.argsort(change[k])[len(k) // 2]][None]
+            return e.memo
+        turned(e, s, x, L, r, one)
+
+
+for _tail, _stop in (("", 0), (", seen from frames 20 steps apart", -1)):
+    _stock, _cut, _soft = (lambda s, plain: bonded.SIMD if plain else ()), (lambda s, plain: ()), (lambda s, plain: bonded.EVERY)
+    plant(f"dihedrals with an end on their axis: cut off in every step, as on a GPU and by V79.0{_tail}", "straight", "step", stop=_stop, where=ALLOWED)(soft_limit(_cut))
+    plant(f"dihedrals with an end on their axis: the soft limit in every step for all kinds, as by V79.1{_tail}", "straight", "step", stop=_stop, where=ALLOWED)(soft_limit(_soft))
+    for _what, _way, _do in (("as GROMACS on a CPU, though V79.1's way is asked for", "soft", _stock), ("cut off in every step, though V79.1's way is asked for", "soft", _cut),
+                             ("the soft limit in every step, though V79.0's way is asked for", "cut", _soft), ("the soft limit in every step, though GROMACS's way on a CPU is asked for", "stock", _soft)):
+        plant(f"dihedrals with an end on their axis: {_what}{_tail}", "straight", "step", stop=_stop, way=_way)(soft_limit(_do))
+    plant(f"dihedrals with an end on their axis: no limit{_tail}", "straight", "force", stop=_stop)(other_limits(0.0, 0.0))
+for _what, _do in (("the soft limit in steps with energies or a virial, too", lambda s, plain: bonded.SIMD), ("the soft limit in a step with a virial, but no energies", lambda s, plain: bonded.SIMD if plain or s == 5 else ()),
+                   ("the soft limit in a step with energies", lambda s, plain: bonded.SIMD if plain or s == 4 else ()), ("the soft limit for impropers and restraints, too", lambda s, plain: bonded.EVERY if plain else ()),
+                   ("the soft limit in every step, but not for restraints", lambda s, plain: (*bonded.SIMD, "improper")), ("the soft limit in every step, but not for impropers", lambda s, plain: (*bonded.SIMD, "dihres")),
+                   ("the soft limit in every step but one, which has energies", lambda s, plain: () if s == 4 else bonded.EVERY), ("the soft limit in every step but one, which has a virial and no energies", lambda s, plain: () if s == 5 else bonded.EVERY),
+                   ("the soft limit in every step but one plain one", lambda s, plain: () if s == ONCE else bonded.EVERY),
+                   ("the soft limit for restraints, too", lambda s, plain: (*bonded.SIMD, "dihres") if plain else ()), ("one plain step cut off", lambda s, plain: bonded.SIMD if plain and s != ONCE else ()),
+                   ("one kind cut off in plain steps, too", lambda s, plain: bonded.SIMD[:3] if plain else ()), ("cut off in every step up to 6, then as on a CPU", lambda s, plain: bonded.SIMD if plain and s > 6 else ())):
+    plant(f"dihedrals with an end on their axis: {_what}", "straight", "step")(soft_limit(_do))
+for _what, _how in (("soft limit at 0.001 nm", (1e-6, bonded.HARD)), ("cut off at 4.9e-4 nm instead of 3.5e-4", (bonded.SOFT, bonded.SOFT)), ("soft limit at 4.5e-4 nm instead of 4.9e-4", (2e-7, bonded.HARD)),
+                    ("a single one of each kind is cut off in every step", (bonded.SOFT, bonded.HARD, slice(26, 27), "hard"))):
+    plant(f"dihedrals with an end on their axis: {_what}", "straight", "force")(other_limits(*_how))
+
+
+# ---------------------------------------------------------------------------------------------------------------- sums that blocks of a launch share
+def in_shares(n, always=False):
+    """The force that a charge gets from the others falls into n more parts than one, each rounded to the grid, in steps with neither energies nor a virial or in all of them, and the log says so (judge.shares)."""
+    def do(e, s, x, L, r):
+        e.shares = n, n if always else 0
+        if always or e.q.plain(s):
+            k = np.flatnonzero((e.S["charge"] != 0) & e.q.has)
+            r["mesh"][k] += fo.GRID * e.rng.uniform(-0.5, 0.5, (n, len(k), 3)).sum(0)
+    return do
+
+
+plant("the waves of a direct Ewald sum in 55 rounded shares, as by V79.1", "triangles", "force", where=ALLOWED, every=4)(in_shares(55))
+plant("a reaction field without lists in 32 rounded shares, as by V79.1", "chains", "force", where=ALLOWED)(in_shares(31, True))
+
+
+@plant("one of 55 shares of the waves is missing for one charge in one step", "triangles", "force", every=4)
+def _(e, s, x, L, r):
+    in_shares(55)(e, s, x, L, r)
+    if s >= ONCE and e.memo is None and e.q.plain(s):
+        k = np.flatnonzero((e.S["charge"] != 0) & e.q.has)
+        e.memo = k[np.argsort(np.linalg.norm(r["mesh"][k], axis=1))[len(k) // 4]]          # three quarters of the others are pulled harder
+        r["mesh"][e.memo] *= 1 - 1 / 55
+
+
+@plant("one of 32 ranges of partners is missing for one charge in one step", "chains", "force")
+def _(e, s, x, L, r):
+    in_shares(31, True)(e, s, x, L, r)
+    if s == ONCE:
+        c, q = np.flatnonzero(e.S["charge"]), e.S["charge"]
+        pr = pairs_between(e.S, r["x"], L, 0.0, e.P["rq"])
+        pr = pr[(q[pr] != 0).all(1)]
+        pr = np.concatenate([pr, pr[:, ::-1]])
+        pr = pr[e.q.has[pr[:, 0]]]
+        f = pair_force({**e.S, "c6": 0 * e.S["c6"], "c12": 0 * e.S["c12"]}, e.P, pr[:, 1], pr[:, 0], r["x"], L)      # what the second one does to the first
+        key, at = np.unique(pr[:, 0] * 32 + np.searchsorted(c, pr[:, 1]) * 32 // len(c), return_inverse=True)
+        share = np.stack([np.bincount(at, weights=f[:, k], minlength=len(key)) for k in range(3)], axis=1)
+        k = np.argsort(np.linalg.norm(share, axis=1))[len(key) // 4]
+        r["near"][key[k] // 32] -= share[k]
 
 
 # ---------------------------------------------------------------------------------------------------------------- restarts
@@ -1170,8 +1348,8 @@ def _(e):
 
 def later_plan(e, **what):
     """Changes the plan that the engine makes on the way."""
-    (_, first, _), (n, later, _) = e.lists.all
-    e.lists = judge.Plans(first, None, [(n, later._replace(**what), None)])
+    first, (n, later, *more) = e.lists.all
+    e.lists = judge.Plans(first[1], None, [(n, later._replace(**what), *more)])
 
 
 for stop_, how_ in ((-22, ""), (-23, ", seen from frames 20 steps apart")):
@@ -1180,7 +1358,7 @@ for stop_, how_ in ((-22, ""), (-23, ", seen from frames 20 steps apart")):
 
 @plant("new plans on the way, with lists that end 0.05 nm earlier, and the program doesn't say so", "plain", "input", 30, stop=-2)
 def _(e):
-    e.lists = judge.Plans(e.lists, None, [(13, e.lists._replace(radius=e.lists.radius - 0.05), None)])
+    e.lists = judge.Plans(e.lists, None, [(13, e.lists._replace(radius=e.lists.radius - 0.05), None, (0, 0))])
 
 
 @plant("the lists of the charges are planned for 2.5 times the energy that they may lose, and the program says so", "melt_2", "input", 30, stop=-2)

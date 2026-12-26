@@ -67,7 +67,7 @@ def main():
     if len(fr) < 2:
         raise SystemExit(f"{len(fr)} whole frames, then {why}")
     print(f"{S['n']} beads, steps {fr[0]['step']} to {fr[-1]['step']} ({len(fr)} frames), then: {why}")
-    for n, lists, _ in plans.all:
+    for n, lists, *_ in plans.all:
         print("lists: " + (f"radius {lists.radius + 5.1e-4:.3f} nm, new ones every {lists.every} steps" if lists else "every pair has to be there" + ("" if a.log else " (no log given)"))
               + (f"; those of the charges {lists.charges[0] + 5.1e-4:.3f} nm, every {lists.charges[1]} steps" if lists and lists.charges else "") + (f"; from step {n} on" if n > 0 else ""))
     for w in re.findall(r"^.*(?:STOP|card_faults|constraint_warnings|REFUSE).*$", text, re.M)[-4:]:
