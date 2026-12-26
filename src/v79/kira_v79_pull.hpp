@@ -17,7 +17,10 @@
 
 #include <algorithm>
 #include <cfloat>
+#include <cstdlib>
+#include <memory>
 #include <numeric>
+#include <string>
 
 namespace gmx5x
 {
@@ -69,6 +72,7 @@ struct PullSetup
     double                      cylinderRadius = 0.0;
     bool                        previousCentre = false; // pull-pbc-ref-prev-step-com: Terms::startPull() gets the centres of the step before the first one
     double                      startTime      = 0.0;   // init-t; time of step s: startTime + s dt
+    mutable std::shared_ptr<void> onCard;               // the forces on the groups on their way from the launch of the terms to the update, see pullForces()
 };
 
 // ------------------------------------------------------------------------------------------------- one row per step
@@ -261,10 +265,32 @@ inline std::vector<double> pullRowOf(const PullPlan& p, int64_t step, const Pull
 }
 
 // -------------------------------------------------------------------------------------------------------- one coordinate
-// Tilted, Rare: kernels leave out the code that they don't need, for boxes that aren't tilted and for coordinates without one of these geometries
+// Tilted, Rare, Cylinder: kernels leave out the code that they don't need, for boxes that aren't tilted and for coordinates without these geometries
 KIRA_HD constexpr bool isRare(int geometry)
 {
     return geometry == int(PullGeometry::Angle) || geometry == int(PullGeometry::AngleAxis) || geometry == int(PullGeometry::Dihedral) || geometry == int(PullGeometry::DirectionRelative);
+}
+// Pull forces that ride: on steps on which bonded terms ride, too, the block of their launch that ends its sum last works out the coordinates and the forces on the groups, and the update
+// adds them to its beads. So pulling has no launch of its own on these steps. Only for plans as simple as most of them are: distance, direction or direction-periodic, a few groups, no bead
+// in two of them. GMX5X_PULL=apart: never.
+constexpr int kFewPullCoords = 8, kFewPullGroups = 16, kFewPullChunks = 128;
+struct BeadPull
+{
+    float weight; // weight * mass
+    int   group;  // -1: nobody pulls it
+};
+inline std::vector<BeadPull> ridingPull(const PullPlan& p, int beads) // of every bead; empty: they don't ride
+{
+    std::vector<BeadPull> out;
+    const char*           v = std::getenv("GMX5X_PULL");
+    if (p.coords.empty() || (v && std::string(v) == "apart") || !p.cylinderChunks.empty() || p.chunks.empty()) return out;
+    if (p.coords.size() > std::size_t(kFewPullCoords) || p.groups.size() > std::size_t(kFewPullGroups) || p.chunks.size() > std::size_t(kFewPullChunks)) return out;
+    for (const PullCoordPlan& c : p.coords)
+        if (isRare(c.geometry)) return out;
+    if (p.shares.size() != p.target.size()) return out;
+    out.assign(std::size_t(beads), BeadPull{ 0.0f, -1 });
+    for (std::size_t n = 0; n < p.target.size(); ++n) out[std::size_t(p.target[n])] = { p.shares[n].weight, p.shares[n].group };
+    return out;
 }
 template<bool Rare = true>
 KIRA_HD double pullReference(const PullCoordPlan& c, double time, bool& ok)
@@ -397,7 +423,7 @@ KIRA_HD double angleBetween(Vec<double> a, Vec<double> b)
     return atan2(sqrt(dot(n, n)), dot(a, b));
 }
 // centre[n]: of its n-th group (its origin if that is an absolute reference). Cylinder: centre[0] isn't read, `sums` counts. False if stock would stop here.
-template<bool Tilted = true, bool Rare = true>
+template<bool Tilted = true, bool Rare = true, bool Cylinder = true>
 KIRA_HD bool pullCoordinate(const PullCoordPlan& c, const Cell<double>& cell, const Cell<float>& cellF, double time, const Vec<double> (&centre)[6], const CylinderSums<double>& sums, bool virial, PullResult& r)
 {
     bool              ok   = true;
@@ -420,7 +446,7 @@ KIRA_HD bool pullCoordinate(const PullCoordPlan& c, const Cell<double>& cell, co
         ok        = ok && vecLength > 0.0;
         vec       = (1.0 / vecLength) * e;
     }
-    if (geometry == int(PullGeometry::Cylinder))
+    if (Cylinder && geometry == int(PullGeometry::Cylinder))
     {
         ok                       = ok && sums.mass > 0.0; // stock: the group does not cover the whole area
         const double inverse     = 1.0 / sums.mass;
@@ -488,7 +514,7 @@ KIRA_HD bool pullCoordinate(const PullCoordPlan& c, const Cell<double>& cell, co
         for (int q = 0; q < (Rare ? 3 : 1); ++q) // the others have at most two groups
             for (int j = 0; j < 9; ++j) r.virial[j] = fused(-0.5 * (&f[q].x)[j / 3], (&d[q].x)[j % 3], r.virial[j]);
     }
-    r.f[0] = -f01, r.f[1] = fused(r.force, radial, f01), r.f[2] = -f23, r.f[3] = f23, r.f[4] = -f45, r.f[5] = f45;
+    r.f[0] = -f01, r.f[1] = Cylinder ? fused(r.force, radial, f01) : f01, r.f[2] = -f23, r.f[3] = f23, r.f[4] = -f45, r.f[5] = f45;
     if (relative)
     {
         const Vec<double> across = (r.force / vecLength) * fused(-dot(r.d01, vec), vec, r.d01);

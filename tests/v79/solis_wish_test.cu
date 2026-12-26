@@ -3,6 +3,7 @@
 #include "orion_v79_parts.cuh"
 #include "orion_v79_tpr.hpp"
 #include <chrono>
+#include <limits>
 using namespace gmx5x::v79;
 using Parts = gmx5x::v79::Parts;
 
@@ -27,7 +28,7 @@ int main(int argc, char** argv)
     const Card card{ std::atoi(argv[4]), std::atoi(argv[3]), std::atoi(argv[5]), std::size_t(30) << 30 };
     const char* set = std::getenv("GMX5X_CHARGES");
     const auto  begin = std::chrono::steady_clock::now();
-    const ChargePlan c = Parts::planCharges(s, f);
+    const ChargePlan c = Parts::planCharges(s, f, card, std::numeric_limits<double>::infinity());
     std::printf("GMX5X_CHARGES %-7s %d beads, box %.2f nm: %s, cutoff %.2f nm, mesh %d x %d x %d, chargesFit: %s\n", set ? set : "not set", s.size(), s.box.edge[0], c.direct ? "direct sum" : "mesh", c.rc, c.mesh[0], c.mesh[1], c.mesh[2],
                 chargesFit(s, f, c.rc) ? "yes" : "no");
     std::fflush(stdout);

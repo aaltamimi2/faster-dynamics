@@ -27,8 +27,9 @@ static ClassicPlan charges(int n, int beads, double cutoff)
 int main()
 {
     check("5.4 nm, RTX 4080", whyNotClassic(box(5.4, 5.4, 5.4, 76)), "box-height");
-    check("8.3 nm with pressure coupling, RTX 4080", whyNotClassic(box(8.3, 8.3, 8.3, 76)), "box-height");
-    check("8.3 nm without", whyNotClassic(box(8.3, 8.3, 8.3, 76, false)), "");
+    check("8.1 nm with pressure coupling, RTX 4080", whyNotClassic(box(8.1, 8.1, 8.1, 76)), "box-height");
+    check("8.1 nm without", whyNotClassic(box(8.1, 8.1, 8.1, 76, false)), "");
+    check("8.3 nm with pressure coupling, RTX 4080", whyNotClassic(box(8.3, 8.3, 8.3, 76)), "");
     check("8.5 nm with pressure coupling, RTX 4080", whyNotClassic(box(8.5, 8.5, 8.5, 76)), "");
     check("the same on a card with 48 SMs", whyNotClassic(box(8.5, 8.5, 8.5, 48)), "box-height");
     check("10.6 nm on 48 SMs", whyNotClassic(box(10.6, 10.6, 10.6, 48)), "");
@@ -43,8 +44,39 @@ int main()
     check("goes on: 8.5 nm in the input, 8.1 nm by now", whyNotClassic(p), "");
     p.box = { 7.9, 7.9, 7.9 };
     check("goes on: 8.5 nm in the input, 7.9 nm by now", whyNotClassic(p), "box-height");
-    p.box = { 8.6, 8.6, 8.6 }, p.inputBox = { 8.2, 8.2, 8.2 };
-    check("goes on: 8.2 nm in the input, 8.6 nm by now: as at the start", whyNotClassic(p), "box-height");
+    p.box = { 8.6, 8.6, 8.6 }, p.inputBox = { 8.1, 8.1, 8.1 };
+    check("goes on: 8.1 nm in the input, 8.6 nm by now: as at the start", whyNotClassic(p), "box-height");
+
+    // before V78 has a plan, for GMX5X_NB=i16: the inner radius isn't known yet
+    p = box(8.3, 8.3, 8.3, 76), p.inner = 0.0;
+    check("no plan yet, 8.3 nm, RTX 4080", tooLowForBricks(p), "");
+    p = box(5.4, 5.4, 5.4, 76), p.inner = 0.0;
+    check("no plan yet, 5.4 nm, RTX 4080", tooLowForBricks(p), "box-height");
+    p = box(9.0, 9.0, 9.0, 48), p.inner = 0.0;
+    check("no plan yet, 9.0 nm on 48 SMs", tooLowForBricks(p), "box-height");
+
+    // the same boxes by their beads: V78's i16 lists for the small ones, the new loop for the others (measured with 48 SMs)
+    const auto few = [](const char* what, int beads, bool mesh, int sms, bool want) {
+        const bool have = beads <= fewBeads(mesh, sms);
+        std::printf("%s  %-62s %s\n", have == want ? "ok  " : "FAIL", what, have ? "i16 lists" : "the new loop");
+        bad += have != want;
+    };
+    few("9,839 beads with a mesh, 48 SMs", 9839, true, 48, true);
+    few("17,798 beads with a mesh, 48 SMs", 17798, true, 48, false);
+    few("2,969 beads with a reaction field, 48 SMs", 2969, false, 48, true);
+    few("5,356 beads with a reaction field, 48 SMs", 5356, false, 48, false);
+    few("9,839 beads with a reaction field, 48 SMs", 9839, false, 48, false);
+    few("17,798 beads with a mesh, 76 SMs", 17798, true, 76, true); // 234 for each SM
+    few("5,356 beads with a reaction field, 76 SMs", 5356, false, 76, true);
+
+    // degrees of freedom of a temperature group: below three only whole numbers, the same cases as in solis_coupling_test.cu
+    const auto group = [](double degrees, bool want) {
+        const bool have = fewAndNotWhole(degrees);
+        std::printf("%s  a temperature group with %-37g %s\n", have == want ? "ok  " : "FAIL", degrees, have ? "refused" : "taken");
+        bad += have != want;
+    };
+    for (const double degrees : { 0.5, 1.3, 2.7, 2.999, 2.9998 }) group(degrees, true);
+    for (const double degrees : { 0.0, 1.0, 2.0, 2.99995, 3.0, 3.0002, 3.7, 351234.5 }) group(degrees, false);
 
     check("5,700 charges on 17,100 beads, cutoff 4.2 nm", whyNotClassic(charges(5700, 17100, 4.2)), "charges");
     check("the same, cutoff 3.4 nm", whyNotClassic(charges(5700, 17100, 3.4)), "");

@@ -707,14 +707,15 @@ inline KernelPtr kernelFor(int kind, int mode)
 
 // All pairs of up to a few thousand points without lists: boxes too narrow for bricks with a cutoff around them, and few charges in any box. A block has 32 points,
 // one per lane; each of its 32 warps takes a range of the partners. Nothing here can run full. The box has to be twice as wide as the cutoff. With a reaction field the sum
-// over a range is put on the grid, so the forces have the same bits however many warps, blocks and launches share the ranges (ChargeWork). Nobody shares out the others, and
-// they round the total alone: 32 roundings make the largest error of a force up to three times as large.
+// over a range is put on the grid, so the forces have the same bits however many warps, blocks and launches share the ranges (ChargeWork). In the other cases a block rounds
+// its sum once, because 32 roundings make the largest error of a force up to three times as large. So with Ewald the last bits depend on DirectArgs::split.
 constexpr int kRanges = kWarps;
 struct DirectArgs
 {
     Args            of;   // p, own (null: the points are the beads), lj, charge, box, f, vir6, energy, flags, tilt, s, e, nTypes
     const uint32_t* mask; // [points / 32][points] bit i: this pair is excluded, or no pair at all
     int             n;
+    int             split = 1; // Ewald: so many blocks share a row, each has kRanges shorter ranges of the partners and rounds their sum
 };
 template<int K>
 struct DirectPoint // point i = 32 row + lane
@@ -734,11 +735,12 @@ struct DirectPoint // point i = 32 row + lane
         mask          = d.mask + static_cast<std::size_t>(row) * static_cast<std::size_t>(d.n);
     }
 };
-template<int M, int K>
+template<int M, int K, bool Split = false>
 __device__ __forceinline__ Vec directRange(const DirectArgs& d, const DirectPoint<K>& s, const int lane, const int range, Sums<M>& q)
 {
     const Args& k     = d.of;
-    const int   first = static_cast<int>(static_cast<long long>(d.n) * range / kRanges), last = static_cast<int>(static_cast<long long>(d.n) * (range + 1) / kRanges);
+    const int   first = Split ? d.n * range / (kRanges * d.split) : static_cast<int>(static_cast<long long>(d.n) * range / kRanges); // n: at most 65,536
+    const int   last  = Split ? d.n * (range + 1) / (kRanges * d.split) : static_cast<int>(static_cast<long long>(d.n) * (range + 1) / kRanges);
     Vec         f{ 0.0f, 0.0f, 0.0f };
 #pragma unroll 1
     for (int j = first; j < last; ++j)
@@ -756,8 +758,9 @@ __device__ __forceinline__ Vec directRange(const DirectArgs& d, const DirectPoin
 template<int M, int K, bool Beside = false>
 __device__ __forceinline__ void directBlock(const DirectArgs& d, const int block)
 {
+    constexpr bool kSplit = K == Ewald; // others may add to the same row
     const Args&  k    = d.of;
-    const int    lane = threadIdx.x & 31, warp = threadIdx.x >> 5, i = block * 32 + lane;
+    const int    lane = threadIdx.x & 31, warp = threadIdx.x >> 5, row = kSplit ? block / d.split : block, i = row * 32 + lane;
     float4*      sum  = forceMem;                                  // [kThreads] forces
     float*       part = reinterpret_cast<float*>(forceMem + kThreads); // [kWarps][8]
     if constexpr (M != Force)
@@ -765,10 +768,10 @@ __device__ __forceinline__ void directBlock(const DirectArgs& d, const int block
         if (lane < 8) part[8 * warp + lane] = 0.0f;
     }
     __syncwarp();
-    const DirectPoint<K> s(d, block, i);
+    const DirectPoint<K> s(d, row, i);
     const int            me = s.me;
     Sums<M>              q;
-    const Vec            f = directRange<M, K>(d, s, lane, warp, q);
+    const Vec            f = directRange<M, K, kSplit>(d, s, lane, kSplit ? (block - row * d.split) * kWarps + warp : warp, q);
     sum[threadIdx.x] = make_float4(f.x, f.y, f.z, 0.0f);
     if constexpr (M == Planar)
     {
@@ -787,7 +790,7 @@ __device__ __forceinline__ void directBlock(const DirectArgs& d, const int block
 #pragma unroll 4
         for (int o = 1; o < kWarps; ++o) r.x += sum[32 * o + lane].x, r.y += sum[32 * o + lane].y, r.z += sum[32 * o + lane].z;
         if constexpr (K != Field) r = make_float4(onGrid(r.x), onGrid(r.y), onGrid(r.z), 0.0f);
-        if constexpr (Beside) atomicAdd(&k.f[me].x, r.x), atomicAdd(&k.f[me].y, r.y), atomicAdd(&k.f[me].z, r.z);
+        if constexpr (Beside || kSplit) atomicAdd(&k.f[me].x, r.x), atomicAdd(&k.f[me].y, r.y), atomicAdd(&k.f[me].z, r.z);
         else if constexpr (charged(K))
         {
             const float4 was = k.f[me];
@@ -807,7 +810,7 @@ template<int K, class Guest>
 __global__ void __launch_bounds__(kThreads, 1) directGuestKernel(const DirectArgs d, const Guest guest)
 {
     const int b = guest.place();
-    if (b >= 0) directBlock<Force, K, true>(d, b);
+    if (b >= 0) directBlock<Force, K, charged(K)>(d, b); // the forces between the beads are the first ones, they overwrite those of the step before
 }
 using DirectPtr = void (*)(const DirectArgs);
 constexpr std::size_t kDirectShared = static_cast<std::size_t>(kThreads) * 16 + static_cast<std::size_t>(kWarps) * 32;
@@ -930,15 +933,15 @@ struct ExcludedWork // small work for the launch of the bonded terms, see moreKe
     __host__ __device__ int blocks() const { return n; }
     __device__ __forceinline__ void run(int b) const { excludedPart<Force, Ewald>(k, b * static_cast<int>(blockDim.x) + static_cast<int>(threadIdx.x)); }
 };
-// Few charges without a mesh: the forces of all their pairs and of the excluded ones as small work for the launch of the bonded terms, on steps without virial and
-// energies. The same bits as from launches of their own. A piece takes kPiece threads, which add to f with atomics and never wait for each other, so blocks of any size
-// can hold pieces: run(piece, thread of the piece). The beads have written their forces before, or f is an array of zeros.
+// Charges without a mesh: the forces of the excluded pairs and, if there are few charges, of all others as small work for the launch of the bonded terms, on steps
+// without virial and energies. The same bits as from launches of their own. A piece takes kPiece threads, which add to f with atomics and never wait for each other, so
+// blocks of any size can hold pieces: run(piece, thread of the piece). The beads have written their forces before, or f is an array of zeros.
 constexpr int kPiece = 128;
 struct ChargeWork
 {
     DirectArgs   d{};
     ExcludedArgs x{};
-    int          perRow = 1, all = 0, excluded = 0; // pieces for a row of 32 charges: 1, 2, 4 or 8; for all rows; for the excluded pairs
+    int          perRow = 1, all = 0, excluded = 0; // pieces for a row of 32 charges: 1, 2, 4 or 8; for all rows, 0 if the charges have lists; for the excluded pairs
 
     __host__ __device__ int blocks() const { return all + excluded; }
     __device__ __forceinline__ void run(int piece) const { run(piece, static_cast<int>(threadIdx.x)); } // in a block of kPiece threads
@@ -960,22 +963,6 @@ struct ChargeWork
         float4* to = d.of.f + s.me;
         atomicAdd(&to->x, r.x), atomicAdd(&to->y, r.y), atomicAdd(&to->z, r.z);
         if (!(fabsf(r.x + r.y + r.z) < 3.0e38f)) atomicOr(d.of.flags, static_cast<uint32_t>(kNonFinite));
-    }
-};
-template<int K>
-struct ExcludedGuest // without a mesh: in the launch of the forces between the charges, behind their blocks
-{
-    ExcludedArgs k{};
-    int          others = 0; // blocks of those forces
-
-    __host__ __device__ int         blocks() const { return (k.n + kThreads - 1) / kThreads; }
-    __host__ __device__ std::size_t shared() const { return 0; }
-    __device__ __forceinline__ int  place() const
-    {
-        const int b = blockIdx.x;
-        if (b < others) return b;
-        excludedPart<Force, K>(k, (b - others) * static_cast<int>(blockDim.x) + static_cast<int>(threadIdx.x));
-        return -1;
     }
 };
 using ExcludedPtr = void (*)(const ExcludedArgs);

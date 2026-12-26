@@ -69,15 +69,15 @@ struct Mixture : plain::Parts
 #endif
 #ifdef REAL_MESH
     using Mesh = v79::Mesh;
-    static ChargePlan planCharges(const System& s, const Frame& f, double below = std::numeric_limits<double>::infinity())
+    static ChargePlan planCharges(const System& s, const Frame& f, const Card& card, double below = std::numeric_limits<double>::infinity())
     {
 #    ifdef REAL_PAIRS
-        return v79::planCharges(s, f, [&](double rc) { return rc < below && chargesFit(s, f, rc); });
+        return v79::planCharges(s, f, [&](double rc) { return rc < below && chargesFit(s, f, rc); }, card);
 #    else
-        ChargePlan p = plain::Parts::planCharges(s, f); // the plain pairs know the cutoff of the run input only
+        ChargePlan p = plain::Parts::planCharges(s, f, card); // the plain pairs know the cutoff of the run input only
         if (p.form == Coulomb::Ewald)
         {
-            const ChargePlan q = v79::planCharges(s, f, [](double) { return true; }, ewald::Wish::cutoff(s.el.rc)); // reads GMX5X_EWALD=mesh|direct, too
+            const ChargePlan q = v79::planCharges(s, f, [](double) { return true; }, card, ewald::Wish::cutoff(s.el.rc)); // reads GMX5X_EWALD=mesh|direct, too
             demand(q.rc == p.rc, "stand-in", "the plain pairs need the mesh for the cutoff of the run input");
             return q;
         }
@@ -90,7 +90,7 @@ struct Mixture : plain::Parts
     static std::shared_ptr<const PullSetup> pull(const raw::Input& in, const System& s) { return pullSetup(in, s); }
 #endif
 #if defined(REAL_TERMS) || defined(REAL_UPDATE)
-    static void markBeads(System& s) { v79::markBeads(s); }
+    static void markBeads(System& s) { v79::markBeads(s, thisCard()); } // which beads are in blocks of the update depends on the card
 #endif
 #ifdef REAL_UPDATE
     using Update = v79::Update;

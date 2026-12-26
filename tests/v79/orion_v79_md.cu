@@ -150,7 +150,7 @@ int tellAsks(const System& old, const System& now, const Card& card, bool moved)
     };
     std::vector<std::array<float, 3>> x, y;
     const Frame                       a = frameOf(old, x), b = frameOf(now, y);
-    const auto                        plan = Parts::planPairs(old, a, Parts::planCharges(old, a, std::numeric_limits<double>::infinity()), card, Room{});
+    const auto                        plan = Parts::planPairs(old, a, Parts::planCharges(old, a, card, std::numeric_limits<double>::infinity()), card, Room{});
     const Parts::Pairs                pairs(old, plan);
     bool                              bad = false;
     for (const bool charges : { false, true })

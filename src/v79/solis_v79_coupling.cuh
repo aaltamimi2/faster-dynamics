@@ -287,7 +287,15 @@ inline void checkCoupling(const CouplingSettings& p)
     demand(p.nTc >= 1 && p.nTc <= kMaxTcGroups, "tc-grps", "1 to 8 temperature groups are possible");
     demand(p.nCom >= 0 && p.nCom <= kMaxComGroups, "comm-grps", "at most 4 groups for the removal of centre-of-mass motion are possible");
     demand(p.nCom == 0 || p.nstcomm > 0, "comm-grps", "the removal of centre-of-mass motion needs nstcomm > 0");
-    for (int g = 0; g < p.nTc; ++g) demand(!(p.tauT[g] >= 0.0 && p.nrdf[g] > 0.0) || p.nsttcouple > 0, "tcoupl", "the thermostat needs nsttcouple > 0");
+    for (int g = 0; g < p.nTc; ++g)
+    {
+        if (!coupling::coupled(p, g)) continue;
+        demand(p.nsttcouple > 0, "tcoupl", "the thermostat needs nsttcouple > 0");
+        // Below three, thermostatDraw() adds up single random numbers, and there are only whole numbers of them. vrescale_sumnoises() of stock ends the run there, with this limit
+        const float others = float(p.nrdf[g]) - 1.0f;
+        demand(others >= 2.0f + 0.0001f || std::fabs(others - std::rint(others)) <= 0.0001f, "tc-grps",
+               "temperature group " + std::to_string(g + 1) + " has " + std::to_string(p.nrdf[g]) + " degrees of freedom. Below 3, v-rescale needs a whole number, in GROMACS as well: put these few beads into a larger group");
+    }
     if (p.barostat == Barostat::None) return;
     const bool iso = p.boxCoupling == BoxCoupling::Isotropic, aniso = p.boxCoupling == BoxCoupling::Anisotropic;
     demand(p.nstpcouple > 0 && p.tauP > 0.0, "pcoupl", "nstpcouple and tau-p must be positive");

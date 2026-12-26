@@ -69,14 +69,54 @@ public:
     }
 
     // ----------------------------------------------------------------------------------------------------- which loop
+    // In front of V78's checks, which don't look at this: with auto the universal loop gets the input, and refuses it
+    void temperatureGroups(const t_inputrec& ir)
+    {
+        if (!nativeRun() || wanted_ || ir.etc == TemperatureCoupling::No) return;
+        for (int g = 0; g < ir.opts.ngtc; ++g)
+            if (ir.opts.tau_t[g] >= 0 && fewAndNotWhole(double(ir.opts.nrdf[g])))
+            {
+                const std::string text = "temperature group " + std::to_string(g + 1) + " has " + std::to_string(ir.opts.nrdf[g]) + " degrees of freedom. Below 3, v-rescale needs a whole number";
+                if (choice_ == LoopChoice::Classic) refuse(Refusal("tc-grps", text + ", in GROMACS as well: put these few beads into a larger group"));
+                return take("tc-grps", text);
+            }
+    }
     // V78's preflight asks for GMX5X_NATIVE itself. While this loop is certain, it doesn't find it and does nothing.
-    void beforeClassic()
+    // Its bricks need a box of a certain height. With few beads its older lists, which don't need that, are faster than the universal loop, so auto takes them for lower boxes.
+    // This has to be known in front of its checks, because they make a plan for one kind of lists. GMX5X_NB of the user counts more.
+    void beforeClassic(const matrix box, const char* tpr, int beads, bool mesh, bool coupled, bool goesOn, bool onCard)
     {
         if (wanted_) native_ = std::getenv("GMX5X_NATIVE"), ::unsetenv("GMX5X_NATIVE");
+#ifdef GMX5X_EWALD
+        const char* const lists = std::getenv("GMX5X_NB");
+        if (wanted_ || !nativeRun() || !onCard || choice_ != LoopChoice::Auto || (lists && std::strcmp(lists, "auto") != 0)) return;
+        const Card card = Engine::card();
+        if (beads > fewBeads(mesh, card.sms)) return;
+        ClassicPlan p;
+        for (std::size_t d = 0; d < 3; ++d) p.box[d] = p.inputBox[d] = double(box[d][d]);
+        if (goesOn)
+        {
+            t_inputrec ir;
+            gmx_mtop_t top;
+            matrix     first;
+            int        n = 0;
+            read_tpx(tpr, &ir, first, &n, nullptr, nullptr, &top);
+            for (int d = 0; d < DIM; ++d) p.inputBox[std::size_t(d)] = double(first[d][d]);
+        }
+        p.coupled = coupled, p.sms = card.sms; // p.inner is 0: its plan isn't there yet. Boxes that are too low only because of long inner lists go to the universal loop, see look()
+        if (card.arch != 75) low_ = tooLowForBricks(p);
+        if (!low_.empty()) lists_ = lists ? lists : "", ::setenv("GMX5X_NB", "i16", 1);
+#else
+        (void)box, (void)tpr, (void)beads, (void)mesh, (void)coupled, (void)goesOn, (void)onCard;
+#endif
     }
     void afterClassic()
     {
         if (wanted_ && !native_.empty()) ::setenv("GMX5X_NATIVE", native_.c_str(), 1);
+        if (low_.empty()) return;
+        if (!wanted_) code_ = "low-box", reason_ = "GMX5X_NB=i16, " + low_.substr(low_.find(':') + 2);
+        else if (lists_.empty()) ::unsetenv("GMX5X_NB");
+        else ::setenv("GMX5X_NB", lists_.c_str(), 1);
     }
 #ifdef GMX5X_EWALD
     void classicRefuses(const char* why) // stands where V78 ends the program
@@ -415,6 +455,7 @@ private:
     bool                    wanted_ = false;
     std::string             code_, reason_; // why the universal loop has the run although nobody asked for it
     std::string             native_;
+    std::string             low_, lists_; // the box is too low for V78's bricks, and the user's GMX5X_NB
     std::unique_ptr<Engine> engine_;
     double                  boxVelocity_[3] = {}; // of the start, as the file has it
     int64_t                 done_ = 0; // energies and pulling of all steps in front of this one are in the files

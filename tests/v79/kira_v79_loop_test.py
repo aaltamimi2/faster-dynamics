@@ -11,6 +11,7 @@ cuts: constraints in blocks and patches of other sizes have the same bits, as lo
 little of its neighbours shows nowhere else, because LINCS repairs small errors by itself.
 riders: bonded terms, restraints and virtual sites that ride in the update, some or all of them with launches of their own, and a mixture, again without couplings: same bits.
 few: what the planner does by itself, everywhere else it has to let all terms ride that can. As few as here stay together if some can't ride.
+The same for the forces of pulling, which ride in the systems named pull-few, and don't if a pulled bead belongs to a network of constraints.
 refused: angles from an absolute reference that can't be right. grompp lets them through, because it measures their second vector from the origin, too.
 Sums of forces have the same bits in any order as long as every component stays below 2^13 = 8,192 kJ/(mol nm), see onGrid() in orion_v79_state.cuh. In a random
 network a torsion may pass a straight angle, where its forces have no limit, so START names a start structure in which that doesn't happen within 300 steps.
@@ -33,7 +34,7 @@ SYSTEMS = {  # name in k.CASES: changes of the settings there
 START = {"everything": 22, "mixture": 22}  # random numbers of make_system(), otherwise 7. Largest component of a force here: 2,776
 CUTS = {"network": (512, 300, 200), "network-2-1": (512, 200, 128), "network-8-2": (512, 400), "rings-8-2": (512, 16)}  # GMX5X_CONSTRAINT_PATCH
 RIDE = {"ref": {}, "few": {"GMX5X_TERMS": ""}, "sites": {"GMX5X_SITES": "apart"}, "terms": {"GMX5X_TERMS": "apart"}, "apart": {"GMX5X_SITES": "apart", "GMX5X_TERMS": "apart"}, "mixed": {"GMX5X_CONSTRAINT_PATCH": "16"},
-        "restraints": {"GMX5X_RESTRAINTS": "apart"}, "scatter": {"CUDA_ON_CPU_SCATTER": "3"}}
+        "restraints": {"GMX5X_RESTRAINTS": "apart"}, "old": {"GMX5X_ROWS": "long", "GMX5X_BUNDLES": "kinds"}, "scatter": {"CUDA_ON_CPU_SCATTER": "3"}}
 STILL = {"tcoupl": "no", "pcoupl": "no", "comm-mode": "none", "nstxout": "7", "nstvout": "7", "nstfout": "14"}
 
 
@@ -99,12 +100,37 @@ def riders(program, root, only=""):
                 enough = 0 < ride + tied and (ride < sites or tied < most)
             elif run == "few":
                 enough = ride == sites and tied == (most if most == terms else 0)
+            elif run == "old":
+                enough = ride == sites and tied == most and "in short rows" not in text
             elif run == "restraints":
                 enough = ride == sites and hung == 0 and tied == most - tethers
             else:
                 enough = ride == (0 if "GMX5X_SITES" in env else sites) and (tied == 0 if "GMX5X_TERMS" in env else (tied > 0) == (terms > 0) or "GMX5X_SITES" in env)
             same = (out / "ref.trr").read_bytes() == (out / f"{run}.trr").read_bytes()
             yield enough and same, f"riders   {name}, {run}: {ride} of {sites} sites and {tied} of {terms} bonded terms ride, {hung} restraints among them" + (", same bits" if same else ", OTHER BITS") * (run != "ref")
+    k.CASES["pull-network"] = ("cube", True, {"network", "pull", "few", "loose"}, k.STILL)
+    for name in ("pull-few", "pull-few-skewed", "pull-network", "pull-site", "pull-few-tethers"):
+        if only not in ("", name):
+            continue
+        shape, _, _, change = k.CASES[name][:4]
+        out = root / "riders" / name
+        out.mkdir(parents=True, exist_ok=True)
+        l.make_system(out, shape, True)
+        l.grompp(out, {**l.RUN, **change, "dt": "0.002" if name == "pull-network" else SMALL["dt"], **STILL, "nstcalcenergy": "10"})
+        # The force of pulling isn't on the grid of 2^-11, so the last bit of a sum depends on whether it is added before the bonded terms (they ride) or behind them (apart). few: what the
+        # planner chooses, terms apart here. So there are two runs to compare with
+        for run, (to, env) in {"ref": ("ref", {}), "pull": ("ref", {"GMX5X_PULL": "apart"}), "scatter": ("ref", {"CUDA_ON_CPU_SCATTER": "3"}), "few": ("few", {"GMX5X_TERMS": ""}),
+                               "both": ("few", {"GMX5X_PULL": "apart", "GMX5X_TERMS": ""}), "few scatter": ("few", {"CUDA_ON_CPU_SCATTER": "3", "GMX5X_TERMS": ""}),
+                               "restraints": ("restraints", {"GMX5X_RESTRAINTS": "apart"}), "restraints both": ("restraints", {"GMX5X_RESTRAINTS": "apart", "GMX5X_PULL": "apart"})}.items():
+            if run.startswith("restraints") and name != "pull-few-tethers":
+                continue
+            run = run.replace(" ", "_")
+            _, text = l.go(program, out, run, env={"GMX5X_CONSTRAINT_PATCH": "512", "GMX5X_TERMS": "ride", **env})
+            rides, hung = "pull forces ride" in text, "of them restraints" in text
+            files = ("trr", "edr") if run.endswith("scatter") else ("trr",)  # the last bits of the kinetic energy depend on who is in a block, and other beads are if terms or pull forces ride
+            same = all((out / f"{to}.{e}").read_bytes() == (out / f"{run}.{e}").read_bytes() for e in files)
+            what = "" if run == to else f", same bits as {to}" if same else f", OTHER BITS than {to}"
+            yield same and rides == (name not in ("pull-network", "pull-site") and "GMX5X_PULL" not in env) and hung == (name == "pull-few-tethers" and not to.startswith(("few", "restraints"))), f"riders   {name}, {run}: pull forces {'ride' if rides else 'have their own launch'}{what}"
 
 
 def main():

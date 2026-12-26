@@ -123,14 +123,15 @@ def energies(folder):
 
 
 # ------------------------------------------------------------------------------------------------------------------ part 2
-LONG = {"nsteps": "120", "nstlist": "10", "nsttcouple": "10", "nstpcouple": "10", "nstcomm": "10", "nstcalcenergy": "10", "nstenergy": "40", "nstxout": "60", "nstvout": "60", "nstfout": "60"}
+LONG = {"nsteps": "120", "nstlist": "10", "nsttcouple": "10", "nstpcouple": "10", "nstcomm": "10", "nstcalcenergy": "10", "nstenergy": "40", "nstlog": "40", "nstxout": "60", "nstvout": "60", "nstfout": "60"}
 HILLS = HEAD + f"m: METAD ARG=d.z PACE=7 HEIGHT=5 SIGMA=0.3 BIASFACTOR=70 TEMP=300 {GRID} FILE=HILLS\nPRINT STRIDE=5 ARG=d.z,m.bias FILE=COLVAR FMT=%.9g\n"
 RARE = "d: DISTANCE ATOMS=1,400\nt: TIME\nr: RESTRAINT ARG=d AT=0 SLOPE=300 STRIDE=25\nPRINT STRIDE=50 ARG=d,r.bias FILE=COLVAR FMT=%.9g\nPRINT STRIDE=30 ARG=t FILE=TIMES\n"
+TORN = "d: DISTANCE ATOMS=1,400 COMPONENTS\nr: RESTRAINT ARG=d.x,d.y,d.z AT=0,0,0 KAPPA=-9000,-9000,-9000\nPRINT STRIDE=5 ARG=d.z FILE=COLVAR FMT=%.9g\n"  # the further, the stronger
 STOP = HEAD + WALLS + "now: TIME\nCOMMITTOR ARG=now BASIN_LL1=0.95 BASIN_UL1=1e6 FILE=basin\nPRINT STRIDE=5 ARG=d.z FILE=COLVAR FMT=%.9g\n"
 
 
 def alone(program, root):
-    # -fail counts in steps with new rows only. After it the box must stay in the range of the new plan (-1 % to +5 %, true from step 50 on), because one more plan
+    # -fail counts in steps with new rows only. After it the box must stay in the range of the new plan (-2 % to +5 %, true from step 50 on), because one more plan
     # between two searches would change the order of the sums.
     def same(out, a, b):
         files = [f for f in FILES if (out / a / f).exists()]
@@ -186,6 +187,15 @@ def alone(program, root):
            "every step written, a list was full: same bits, no fault of the card", text.strip().splitlines()[-1][:60])
     code, text = logs["fault"]
     yield code == 0 and same(out, "us", "fault") and text.count("the same steps once more") == text.count("CARD FAULT") == 1, "every step written, a short fault: same bits, no hill twice", text.strip().splitlines()[-1][:60]
+
+    # The bias pulls two beads apart. Sums of such forces have other last bits in every order, so with the emulator's random order the steps don't come again as they were. That is no error of the card.
+    # A real card mostly adds in the same order again, and the emulator does so on some computers: then the same flag comes up, and that is the reason
+    ENV["CUDA_ON_CPU_SCATTER"] = "1"
+    out, logs = go("torn", TORN, LONG, ("us", ()))
+    del ENV["CUDA_ON_CPU_SCATTER"]
+    code, text = logs["us"]
+    reasons = ["The system comes apart, with forces", "the system has blown up in step"]
+    yield code == 4 and any(r in text for r in reasons) and "short fault" not in text, "a bias that tears the system apart: the run says so", text.strip().splitlines()[-1][:120]
 
     out, logs = go("rare", RARE, LONG, ("us", ()), ("single", ("-nograph",)))
     graphs = int(logs["us"][1].split(" graphs")[0].split()[-1])

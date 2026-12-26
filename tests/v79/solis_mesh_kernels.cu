@@ -8,4 +8,4 @@ void launchMesh(cudaStream_t stream, const Mesh& mesh, const State& st, const St
     mesh.remap(stream, st);
     mesh.forces(stream, st, now);
 }
-Mesh* makeMesh(const System& s, const Frame& now, const Card& card) { return new Mesh(s, planCharges(s, now, [](double) { return true; }), card); }
+Mesh* makeMesh(const System& s, const Frame& now, const Card& card) { return new Mesh(s, planCharges(s, now, [](double) { return true; }, card), card); }

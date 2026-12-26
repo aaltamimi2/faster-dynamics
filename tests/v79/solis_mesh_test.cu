@@ -81,7 +81,7 @@ struct Fence // what lies behind the shared memory of a block must not be read (
     {
         const fft::Plan& f = m.device().f;
         const bool       mesh = f.nx > 0;
-        a = mesh ? fft::planeBytes(f) : 0, b = mesh ? std::max(fft::lineBytes(f, f.nx, 2), fft::beams(f) ? fft::lineBytes(f, f.ny, 1) : 0) : 0, c = mesh ? 0 : m.waves().shared();
+        a = mesh ? fft::planeBytes(f) : 0, b = mesh ? std::max(fft::lineBytes(f, f.nx, 2), fft::beams(f) ? fft::lineBytes(f, f.ny, 1) : 0) : 0, c = mesh ? 0 : m.alone().c.n > 0 ? m.alone().shared() : m.waves().shared();
         visit([](uint32_t& v) { v = mark; });
     }
     bool untouched()
@@ -160,7 +160,7 @@ static void run(const Case& k, int number, int wrong, const Card& card)
     const Frame frame{ s.box, &s.x };
     ewald::Wish wish;
     wish.method = k.way == 3 ? 2 : k.way ? 1 : 0, wish.rc = k.rc;
-    ChargePlan plan = planCharges(s, frame, [](double) { return true; }, wish);
+    ChargePlan plan = planCharges(s, frame, [](double) { return true; }, card, wish);
     if (k.mesh[0]) plan.mesh = { k.mesh[0], k.mesh[1], k.mesh[2] };
     if (wrong == 1) plan.beta *= 1.0001;
     System told = s;
@@ -250,11 +250,13 @@ static void run(const Case& k, int number, int wrong, const Card& card)
     mesh.remap(stream, d.st);
     Step plain{}, whole{};
     whole.couple.pressure = true, whole.energies = true;
-    // The waves of the direct sum: those of its columns, one of m and -m, and all that matter must be there
-    std::vector<reference::Wave> own;
-    if (plan.direct)
+    // The waves of the direct sum: those of its columns, one of m and -m, and all that matter must be there. The shorter columns of unitsKernel end at other waves beyond these
+    std::vector<reference::Wave> own_, units;
+    for (const bool shorter : { false, true })
     {
-        const auto columns = down(mesh.waves().d_column, size_t(mesh.waves().columns));
+        if (!plan.direct || (shorter && mesh.alone().units == 0)) continue;
+        auto&      own     = shorter ? units : own_;
+        const auto columns = shorter ? down(mesh.alone().d_unit, size_t(mesh.alone().units)) : down(mesh.waves().d_column, size_t(mesh.waves().columns));
         const int  axis    = mesh.waves().axis;
         for (const auto& c : columns)
             for (int t = c.top < 0 ? 1 : -c.top; t <= std::abs(c.top); ++t)
@@ -278,7 +280,7 @@ static void run(const Case& k, int number, int wrong, const Card& card)
         }
         if (!verdict(!twice && !missing)) std::printf("FAIL waves of the direct sum: %s\n", twice ? "one twice" : "some are missing");
     }
-    double most[4] = {}, away = 0.0;
+    double most[4] = {}, away = 0.0, rounding = 0.0;
     std::array<double, 3> method{}, usual{};
     for (int step = 0; step < 3; ++step)
     {
@@ -295,22 +297,26 @@ static void run(const Case& k, int number, int wrong, const Card& card)
         const Matrix            h = matrixOf(b);
         const double            v = reference::volume(h), net = s.el.net;
         const reference::Result exact = reference::exact(h, fraction, q, s.el.epsfac, plan.beta);
-        const reference::Result ideal = plan.direct ? reference::overWaves(h, fraction, q, s.el.epsfac, plan.beta, own) : reference::mesh(h, fraction, q, s.el.epsfac, plan.beta, plan.mesh, ewald::kOrder, false);
-        const auto   e1 = reference::difference(f1, ideal.force), e2 = reference::difference(f2, ideal.force);
+        const reference::Result ideal = plan.direct ? reference::overWaves(h, fraction, q, s.el.epsfac, plan.beta, own_) : reference::mesh(h, fraction, q, s.el.epsfac, plan.beta, plan.mesh, ewald::kOrder, false);
+        const reference::Result full  = units.empty() ? ideal : reference::overWaves(h, fraction, q, s.el.epsfac, plan.beta, units); // for the step with virial and energies
+        const auto   e1 = reference::difference(f1, ideal.force), e2 = reference::difference(f2, full.force);
         const double own = 0.5 * reference::pi * s.el.epsfac * net * net / (plan.beta * plan.beta), stock = 0.5 * reference::pi * s.el.epsfac * net * net / (s.el.beta * s.el.beta);
-        const double energy = ideal.energy - own / v, extra = 0.5 * own / v + (stock / (v * v) - 0.5 * stock / v);
+        const double energy = full.energy - own / v, extra = 0.5 * own / v + (stock / (v * v) - 0.5 * stock / v);
         double       scale = 0.0, off = 0.0;
         static const int pair[6][2] = { { 0, 0 }, { 1, 1 }, { 2, 2 }, { 0, 1 }, { 0, 2 }, { 1, 2 } };
         for (int c = 0; c < 6; ++c)
         {
             const size_t a = size_t(pair[c][0]), e = size_t(pair[c][1]);
-            const double want = ideal.virial[a][e] + (a == e ? extra : 0.0), got = a2.sums.virialMesh[wrong == 5 && c > 3 ? 9 - c : c];
+            const double want = full.virial[a][e] + (a == e ? extra : 0.0), got = a2.sums.virialMesh[wrong == 5 && c > 3 ? 9 - c : c];
             scale = std::max(scale, std::fabs(want)), off = std::max(off, std::fabs(got - want));
             away = std::max(away, std::fabs(ideal.virial[a][e] - exact.virial[a][e]) * 2.0 * 16.6054 / v);
             if (std::getenv("SHOW")) std::printf("  step %d virial %d: %.8g, FP64 %.8g, exact %.8g; energy %.9g\n", step, c, got, want, exact.virial[a][e] + (a == e ? extra : 0.0), energy);
         }
         const double energyOff = std::fabs(a2.energy[kEnCoulRecip] - energy) / std::fabs(energy);
-        most[0] = std::max({ most[0], e1[0], e2[0] }), most[1] = std::max({ most[1], e1[1], e2[1] }), most[2] = std::max(most[2], energyOff), most[3] = std::max(most[3], off / scale);
+        // unitsKernel rounds the forces of each block to 2^-11, as the shared launch does on all other steps. Only what is beyond that counts here
+        const double grain = mesh.alone().units > 0 ? std::sqrt(mesh.alone().blocks() / 12.0) / 2048.0 / e2[2] : 0.0;
+        rounding = std::max(rounding, grain);
+        most[0] = std::max({ most[0], e1[0], e2[0] - 1.3 * grain }), most[1] = std::max({ most[1], e1[1], e2[1] - 6.0 * grain }), most[2] = std::max(most[2], energyOff), most[3] = std::max(most[3], off / std::max(scale, 0.1 * std::fabs(full.energy)));
         if (!verdict(a1.energy[kEnCoulRecip] == 0.0 && a1.sums.virialMesh[0] == 0.0)) std::printf("FAIL a plain step has added to the sums\n");
         if (step == 1) method = reference::difference(ideal.force, exact.force);
         if (step == 0)
@@ -361,13 +367,15 @@ static void run(const Case& k, int number, int wrong, const Card& card)
     }
     // Limits. The forces of two charges are small beside the parts that they are made of, and a few large charges carry large ones: `few`.
     // In long boxes the potential is large beside the forces: with the same sum in FP32, scipy's transforms are off by 5e-6 to 7e-6 (rms) there: `thin`.
-    // The virial of two charges is about 1 kJ/mol, and each of its 300 sums is rounded to 2^-24.
+    // The virial of two charges is about 1 kJ/mol, and each of its 300 sums is rounded to 2^-24. Each component is a difference of parts that are half as large as the energy: in the large
+    // box with 100 charges 13 kJ/mol are left of 116, so the energy sets the scale there.
     // The method: relative to the rms force, which is small in dilute boxes; two box vectors at 20 degrees to each other cost another factor of 1.6.
     const auto   edges = std::minmax({ k.edge[0], k.edge[1], k.edge[2] });
     const double few = nq < 10 || k.big > 0.0 ? 10.0 : 1.0, thin = edges.second > 10.0 * edges.first ? 3.5 : 1.0;
     const bool   ok  = most[0] < 2e-6 * few * thin && most[1] < 2e-5 * few * thin && most[2] < 1e-6 && most[3] < (nq < 10 ? 1e-5 : 1e-6) && method[0] < 1e-4 * few && away < 0.01 * few;
     verdict(ok);
     std::printf("%s   against FP64: forces rms %.1e largest %.1e, energy %.1e, virial %.1e;  method, box +4.5 %%: %.1e, %.0e bar", ok ? "ok  " : "FAIL", most[0], most[1], most[2], most[3], method[0], away);
+    if (rounding > 0.0) std::printf(";  without %.1e for the rounding of %d blocks", rounding, mesh.alone().blocks());
     if (usual[1] > 0.0) std::printf(";  total forces against the truth: ours %.1e, stock's usual %.1e (of rms %.0f)", usual[0], usual[1], usual[2]);
     std::printf("\n");
     if (!verdict(fence.untouched())) std::printf("FAIL something behind the shared memory of a block was written\n");
@@ -417,8 +425,12 @@ static void plans()
     std::uniform_real_distribution<double> u(0.0, 1.0);
     int                                    wrong = 0, count[2][2] = {}, none = 0, moved = 0, forced[3] = {}, wrongForced = 0;
     size_t                                 shared = 0;
+    Card kinds[4]; // V100, RTX 2070, RTX 4000 Ada, H100
+    kinds[0].arch = 70, kinds[0].sms = 80, kinds[1].arch = 75, kinds[1].sms = 36, kinds[2].arch = 89, kinds[2].sms = 48, kinds[3].arch = 90, kinds[3].sms = 132;
+    kinds[0].sharedBytes = 98304, kinds[1].sharedBytes = 65536, kinds[2].sharedBytes = 101376, kinds[3].sharedBytes = 232448;
     for (int i = 0; i < 4000; ++i)
     {
+        const Card& card = kinds[i / 2 % 4];
         System s;
         for (double& e : s.box.edge) e = 5.0 * std::pow(12.0, u(rng));
         if (i % 3 == 0) s.box.tilt = { float(u(rng) - 0.5), float(u(rng) - 0.5), float(u(rng) - 0.5) };
@@ -436,7 +448,7 @@ static void plans()
             const Frame frame{ now, &s.x };
             const double height = ewald::smallestHeight(now);
             ChargePlan p;
-            try { p = planCharges(s, frame, fits, ewald::Wish{}); }
+            try { p = planCharges(s, frame, fits, card, ewald::Wish{}); }
             catch (const NoRoom&) { ++none; continue; }
             bool ok = p.form == Coulomb::Ewald && p.rc <= 0.4501 * height && std::fabs(p.beta * p.rc - ewald::kBetaRc) < 1e-12 && !(m <= 384 && asked);
             if (p.direct)
@@ -465,13 +477,13 @@ static void plans()
                 const bool   asks    = i % 2 || n > size_t(ewald::kAllPairsBeads);
                 const double crowd   = std::pow(20.0, u(crowds));
                 const auto   crowded = [&](double rc) { return crowd * ewald::partnersOf(double(m), rc + 0.25, volume) <= 300.0 && rc < 0.44 * ewald::smallestHeight(s.box); };
-                const auto   plan    = [&](const ewald::Wish& w) { try { return planCharges(s, frame, crowded, w); } catch (const NoRoom&) { return ChargePlan{}; } };
+                const auto   plan    = [&](const ewald::Wish& w) { try { return planCharges(s, frame, crowded, card, w); } catch (const NoRoom&) { return ChargePlan{}; } };
                 const ChargePlan r = plan(ewald::Wish{}), q = plan(bricks);
                 const bool       planned = r.form == Coulomb::Ewald;
                 const auto points = [&](double rc) { const auto g = ewald::meshFor(now, ewald::kBetaRc / rc); return g[0] && g[1] && g[2]; }; // else more than 512
                 bool             any     = false;
                 for (const Box& b : { s.box, now })
-                    for (const ewald::Way& w : ewald::ways(double(n), double(m), b, bricks)) any = any || (w.rc <= 0.45 * height && (w.direct || points(w.rc)) && crowded(w.rc));
+                    for (const ewald::Way& w : ewald::ways(double(n), double(m), b, ewald::shareOf(card), bricks)) any = any || (w.rc <= 0.45 * height && (w.direct || points(w.rc)) && crowded(w.rc));
                 const int kind = !planned || !asks || crowded(r.rc) ? 0 : any ? 1 : 2;
                 ++forced[kind];
                 const bool good = kind == 1 ? crowded(q.rc) && q.rc <= 0.4501 * height && !(q == r) : q == r;

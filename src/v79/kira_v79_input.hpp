@@ -81,7 +81,7 @@ inline void notePulling(System& s)
     }
 }
 
-inline void markBeads(System& s)
+inline void markBeads(System& s, const Card& card = {}) // card: the one that the loop gets, see marksFit()
 {
     using namespace kira;
     const auto flag = [&](int b, uint32_t what) {
@@ -98,7 +98,7 @@ inline void markBeads(System& s)
         }
     for (const Term& t : s.of(Kind::Constraint))
         for (int a : { t.a[0], t.a[1] }) demand(!(s.word[std::size_t(a)] & bead::kSite), "constraints", "bead " + std::to_string(a + 1) + " is a virtual site and has a constraint");
-    const MotionPlan plan = planMotion(s);
+    const MotionPlan plan = planMotion(s, card);
     for (int b : plan.beadInput)
         if (b >= 0 && !(s.word[std::size_t(b)] & bead::kSite)) owner(b, kOwnerFamily);
     for (int b : plan.networks.network) owner(b, kOwnerFamily);

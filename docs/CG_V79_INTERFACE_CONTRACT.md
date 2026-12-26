@@ -11,7 +11,8 @@ The C++ half is `src/v79/orion_v79_system.hpp` (host) and `src/v79/orion_v79_sta
   and a nonzero exit code. `GMX5X_LOOP=auto|classic|universal` forces one of them.
 - V78 takes four kinds of input that can stop it for good in the middle of a run. `auto` gives them to universal at the start (`orion_v79_choice.hpp`):
   - Boxes with a height below the floor of V78's bricks: 8.0 nm from 76 SMs on, 10.0 nm from 48 SMs on, 13.0 nm on smaller cards, 2.7 nm more per nm of inner radius beyond 1.29 nm. With pressure
-    coupling 5 % more, for a box that shrinks.
+    coupling 2 % more, for a box that shrinks. Few beads in such a box go to V78's lists without bricks instead (`GMX5X_NB=i16`, `fewBeads()`): up to 83 beads per SM with a reaction field and 250 per
+    SM with PME they are faster than universal (3,984 and 12,000 beads on 48 SMs). Before V78 has made a plan the inner radius counts as 1.29 nm.
   - Boxes that are nearly empty over 96/256 (37.5 %) or more of an axis (ATLAS): V78's bricks reach across such a part. A slab with half of the box empty stopped after 1,049 and 1,599 steps.
   - Ewald with so many charges that one aggregate of them could fill V78's lists: more than 3,700 around a quarter of a brick, at the density that charged molecules reach. Up to 3,700 charges always
     stay with V78, and so do charged bilayers: their charges are spread over many neutral beads.
@@ -19,7 +20,7 @@ The C++ half is `src/v79/orion_v79_system.hpp` (host) and `src/v79/orion_v79_sta
     the same lists of charges. Take this rule out once the cause is known and V78 is shown to be free of it.
 - A run that began on universal stays there, on every card: its checkpoints carry `gmx5x-v79-loop = universal` among the data of mdrun's modules, which stock and V78 pass over. `classic` is refused for
   them. A run of V78 may change to universal at a restart, by `GMX5X_LOOP=universal` or because its box has become too small or too empty.
-- Every log has one line `GMX5X_ROUTE asked=auto loop=universal code=box-height 5.40 nm now ...`. Codes: `input`, `box-height`, `empty-part`, `charges`, `held-charges`, `checkpoint`, `program`; no code if the loop is the usual one.
+- Every log has one line `GMX5X_ROUTE asked=auto loop=universal code=box-height 5.40 nm now ...`. Codes: `input`, `box-height`, `empty-part`, `charges`, `held-charges`, `checkpoint`, `program`, `tc-grps` (refused right after), `low-box` (classic with V78's i16 lists); no code if the loop is the usual one.
 - Plain `gmx mdrun`, also with `-plumed plumed.dat`, has to lead into the engine inside our container. Universal needs no `-notunepme`, `-pme cpu` or `-update cpu`; it ignores what they choose.
 - `src/v79/hooks.patch` is all that changes in GROMACS's own files on top of V78's patch. The run itself is in `orion_v79_mdrun.hpp` and two `.inc` files; stock's own functions write all files.
 
@@ -98,6 +99,7 @@ The C++ half is `src/v79/orion_v79_system.hpp` (host) and `src/v79/orion_v79_sta
    take the same way. In a new run the last pressure is 0, so Parrinello-Rahman pushes the box in the first step, as our line of stock does (2021.7 waits). It shows only with `nstpcouple = 1`.
 4. What a step has to do is in `Step`, an argument by value. The step number for random numbers is `*State::epochStart + Step::offset`.
    A method that launches counts and remembers nothing on the host: a graph that has been captured before runs without calling it.
+   Steps outside of graphs don't launch anything for the step number: `epochStart` stays behind, `Step::offset` holds the difference, and `advanceKernel` brings it up to date at the next search step or epoch.
 5. All launches go to one stream. After each capture the loop checks `roots == 1 && edges + 1 == nodes`, and that no launch comes before two others or after two others: a fork can have as many edges
    as a chain. Otherwise the run ends before the graph is used. Inside an epoch there are only kernel launches: no host work, copies or memsets.
    Grid sizes and addresses are fixed for the life of a plan. Lists that vary in length are walked inside the kernel.
@@ -110,16 +112,24 @@ The C++ half is `src/v79/orion_v79_system.hpp` (host) and `src/v79/orion_v79_sta
 7. Two lanes may put work into one launch if neither reads what the other writes or adds to. That gets a line here first.
    - Launch 10 takes terms and sites, see 8.
    - Since V79.1, on steps without virial and energies (`Mesh::inside`): the mesh, or the direct sum, works in blocks of the launch of the forces between the charges, and its lists and the excluded pairs
-     in blocks of launch 4. All that add to `f` there use atomics. Bits: `GMX5X_MESH_ADDS=0` gives those of separate launches, otherwise the last bits differ, and every run and restart has the same ones.
-   - Since V79.1, with a reaction field, on steps without virial and energies: the excluded pairs work in blocks of the launch of the forces between the charges. If the charges have no lists
-     (`Pairs::inPieces`), launch 4 does all of this, and launch 3 is for the beads alone. Every sum is on the grid, so the bits are those of launches of their own. Without lists the force of a charge is the sum over 32 ranges of partners; here each range is rounded for itself, because blocks and launches share the ranges out (`directRange`), and with Lennard-Jones or Ewald only the total is. `GMX5X_FIELD_JOINT=0`, for
+     in blocks of launch 4. With the direct sum the excluded pairs are in its launch, too, so launch 4 can fall away. The mesh only does so up to 45 charges per multiprocessor (400 before sm_86), because
+     with more of them launches of its own are faster. All that add to `f` there use atomics. Bits: `GMX5X_MESH_ADDS=0` gives those of separate launches, otherwise the last bits differ, and every run and restart has the same ones.
+     On steps with virial the direct sum has a launch of its own with blocks of the same kind (`unitsKernel`, `virial=` in `GMX5X_PATH`). It is divided in its own way, and each block rounds its part of a force
+     to the grid once. `GMX5X_MESH_VIRIAL=0` is a test: the kernel of the second state, with one rounding for all.
+   - Since V79.1, with a reaction field, on steps without virial and energies (`Pairs::inPieces`): launch 4 also takes the excluded pairs and, if the charges have no lists, the forces between them.
+     Every sum is on the grid, so the bits are those of launches of their own. Without lists the force of a charge is the sum over 32 ranges of partners; here each range is rounded for itself, because blocks and launches share the ranges out (`directRange`), and with Lennard-Jones or Ewald only the total is. `GMX5X_FIELD_JOINT=0`, for
      measurements, takes the charges out of launch 4 again.
+   - Since V79.1, few charges with Ewald and without lists: up to 8 blocks share the partners of 32 charges (`split=` in `GMX5X_PATH`), and each rounds its sum to the grid. The number is part of the plan and
+     so of the checkpoint, and a restart has the same bits.
    - A block may wait for blocks **with smaller numbers** of its own launch, never for others: cards start blocks in this order, so those run already or have finished. No wait may last forever: it ends after
      about a second with `kLaunchOrder`, and soon if any other flag of the first two rows is up, because hundreds of steps may be on their way.
 8. What launch 10 may take over (KIRA). On steps without `output`: the part of 8 for the sites that it builds itself. On steps without `output` and `energies`, and if no bias acts on the potential energy (`scaled`, launch 7 then multiplies all forces): also the part of 4 for the terms of
    the molecules that it moves whole and, since V79.1, for restraints of the positions of beads that it moves. It adds their virial to `virialForces`, before 11 reads it. `f` in memory is then not complete after 8: without `output` nobody but launch 10 reads it, while adding to
    it is fine. If all forces are on the grid, a step has the same bits both ways. Mesh, pulling and PLUMED add forces off the grid, so there the last bits may differ, but which way a step takes depends
    on the step alone, and a restart repeats it.
+   Since V79.1, on steps without `output`, `energies` and `scaled`, launch 4 also does launch 6 for simple plans (at most 8 coordinates and 16 groups, no cylinder, angle or dihedral, no bead in two groups):
+   the last of its blocks for the pull sums works out coordinates and forces, writes the row of the step and leaves the force on each group on the card, and launch 10 adds these forces to the beads. `f` in
+   memory is then without them. `pull forces ride` in the path says so, `GMX5X_PULL=apart` brings the launch back.
 
 ## 7. The parts
 
@@ -134,13 +144,13 @@ class Pairs    { Pairs(const System&, const PairPlan&);
                  void rows(cudaStream_t, const State&, const Step&);
                  void forces(cudaStream_t, const State&, const Step&); };
 // SOLIS
-ChargePlan planCharges(const System&, const Frame&, fits);   // fits(rc): ATLAS's chargesFit for this frame
+ChargePlan planCharges(const System&, const Frame&, fits, const Card&);   // fits(rc): ATLAS's chargesFit for this frame. Card: with few multiprocessors a mesh is faster where a large card takes the direct sum
 class Mesh     { Mesh(const System&, const ChargePlan&, const Card&, const Room&);   // its lists grow with room.charges
                  void remap(cudaStream_t, const State&);
                  void forces(cudaStream_t, const State&, const Step&); };
 // solis_v79_coupling.cuh: checkCoupling, couplingStep, startCoupling, saveCoupling, couplingEnergy; the loop launches couplingKernel and moveKernel and gives the code that writes the record
 // KIRA
-void       markBeads(System&);                    // for the importer, last of all: kBonded, kConstrained, owner bits
+void       markBeads(System&, const Card&);       // for the importer, last of all: kBonded, kConstrained, owner bits. Which beads are in blocks of the update depends on the card; Update refuses marks for another one
 class Terms    { Terms(const System&, const Card&);
                  void remap(cudaStream_t, const State&);
                  void forces(cudaStream_t, const State&, const Step&);
@@ -176,9 +186,10 @@ std::vector<Limit> limits() const;                      // used / limit of every
    Until the repeat is over, nobody plans anew because of the size of the box, and new orders come at the same steps as the first time. Otherwise a real flag could stay away and count as a fault of the card.
    The repeat runs launch by launch, with a look at the flags after each step. So the message names the step and the reason, and not what else has followed from it until somebody looked.
    If the flag comes again, all parts are made anew, so that every table is copied to the card once more, and the same steps run a third time with the same plans. Only a flag that is still there then is real.
-   - It is real, a **room** flag: back to the copy, new plans from that frame, the same steps again. If the old plans had been good for 20,000 steps or more, beads or charges have crowded together since
-     then, and plans for the positions of now will do (since V79.1). Otherwise, and if a list is full again soon after, the part of `Room` that belongs to the flag is raised first, times 1.5 (`lists`,
-     `charges`, `box`; `kRoomOther` raises all three). Four times in a row without success: the run stops and says what is full. `Room::box` is for whatever keeps a distance to the smallest box that a plan
+   - It is real, a **room** flag: back to the copy, new plans from that frame, the same steps again. Beads or charges have crowded together since the old plans were made, so the usual plans for the positions
+     of now come first (since V79.1). The part of `Room` that belongs to the flag is raised, times 1.5 (`lists`, `charges`, `box`; `kRoomOther` raises all three), if these plans are the same as before, if the
+     same steps fail again, or if the last full list was less than 20,000 steps ago. Four times in a row without success: the run stops and says what is full. If the card has no memory for a plan with more
+     room, the one with the room of before gets a chance, unless it was made for these positions. `Room::box` is for whatever keeps a distance to the smallest box that a plan
      can live with. Each full list gets a line `GMX5X_NEW_PLAN step=N full=charge_rows used=41 old=40 new=48 asks=64 room=1 rc_old=4.500 rc=3.600 radius_old=4.555 partners=347 partners_old=183`:
      what the card needed (`used`), what the plans had and have (`old`, `new`, `none`: no such lists any more), what the planner would want today for the bricks and the radius of the old plans (`asks`; left
      out if the card has no memory for that trial), and the most partners that one bead or charge has within the old radius, now and when the old plans were made. The host counts these from the positions, so
@@ -200,7 +211,7 @@ std::vector<Limit> limits() const;                      // used / limit of every
    - Errors without a flag: `GMX5X_TWICE=N` does one of N stretches (up to 20,000 steps, the first one included) twice and compares positions, velocities, coupling and energy records bit for bit.
      If they differ, a third time decides, `CARD FAULT` and `card_faults=` count it, and `twice=` in `GMX5X_PATH_END` counts the steps that were equal. This only works because every part gives the same
      bits again after a repeat, so **no part may keep anything from one search step to the next** that isn't in the state, and nobody adds floats in an order that the card chooses. Not with PLUMED.
-4. If a height of the box is 1 % below or 5 % above the one of the plan, new plans are made at the next boundary. `GMX5X_PATH_END` counts them in `new_boxes=`, those after a room flag in `new_plans=`. If there are none and the box is still within the range of the old ones, these stay. If lists or mesh really change in the middle of a run, `GMX5X_PLANS step=N ...` has the same words as `GMX5X_PATH` (radius, intervals, mesh, cutoff): they hold from step N on. After an overflow the run goes back to an older step, so N can be smaller than in the line before; the later line counts. No `EXTRA_BRICKS` by hand and no stop because a box shrinks.
+4. If a height of the box is 2 % below or 5 % above the one of the plan, or below twice the longest cutoff, new plans are made at the next boundary (in the last case there are none, and the run ends with that reason). `GMX5X_PATH_END` counts them in `new_boxes=`, those after a room flag in `new_plans=`. If there are none and the box is still within the range of the old ones, these stay. If lists or mesh really change in the middle of a run, `GMX5X_PLANS step=N ...` has the same words as `GMX5X_PATH` (radius, intervals, mesh, cutoff): they hold from step N on. After an overflow the run goes back to an older step, so N can be smaller than in the line before; the later line counts. No `EXTRA_BRICKS` by hand and no stop because a box shrinks.
 5. The lists of a plan get their radii from `Buffers`: stock's estimate for lists of single pairs, with formulas of its own in `orion_v79_buffer.hpp`, because it is needed without mdrun, for 2,048 types and for
    charges alone. Limits as in V78: for Lennard-Jones the energy tolerance of the run input and 0.4 % of its pressure tolerance, for charges 2 % of the energy tolerance, counted per charged bead.
    With `verlet-buffer-tolerance = -1` the lists are made for 0.005 kJ/(mol ps) and 0.1 bar, and the log says so. `rlist` and `nstlist` of the input don't decide anything.
@@ -212,6 +223,7 @@ std::vector<Limit> limits() const;                      // used / limit of every
    checkpoint of a run holds its plans even if they are that old: the run that starts from it makes new ones, and has these if there are none.
    Sums that don't depend on the order of the threads make this possible: `addExactly()` for energies, virials and momenta, `onGrid()` for forces (multiples of 2^-11, exact as long as no component of the force on a
    bead passes 2^13 = 8,192 kJ/(mol nm)). In a step with a larger force the last bit can depend on the order; the forces are as good as before.
+   So the loop looks for the largest force before it says that a card makes errors (`largestForce()`): a system that comes apart can't be repeated exactly.
    Stock's checkpoint has floats: box, box velocity, last pressure and half-step kinetic energies are rounded to floats whenever `couplingKernel` writes them. The tilt comes from the `.tpr`, never from a checkpoint.
 
 ## 9. PLUMED
@@ -239,9 +251,14 @@ std::vector<Limit> limits() const;                      // used / limit of every
      over after `init`. PLUMED offers every variable once and gets a number, or -1: then it calculates that one itself, as before. In a step: `need` while PLUMED prepares, `value` and `force` while it computes.
    - Same definitions as in PLUMED: beads are made whole in the order of the list, a pair counts in its nearest image, lists of pairs are renewed in the same steps with the same cutoff.
    - The sums run in front of launch 1, in the launch that takes the positions for PLUMED (point 2): one launch for all that PLUMED needs, apart from new lists of pairs. The virial still comes from PLUMED.
+     Its blocks leave their numbers in the memory of the card. Each one counts itself when it is ready, and the last one sends all numbers to the host, in whole lines of 128 bytes (`Parcel`). Many blocks that
+     write into the same lines of the host's memory take longer than the sums themselves. With the parcel comes the number of the launch, and without it the run ends. `GMX5X_PLUMED_SEND=apart` is a test: each
+     block sends its own. The bits are the same.
    - Forces on variables become forces on beads in one launch, too, in launch 7. The force of a contact on a bead is PLUMED's force on the sum times the bead's own sum of s'(r) d / r over its pairs ("slopes").
      The launch in front of launch 1 adds these up along with the values, as whole numbers, for each contact that had a force the last time. For any other one a launch of its own does it after PLUMED, with the
      same bits. `GMX5X_PLUMED_BACK=apart` is a test: always after PLUMED, and centres and contacts one after the other.
+   - Forces on centres alone need no launch: the update takes them along (`GroupForces`) if each of their beads has a place in one of its blocks, on steps without energies, output and pulling. The bits are the same
+     either way. `GMX5X_PLUMED_BACK=launch` is a test: never.
    - The same positions give the same bits, whatever the order of the beads in memory: contacts are added as whole numbers, centres in input order. The values belong to what the loop compares when it has gone back (point 5).
    - Lists of contacts belong to the state that the loop can go back to: a new list never overwrites the one that was valid at the last good search.
    - In the first step PLUMED calculates each variable itself, too, and compares: 1e-6 relative, 1e-6 nm for centres. Otherwise the run ends. Only the card's numbers are used, in this step as well, so a restart
@@ -272,7 +289,8 @@ Nothing changes for the other lanes, but: on steps with energies `f` must be com
 Parrinello-Rahman with anisotropic coupling or surface tension in tilted boxes, off-diagonal pressures and compressibilities, anisotropic C-rescale (stock doesn't have it either),
 Nose-Hoover, the Berendsen thermostat, MTTK, angular COM removal, multiple time stepping, AWH, Colvars, `epsilon-surface`, more than one energy group, LJ-PME, potential-switch, `DispCorr = All...`, user tables, Buckingham, free energy perturbation, polarisation, CMAP, walls, electric fields, `deform`, annealing, acceleration groups, `cos-acceleration`, SHAKE, `[ intermolecular_interactions ]`, integrators other
 than `md`. Every interaction of the `.tpr` without a `Kind`, by its name (Morse, cubic and tabulated bonds, distance, orientation and angle restraints, ...). A site built from a site that stock builds later, and
-a chain of more than 255 sites that are built from each other (`sites`).
+a chain of more than 255 sites that are built from each other (`sites`). A temperature group with fewer than 3 and not a whole number of degrees of freedom, such as one bead alone (`tc-grps`): stock stops there
+as well, and with every setting of `GMX5X_LOOP` this happens before V78's checks, because V78's loop would round the number.
 Pulling: groups further apart than 0.49 of the box at the start (`pull`, with both distances); an angle or dihedral from an absolute reference with `start = yes` (`pull-start`: grompp measures that value from the
 origin, so `init` in the `.tpr` is wrong). Where pulling differs from stock on purpose, `System::notes` gets a line.
 Whoever can take one of these later says so, and the line goes.

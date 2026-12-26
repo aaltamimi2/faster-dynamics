@@ -44,6 +44,14 @@ for l in lines:
     if len(speeds) != 4 or m[3].split() != ["0"] * 4 or len(set(m[5].split())) != 1 or int(m[6]) == 0: bad.append(l)
 field = [l[8:].strip() for l in lines if l.startswith("  field ")]
 if field: print("\nReaction field, few charges in the launch of the bonded terms, and where the terms go (KIRA)"); print("\n".join("  " + ("" if l.endswith(" beads") else "  ") + l[:170] for l in field))
+virial = [l[9:].strip() for l in lines if l.startswith("  virial ")]
+if virial: print("\nDirect Ewald sum on steps with virial: the new kernel (1) and the old one (0), in turns (SOLIS)"); print("\n".join("  " + ("" if l.endswith(" beads") else "  ") + l[:170] for l in virial))
+turns = [l for l in lines if re.match(r"turns \S+: exit|TURNS ", l)]
+if turns: print("\nA step without PLUMED, with one position, with the whole script, and other ways for its launches, in turns inside one program (us per step)"); print("\n".join(("  " if l.startswith("turns") else "    ") + re.sub("^TURNS ", "", l)[:220] for l in turns))
+where = [k for k, l in enumerate(lines) if l.startswith("TIMELINE ")]
+if where: print("\nWhere the time of a step goes, by the card's clock"); print("\n".join("  " + l[:360] for k in where for l in lines[max(k - 1, 0):k + 15] if k - 1 <= 0 or l.startswith(("timeline ", "TIMELINE ", "  "))))
+several = [l for l in lines if re.match(r"mps \S+", l)]
+if several: print("\nWalkers at once on this card, each a process: plain, and with NVIDIA's MPS"); print("\n".join("  " + l[:200] for l in several))
 alone = [l for l in lines if re.match(r"bias \S+ alone|  .* median ", l)]
 if alone: print("\nPLUMED and the sums alone"); print("\n".join("  " + l.strip()[:150] for l in alone))
 small = [l for l in lines if re.match(r"\S+ +\S+ beads: V78 i16|\S+ +V79 with (?:the direct sum|random numbers)", l)]

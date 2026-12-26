@@ -115,7 +115,7 @@ int main(int argc, char** argv)
             const double working = since(second);
             const auto  third   = Clock::now();
             if (!still) device.add(st, b, pressure);
-            if (cards && !still) cards->push(st, b.needs, b.on);
+            if (cards && !still) cards->push(st, b.needs, b.on, false);
             cudaStreamSynchronize(q);
             const double pushing = since(third), all = since(begin);
             ++biased;

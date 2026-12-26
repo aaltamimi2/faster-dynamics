@@ -95,9 +95,9 @@ def system(program, root, name):
     code, text = go(program, out, "restart_new", "-restart", "77", env={"GMX5X_PLAN_LIFE": "0"}, ok=False)
     check("restart with new plans at every checkpoint: same bits", code == 0 and "same bits" in text and "goes on with the plans of step 77" in text, "" if code == 0 else text.strip().splitlines()[-1][:120])
     code, text = go(program, out, "restart_room", "-restart", "77", "-fail", "60", "8", ok=False)
-    check("restart with plans that got more room at step 60: same bits", code == 0 and "same bits" in text and re.search("goes on with the plans of step [1-9]", text) and text.count("back to this step") == 1,
+    check("restart with plans that got more room at step 60: same bits", code == 0 and "same bits" in text and re.search("goes on with the plans of step [1-9]", text) and text.count("back to this step") in (1, 2),
           "" if code == 0 else text.strip().splitlines()[-1][:120])
-    if name == "bulk":  # the other boxes soon change by more than 1 %, and then new plans have to be found
+    if name == "bulk":  # the other boxes soon change by more than 2 %, and then new plans have to be found
         stay = r"^step 77: the plans of step 0 stay, because there are no new ones: a test: no plan number (\d+)"
         short = ("-nsteps", "120", "-restart", "77")  # this one needs some from step 140 on
         go(program, out, "stay_ref", *short)
@@ -108,12 +108,15 @@ def system(program, root, name):
         last = text.strip().splitlines()[-1][:120]  # other plans may have another cutoff for the Ewald sum, and then the last bits differ
         check("no new plans at a checkpoint, but at the restart: it runs", code in (0, 1) and last.startswith("restart at step 77: ") and re.findall(stay, text, re.M) == ["2"], "" if code == 0 else last)
         code, text = go(program, out, "none", "-fail", "60", "8", "-noplans", "2", "9", ok=False)
-        check("a full list and no plan with more room: stops with the reason", code == 4 and re.search(r"stopped: the Lennard-Jones lists are full.* in step 60, and no plan with more room fits this card: a test", text),
+        check("a full list and no new plan: stops with the reason", code == 4 and re.search(r"stopped: the Lennard-Jones lists are full.* in step 60, and no new plan fits this card: a test", text),
               text.strip().splitlines()[-1][:120])
     for bit, at in ((8, 0), (8, 160), (9, 160), (10, 90), (11, 170), (8, 300)):
         code, text = go(program, out, f"full{bit}_{at}", "-fail", str(at), str(bit), ok=False)
         good, size = close(f"full{bit}_{at}") if code == 0 else (False, text.strip().splitlines()[-1][:120])
-        check(f"flag {bit} at step {at}: back, new plans, same results", good and text.count("back to this step with new plans") == 1 == text.count(AGAIN) == text.count(TABLES) and "CARD" not in text, size)
+        # The planted flag comes until there is more room. The first new plan is the usual one for the positions of now. Then the same step fails again, unless this plan is the one of before: that asks for more room at once.
+        # The second time it is asked whether the flag comes again only if there was a search in between
+        news, again = text.count("back to this step with new plans"), text.count(AGAIN)
+        check(f"flag {bit} at step {at}: back, new plans, same results", good and 1 <= again == text.count(TABLES) <= news <= (1 if at == 0 else 2) and "CARD" not in text, size)
         only = [re.search(rf"^step \d+: {start}in step {at}:? {FULL[bit]}[^;]*; {end}", text, re.M) for start, end in (("it has come again ", TABLES[2:]), ("", "back to this step with new plans"))]
         check("  and the repeat knows the step, and no other reason", all(only), "" if all(only) else next((l for l in text.splitlines() if TABLES in l), "")[:160])
         if code == 0:
@@ -209,11 +212,22 @@ def shrinking(program, root):
     planted = {"every": [], "every_full": ["-fail", "145", "8"], "every_fault": ["-fault", "145", "8", "1", "100", "0"]}
     logs = {name: go(program, out, name, "-frames", "1", *options, env={"GMX5X_OUTPUT_KEEPS_LISTS": "1"}, ok=False) for name, options in planted.items()}
     for name, what, good in (("every", "every step written: new plans, too", lambda t: AGAIN not in t and t.count("new plans for a box") > 1),
-                             ("every_full", "  a list is full: no fault of the card", lambda t: t.count(AGAIN) == t.count(TABLES) == t.count("back to this step with new plans") == 1 and "CARD FAULT" not in t),
+                             ("every_full", "  a list is full: no fault of the card", lambda t: t.count(AGAIN) == t.count(TABLES) == t.count("back to this step with new plans") in (1, 2) and "CARD FAULT" not in t),
                              ("every_fault", "  a short fault of the card: same bits", lambda t: t.count(AGAIN) == t.count("CARD FAULT") == 1 and "back to this step" not in t
                               and all((out / f"every.{e}").read_bytes() == (out / f"every_fault.{e}").read_bytes() for e in ("trr", "edr")))):
         code, text = logs[name]
         lines.append((code == 0 and good(text), f"{'shrink':8s} {what:62s} {text.count('new plans for a box')} new boxes" if code == 0 else f"{'shrink':8s} {what:62s} {text.strip().splitlines()[-1][:150]}"))
+    # With all pairs nothing on the card notices that a pair has two images within the cutoff. The box has to be noticed before it is 2 % smaller, which would ask for new plans anyway
+    thin = root / "shrinking_thin"
+    thin.mkdir(parents=True, exist_ok=True)
+    edge = 3.1875  # the longest cutoff that the loop takes is 1.6 nm
+    BOXES["thin"] = ((edge,) * 3, (0, 0, 0))
+    make_system(thin, "thin", True)
+    cut = f"{0.4985 * edge:.3f}"
+    grompp(thin, {**RUN, "pcoupl": "Berendsen", "tau-p": "2", "ref-p": "500", "compressibility": "3e-5", "nsttcouple": "1", "rvdw": cut, "rcoulomb": cut, "rlist": cut})
+    code, text = go(program, thin, "us", env={"GMX5X_PAIRS": "all"}, ok=False)
+    why = re.search(r"no plan for a box of ([\d.]+) .*narrower than twice the cutoff", text)
+    lines.append((code != 0 and why is not None and 0.98 * edge < float(why[1]) < 2 * float(cut), f"{'shrink':8s} {'a box a little thinner than twice the cutoff: the run stops':62s} {(why[0] if why else text.strip().splitlines()[-1])[:200]}"))
     return lines
 
 

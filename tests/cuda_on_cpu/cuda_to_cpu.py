@@ -42,15 +42,21 @@ def assembly(match):
     raise SystemExit("unknown assembly: " + match.group(0))
 
 
-def sharedBytes(configuration):
-    """Third part of <<<grid, block, shared, stream>>>, '0' if there is none"""
+def splitTop(text):
+    """The parts between the commas that aren't in brackets"""
     parts, depth = [""], 0
-    for c in configuration:
+    for c in text:
         depth += (c in "([{") - (c in ")]}")
         if c == "," and depth == 0:
             parts.append("")
         else:
             parts[-1] += c
+    return parts
+
+
+def sharedBytes(configuration):
+    """Third part of <<<grid, block, shared, stream>>>, '0' if there is none"""
+    parts = splitTop(configuration)
     return parts[2].strip() if len(parts) > 2 else "0"
 
 
@@ -63,8 +69,37 @@ def launch(match):
             f"[=](auto... kernelArgument) {{ {kernel}(kernelArgument...); }})(")
 
 
+def closing(text, at):
+    """Behind the bracket that closes the one in front of `at`"""
+    depth = 1
+    while depth:
+        depth += (text[at] in "([{") - (text[at] in ")]}")
+        at += 1
+    return at
+
+
+BOUNDS = re.compile(r"__launch_bounds__\(")
+NAME = re.compile(r"\s*[A-Za-z_]\w*\s*\(")
+BODY = re.compile(r"(?:\s|//[^\n]*\n)*\{")
+
+
+def bounds(text):
+    """A card refuses a launch with more threads per block than __launch_bounds__ allows, so every kernel compares first"""
+    out, at = [], 0
+    for match in BOUNDS.finditer(text):
+        end = closing(text, match.end())
+        name = NAME.match(text, end)
+        body = name and BODY.match(text, closing(text, name.end()))
+        if body: # else a comment, or a declaration without a body
+            most = splitTop(text[match.end():end - 1])[0]
+            out.append(text[at:body.end()] + f" ::cuda_on_cpu::withinBounds({most});")
+            at = body.end()
+    return "".join(out) + text[at:]
+
+
 def convert(text):
     text = STATEMENT.sub(assembly, text)
+    text = bounds(text)
     text = text.replace("nb_detail::kernelFor(mode, l.async)<<<", "const auto shdForceKernel = nb_detail::kernelFor(mode, l.async);\n    shdForceKernel<<<")
     text, count = LAUNCH.subn(launch, text)
     if "<<<" in re.sub(r"//.*", "", text):

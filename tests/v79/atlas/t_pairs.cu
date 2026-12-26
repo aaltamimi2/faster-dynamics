@@ -55,7 +55,8 @@ static bool launchedApart(P&, cudaStream_t, const State&, const Step&, const Cle
 {
     return false;
 }
-// Few charges of a reaction field and their excluded pairs as pieces of somebody else's launch: blocks of one piece, as in the launch of the terms, or of eight pieces.
+// The excluded pairs of a reaction field and the forces between few charges as pieces of somebody else's launch: blocks of one piece, as in the launch of the terms, or
+// of eight pieces.
 template<class Work>
 __global__ void __launch_bounds__(128) onePieceKernel(const Work w)
 {
@@ -82,6 +83,7 @@ static auto inPieces(P& pairs, cudaStream_t stream, const State& st, const Step&
             State               at = to;
             if (kind == 2) other.up(g, stream), at.f = other.d;
             auto w = pairs.chargeWork(at);
+            if (perRow && w.all == 0) continue; // charges with lists: only the excluded pairs come in pieces
             if (perRow) w.all = w.all / w.perRow * perRow, w.perRow = perRow;
             pairs.forces(stream, to, q, nb::NoGuest{}, [&] {
                 if (kind) eightPiecesKernel<decltype(w)><<<(w.blocks() + 7) / 8, 1024, 0, stream>>>(w);
@@ -116,6 +118,59 @@ static int refusedWhereWrong(P&, cudaStream_t, const State&, const Step&, int, l
 }
 template<class P>
 static int inPieces(P&, cudaStream_t, const State&, const Step&, const std::vector<float4>&, const std::vector<float4>&, Dev<float4>&, Dev<float4>&, int&, long)
+{
+    return -1;
+}
+
+// The forces of the charges by the kernels for launches with a mesh or waves inside. This guest has nothing to do in its three blocks.
+struct IdleGuest
+{
+    int                                    others = 0;
+    __host__ __device__ int                blocks() const { return 3; }
+    __host__ __device__ std::size_t        shared() const { return 0; }
+    __device__ __forceinline__ int         place() const { return static_cast<int>(blockIdx.x) < others ? static_cast<int>(blockIdx.x) : -1; }
+};
+// judge(forces, sums) = largest error in units of what is allowed. One block for a row, or lists: with and without a guest the same bits, those of `f` where the plan
+// has one block. More blocks: all have to be right. Returns failures, -1: nothing to test
+template<class P, class Judge>
+static auto sharedRows(P& pairs, cudaStream_t stream, State& st, const Step& q, bool guest, const std::vector<float4>& f, const std::vector<float4>& dirt, Dev<float4>& own, Dev<Accumulators>& acc, const Judge& judge, std::string& text, int)
+    -> decltype(pairs.split_, 0)
+{
+    if (pairs.kindQ_ != nb::Ewald || pairs.nQ_ == 0) return -1;
+    const int           planned = pairs.split_;
+    int                 bad = 0, tried = 0;
+    double              worst = 0, off = 0;
+    std::vector<float4> before;
+    for (int k = 1; k <= (pairs.charges_ ? 1 : 8); ++k)
+        for (int with = 0; with <= int(guest); ++with, ++tried)
+        {
+            if (!pairs.charges_) pairs.split_ = k;
+            State to = st;
+            own.up(dirt, stream), acc.up({ Accumulators{} }, stream), to.f = own.d, to.acc = acc.d;
+            IdleGuest g;
+            g.others = pairs.chargeBlocks();
+            if (with) pairs.prepare(g), pairs.forces(stream, to, q, g);
+            else pairs.forces(stream, to, q);
+            const auto         h = down(own.d, f.size(), stream);
+            const Accumulators a = down(acc.d, 1, stream)[0];
+            const auto differ = [&h](const std::vector<float4>& o) {
+                int d = 0;
+                for (size_t i = 0; i < h.size(); ++i) d += std::memcmp(&h[i], &o[i], 12) != 0;
+                return d;
+            };
+            for (size_t i = 0; i < f.size(); ++i) off = std::max({ off, double(std::fabs(h[i].x - f[i].x)), double(std::fabs(h[i].y - f[i].y)), double(std::fabs(h[i].z - f[i].z)) });
+            const double share = judge(h, a);
+            worst = std::max(worst, share), bad += !(share < 1) || (with && differ(before)) || ((k == planned || pairs.charges_) && differ(f));
+            before = h;
+        }
+    pairs.split_ = planned;
+    char t[240];
+    std::snprintf(t, sizeof(t), "; %s, %d launches %s: at most %.2f of the limit, %.1e off the first one", pairs.charges_ ? "lists" : ("1 to 8 blocks a row, planned " + std::to_string(planned)).c_str(), tried, bad ? "FAIL" : "right", worst, off);
+    text = t;
+    return bad;
+}
+template<class P, class Judge>
+static int sharedRows(P&, cudaStream_t, State&, const Step&, bool, const std::vector<float4>&, const std::vector<float4>&, Dev<float4>&, Dev<Accumulators>&, const Judge&, std::string&, long)
 {
     return -1;
 }
@@ -161,6 +216,38 @@ int heldMarks(const System& s)
     }
     std::printf("  %s marks: %zu excluded pairs of charges, constraints hold %d, %d of them over several, %d wrong marks\n", wrong ? "FAIL" : "PASS", q.pairs.size(), held, held - direct, wrong);
     return wrong != 0;
+}
+
+// What the force kernel reads from the lists in one step: the caches of older cards hold 6 MB for everything
+void footprint(const char* name, const lists::Builder& b, int n, cudaStream_t stream)
+{
+    const size_t nB   = size_t(b.g.nBrick);
+    const auto   desc = down(const_cast<lists::BrickDesc*>(b.k.desc), nB, stream);
+    const auto   meta = down(const_cast<int4*>(b.k.meta), nB * 32, stream);
+    long long    rows = 0, groups = 0, halo = 0;
+    for (const int4& m : meta)
+        for (const int code : { m.y, m.z })
+            if (code) rows += 1 + (code & 255) + ((code >> 8) & 255), ++groups;
+    for (const lists::BrickDesc& d : desc) halo += d.haloCount - d.atomCount;
+    // The longest chain of rows that one warp works off: two neighbouring groups share a warp, or every group has its own where a brick has 32 at most
+    std::vector<int> shared, own, all, count;
+    for (size_t b0 = 0; b0 < nB; ++b0)
+    {
+        int two = 0, one = 0, sum = 0, gs = 0;
+        for (size_t w = 0; w < 32; ++w)
+        {
+            int both = 0;
+            for (const int code : { meta[b0 * 32 + w].y, meta[b0 * 32 + w].z })
+                if (code) { const int r = 1 + (code & 255) + ((code >> 8) & 255); both += r, one = std::max(one, r), sum += r, ++gs; }
+            two = std::max(two, both);
+        }
+        if (gs) shared.push_back(two), own.push_back(gs > 32 ? two : one), all.push_back(sum), count.push_back(gs);
+    }
+    const auto mean = [](const std::vector<int>& v) { double t = 0; for (int x : v) t += x; return t / double(std::max<size_t>(v.size(), 1)); };
+    const auto most = [](const std::vector<int>& v) { return v.empty() ? 0 : *std::max_element(v.begin(), v.end()); };
+    std::printf("  %s %zu bricks with %.1f groups on average, %d at most; rows of a brick %.1f, %d; longest chain of a warp %.1f, %d; with a warp for each group %.1f, %d\n", name, all.size(), mean(count), most(count),
+                mean(all), most(all), mean(shared), most(shared), mean(own), most(own));
+    std::printf("  %s read per step: %.2f MB of rows (%lld in %lld groups, %.1f beads a group), %.2f MB of halo lists\n", name, double(rows) * 256 / 1048576, rows, groups, double(n) / double(std::max(groups, 1ll)), double(halo) * 4 / 1048576);
 }
 
 int run(const std::string& line)
@@ -242,6 +329,11 @@ int run(const std::string& line)
     const auto used = pairs.limits();
     if (const uint32_t flags = down(b.acc.d, 1, stream)[0].flags) std::printf("  FAIL flags after the lists 0x%x\n", flags), listFail = 1;
     if (!s.charge.empty() && !s.of(Kind::Constraint).empty()) listFail += heldMarks(s);
+    if (o.whole("foot", 0))
+    {
+        if (pairs.beads()) footprint("beads:", *pairs.beads(), n, stream);
+        if (pairs.charges()) footprint("charges:", *pairs.charges(), pairs.nQ_, stream);
+    }
     if (pairs.beads())
     {
         const double  radius = double(plan.radius);
@@ -273,6 +365,13 @@ int run(const std::string& line)
         pairs.forces(stream, b.st, q);
         const auto         f = down(b.f.d, size_t(n), stream);
         const Accumulators a = down(b.acc.d, 1, stream)[0];
+        if (o.whole("bits", 0)) // to compare two versions of the lists
+        {
+            unsigned long long h = 1469598103934665603ull;
+            for (const float4& v : f)
+                for (size_t c = 0; c < 12; ++c) h = (h ^ reinterpret_cast<const unsigned char*>(&v)[c]) * 1099511628211ull;
+            std::printf("  bits of the forces, %s step: %016llx\n", names[mode], h);
+        }
         double             e2 = 0, worst = 0, over = 0, e2close = 0; // over: largest error in units of what is allowed for that bead
         int                who = -1, atEdge = 0;                     // atEdge: beads that would fail without what a pair at a cutoff is allowed
         for (int i = 0; i < n; ++i)
@@ -297,6 +396,27 @@ int run(const std::string& line)
         Dev<float4> own, other;
         const int   pieces = mode == 0 ? inPieces(pairs, stream, b.st, q, f, dirt, own, other, ways, 0) : -1;
         fail += pieces > 0;
+        std::string       beside;
+        Dev<Accumulators> ownAcc;
+        const int         shares = sharedRows(pairs, stream, b.st, q, mode == 0, f, dirt, own, ownAcc, [&](const std::vector<float4>& h, const Accumulators& c) {
+            double most = 0;
+            for (size_t i = 0; i < h.size(); ++i)
+            {
+                const size_t j = size_t(order[i]);
+                const V3     g = V3{ double(h[i].x), double(h[i].y), double(h[i].z) } - ref.f[j];
+                const double x = std::sqrt(g.dot(g)) / (o.num("most", 4e-5) * rms + o.num("close", 2e-5) * ref.parts[j] + 1.1 * ref.edge[j]);
+                if (!(x <= most)) most = x;
+            }
+            const auto*  w = c.sums.virialForces;
+            double       v = 0;
+            if (mode == 1) v = std::max(std::abs(w[0] - ref.w[0] - ref.w[1]), std::abs(w[2] - ref.w[2]));
+            for (int d = 0; mode > 1 && d < 6; ++d) v = std::max(v, std::abs(w[d] - ref.w[d]));
+            most = std::max(most, v * 2 / 3 * 16.6054 / (s.box.edge[0] * s.box.edge[1] * s.box.edge[2]) / o.num("bar", 0.05));
+            const double size = 2e-7 * (ref.size + 1 + 10 * std::sqrt(ref.square));
+            if (mode == 3) most = std::max({ most, std::abs(c.energy[kEnLjSr] - ref.lj) / size, std::abs(c.energy[kEnCoulSr] - ref.coulSr) / size, std::abs(c.energy[kEnCoulRecip] - ref.coulRecip) / size });
+            return c.flags == a.flags ? most : 1e9;
+        }, beside, 0);
+        fail += shares > 0;
         const int wrong = refusedWhereWrong(pairs, stream, b.st, q, mode, 0);
         fail += wrong > 0;
         const double relative = std::sqrt(e2) / rms, largest = worst / rms;
@@ -314,6 +434,7 @@ int run(const std::string& line)
         if (atEdge) std::printf("; %d beads with a pair at the cutoff", atEdge);
         if (alone >= 0) std::printf("; %d excluded pairs in the launch of the charges, %s", pairs.x_.n, alone ? ("FAIL: " + std::to_string(alone) + " beads differ from separate launches").c_str() : "same bits as in one of their own");
         if (pieces >= 0) std::printf("; %d charges in pieces, %s", pairs.nQ_, pieces ? ("FAIL: other bits in " + std::to_string(pieces) + " of " + std::to_string(ways) + " ways").c_str() : ("the same bits in " + std::to_string(ways) + " ways").c_str());
+        std::printf("%s", beside.c_str());
         if (wrong > 0) std::printf("; FAIL: small work was taken in the wrong step");
         if (wrong == 0) std::printf("; small work refused");
         if (mode == 3) std::printf("; sum of all |energies| %.0f, LJ %.3f (%.1e), Coulomb (SR) %.4f (%+.1e), rest %.4f (%+.1e)", ref.size, ref.lj, a.energy[kEnLjSr] - ref.lj, ref.coulSr, a.energy[kEnCoulSr] - ref.coulSr, ref.coulRecip, a.energy[kEnCoulRecip] - ref.coulRecip);

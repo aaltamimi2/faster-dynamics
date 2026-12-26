@@ -21,8 +21,10 @@ SMALL = pathlib.Path(os.environ.get("SMALL", "/mnt/r/gmx5x-lab/cg_v79_scratch/or
 RIDERS = pathlib.Path(os.environ.get("RIDERS", "/mnt/r/gmx5x-lab/cg_v79_scratch/orion/riders"))  # for the step cards: NAME/md.tpr, made by biased_systems.py
 STRAIGHT = pathlib.Path(os.environ.get("STRAIGHT", "/mnt/r/gmx5x-lab/cg_v79_scratch/kira/straight/straight"))  # for the step parity: md.tpr and stock's st.trr
 FIELD = pathlib.Path(os.environ.get("FIELD", "/mnt/r/gmx5x-lab/cg_v79_scratch/kira/field/systems"))  # for the step field: NAME/md.tpr
+PUSH = pathlib.Path(os.environ.get("PUSH", "/mnt/r/gmx5x-lab/cg_v79_scratch/kira/centres_ride/systems"))  # for the step plumed: NAME/md.tpr, see kira_v79_push_test.py
 LAB = os.environ.get("LAB")  # for the step bias: a folder NAME/{run.tpr,plumed.dat,...} per system. Lab files go to rented cards only with NEON's OK for each system
 TORCH = pathlib.Path(os.environ.get("TORCH", HOME / "software/libtorch/lib"))
+TRACE = os.environ.get("TRACE")  # for the step timeline: a folder with libsolis_cupti.so and libcupti.so.12
 SUITE = pathlib.Path(os.environ.get("SUITE", "/mnt/r/gmx5x-lab/cg_v79_scratch/vera/suite"))
 STRESS = pathlib.Path(os.environ.get("STRESS", "/mnt/r/gmx5x-lab/cg_v79_scratch/stress_suite_cases"))
 DT10 = pathlib.Path(os.environ.get("DT10", "/mnt/r/gmx5x-lab/cg_v79_scratch/orion/stress_dt10"))
@@ -65,9 +67,13 @@ def members(patch):
         yield STRAIGHT / name, f"straight/{name}"
     for f in sorted(FIELD.glob("*/md.tpr")):
         yield f, f"field/{f.relative_to(FIELD)}"
+    for f in sorted(PUSH.glob("*/md.tpr")):
+        yield f, f"push/{f.relative_to(PUSH)}"
     for f in sorted(pathlib.Path(LAB).rglob("*")) if LAB else ():
         if f.is_file():
             yield f, f"lab/{f.relative_to(LAB)}"
+    for name in ("libsolis_cupti.so", "libcupti.so.12") if TRACE else ():
+        yield pathlib.Path(TRACE) / name, f"trace/{name}"
     for f in sorted(SUITE.iterdir()):
         if f.suffix in (".tpr", ".json"):
             yield f, f"suite/{f.name}"

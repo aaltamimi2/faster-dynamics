@@ -513,7 +513,7 @@ inline Verdict decode(const Mix& m, const lists::Builder& l, const std::vector<u
             const int4 g       = meta[size_t(b) * 32 + size_t(w)];
             size_t     row     = size_t(g.x) - size_t(b) * perBrick;
             const int  code[2] = { g.y, g.y ? g.z : 0 };
-            if (2 * w < d.groupCount ? !g.y || (!g.z) != (2 * w + 1 == d.groupCount) : g.y != 0) r.no("warps are not filled in order");
+            if ((g.y != 0) != (w < d.groupCount) || (g.z != 0) != (w + 32 < d.groupCount)) r.no("warps are not filled in order"); // warp w has groups w and w + 32
             for (int t = 0; t < 2 && code[t]; ++t)
             {
                 const int  nS = code[t] & 255, nX = (code[t] >> 8) & 255;

@@ -24,6 +24,7 @@ VARIABLES = {  # name: (lines of PLUMED, arguments with a force, slopes, labels 
     "distance": (CENTRES + "v: DISTANCE ATOMS=a,b\n", "v", "700", "a b"),
     "angle": (CENTRES + "c: CENTER ATOMS=231-260\nv: ANGLE ATOMS=a,b,c\n", "v", "900", "a b c"),
     "torsion": (CENTRES + "c: CENTER ATOMS=231-260\nd: CENTER ATOMS=300\nv: TORSION ATOMS=a,b,c,d\n", "v", "900", "a b c d"),
+    "fixed_point": (CENTRES + "f: FIXEDATOM AT=2.0,3.0,1.0\nv: DISTANCE ATOMS=a,f COMPONENTS\nw: DISTANCE ATOMS=b,f COMPONENTS\n", "v.x,v.y,w.z", "300,-200,500", "a b"),
     "weights": (f"a: CENTER ATOMS=A WEIGHTS={WEIGHTS}\nb: CENTER ATOMS=B MASS\nv: DISTANCE ATOMS=a,b COMPONENTS\n", "v.x,v.y,v.z", "300,-200,500", "a b"),
     "zbead": ("b: COM ATOMS=B\nv: ZDISTANCES GROUPA=b GROUPB=A LOWEST HIGHEST LOWMEM\n", "v.lowest,v.highest", "400,-300", "b"),
     **{t.lower(): (f"v: GYRATION TYPE={t} ATOMS=A\n", "v", s, "v") for t, s in
@@ -45,7 +46,7 @@ STAYS = {  # name: (lines, arguments, slopes, labels that the card may take, why
     "unknown_action": (CENTRES + "v: DISTANCE ATOMS=a,b\nw: FIT_TO_TEMPLATE REFERENCE=ref.pdb TYPE=SIMPLE\n", "v", "700", ""),
     "position": (CENTRES + "p: POSITION ATOM=a\nv: DISTANCE ATOMS=a,b\n", "v,p.x", "700,300", "b"),
 }
-LONG = {"nsteps": "60", "nstlist": "10", "nsttcouple": "10", "nstpcouple": "10", "nstcomm": "10", "nstcalcenergy": "10", "nstenergy": "20", "nstxout": "30", "nstvout": "30", "nstfout": "30"}
+LONG = {"nsteps": "60", "nstlist": "10", "nsttcouple": "10", "nstpcouple": "10", "nstcomm": "10", "nstcalcenergy": "10", "nstenergy": "20", "nstlog": "20", "nstxout": "30", "nstvout": "30", "nstfout": "30"}
 
 
 def go(program, out, part, script, card, *options, ok=True):

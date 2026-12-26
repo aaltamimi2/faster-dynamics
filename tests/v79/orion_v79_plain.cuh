@@ -321,7 +321,7 @@ struct Parts
     static int                   partners(const System&, const Frame&, double, bool) { return 0; }
     static std::array<double, 2> radii(const PairPlan&) { return {}; }
     static std::vector<Limit>    asks(const System&, const Frame&, const PairPlan&, bool) { return {}; }
-    static ChargePlan planCharges(const System& s, const Frame&, double = 0.0)
+    static ChargePlan planCharges(const System& s, const Frame&, const Card&, double = 0.0)
     {
         ChargePlan p;
         p.form = s.el.form, p.rc = s.el.rc, p.beta = s.el.beta;
@@ -331,7 +331,7 @@ struct Parts
     {
         const std::array<double, 3> h = f.box.heights();
         const double                r = std::max(double(s.lj.rc), charges.form == Coulomb::None ? 0.0 : charges.rc);
-        demand(std::min({ h[0], h[1], h[2] }) > 2.0 * r, "box", "the box is thinner than twice the cutoff");
+        if (!(std::min({ h[0], h[1], h[2] }) > 2.0 * r)) throw NoRoom("the box is narrower than twice the cutoff"); // as the real planner says it
         countPlan();
         const Tests& t = tests();
         PairPlan     p;

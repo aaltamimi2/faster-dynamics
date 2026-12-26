@@ -11,7 +11,8 @@ NAME      only these systems
 Every system runs with the mesh and with the direct sum. PLAIN=1: the program has the plain pairs of the test. They count all of the energy with our beta, so only the
 sum of the two Coulomb energies can be compared.
 """
-import concurrent.futures as cf, os, pathlib, sys
+import concurrent.futures as cf, os, pathlib, re, sys
+import numpy as np
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import orion_v79_loop_test as lt
 import orion_v79_stock_parity as sp
@@ -28,7 +29,7 @@ CASES = {  # name: (box, net charge, changes of the settings, stock)
     "rahman-net": ("brick", True, {**sp.RAHMAN, "pcoupltype": "anisotropic", "compressibility": "3e-3 2e-3 1e-3 0 0 0", "ref-p": "100 50 20 0 0 0"}, sp.NEW),
 }
 # Forces of step 0, the worst bead against the rms force. Mesh: the error of the method that solis_mesh_test allows as well; with its usual settings stock is 3e-4 to
-# 7e-3 away from the truth (rms). Direct sum: as with a reaction field, see REAL_PAIRS there.
+# 7e-3 away from the truth (rms). Direct sum: as with a reaction field, see REAL_PAIRS there, and roundings().
 F0 = {"mesh": 1e-4, "direct": 1e-5}
 NET = {name for name, c in CASES.items() if c[1]} | {"tilted"}
 plain_system, plain_xvg = sp.make_system, sp.read_xvg
@@ -41,6 +42,16 @@ def make_system(out, shape, charged, seed=7):
         text = top.read_text()
         assert text.count("ION_1 B 1 1.0 ") == 1
         top.write_text(text.replace("ION_1 B 1 1.0 ", "ION_1 B 1 1.5 "))
+
+
+def roundings(path, folder):
+    """What the direct sum may add to the error of step 0. Every block of waves and every share of the pairs rounds its part of a force to 2^-11, and the card decides how many
+    there are (virial=BLOCKSx..x.., split=SHARES). Five times the expected error: one bead in 65,000 is worse by chance."""
+    blocks, shares = re.search(r"virial=(\d+)x", path), re.search(r"split=(\d+)", path)
+    if not blocks:  # the old kernel rounds once, and orion_v79_stock_parity.py allows for that
+        return 0.0
+    force = sp.read_trr(folder / "st.trr")[0]["f"]
+    return 5.0 * np.sqrt((int(blocks[1]) + (int(shares[1]) if shares else 1)) / 12.0) * 2.0 ** -11 / np.sqrt((force ** 2).sum(1).mean())
 
 
 def read_xvg(path):
@@ -88,8 +99,11 @@ def main():
                     worst, wrong = {}, [str(e)]
                 said = root / method / name / "ours.txt"
                 path = next((w for w in said.read_text().split() if w.startswith("ewald=")), "ewald=none") if said.exists() else ""
-                if worst.get("f0", 0.0) > F0[method]:
-                    wrong.append(f"f, step 0: {worst['f0']:.1e} (limit {F0[method]:.0e} for this method)")
+                limit = F0[method]
+                if method == "direct" and worst:
+                    limit += roundings(said.read_text(), said.parent)
+                if worst.get("f0", 0.0) > limit:
+                    wrong.append(f"f, step 0: {worst['f0']:.1e} (limit {limit:.1e} for this method)")
                 if not path.startswith(f"ewald={method}"):
                     wrong.append(f"{path} isn't what this case is for")
                 print(f"{name:19s}{method:7s} " + " ".join(f"{worst[k]:9.1e}" if k in worst else " " * 9 for k in sp.LIMIT) + f"  {'FAIL' if wrong else 'ok'}  {path}", flush=True)

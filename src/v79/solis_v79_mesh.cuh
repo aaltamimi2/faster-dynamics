@@ -846,7 +846,13 @@ public:
         if (charges_.n == 0) return;
         if (plan_.direct)
         {
-            if (now.couple.pressure) wavesKernel<true><<<waves_.columns, kWaveThreads, waves_.shared(), stream>>>(waves_, st, now);
+            if (now.couple.pressure && inside_ && alone_.units > 0)
+            {
+                WaveGuest g = alone_;
+                g.st        = st;
+                unitsKernel<><<<g.blocks(), kGuestThreads, g.shared(), stream>>>(g, now);
+            }
+            else if (now.couple.pressure) wavesKernel<true><<<waves_.columns, kWaveThreads, waves_.shared(), stream>>>(waves_, st, now);
             else wavesKernel<false><<<waves_.columns, kWaveThreads, waves_.shared(), stream>>>(waves_, st, now);
             return;
         }
@@ -887,11 +893,15 @@ public:
     bool inside(const Step& now) const { return inside_ && !now.couple.pressure && !now.energies; }
     void apart() { inside_ = false; } // from now on every kernel by itself: the loop asks for it if a phase has waited in vain (kLaunchOrder)
     bool tilted() const { return tilted_; }
-    bool byWaves() const { return plan_.direct; } // then the guest of that launch is waveGuest(), and there is nothing to locate or to join
-    ewald::WaveGuest waveGuest(const State& st, int others) const
+    bool byWaves() const { return plan_.direct; } // then the guest of that launch is wavesAnd(), and there is nothing to locate or to join
+    // others: blocks of that launch without guests. more: small work of another part, for blocks of kMoreThreads threads.
+    static constexpr int kMoreThreads = ewald::kGuestThreads; // not kWaveThreads: that is the block of wavesKernel, which this class launches too
+    template<class More>
+    ewald::WavesAnd<More> wavesAnd(const State& st, int others, const More& more) const
     {
-        ewald::WaveGuest g = guest_;
-        g.st = st, g.others = others;
+        if (guest_.others != others) guest_.others = others, shareWaves(guest_, slots_, most_); // the plan and the card decide: the same after a restart
+        ewald::WavesAnd<More> g{ guest_, more };
+        g.w.st = st;
         return g;
     }
     void locate(cudaStream_t stream, const State& st) const
@@ -944,7 +954,8 @@ public:
     std::size_t bytes() const { return bytes_; }
     std::string path() const
     {
-        std::string s = plan_.direct ? "ewald=direct(columns=" + std::to_string(waves_.columns) + (inside_ ? ",inside=" + std::to_string(guest_.blocks()) + "x" + std::to_string(guest_.atOnce) + "x" + std::to_string(1 << guest_.shift) : "") + ")"
+        const auto  split = [](const ewald::WaveGuest& g) { return std::to_string(g.blocks()) + "x" + std::to_string(g.atOnce) + "x" + std::to_string(1 << g.shift); }; // blocks, units in each, warps for a unit
+        std::string s = plan_.direct ? "ewald=direct(columns=" + std::to_string(waves_.columns) + (inside_ ? ",inside=" + split(guest_) + ",virial=" + (alone_.units > 0 ? split(alone_) : "old") : "") + ")"
                                      : "ewald=mesh(" + std::to_string(plan_.mesh[0]) + "x" + std::to_string(plan_.mesh[1]) + "x" + std::to_string(plan_.mesh[2])
                                                + (fft::beams(mesh_.f) ? ",beams=" + std::to_string(mesh_.f.beamX) + "x" + std::to_string(mesh_.f.beamY) + ")" : !inside_ ? ",planes)" : adds_ ? ",planes,inside)" : ",planes,inside+join)");
         char more[96];
@@ -958,6 +969,7 @@ public:
     }
     const ewald::MeshDevice& device() const { return mesh_; }
     const ewald::Waves&      waves() const { return waves_; }
+    const ewald::WaveGuest&  alone() const { return alone_; } // the direct sum with virial and energies, if inside()
 
 private:
     void direct(const System& s, const Card& card, double strength, double piBeta2, const ewald::Background& background)
@@ -981,15 +993,21 @@ private:
         zeros(w.d_finished, 1);
         allow(wavesKernel<false>, w.shared());
         allow(wavesKernel<true>, w.shared());
-        // The same in shorter columns, for steps without virial and energies
+        // The same in shorter columns: guest_ on steps without virial and energies, alone_ on the others
         const std::vector<WaveColumn> units = waveColumns(box, kWavesOfBeta * kGrowth * plan_.beta, w.axis, kUnitAlong);
         WaveGuest&                    g     = guest_;
-        g.c = charges_, g.units = int(units.size()), g.axis = w.axis, g.strength = w.strength, g.piBeta2 = w.piBeta2, g.rc = w.rc;
+        g.c = charges_, g.units = int(units.size()), g.axis = w.axis, g.strength = w.strength, g.piBeta2 = w.piBeta2, g.rc = w.rc, g.background = background;
         for (size_t d = 0; d < 3; ++d) g.largest[d] = w.largest[d];
         const char *e = std::getenv("GMX5X_MESH_JOINT"), *few = std::getenv("GMX5X_MESH_SMALL"); // 0: see mesh()
-        inside_ = charges_.n > 0 && !(e && std::strcmp(e, "0") == 0) && shareWaves(g, card.sms);
+        inside_ = charges_.n > 0 && !(e && std::strcmp(e, "0") == 0) && shareWaves(g, slots_ = card.sms, most_ = size_t(card.sharedBytes) - 1024);
         small_  = !(few && std::atoi(few) == 0);
-        if (inside_) upload(g.d_unit, units);
+        if (!inside_) return;
+        upload(g.d_unit, units);
+        const char* old = std::getenv("GMX5X_MESH_VIRIAL"); // 0: wavesKernel on steps with virial, too, as before 2026-12-26
+        if (old && std::strcmp(old, "0") == 0) return;
+        alone_ = g;
+        shareWaves(alone_, slots_, most_, true);
+        allow(unitsKernel<>, alone_.shared());
     }
     void mesh(const System& s, const Card& card, const Room& room, int way, double strength, double piBeta2, const ewald::Background& background)
     {
@@ -1031,12 +1049,15 @@ private:
             allow(forwardKernel<false>, block);
             allow(backwardKernel<false>, block);
             limit_ = size_t(card.sharedBytes) - 1024;
-            inside_ = charges_.n > 0;
-            // For measurements: GMX5X_MESH_JOINT=0 launches of its own | L,B,C: L (1, 2 or 4) times as many lines per block, B blocks of the pairs in front of the
+            // The phases ride along as long as there are few charges for each multiprocessor. With more of them the blocks of a phase wait longer for those of the last one than
+            // launches take. Time per step together against apart, RTX 4000 SFF Ada: 40 charges for each -3 %, 50 to 1,500 +4 to +6 %. V100: 30 -20 %, 136 -2 %, 880 +0.6 %. Always the same bits.
+            const char* joint = std::getenv("GMX5X_MESH_JOINT");
+            inside_ = charges_.n > 0 && (joint || charges_.n <= (card.arch < 86 ? 400 : 45) * card.sms);
+            // For measurements: GMX5X_MESH_JOINT=0 launches of its own | 1 always together | L,B,C: L (1, 2 or 4) times as many lines per block, B blocks of the pairs in front of the
             // lines (-1: as many as fit beside forward), C between lines and backward
-            if (const char* e = std::getenv("GMX5X_MESH_JOINT"))
+            if (joint)
             {
-                const int read = std::sscanf(e, "%d,%d,%d", order_, order_ + 1, order_ + 2);
+                const int read = std::sscanf(joint, "%d,%d,%d", order_, order_ + 1, order_ + 2);
                 inside_        = inside_ && order_[0] != 0;
                 if (read != 3) order_[0] = 0;
             }
@@ -1046,7 +1067,7 @@ private:
             double       points    = 0.0;
             for (size_t d = 0; d < 3; ++d) points = std::max(points, double(plan_.mesh[d]) / s.box.edge[d]);
             const char *e = std::getenv("GMX5X_MESH_ADDS"), *w = std::getenv("GMX5X_MESH_SMALL"); // for measurements. 0: with join; 0: locate and the excluded pairs in launches of their own
-            small_        = !(w && std::atoi(w) == 0);
+            small_        = w ? std::atoi(w) != 0 : charges_.n <= 32768; // with 70,400 charges a launch more is 0.6 % faster (V100)
             adds_         = charges_.n <= 16384 && 0.5 * potential * points < 512.0 && !(e && std::atoi(e) == 0);
         }
         if (tilted_) allow(linesKernel<false, true>, x), allow(linesKernel<true, true>, x);
@@ -1098,7 +1119,10 @@ private:
     ewald::Charges     charges_{};
     ewald::MeshDevice  mesh_{};
     ewald::Waves       waves_{};
-    ewald::WaveGuest   guest_{};
+    mutable ewald::WaveGuest guest_{}; // divided into blocks when wavesAnd() hears how many blocks the pairs have
+    ewald::WaveGuest   alone_{}; // the same for unitsKernel
+    int                slots_ = 1;
+    size_t             most_  = 0;
     bool               inside_ = false; // steps without virial and energies: see inside()
     bool               adds_   = false; // see MeshDevice::adds
     bool               small_  = false;

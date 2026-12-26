@@ -321,6 +321,22 @@ def part_refusals(gmx, root):
         code, text = mdrun(gmx, there, "log", "-s", "../md.tpr", "-deffnm", "md", env=env, ok=False)
         files = sorted(f.name for f in there.iterdir() if f.name != "log.txt")
         yield code == 1 and f"GMX5X_V79 REFUSE code={word} " in text and not files, f"refused: {word}", f"exit {code}, files {files}"
+    # One bead with a thermostat of its own has not quite 3 degrees of freedom. GROMACS stops there; the loop of V78 would round the number, and the bead gets too warm
+    few = fresh(root, "refused_few")
+    make_system(few, "cube", True)
+    beads = len((few / "start.gro").read_text().splitlines()) - 3
+    with open(few / "index.ndx", "a") as f:
+        f.write("[ ONE ]\n1\n[ REST ]\n" + "\n".join(map(str, range(2, beads + 1))) + "\n")
+    grompp(few, {**RUN, "tc-grps": "ONE REST", "tau-t": "1.0 1.0", "ref-t": "300 300"})
+    loops = ["auto", "universal", "classic"]
+    for loop in loops:
+        there = fresh(few, loop)
+        code, text = mdrun(gmx, there, "log", "-s", "../md.tpr", "-deffnm", "md", env={"GMX5X_LOOP": loop}, ok=False)
+        if loop == "auto" and "code=program " in text:
+            loops.remove("classic")  # this program doesn't have the loop of V78
+        files = sorted(f.name for f in there.iterdir() if f.name != "log.txt")
+        said = re.search(r"GMX5X_V79 REFUSE code=tc-grps .*temperature group 1 has 2\.9\d* degrees of freedom", text)
+        yield code == 1 and bool(said) and not files, f"refused: one bead with a thermostat of its own, GMX5X_LOOP={loop}", f"exit {code}, files {files}"
     good = system(root, "refused_restart")
     mdrun(gmx, good, "first", "-s", "md.tpr", "-deffnm", "md", "-cpt", "0", "-maxh", "1e-7")
     before = {f.name: f.read_bytes() for f in good.iterdir() if f.name.startswith("md.")}
@@ -356,7 +372,8 @@ def part_route(gmx, root):
     options = RELEASE if classic else ()
     tiny, void, big = suite / "TINY_2.tpr", stress / "T22_void_half_box/tpr/nvt_rf.tpr", suite / "VES_1.tpr"
     lists, direct = {"GMX5X_EWALD_TIER": "spme"}, {"GMX5X_EWALD_TIER": "direct"}
-    for name, tpr, loop, word, more_env in (("TINY_2", tiny, "universal", "code=box-height ", {}), ("T22, half empty", void, "universal", "code=(empty-part|box-height) ", {}), ("VES_1", big, "classic", "", {}),
+    for name, tpr, loop, word, more_env in (("TINY_2", tiny, "classic", "code=low-box ", {}), ("TINY_2_shd, bricks asked for", tiny, "universal", "code=box-height ", {"GMX5X_NB": "shd"}),
+                                            ("T22, half empty", void, "(universal|classic)", "code=(empty-part|low-box) ", {}), ("VES_1", big, "classic", "", {}),
                                             ("HELD_15, excluded charges on a constraint", held / "HELD_15.tpr", "universal", "code=held-charges ", lists),
                                             ("HELD_15_direct, no lists of charges", held / "HELD_15.tpr", "classic", "", direct),
                                             ("PLAIN_15, no excluded charges", held / "PLAIN_15.tpr", "classic", "", lists)) if classic else (("TINY_2", tiny, "universal", "code=program ", {}),):
@@ -364,7 +381,9 @@ def part_route(gmx, root):
         for k, more in enumerate((("-maxh", "1e-7"), ("-cpi", "md.cpt", "-append"))):
             mdrun(gmx, there, f"log{k}", "-s", str(tpr), "-deffnm", "md", "-cpt", "0", "-nsteps", "2000" if classic else "200", *options, *more, env={"GMX5X_LOOP": "auto", **more_env})
         said = routes(there / "md.log")
-        good = len(said) == 2 and all(f"loop={loop}" in s for s in said) and bool(re.search(word, said[0])) and ("code=" in said[0]) == bool(word) and ("code=checkpoint " in said[1]) == bool(word)
+        went = [re.search(rf"loop={loop}(?= |$)", s) for s in said]  # a run stays on its loop; the new one says "checkpoint" when it goes on, V78's says the same as at the start
+        good = len(said) == 2 and all(went) and went[0].group() == went[1].group() and bool(re.search(word, said[0])) and ("code=" in said[0]) == ("code=" in said[1]) == bool(word) \
+            and (not word or bool(re.search("code=checkpoint " if "loop=universal" in said[0] else word, said[1])))
         yield good, f"{name}, which V78 takes: loop={loop}, also after a restart", " ".join(said)[:200]
 
 

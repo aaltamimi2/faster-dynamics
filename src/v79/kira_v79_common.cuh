@@ -3,6 +3,7 @@
 #define GMX5X_KIRA_V79_COMMON_CUH
 
 #include "kira_v79_physics.hpp"
+#include "orion_v79_cv.hpp" // Two
 #include "orion_v79_state.cuh"
 
 #include <algorithm>
@@ -52,6 +53,23 @@ private:
     std::vector<void*> owned_;
     std::size_t        bytes_ = 0;
 };
+// Forces on groups of beads that the host knows when it queues the update, and that ride there: each bead of group g gets weight * force[g]. In numbers of 48 bits, and the bead's force is rounded once more,
+// so the bits are those of centreForcesKernel. For PLUMED's forces on centres of mass, see Centres::ride()
+constexpr int kMostGroups = 8;
+struct alignas(16) GroupShare
+{
+    Two weight;
+    int group; // -1: none
+};
+} // namespace kira
+struct GroupForces
+{
+    const kira::GroupShare* shares = nullptr;               // [places of all blocks of the update], null: there are no such forces
+    unsigned                some   = 0;                     // bit g: group g has a force
+    Two                     force[kira::kMostGroups][3] = {};
+};
+namespace kira
+{
 inline int blocksFor(std::size_t items, int threads, int most) { return int(std::min<std::size_t>((items + std::size_t(threads) - 1) / std::size_t(threads), std::size_t(std::max(1, most)))); }
 
 // ------------------------------------------------------------------------------------------------ beads and their slots

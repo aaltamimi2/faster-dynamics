@@ -24,4 +24,5 @@ PY
 python3 -B -I "$here/cuda_to_cpu.py" "$tmp/raw" "$tmp/cpu" > /dev/null
 { for h in algorithm array cmath complex cstdint cstdio cstdlib cstring fstream functional iostream iterator map memory numeric random sstream stdexcept string thread type_traits vector; do echo "#include <$h>"; done
   printf '#define __CUDACC__ 1\n#define __CUDA_ARCH__ 890\n#define CUDA_ON_CPU 1\n#include "cuda_runtime.h"\n#include "emu_more.h"\n#include "%s"\n' "$(basename "$prog")"; } > "$tmp/cpu/main_emu.cpp"
-"$here/compile.sh" ${CXX:-g++-11} -std=c++17 -O2 -g0 -w -fno-strict-aliasing -ffp-contract=off -I"$here/include" -I"$tmp/cpu" -I"$(dirname "$prog")" "$@" -o "$out" "$tmp/cpu/main_emu.cpp" -l:libfftw3.so.3 -pthread
+# the two --param: the compiler tidies up its memory earlier
+"$here/compile.sh" ${CXX:-g++-11} -std=c++17 -O2 -g0 -w -fno-strict-aliasing -ffp-contract=off --param ggc-min-expand=20 --param ggc-min-heapsize=32768 -I"$here/include" -I"$tmp/cpu" -I"$(dirname "$prog")" "$@" -o "$out" "$tmp/cpu/main_emu.cpp" -l:libfftw3.so.3 -pthread

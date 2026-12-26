@@ -456,6 +456,14 @@ int main(int argc, char** argv)
     refuses([](CouplingSettings& p) { p.compress[1] = 1; }, "x and y differ");
     refuses([](CouplingSettings& p) { p.boxCoupling = BoxCoupling::Isotropic, p.refP[2] = 1; }, "z differs");
     refuses([](CouplingSettings& p) { p.barostat = Barostat::ParrinelloRahman, p.boxCoupling = BoxCoupling::Anisotropic, p.tilt[2] = 0.3; }, "angles change");
+    // Degrees of freedom of a small temperature group: below three whole numbers only, but any number in a group without a thermostat
+    for (const double few : { 0.5, 1.3, 2.7, 2.999, 2.9998 }) refuses([=](CouplingSettings& p) { p.nTc = 2, p.nrdf[1] = few, p.refT[1] = 300, p.tauT[1] = 1; }, "not a whole number of degrees of freedom");
+    for (const auto& [few, tau] : { std::pair{ 0.0, 1.0 }, { 1.0, 1.0 }, { 2.0, 1.0 }, { 2.99995, 1.0 }, { 3.0, 1.0 }, { 3.0002, 1.0 }, { 3.7, 1.0 }, { 2.7, -1.0 } })
+    {
+        CouplingSettings p;
+        p.dt = 0.02, p.nstcomm = 100, p.nsttcouple = 10, p.nTc = 2, p.nrdf[0] = 1000, p.nrdf[1] = few, p.refT[0] = p.refT[1] = 300, p.tauT[1] = tau;
+        try { checkCoupling(p); std::printf("ok   %g degrees of freedom, tau-t %g\n", few, tau); } catch (const Refusal& e) { std::printf("FAIL refused: %s\n", e.what()), ++bad; }
+    }
     std::printf(bad ? "%d problems\n" : "all good\n", bad);
     return bad != 0;
 }

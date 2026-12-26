@@ -13,6 +13,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <cstdio>
 #include <numeric>
@@ -23,6 +24,14 @@ namespace gmx5x
 {
 namespace v79
 {
+
+// Below three degrees of freedom v-rescale adds up single random numbers, so there has to be a whole number of them. GROMACS stops there. V78 takes the nearest one without a word, and
+// such a group, one bead alone for instance, gets the wrong temperature (LYRA, 2026-12-26). The same limit as in checkCoupling(), which refuses the input for the universal loop (SOLIS)
+inline bool fewAndNotWhole(double degrees)
+{
+    const float others = float(degrees) - 1.0f;
+    return degrees > 0.0 && others < 2.0f + 0.0001f && std::fabs(others - std::rint(others)) > 0.0001f;
+}
 
 struct ClassicPlan // what V78 would do with the run
 {
@@ -45,7 +54,11 @@ inline double floorOfBricks(int sms, double inner)
 {
     return (sms >= 76 ? 8.0 : sms >= 48 ? 10.0 : 13.0) + 2.7 * std::max(0.0, inner - 1.29);
 }
-constexpr double kShrink = 0.05; // a box under pressure coupling may get that much shorter before the floor counts
+constexpr double kShrink   = 0.02;  // a box under pressure coupling may get that much shorter before the floor counts
+// Up to so many beads V78's lists without bricks (GMX5X_NB=i16) are faster than the universal loop. Measured on the 48 SMs of an RTX 4000 SFF Ada (2026-12-26): with a reaction field
+// they win at 2,969 beads (10 %) and lose at 5,356 (12 %). With PME and SOLIS's faster direct sum they win at 9,839 (6 %) and lose at 17,798 (15 %). Taken as proportional to the SMs,
+// because the beads per SM decide.
+inline int fewBeads(bool mesh, int sms) { return (mesh ? 250 : 83) * sms; }
 constexpr int    kMostGap = 95;  // of 256: ATLAS's limit for V78's bricks
 
 // Beads that something joins, directly or through others
@@ -93,17 +106,22 @@ inline int heldPairs(const std::vector<float>& charge, const std::vector<int>& s
     return pairs;
 }
 
-// Empty if V78 can keep the run. Otherwise a word and the reason: "word: text".
-inline std::string whyNotClassic(const ClassicPlan& p)
+// Empty if the box is high enough for V78's bricks, otherwise "box-height: text"
+inline std::string tooLowForBricks(const ClassicPlan& p)
 {
     char         text[320];
     const double now = *std::min_element(p.box.begin(), p.box.end()), input = *std::min_element(p.inputBox.begin(), p.inputBox.end()), least = floorOfBricks(p.sms, p.inner);
-    if (p.bricks && (now < least || (p.coupled && input < least * (1.0 + kShrink))))
-    {
-        std::snprintf(text, sizeof text, "box-height: %.2f nm now and %.2f nm in the run input; the bricks of V78 need %.2f nm on a card with %d SMs%s", now, input, least, p.sms,
-                      p.coupled ? ", and 5 % more with pressure coupling" : "");
-        return text;
-    }
+    if (now >= least && !(p.coupled && input < least * (1.0 + kShrink))) return {};
+    std::snprintf(text, sizeof text, "box-height: %.2f nm now and %.2f nm in the run input; the bricks of V78 need %.2f nm on a card with %d SMs%s", now, input, least, p.sms,
+                  p.coupled ? ", and 2 % more with pressure coupling" : "");
+    return text;
+}
+// Empty if V78 can keep the run. Otherwise a word and the reason: "word: text".
+inline std::string whyNotClassic(const ClassicPlan& p)
+{
+    char text[320];
+    if (p.bricks)
+        if (const std::string low = tooLowForBricks(p); !low.empty()) return low;
     if (p.bricks && p.gap > kMostGap)
     {
         std::snprintf(text, sizeof text, "empty-part: %d %% of the box are nearly empty along one axis; the bricks of V78 reach across that and stop", (100 * p.gap + 128) / 256);

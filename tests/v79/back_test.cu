@@ -274,7 +274,7 @@ int main(int argc, char** argv)
             if (after) after(o);
             o.c->settle(w.st);
             values[e] = o.c->numbers();
-            o.c->push(w.st, f.needs, f.on);
+            o.c->push(w.st, f.needs, f.on, false);
             r[e] = w.forces();
             for (int p = 0; p < np; ++p) clean = clean && (f.on[std::size_t(nc + p)][0] == 0.0 || o.left(nc + p) == 0);
         }
@@ -343,7 +343,7 @@ int main(int argc, char** argv)
     {
         std::vector<float4> r[2];
         w.send();
-        for (int e = 0; e < 2; ++e) w.send(), both[e]->ask(110, f.needs, false, false), both[e]->c->settle(w.st), both[e]->c->push(w.st, f.needs, f.on), r[e] = w.forces();
+        for (int e = 0; e < 2; ++e) w.send(), both[e]->ask(110, f.needs, false, false), both[e]->c->settle(w.st), both[e]->c->push(w.st, f.needs, f.on, false), r[e] = w.forces();
         tell(same(r[0], r[1]), "a contact that isn't asked for in a step: the same bits both ways");
     }
     step("and all again", 111, give(every, true, false), false, false);
@@ -432,7 +432,7 @@ int main(int argc, char** argv)
         h.needs = { { nc, true }, { nc + 1, true } }, h.on = { D9{ -1e5 }, D9{ 2e4 } };
         std::vector<float4> r[2][2];
         for (int e = 0; e < 2; ++e)
-            for (int t = 0; t < 2; ++t) w.send(), (e ? b : a).ask(200 + t, h.needs, false, false), (e ? b : a).c->settle(w.st), (e ? b : a).c->push(w.st, h.needs, h.on), r[e][t] = w.forces();
+            for (int t = 0; t < 2; ++t) w.send(), (e ? b : a).ask(200 + t, h.needs, false, false), (e ? b : a).c->settle(w.st), (e ? b : a).c->push(w.st, h.needs, h.on, false), r[e][t] = w.forces();
         std::vector<D3> want(std::size_t(n), { 0.0, 0.0, 0.0 });
         double          size = 0.0, off = 0.0;
         for (int p = 0; p < 2; ++p)
@@ -473,7 +473,7 @@ int main(int argc, char** argv)
 
     // a force that is no number
     f = give({}, false, false), f.on[std::size_t(nc)][0] = std::nan("");
-    w.send(), one.ask(300, f.needs, false, false), one.c->settle(w.st), one.c->push(w.st, f.needs, f.on);
+    w.send(), one.ask(300, f.needs, false, false), one.c->settle(w.st), one.c->push(w.st, f.needs, f.on, false);
     tell(w.flags() == uint32_t(kNonFinite), "a force that is no number sets the flag");
     std::printf("%s: %d of %d, hash %016llx\n", g_bad ? "FAILED" : "PASS", g_all - g_bad, g_all, (unsigned long long)(g_hash));
     return g_bad != 0;

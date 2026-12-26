@@ -121,12 +121,14 @@ __device__ __forceinline__ void oneTerm(const TermDev& d, const TermBundle& q, c
 
 constexpr int kTermBlock = 128;
 // Blocks 0 to blocks - 1 do the terms from bundle `from` on, those behind them the sums for the centres of the pull groups, which only read positions.
-template<bool Tilted, bool Virial, bool Energies>
+// Pulls: the last of these goes on to the forces on the groups, see finishPull()
+template<bool Tilted, bool Virial, bool Energies, bool Pulls = false>
 __device__ __forceinline__ void termsPart(const State& st, const Step& k, const TermDev& d, const PullDev& pull, const int from, const int blocks)
 {
     if (int(blockIdx.x) >= blocks)
     {
         sumOfChunk<kTermBlock, Tilted>(pull, st, k, int(blockIdx.x) - blocks);
+        if constexpr (Pulls) finishPull<kTermBlock, Tilted>(pull, st, k);
         return;
     }
     const int         lane = int(threadIdx.x) & 31, warp = int(blockIdx.x) * (kTermBlock / 32) + (int(threadIdx.x) >> 5), warps = blocks * (kTermBlock / 32);
@@ -154,18 +156,18 @@ __device__ __forceinline__ void termsPart(const State& st, const Step& k, const 
     if (sum.flags) atomicOr(&st.acc->flags, uint32_t(kGeometry));
     if (Virial) blockSum<6, kTermBlock>(sum.vir, [&](int n, float s) { addExactly(&st.acc->sums.virialForces[n], double(s)); });
 }
-template<bool Tilted, bool Virial, bool Energies>
+template<bool Tilted, bool Virial, bool Energies, bool Pulls = false>
 __global__ void __launch_bounds__(kTermBlock) termsKernel(const State st, const Step k, const TermDev d, const PullDev pull, const int from, const int blocks)
 {
-    termsPart<Tilted, Virial, Energies>(st, k, d, pull, from, blocks);
+    termsPart<Tilted, Virial, Energies, Pulls>(st, k, d, pull, from, blocks);
 }
 // With small work of other parts in the last blocks, see moreKernel in orion_v79_loop.cuh
-template<bool Tilted, class More>
+template<bool Tilted, bool Pulls, class More>
 __global__ void __launch_bounds__(kTermBlock) termsAndKernel(const State st, const Step k, const TermDev d, const PullDev pull, const int from, const int blocks, const More more)
 {
     const int b = int(blockIdx.x) - blocks - pull.nChunks;
     if (b >= 0) more.run(b);
-    else termsPart<Tilted, false, false>(st, k, d, pull, from, blocks);
+    else termsPart<Tilted, false, false, Pulls>(st, k, d, pull, from, blocks);
 }
 #endif // __CUDACC__
 
@@ -177,12 +179,14 @@ class Terms
 public:
     Terms(const System& s, const Card& card)
     {
-        const kira::MotionPlan motion = kira::planMotion(s);
+        const kira::MotionPlan motion = kira::planMotion(s, card);
         const kira::TermPlan   terms  = kira::planTerms(s, motion);
         const kira::SitePlan&  sites  = motion.sites;
         pullPlan_                     = kira::pullPlan(s);
         terms_.upload(arrays_, terms), sites_.upload(arrays_, sites);
         if (s.pull) pull_.upload(arrays_, pullPlan_);
+        pullRides_ = !motion.pulls.empty();
+        if (pullRides_) pull_.force = kira::pullForces(*s.pull);
         const std::size_t rows = slots_.add(terms.beads), parents = slots_.add(sites.beads), pulled = slots_.add(pullPlan_.beads), targets = slots_.add(pullPlan_.target);
         slots_.upload(arrays_);
         terms_.slots = reinterpret_cast<const int4*>(slots_.at(rows)), sites_.slots = slots_.at(parents), pull_.slots = slots_.at(pulled), pull_.targets = slots_.at(targets);
@@ -201,8 +205,8 @@ public:
         const bool ride = kira::updatesThatCarry > 0 && kira::termsRide(k);
         const int  from = ride ? terms_.riding : 0, blocks = ride ? otherTermBlocks_ : termBlocks_;
         if (blocks + pull_.nChunks == 0) return;
-        if (st.tilted) launchTerms<true>(q, st, k, from, blocks);
-        else launchTerms<false>(q, st, k, from, blocks);
+        if (st.tilted) launchTerms<true>(q, st, k, from, blocks, ride && pullRides_);
+        else launchTerms<false>(q, st, k, from, blocks, ride && pullRides_);
     }
     // more: work of other parts for the same launch, on steps without virial and energies
     static constexpr int kThreads = kira::kTermBlock;
@@ -213,12 +217,15 @@ public:
         const bool ride = kira::updatesThatCarry > 0 && kira::termsRide(k);
         const int  from = ride ? terms_.riding : 0, blocks = ride ? otherTermBlocks_ : termBlocks_, all = blocks + pull_.nChunks + more.blocks();
         if (all == 0) return; // no terms, no excluded pairs, and a direct sum has no lists
-        if (st.tilted) kira::termsAndKernel<true, More><<<all, kira::kTermBlock, 0, q>>>(st, k, terms_, pull_, from, blocks, more);
-        else kira::termsAndKernel<false, More><<<all, kira::kTermBlock, 0, q>>>(st, k, terms_, pull_, from, blocks, more);
+        const bool pulls = ride && pullRides_;
+        if (st.tilted && pulls) kira::termsAndKernel<true, true, More><<<all, kira::kTermBlock, 0, q>>>(st, k, terms_, pull_, from, blocks, more);
+        else if (st.tilted) kira::termsAndKernel<true, false, More><<<all, kira::kTermBlock, 0, q>>>(st, k, terms_, pull_, from, blocks, more);
+        else if (pulls) kira::termsAndKernel<false, true, More><<<all, kira::kTermBlock, 0, q>>>(st, k, terms_, pull_, from, blocks, more);
+        else kira::termsAndKernel<false, false, More><<<all, kira::kTermBlock, 0, q>>>(st, k, terms_, pull_, from, blocks, more);
     }
     void pull(cudaStream_t q, const State& st, const Step& k)
     {
-        if (pull_.nCoords == 0) return;
+        if (pull_.nCoords == 0 || (pullRides_ && kira::updatesThatCarry > 0 && kira::termsRide(k))) return;
         if (st.tilted) launchPull<true>(q, st, k);
         else launchPull<false>(q, st, k);
     }
@@ -270,10 +277,12 @@ private:
         else kira::pullKernel<Tilted, false><<<pullBlocks_, kira::kPullBlock, 0, q>>>(st, k, pull_);
     }
     template<bool Tilted>
-    void launchTerms(cudaStream_t q, const State& st, const Step& k, int from, int blocks)
+    void launchTerms(cudaStream_t q, const State& st, const Step& k, int from, int blocks, bool pulls)
     {
         const int all = blocks + pull_.nChunks;
-        if (k.energies) kira::termsKernel<Tilted, true, true><<<all, kira::kTermBlock, 0, q>>>(st, k, terms_, pull_, from, blocks);
+        if (pulls && k.couple.pressure) kira::termsKernel<Tilted, true, false, true><<<all, kira::kTermBlock, 0, q>>>(st, k, terms_, pull_, from, blocks);
+        else if (pulls) kira::termsKernel<Tilted, false, false, true><<<all, kira::kTermBlock, 0, q>>>(st, k, terms_, pull_, from, blocks);
+        else if (k.energies) kira::termsKernel<Tilted, true, true><<<all, kira::kTermBlock, 0, q>>>(st, k, terms_, pull_, from, blocks);
         else if (k.couple.pressure) kira::termsKernel<Tilted, true, false><<<all, kira::kTermBlock, 0, q>>>(st, k, terms_, pull_, from, blocks);
         else kira::termsKernel<Tilted, false, false><<<all, kira::kTermBlock, 0, q>>>(st, k, terms_, pull_, from, blocks);
     }
@@ -285,6 +294,7 @@ private:
     kira::SiteDev   sites_{};
     kira::PullDev   pull_{};
     kira::PullPlan  pullPlan_;
+    bool            pullRides_ = false;
     int             termBlocks_ = 0, otherTermBlocks_ = 0, siteBlocks_ = 0, otherBlocks_ = 0, pullBlocks_ = 0;
     std::string     path_;
 };

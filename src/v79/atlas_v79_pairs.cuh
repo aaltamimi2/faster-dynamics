@@ -14,6 +14,7 @@
 #include <limits>
 #include <memory>
 #include <tuple>
+#include <utility>
 
 #ifndef ATLAS_PLANNED
 #    define ATLAS_PLANNED(...) (void)0 // tests print here what the planner has tried
@@ -32,7 +33,7 @@ struct PairPlan
     int           waterType = -1;              // the type of the solvent, whose rows need no table
     bool          direct = false, directCharges = false; // all pairs without lists. direct: the charges as well
     float         radius = 0, chargeRadius = 0; // of the inner lists, nm
-    lists::Layout beads, charges;              // charges.nBricks = 0: no charges
+    lists::Layout beads, charges;              // charges.nBricks = 0: no lists of charges. charges.kx is DirectArgs::split then, 0 = 1
     ChargePlan    charge{};
 
     bool operator==(const PairPlan& o) const
@@ -197,7 +198,9 @@ public:
     }
     // The least number of bricks that may pass, if the trials with b.g.nBrick of them have had the needs `n`. Slots and tiles grow with the volume of a brick and
     // its halo, raw records with that of a brick and its shell, columns and groups with that of a brick alone. This asks for a quarter of the margin of
-    // hasRoom(), so that it does not pass over a size that would do.
+    // hasRoom(), so that it does not pass over a size that would do. Leaves with fewer than 16 beads are tiles that aren't full: with more bricks a halo has more of
+    // them. If they are what is too many, no larger number of bricks will do (kNever).
+    static constexpr int kNever = 1 << 29;
     static int wanted(const Needs& n, const Builder& b, double volume, double room)
     {
         const double margin = 0.25 * std::log(kLists / kMost), pi = 3.141592653589793;
@@ -209,16 +212,20 @@ public:
         struct Limit
         {
             double need, room, reach; // reach of the halo, nm
+            bool   tiles = false;
         };
+        const Limit        tiles{ mean(n.tiles), kHaloTiles / room - 7.4 * margin, b.radius(), true };
         std::vector<Limit> all{ { mean(n.slots), b.k.slotStride / room - 57.3 * margin, b.radius() },
                                 { mean(n.raw), b.k.rawStride / room - 26 * margin, 0.5 },
-                                { mean(n.tiles), kHaloTiles / room - 7.4 * margin, b.radius() },
+                                tiles,
                                 { mean(n.columns), 16 * 2 * kLeaf / std::min(room, 1.1) - 16 * 0.7 * margin, 0.0 } };
         if (countsGroups(n, room)) all.push_back({ mean(n.groups), 64 / room - margin, 0.0 });
-        const int nB = b.g.nBrick, step = std::max(1, nB / 64);
-        int       m  = nB;
-        while (m < 4 * nB && std::any_of(all.begin(), all.end(), [&](const Limit& l) { return l.need * size(l.reach, m) > l.room * size(l.reach, nB); })) m += step;
-        return m;
+        const int  nB   = b.g.nBrick, step = std::max(1, nB / 64);
+        const auto full = [&](int bricks) { return std::min(1.0, static_cast<double>(b.g.n) / (16.0 * kBrickLeaf * bricks)); }; // how full the tiles are, at most
+        const auto over = [&](const Limit& l, int m) { return l.need * size(l.reach, m) * (l.tiles ? full(nB) / full(m) : 1.0) > l.room * size(l.reach, nB); };
+        int        m    = nB;
+        while (m < 4 * nB && std::any_of(all.begin(), all.end(), [&](const Limit& l) { return over(l, m); })) m += step;
+        return m >= 4 * nB && full(m) < 1 && over(tiles, m) ? kNever : m;
     }
 
     // Rows of a group for as many lists. The slope of 0.7 is that of the steepest box I have seen.
@@ -256,8 +263,9 @@ public:
                     Layout at  = y;
                     at.nBricks = nB, at.kx = cut.kx, at.ky = cut.ky, at.even = cut.even;
                     std::unique_ptr<Builder> b    = std::make_unique<Builder>(h, radius, at, fourth);
-                    int                      rows = 0;
-                    const long long          time = tried(h, *b, sms, room, frameRoom, wide, rows, enough, fastest);
+                    int                      rows = 0, next = 0;
+                    const long long          time = tried(h, *b, sms, room, frameRoom, wide, rows, next, fastest);
+                    if (next < kNever || enough == 0) enough = next;
                     if (time > 0 && b->fits(h, 0)) // the last lists of a builder are those of the start
                     {
                         at.other = b->g.other, at.first = b->k.first, at.groupRows = rows;
@@ -310,12 +318,12 @@ private:
     static long long tried(const Points& h, Builder& b, int sms, double room, double frameRoom, bool& frame, int& rows, int& enough, long long& fastest)
     {
         const int  few    = rated(), many = std::max(few, origins());
-        // A height may shrink by 1 % before the loop asks for a new plan. After a stop for the frame: 0.1 nm more, then 0.25.
+        // A height may shrink by 2 % before the loop asks for a new plan. After a stop for the frame: 0.1 nm more, then 0.25.
         const auto            L     = h.heights();
         const double          volume = L[0] * L[1] * L[2], apart = std::cbrt(volume / h.size());
         int                   least  = std::numeric_limits<int>::max();
         std::array<double, 3> spare;
-        for (std::size_t d = 0; d < 3; ++d) spare[d] = 0.005 * L[d] + 2 * (frameRoom - kFrameRoom);
+        for (std::size_t d = 0; d < 3; ++d) spare[d] = 0.01 * L[d] + 2 * (frameRoom - kFrameRoom);
         const auto slopes = [&](int weight) { // of the frames, at least
             std::array<double, 3> s;
             for (std::size_t d = 0; d < 3; ++d) s[d] = b.g.even ? kFrameSlopeEven : kFrameSlope[d](weight) * apart;
@@ -450,7 +458,20 @@ inline int waterTypeOf(const System& s)
 
 // All pairs, 32 points and all their partners in a block: cycles of the kernel, and the most points that it is used for. Measured with 232 to 3,000 charges on an
 // RTX 4070 Ti SUPER; up to sm_80 a multiprocessor has half as many FP32 units, and this kernel does nothing but calculate.
-inline double directCycles(int n, int sms, int arch) { return std::ceil(std::ceil(n / 32.0) / sms) * (1500.0 + (arch < 86 ? 34.0 : 17.0) * n); }
+inline double directCycles(int n, int sms, int arch, int split = 1) { return std::ceil(std::ceil(n / 32.0) * split / sms) * (1500.0 + (arch < 86 ? 34.0 : 17.0) * n / split); }
+// Few charges leave most multiprocessors idle, and with a mesh or waves in the launch everybody waits for their long blocks: so several blocks share 32 charges if that
+// saves a tenth or more. At most 8: each of them rounds the sum of its forces.
+inline int directSplit(int n, int sms, int arch)
+{
+    int best = 1;
+    for (int k = 2; k <= 8 && 32 * k <= n; ++k) // a partner for every warp
+        if (directCycles(n, sms, arch, k) < 0.9 * directCycles(n, sms, arch, best)) best = k;
+    return best;
+}
+// What lists of the charges cost per step beyond Builder::work(), in cycles. On a V100 they took 36,000 to 57,000 with 640 to 2,400 charges, where the trials say 7,000 to
+// 15,000: few warps of a brick have groups, and each waits for its rows. In boxes of up to 13,000 beads the lists also push the data of all other kernels out of the 6 MB
+// of level 2 cache. sm_80, sm_89 and sm_90 have 40 MB and more; nobody has measured sm_86.
+inline double chargeListsExtra(int arch) { return arch < 80 ? 30000.0 : 0.0; }
 constexpr int kDirectAlways = 1024, kDirectCharges = 384, kDirectMost = 16384;
 
 inline PairPlan planPairs(const System& s, const Frame& f, const ChargePlan& c, const Card& card, const Room& room)
@@ -464,11 +485,16 @@ inline PairPlan planPairs(const System& s, const Frame& f, const ChargePlan& c, 
     demand(static_cast<bool>(s.buffers.lj) && static_cast<bool>(s.buffers.coulomb), "pairs", "nobody has said how far the lists have to reach (System::buffers)");
     if (width < 2.0 * std::max(static_cast<double>(s.lj.rc), c.form == Coulomb::None ? 0.0 : c.rc)) throw NoRoom("the box is narrower than twice the cutoff");
     const std::vector<PairPeriods> periods = periodsFor(s);
+    const auto                     inBlocks = [&](PairPlan d) { // all pairs of the charges
+        const auto charges = std::count_if(s.charge.begin(), s.charge.end(), [](float q) { return q != 0.0f; });
+        if (c.form == Coulomb::Ewald) d.charges.kx = directSplit(static_cast<int>(charges), card.sms, card.arch);
+        return d;
+    };
     const auto                     allPairs = [&]() {
         // No lists: orders and renewals would be for nothing, but they may not get in the way of the graphs.
         PairPlan d;
         d.charge = c, d.direct = d.directCharges = true, d.search = d.renew = d.renewCharges = periods.front().search;
-        return d;
+        return inBlocks(d);
     };
     const Ways ways = Ways::fromEnvironment();
     demand(ways.pairs != 2 || n <= 4 * kDirectMost, "pairs", "too many beads for GMX5X_PAIRS=all");
@@ -481,19 +507,35 @@ inline PairPlan planPairs(const System& s, const Frame& f, const ChargePlan& c, 
     const double round = card.arch < 75 ? 4200 : 0; // cycles that a round of bricks costs on Volta beyond those that Builder::work() counts
     double       best  = 0;
     bool         frame = false;
+    std::string  tooBig; // why a trial ended early: with very many bricks it can need more memory than the card has left, and that says nothing about all pairs
     // In a small box one round of bricks is enough, and a second one costs far more than the next smaller radius. So there every period is tried with one round first,
-    // and with more only if none has room.
-    const bool   small  = y.nBricks <= card.sms;
-    const double direct = ways.pairs == 0 && n <= kDirectMost ? directCycles(n, card.sms, card.arch) : std::numeric_limits<double>::infinity(); // all pairs, without lists
-    for (int more = small ? 0 : 1; more < 2 && best == 0; ++more)
+    // then with fewer bricks: as long as the tiles aren't full, a halo has fewer of them then. More rounds come last.
+    std::vector<int> sizes{ y.nBricks };
+    if (y.nBricks <= card.sms)
     {
-        if (small && more) y.nBricks += card.sms;
+        const int fewest = std::max(lists::bricksFor(h, 1, y.other), (n + 127) / 128);
+        for (int k = y.nBricks * 3 / 4; k >= fewest; k = k * 3 / 4) sizes.push_back(k);
+        sizes.push_back(y.nBricks + card.sms);
+    }
+    const double direct = ways.pairs == 0 && n <= kDirectMost ? directCycles(n, card.sms, card.arch) : std::numeric_limits<double>::infinity(); // all pairs, without lists
+    for (std::size_t k = 0; k < sizes.size() && best == 0; ++k)
+    {
+        const bool more = k + 1 == sizes.size(); // from this size on as many as it takes
+        y.nBricks       = sizes[k];
         for (std::size_t i = 0; i < periods.size(); ++i)
         {
             const double each  = 1 + 4.0 / periods[i].renew;
             const int    upTo  = !more ? y.nBricks : best > 0 ? p.beads.nBricks - 1 : 1 << 30;
-            const auto   found = Planner::choose(h, periods[i].radius, y, card.sms, card.sms, static_cast<double>(room.lists), frameRoom, false, upTo, Planner::rated() * direct / each);
-            frame              = frame || found.frame;
+            Planner::Found found;
+            try
+            {
+                found = Planner::choose(h, periods[i].radius, y, card.sms, card.sms, static_cast<double>(room.lists), frameRoom, false, upTo, Planner::rated() * direct / each);
+            }
+            catch (const NoRoom& e)
+            {
+                tooBig = std::string(": ") + e.what();
+            }
+            frame = frame || found.frame;
             if (found.cycles == 0) continue;
             const double cost = (static_cast<double>(found.cycles) / Planner::rated() + round * found.layout.nBricks / card.sms) * each;
             if (best > 0 && cost > 0.97 * best) continue;
@@ -502,18 +544,22 @@ inline PairPlan planPairs(const System& s, const Frame& f, const ChargePlan& c, 
         }
     }
     if (ways.pairs == 0 && n <= kDirectMost && (best == 0 || direct < best)) return allPairs();
-    if (best == 0) throw NoRoom(frame ? "the box is too small for cutoff and lists" : "no number of bricks has room for the Lennard-Jones lists");
+    if (best == 0) throw NoRoom((frame ? "the box is too small for cutoff and lists" : "no number of bricks has room for the Lennard-Jones lists") + tooBig);
     // ---- Charges
     if (c.form == Coulomb::None || s.charge.empty()) return p;
     const ChargedBeads q(s);
     if (q.bead.empty()) return p;
     const int nQ = static_cast<int>(q.bead.size());
     demand(ways.charges != 2 || nQ <= 4 * kDirectMost, "pairs", "too many charges for GMX5X_CHARGES=all");
-    p.directCharges = ways.charges == 2 || (ways.charges == 0 && nQ <= kDirectCharges);
+    const bool   ewald   = c.form == Coulomb::Ewald;
+    const double extra   = ewald ? chargeListsExtra(card.arch) : 0.0;
+    const int    split   = ewald ? directSplit(nQ, card.sms, card.arch) : 1;
+    const double directQ = ways.charges == 0 && nQ <= kDirectMost ? directCycles(nQ, card.sms, card.arch, split) : std::numeric_limits<double>::infinity();
+    p.directCharges = ways.charges == 2 || (ways.charges == 0 && nQ <= kDirectCharges) || directQ <= extra;
     // planCharges() takes a cutoff that chargesFit() refuses only for all pairs. Lists for it would be tried with more and more bricks, up to gigabytes on the card,
     // and given up in the end.
     if (ways.charges == 0 && c.form == Coulomb::Ewald && nQ <= kDirectMost && !p.directCharges) p.directCharges = !chargesFit(s, f, c.rc);
-    if (p.directCharges) return p;
+    if (p.directCharges) return inBlocks(p);
     lists::Points e;
     e.at.reserve(q.bead.size());
     for (const int i : q.bead) e.at.push_back(h.at[static_cast<std::size_t>(i)]);
@@ -528,7 +574,7 @@ inline PairPlan planPairs(const System& s, const Frame& f, const ChargePlan& c, 
         double radius;
     };
     std::vector<Option> options;
-    std::string         tooBig; // why a trial ended early
+    tooBig.clear();
     for (int k = p.renew; k <= p.search; k += p.renew)
     {
         if (p.search % k) continue;
@@ -538,7 +584,6 @@ inline PairPlan planPairs(const System& s, const Frame& f, const ChargePlan& c, 
     }
     PairPlan     listed = p;
     double       least5 = 0, bestQ = 0; // five times the cycles of the forces with the smallest radius, and the fewest cycles per step
-    const double directQ = ways.charges == 0 && nQ <= kDirectMost ? directCycles(nQ, card.sms, card.arch) : std::numeric_limits<double>::infinity();
     for (const Option& o : options)
     {
         if (bestQ > 0 && least5 / 5.0 + least5 / o.renew > 0.97 * bestQ) continue;
@@ -550,9 +595,9 @@ inline PairPlan planPairs(const System& s, const Frame& f, const ChargePlan& c, 
         try
         {
             found = Planner::choose(e, o.radius, at, at.nBricks < card.sms ? std::max(1, card.sms / 4) : card.sms, card.sms, static_cast<double>(room.charges), frameRoom, true, 1 << 30,
-                                    Planner::rated() * directQ);
+                                    Planner::rated() * (directQ - extra));
         }
-        catch (const NoRoom& e) // trials with very many bricks can need more memory than the card has left: that says nothing about all pairs
+        catch (const NoRoom& e)
         {
             tooBig = std::string(": ") + e.what();
         }
@@ -565,8 +610,8 @@ inline PairPlan planPairs(const System& s, const Frame& f, const ChargePlan& c, 
         bestQ = cost, listed.charges = found.layout, listed.renewCharges = o.renew, listed.chargeRadius = static_cast<float>(o.radius);
     }
     if (bestQ == 0 && (nQ > kDirectMost || ways.charges == 1)) throw NoRoomForCharges("no number of bricks has room for the lists of the charges" + tooBig);
-    p.directCharges = bestQ == 0 || directQ < bestQ;
-    return p.directCharges ? p : listed;
+    p.directCharges = bestQ == 0 || directQ < bestQ + extra;
+    return p.directCharges ? inBlocks(p) : listed;
 }
 
 // ============================================================================================================== kernels
@@ -703,9 +748,8 @@ public:
                 x_.selfSr = -0.5 * s.el.epsfac * s.el.cRf * sum2, x_.selfRecip = 0.0;
             }
             x_.e = q_.e;
-            if (y.directCharges) allCharges_ = upload(allBut(q.exclStart, q.exclCharge)), allowDirect(kindQ_);
+            if (y.directCharges) allCharges_ = upload(allBut(q.exclStart, q.exclCharge)), allowDirect(kindQ_), split_ = ewald ? std::max(1, y.charges.kx) : 1;
             else sharedQ_ = nb::sharedBytes(y.charges.slotStride, 0, 0), allow(kindQ_, sharedQ_);
-            if (!ewald && x_.n > 0) prepare<nb::Field>(nb::ExcludedGuest<nb::Field>{});
         }
         check(cudaStreamSynchronize(nullptr));
     }
@@ -743,7 +787,7 @@ public:
         check(cudaGetLastError());
     }
     // guest: MeshPhases inside the launch of the forces between the charges, only for steps without virial and energies. prepare() once before.
-    int chargeBlocks() const { return charges_ ? q_.nBricks : (nQ_ + 31) / 32; }
+    int chargeBlocks() const { return charges_ ? q_.nBricks : (nQ_ + 31) / 32 * split_; }
     template<int K = nb::Ewald, class Guest>
     void prepare(const Guest& guest) const
     {
@@ -755,21 +799,21 @@ public:
         if (charges_) allowed(nb::pairGuestKernel<K, Guest>, std::max(sharedQ_, guest.shared()));
         else allowed(nb::directGuestKernel<K, Guest>, std::max(nb::kDirectShared, guest.shared()));
     }
-    // Few charges without a mesh: on steps without virial and energies their forces and the excluded pairs can be small work in the launch of the terms, with the same
-    // bits. forces(..., small) then launches the beads and small() alone, and small() has to run chargeWork().
-    bool inPieces(const Step& k) const { return kindQ_ == nb::Field && nQ_ > 0 && !charges_ && !k.energies && !k.couple.pressure; }
+    // Without a mesh, on steps without virial and energies, the excluded pairs and the forces between few charges can be small work in the launch of the terms, with the
+    // same bits: small() of forces(..., small) then has to run chargeWork(). Charges with lists still get a launch of their own, behind it.
+    bool inPieces(const Step& k) const { return kindQ_ == nb::Field && nQ_ > 0 && (!charges_ || x_.n > 0) && !k.energies && !k.couple.pressure; }
     static nb::NoGuest noGuest() { return {}; } // for forces(..., noGuest(), small)
     nb::ChargeWork chargeWork(const State& st) const
     {
         nb::ChargeWork w;
         w.d.of = q_, w.d.of.p = st.p, w.d.of.box = st.box, w.d.of.f = st.f, w.d.of.flags = &st.acc->flags, w.d.mask = allCharges_, w.d.n = nQ_, w.x = excluded(st);
-        w.perRow = nQ_ >= 288 ? 8 : nQ_ >= 144 ? 4 : nQ_ >= 72 ? 2 : 1; // nine partners for a thread, or more
-        w.all = (nQ_ + 31) / 32 * w.perRow, w.excluded = (x_.n + nb::kPiece - 1) / nb::kPiece;
+        w.perRow = 8; // also for few charges: on an RTX 4000 SFF Ada that saved 0.4 to 2.8 us per step against 1 to 4 pieces with 64 to 260 charges
+        w.all = charges_ ? 0 : (nQ_ + 31) / 32 * w.perRow, w.excluded = (x_.n + nb::kPiece - 1) / nb::kPiece;
         return w;
     }
     // small: launches other work between the forces of the beads, which are the first ones, and those between the charges, on steps without virial and energies. With a
-    // mesh the excluded pairs have to be in there (excludedWork), with a reaction field and few charges chargeWork. With lists of the charges a reaction field takes no
-    // small work: the excluded pairs ride in the launch of the charges already.
+    // mesh the excluded pairs have to be in there (excludedWork), with a reaction field chargeWork. They don't ride with the bricks of the
+    // charges: with one on every SM their blocks come last, and on an RTX 4000 SFF Ada that saved no time in any of four boxes.
     nb::ExcludedWork excludedWork(const State& st, int threads) const
     {
         nb::ExcludedWork w;
@@ -785,11 +829,11 @@ public:
             a.p = st.p, a.box = st.box, a.f = st.f, a.vir6 = st.acc->sums.virialForces, a.energy = st.acc->energy, a.flags = &st.acc->flags;
             return a;
         };
-        const auto all = [&](int kind, const nb::Args& a, const uint32_t* mask, int n) {
+        const auto all = [&](int kind, const nb::Args& a, const uint32_t* mask, int n, int split) {
             nb::DirectArgs d;
-            d.of = here(a), d.mask = mask, d.n = n;
+            d.of = here(a), d.mask = mask, d.n = n, d.split = split;
             const auto kernel = nb::directFor(kind, mode);
-            kernel<<<(n + 31) / 32, nb::kThreads, nb::kDirectShared, stream>>>(d);
+            kernel<<<(n + 31) / 32 * split, nb::kThreads, nb::kDirectShared, stream>>>(d);
         };
         const auto listed = [&](int kind, const nb::Args& a, std::size_t shared) {
             const auto kernel = nb::kernelFor(kind, mode);
@@ -797,28 +841,26 @@ public:
         };
         if (between && (mode != nb::Force || (kindQ_ == nb::Field && nQ_ > 0 && !inPieces(k)))) throw std::runtime_error("pairs: small work in the wrong step");
         if (beads_) listed(kind_, lj_, sharedLj_);
-        else all(kind_, lj_, allBeads_, st.n);
+        else all(kind_, lj_, allBeads_, st.n, 1);
         if constexpr (between) small();
-        if (nQ_ > 0 && !(between && inPieces(k)))
+        if (nQ_ > 0 && (charges_ || !(between && inPieces(k))))
         {
-            const auto with = [&](auto kindOf, const auto& g) {
+            const auto with = [&](const auto& g) {
                 using G         = std::decay_t<decltype(g)>;
-                constexpr int K = decltype(kindOf)::value;
+                constexpr int K = nb::Ewald;
                 if (kindQ_ != K || mode != nb::Force) throw std::runtime_error("pairs: a guest in the wrong step");
                 nb::DirectArgs d;
                 if (charges_) nb::pairGuestKernel<K, G><<<q_.nBricks + g.blocks(), nb::kThreads, std::max(sharedQ_, g.shared()), stream>>>(here(q_), g);
                 else
                 {
-                    d.of = here(q_), d.mask = allCharges_, d.n = nQ_;
-                    nb::directGuestKernel<K, G><<<(nQ_ + 31) / 32 + g.blocks(), nb::kThreads, std::max(nb::kDirectShared, g.shared()), stream>>>(d, g);
+                    d.of = here(q_), d.mask = allCharges_, d.n = nQ_, d.split = split_;
+                    nb::directGuestKernel<K, G><<<chargeBlocks() + g.blocks(), nb::kThreads, std::max(nb::kDirectShared, g.shared()), stream>>>(d, g);
                 }
             };
-            const bool ride = kindQ_ == nb::Field && mode == nb::Force && x_.n > 0; // the excluded pairs, in the launch of the charges
-            if constexpr (!std::is_same_v<Guest, nb::NoGuest>) with(std::integral_constant<int, nb::Ewald>{}, guest);
-            else if (ride) with(std::integral_constant<int, nb::Field>{}, excludedGuest(st));
+            if constexpr (!std::is_same_v<Guest, nb::NoGuest>) with(guest);
             else if (charges_) listed(kindQ_, q_, sharedQ_);
-            else all(kindQ_, q_, allCharges_, nQ_);
-            if (!between && !ride && (x_.n > 0 || mode == nb::Energy))
+            else all(kindQ_, q_, allCharges_, nQ_, split_);
+            if (!between && (x_.n > 0 || mode == nb::Energy))
             {
                 const auto kernel = nb::excludedFor(kindQ_, mode);
                 kernel<<<std::max(1, (x_.n + nb::kExcludedBlock - 1) / nb::kExcludedBlock), nb::kExcludedBlock, 0, stream>>>(excluded(st));
@@ -840,7 +882,7 @@ public:
         const bool  fast = lj_.nTypes <= nb::kFast; // all types in shared memory
         std::string s    = "pairs=table" + std::to_string(fast ? nb::kFast : lj_.nTypes) + (nb::switched(kind_) ? "+switch" : "") + (beads_ ? " bricks=" + of(plan_.beads, plan_.radius, plan_.renew) : std::string(" bricks=none")) + " search=" + std::to_string(plan_.search);
         if (nQ_ == 0) return s + " charges=none";
-        return s + " charges=" + std::to_string(nQ_) + (kindQ_ == nb::Ewald ? ",ewald" : ",field") + " chargebricks=" + (charges_ ? of(plan_.charges, plan_.chargeRadius, plan_.renewCharges) : std::string("none"));
+        return s + " charges=" + std::to_string(nQ_) + (kindQ_ == nb::Ewald ? ",ewald" : ",field") + " chargebricks=" + (charges_ ? of(plan_.charges, plan_.chargeRadius, plan_.renewCharges) : split_ > 1 ? "none split=" + std::to_string(split_) : std::string("none"));
     }
     std::vector<Limit> limits() const
     {
@@ -868,12 +910,6 @@ private:
         nb::ExcludedArgs a = x_;
         a.p = st.p, a.box = st.box, a.f = st.f, a.vir6 = st.acc->sums.virialForces, a.energy = st.acc->energy, a.flags = &st.acc->flags, a.slotOfInput = st.slotOfInput;
         return a;
-    }
-    nb::ExcludedGuest<nb::Field> excludedGuest(const State& st) const
-    {
-        nb::ExcludedGuest<nb::Field> g;
-        g.k = excluded(st), g.others = chargeBlocks();
-        return g;
     }
     // Whether a step with `renew` also renews the lists of the charges: at a search step, and every PairPlan::renewCharges steps. A loop whose Step does not say so gets
     // new ones every time.
@@ -937,7 +973,7 @@ private:
     std::unique_ptr<lists::Builder> beads_, charges_;
     nb::Args                        lj_{}, q_{};
     nb::ExcludedArgs                x_{};
-    int                             kind_ = 0, kindQ_ = 0, nQ_ = 0;
+    int                             kind_ = 0, kindQ_ = 0, nQ_ = 0, split_ = 1; // see DirectArgs::split
     std::size_t                     sharedLj_ = 0, sharedQ_ = 0;
     int *                           beadOf_ = nullptr, *own_ = nullptr;
     float *                         chargeOfInput_ = nullptr, *chargeOfSlot_ = nullptr;

@@ -48,15 +48,15 @@
 #define __align__(n) __attribute__((aligned(n)))
 #define CUDART_VERSION 11040
 
-struct float2 { float x, y; };
+struct alignas(8) float2 { float x, y; };
 struct float3 { float x, y, z; };
 struct alignas(16) float4 { float x, y, z, w; };
-struct int2 { int x, y; };
+struct alignas(8) int2 { int x, y; };
 struct int3 { int x, y, z; };
 struct alignas(16) int4 { int x, y, z, w; };
-struct uint2 { unsigned x, y; };
+struct alignas(8) uint2 { unsigned x, y; };
 struct uint3 { unsigned x, y, z; };
-struct short2 { short x, y; };
+struct alignas(4) short2 { short x, y; };
 struct alignas(16) uint4 { unsigned x, y, z, w; };
 struct double3 { double x, y, z; };
 struct dim3
@@ -85,6 +85,11 @@ inline const char* g_kernelName = "none"; // running now
     std::fprintf(stderr, "cuda_on_cpu: %s (kernel %s, block %u thread %u)\n", what, g_kernelName, blockIdx.x, threadIdx.x);
     std::fflush(nullptr);
     std::_Exit(134); // like abort(), but without a core dump
+}
+//! A card refuses a launch with more threads per block than the kernel's __launch_bounds__. cuda_to_cpu.py puts this in front of every kernel that has them
+inline void withinBounds(int most)
+{
+    if (int(blockDim.x * blockDim.y * blockDim.z) > most) { die("more threads per block than __launch_bounds__ allows"); }
 }
 
 constexpr int         c_maxThreads = 1024;
@@ -549,6 +554,7 @@ inline long launchesOf(const void* kernel)
 inline void __syncthreads() { cuda_on_cpu::blockBarrier(); }
 inline void __syncwarp(unsigned mask = 0xffffffffU) { cuda_on_cpu::warpOp(mask, nullptr, 0, false); }
 inline void __threadfence() {}
+inline void __threadfence_system() {}
 #define CUDA_ON_CPU_WAITS 1
 inline void __nanosleep(unsigned) { cuda_on_cpu::waitForOtherBlocks(); }
 //! Every lane reports itself as the only active one, a legal outcome that takes the slow path of its callers
@@ -776,6 +782,8 @@ inline cudaError_t cudaStreamSynchronize(cudaStream_t s)
     else if (!cuda_on_cpu::forgets("default")) { cuda_on_cpu::flushDefault(); }
     return cudaSuccess;
 }
+// A host that waits for something that a running launch writes asks now and then whether the card is still at work. Here everything runs then, so the answer is always yes, done
+inline cudaError_t cudaStreamQuery(cudaStream_t s) { return cudaStreamSynchronize(s); }
 inline cudaError_t cudaStreamDestroy(cudaStream_t s) { cuda_on_cpu::flush(); delete s; return cudaSuccess; }
 inline cudaError_t cudaEventCreateWithFlags(cudaEvent_t* e, unsigned) { *e = new CUevent_st; return cudaSuccess; }
 inline cudaError_t cudaEventDestroy(cudaEvent_t e) { cuda_on_cpu::flush(); delete e; return cudaSuccess; }

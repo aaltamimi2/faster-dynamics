@@ -581,6 +581,10 @@ constexpr int   kPool       = 16;   // per atom: partners passed between the lan
 constexpr int   kMostExclusive = 80; // rows of exclusive partners
 constexpr int   kHaloTiles  = 400;
 constexpr int   kHaloTurns  = 3072; // entries of the halo list that most bricks do with: three turns for the threads of the force kernel
+// A warp of the force kernel works off one or two groups. Where few warps have work the longest chain of rows decides, so up to so many groups of a brick have a warp each.
+// More of them go in pairs: a few warps with two would keep the others waiting. That cost up to 10 % of the kernel at 33 to 41 groups (RTX 4000 SFF Ada and V100).
+constexpr int   kAlone      = 24;
+constexpr uint32_t kInPairs = 0x80u; // Tile::flags: the groups of this brick go in pairs. Here because the prune has no register left to keep it.
 constexpr int   kNearLeaves = 1024;
 constexpr float kOut        = 100.0f; // where empty slots are, in list units
 
@@ -1400,7 +1404,7 @@ __global__ void __launch_bounds__(T) brickRowsKernel(const Rows k)
             if (pass < 2) putOwn();
             if (tid < 64 && (tid >> 3) < leafTiles)
             {
-                const uint32_t what = __float_as_uint(ownH.w), i0 = static_cast<uint32_t>(min(static_cast<int>(ownC.w) - s0, last)), at = kAtTile + 32 * (tilesBefore + (tid >> 3));
+                const uint32_t what = __float_as_uint(ownH.w) | (nGroups > kAlone ? kInPairs << 8 : 0u), i0 = static_cast<uint32_t>(min(static_cast<int>(ownC.w) - s0, last)), at = kAtTile + 32 * (tilesBefore + (tid >> 3));
                 const float3   r = f.at(ownC, cen);
                 sh<float4>(at)      = make_float4(r.x, r.y, r.z, __uint_as_float(i0 | (what << 16)));
                 sh<float4>(at + 16) = make_float4(ownH.x + 2e-6f, ownH.y + 2e-6f, ownH.z + 2e-6f, 0.0f);
@@ -1537,7 +1541,7 @@ __global__ void __launch_bounds__(T) brickRowsKernel(const Rows k)
         if (i >= pad) put(i, out3, wt);
     for (int i = pad + tid; i < low; i += kRowThreads) hOut[i - nOwn] = -1;
     for (int i = top - nOwn + tid; i < k.haloStride; i += kRowThreads) hOut[i] = -1;
-    if (tid < 32 && 2 * tid + 1 >= nGroups) k.meta[b * 32 + tid] = make_int4(0, 0, 0, 0);
+    if (tid < 32 && (nGroups > kAlone ? 2 * tid + 1 : tid + 32) >= nGroups) k.meta[b * 32 + tid] = make_int4(0, 0, 0, 0);
     if (tid < 16) sh<unsigned long long>(kAtNext + 8 * tid) = tid == 0 ? static_cast<unsigned long long>(kRowWarps) : 0ull;
     if (tid == 0)
     {
@@ -1815,13 +1819,15 @@ __global__ void __launch_bounds__(T) brickRowsKernel(const Rows k)
         }
         if (t.flags & 1u) dropExclusions<T>(k, br, t, area, A, B);
         size_t       start;
-        const int    cw = b * 32 + (group >> 1);
+        const int    seat = (t.flags & kInPairs) != 0u ? (group >> 1) | ((group & 1) << 5) : group; // warp of the force kernel, + 32: its second group
+        const bool   second = seat >= 32;
+        const int    cw = b * 32 + (seat & 31);
         const size_t boundary = (static_cast<size_t>(cw) * 2 + 1) * k.groupRows;
-        const int    code = emitRows(k, t, area, pad, A, B, V, pure, group & 1, boundary, start, fail, rowsMost);
+        const int    code = emitRows(k, t, area, pad, A, B, V, pure, second, boundary, start, fail, rowsMost);
         if (lane == 0)
         {
             int2* m = reinterpret_cast<int2*>(k.meta + cw);
-            if (group & 1) m[1] = make_int2(code, 0);
+            if (second) m[1] = make_int2(code, 0);
             else m[0] = make_int2(static_cast<int>(start * 64), code);
         }
         most = 0;

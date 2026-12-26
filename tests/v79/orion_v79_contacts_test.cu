@@ -1,9 +1,20 @@
 // The contacts for PLUMED against plain double loops in PLUMED's own way (ORION). CPU emulator or card.     contacts_test [SEED]
-#include "orion_v79_contacts.cuh"
-
+#include <algorithm>
+#include <array>
+#include <cfloat>
+#include <cmath>
 #include <cstdio>
+#include <cstdlib>
+#include <functional>
+#include <memory>
 #include <numeric>
 #include <random>
+#include <stdexcept>
+#include <string>
+#include <vector>
+#define private public // for a counter that is wrong
+#include "orion_v79_contacts.cuh"
+#undef private
 using namespace gmx5x::v79;
 
 static double pbc(double x) { const double y = x + 100.0; return y - int(y + 0.5); } // Tools::pbc
@@ -139,6 +150,48 @@ static std::array<double, 7> rational(double r0, int n, int m, double d0, double
         f[5] = 1.0 / (near - far), f[6] = -far * f[5];
     }
     return f;
+}
+struct Result
+{
+    std::vector<std::array<double, 7>> values; // of a step with new lists, then of one with old lists
+    std::vector<std::array<double, 3>> late, ahead; // forces: with slopes that come after PLUMED, and with those that come with the sums
+    std::pair<int64_t, int64_t>        counts;
+};
+static Result both(Bench& b, const std::vector<CardPairs>& pairs, cudaStream_t q)
+{
+    Contacts                            c(b.s, pairs, q, true);
+    Result                              r;
+    std::vector<std::pair<int, double>> push;
+    for (int k = 0; k < int(pairs.size()); ++k) push.emplace_back(k, (k % 2 ? -1.0 : 1.0) * (0.3 + 1.7 * double(k)));
+    for (int step = 0; step < 2; ++step)
+    {
+        std::vector<CardNeed> needs;
+        for (int k = 0; k < int(pairs.size()); ++k) needs.push_back({ k, step == 0 });
+        b.place(true);
+        c.ask(b.st, needs, step, false, true), cudaStreamSynchronize(q), c.settle(b.st);
+        for (int k = 0; k < int(pairs.size()); ++k) r.values.push_back(c.value(k));
+        c.push(b.st, push), cudaStreamSynchronize(q);
+        (step ? r.ahead : r.late) = b.forces();
+    }
+    r.counts = c.counts();
+    return r;
+}
+static Result compare(const char* what, Bench& b, const std::vector<CardPairs>& pairs, cudaStream_t q)
+{
+    const auto   n = int64_t(pairs.size());
+    const Result r = both(b, pairs, q);
+    char         line[300];
+    double       off = 0.0;
+    std::size_t  most = 0;
+    for (std::size_t k = 0; k < pairs.size(); ++k)
+    {
+        const Pairs list = pairsOf(b.s, pairs[k]);
+        const Sum   want = plainSum(b.s, pairs[k], list);
+        off              = std::max(off, std::abs(r.values[k][0] - want.value) / std::max(1.0, std::abs(want.value))), most = std::max(most, list.size());
+    }
+    std::snprintf(line, sizeof line, "%s: sums over up to %zu pairs, relative difference %.1e; slopes %d times with the sums, %d times after PLUMED, the same forces", what, most, off, int(r.counts.first), int(r.counts.second));
+    tell(off < 2e-12 && r.late == r.ahead && r.counts == std::make_pair(n, n) && b.flags() == 0, line);
+    return r;
 }
 int main(int argc, char** argv)
 {
@@ -284,6 +337,64 @@ int main(int argc, char** argv)
             for (std::size_t j = 0; j < 3; ++j) most = std::max(most, std::abs(many[i][j] - F * w.force[i][j])), size = std::max(size, std::abs(F * w.force[i][j]));
         std::snprintf(line, sizeof line, "large forces: largest %.4e, largest difference %.1e, flags 0x%x", size, most, b.flags());
         tell(most < 3e-6 * size && b.flags() == 0, line);
+    }
+
+    // Slopes with the sums and after PLUMED. Groups the other way round. A dense drop in a box that is empty otherwise: the first list has too little room
+    {
+        std::vector<CardPairs> some{ pairs[0], pairs[1], pairs[3], pairs[6], pairs[7] };
+        some.push_back({ rest, small, pairs[0].function, pairs[0].cutoff }); // the smaller group is the second one
+        b.place(true); // without the forces of before
+        const Result r = compare("usual box", b, some, q);
+        tell(r.values.front() == r.values[some.size() - 1], "groups the other way round: the same bits");
+        compare("other powers", b, { pairs[0], pairs[4], pairs[5] }, q);
+        Bench far(11);
+        far.s.box.edge = { 40.0, 41.0, 42.0 };
+        far.s.x.resize(n), far.s.mass.assign(n, 72.0f);
+        for (int i = 0; i < n; ++i)
+            for (int k = 0; k < 3; ++k) far.s.x[std::size_t(i)][std::size_t(k)] = i < 4500 ? 20.0f + 1.1f * g(far.random) : (0.001f + 0.998f * u(far.random)) * float(far.s.box.edge[std::size_t(k)]);
+        const std::vector<int> centre(all.begin(), all.begin() + 512), others(all.begin() + 512, all.end());
+        compare("nearly empty box", far, { { centre, others, pairs[0].function, 1.2 }, { others, centre, pairs[1].function, 1.0 } }, q);
+        // Rows of beads that are neighbours in space, so the box around them leaves most of the others out; and rows across the edge of the box
+        std::vector<int> column(all.begin() + 512, all.begin() + 4500);
+        std::sort(column.begin(), column.end(), [&](int i, int j) { return far.s.x[std::size_t(i)][2] < far.s.x[std::size_t(j)][2]; });
+        const std::vector<int> low(column.begin(), column.begin() + 300), high(column.begin() + 300, column.end());
+        compare("neighbours", far, { { low, high, pairs[0].function, 1.2 }, { high, low, pairs[1].function, 1.0 } }, q);
+        for (auto& x : far.s.x)
+            for (std::size_t k = 0; k < 3; ++k) x[k] = float(std::fmod(double(x[k]) + 0.5 * far.s.box.edge[k], far.s.box.edge[k]));
+        compare("neighbours at the edge", far, { { low, high, pairs[0].function, 1.2 }, { high, low, pairs[1].function, 1.0 } }, q);
+    }
+
+    // One block sends the numbers of all, also for more variables than one launch takes, or each block sends its own: the same bits. And if none of them does it, the run has to stop
+    {
+        std::vector<CardPairs>             many;
+        std::vector<CardNeed>              needs;
+        std::vector<std::array<double, 7>> got[2];
+        for (int k = 0; k < 19; ++k) many.push_back(pairs[std::size_t(k % 8)]), needs.push_back({ k, true });
+        for (int way = 0; way < 2; ++way)
+        {
+            if (way) setenv("GMX5X_PLUMED_SEND", "apart", 1);
+            Contacts m(b.s, many, q);
+            unsetenv("GMX5X_PLUMED_SEND");
+            for (int step = 0; step < 3; ++step)
+            {
+                for (CardNeed& c : needs) c.fresh = step == 0;
+                m.ask(b.st, needs, step, false, step == 1), cudaStreamSynchronize(q), m.settle(b.st);
+                for (int k = 0; k < 19; ++k) got[way].push_back(m.value(k));
+            }
+            if (m.together_ != (way == 0) || m.launches_ < (way ? 0U : 9U)) got[way].clear();
+        }
+        tell(got[0].size() == 57 && got[0] == got[1], "19 variables in three launches, one block sends the numbers or each its own: the same bits");
+        Contacts  m(b.s, { pairs[0] }, q);
+        const int lost = -1;
+        m.ask(b.st, { { 0, true } }, 0, false, true), cudaStreamSynchronize(q), m.settle(b.st);
+        cudaMemcpy(m.ready_, &lost, sizeof lost, cudaMemcpyHostToDevice);
+        m.ask(b.st, { { 0, false } }, 1, false, true), cudaStreamSynchronize(q);
+        std::string says = "nothing";
+        try { m.settle(b.st); }
+        catch (const std::runtime_error& e) { says = e.what(); }
+        m.renew(), m.ask(b.st, { { 0, false } }, 2, false, true), cudaStreamSynchronize(q), m.settle(b.st);
+        std::snprintf(line, sizeof line, "a block gets lost: %s; and all is well after renew()", says.c_str());
+        tell(says.find("hasn't sent") != std::string::npos && b.flags() == 0, line);
     }
 
     // what the card doesn't take

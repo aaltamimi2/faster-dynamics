@@ -20,6 +20,7 @@
 
 #include "kira_v79_common.cuh"
 #include "kira_v79_motion.hpp"
+#include "kira_v79_pull.cuh"
 #include "kira_v79_restraints.cuh"
 #include "kira_v79_sites.cuh"
 #include "kira_v79_tie.cuh"
@@ -39,10 +40,14 @@ struct UpdateDev
     const BlockHead* blocks  = nullptr;
     const LaneRow*   lanes   = nullptr;
     const BlockSite* rows    = nullptr;
-    const TermRow*   terms   = nullptr;
+    const TermRow*   terms   = nullptr; // or
+    const ShortRow*    shortTerms = nullptr;
+    const TermNumbers* numbers    = nullptr;
     const Tether*    tethers = nullptr;
     const uint16_t*  where   = nullptr;
     const float*     weights = nullptr;
+    const BeadPull*  pulls   = nullptr; // [kPlaces] for each block
+    const float4*    onGroup = nullptr; // forces on the pull groups, see pullForces()
     // networks, NetworkPlan
     const PatchHead*     patches   = nullptr;
     const PatchCons*     cons      = nullptr;
@@ -63,7 +68,7 @@ struct UpdateDev
     {
         nBlocks = int(p.blocks.size()), nPatches = int(p.networks.patches.size()), nNetwork = int(p.networks.network.size());
         most = kBlockForce / float(p.pushes + 1);
-        blocks = a.upload(p.blocks), lanes = a.upload(p.lanes), rows = a.upload(p.rows), terms = a.upload(p.terms), tethers = a.upload(p.tethers), where = a.upload(p.where), weights = a.upload(p.weights);
+        blocks = a.upload(p.blocks), lanes = a.upload(p.lanes), rows = a.upload(p.rows), terms = a.upload(p.terms), shortTerms = a.upload(p.shortTerms), numbers = a.upload(p.numbers), tethers = a.upload(p.tethers), where = a.upload(p.where), weights = a.upload(p.weights), pulls = a.upload(p.pulls);
         patches = a.upload(p.networks.patches), cons = a.upload(p.networks.cons), couplings = a.upload(p.networks.couplings), beads = a.upload(p.networks.beads), lists = a.upload(p.networks.lists);
         for (const PatchHead& h : p.networks.patches) triangles = triangles || h.triangles > 0;
         for (std::size_t d = 0; d < 3; ++d) common[d] = p.common[d];
@@ -75,13 +80,17 @@ struct UpdateDev
 #ifdef __CUDACC__
 // ----------------------------------------------------------------------------------------------------------- one bead
 constexpr uint32_t kFrozenAny = 7u * bead::kFrozenX;
+constexpr int kBeadsEach = 2;                                    // plain beads that a thread moves in a launch that has blocks of molecules, too. With 4 some small boxes were 1 to 3 % slower (RTX 4000 SFF Ada)
+constexpr int kMostMoved = kBeadsEach > 2 ? kBeadsEach : 2;      // a thread of a block of molecules moves two
+template<int N>
 struct Moved // beads that a thread has moved, for the sums; tc -1: none
 {
-    Vec<float> v[2];
-    float      mass[2];
-    int        tc[2], com[2];
+    Vec<float> v[N];
+    float      mass[N];
+    int        tc[N], com[N];
 };
-__device__ __forceinline__ void take(Moved& m, int a, Vec<float> v, float inverseMass, uint32_t word)
+template<int N>
+__device__ __forceinline__ void take(Moved<N>& m, int a, Vec<float> v, float inverseMass, uint32_t word)
 {
     m.v[a] = v, m.mass[a] = inverseMass > 0.0f ? 1.0f / inverseMass : 0.0f, m.tc[a] = bead::tcGroup(word), m.com[a] = bead::comGroup(word);
 }
@@ -304,6 +313,24 @@ struct BlockShared
     int     wide;                    // 1: some forces were too large for that and have gone to State::f
 };
 __device__ __forceinline__ const int* slotsOfBlock(const UpdateDev& U) { return U.slots + std::size_t(blockIdx.x) * kAllPlaces; } // -1: nobody
+// On plain steps a thread keeps the row and the bead word of its site where the forces on its own three places were: once it has read them, nobody else needs those
+__device__ __forceinline__ void keepSite(BlockShared& sm, int t, const BlockSite& r, float word)
+{
+    const uint32_t all[8] = { r.at[0] | uint32_t(r.at[1]) << 16, r.at[2] | uint32_t(r.at[3]) << 16, r.kind | uint32_t(r.level) << 8 | uint32_t(r.count) << 16 | uint32_t(r.curved) << 24, uint32_t(r.first),
+                              __float_as_uint(r.p[0]), __float_as_uint(r.p[1]), __float_as_uint(r.p[2]), __float_as_uint(word) };
+    KIRA_UNROLL
+    for (int n = 0; n < 8; ++n) sm.force[n / 3][t + n % 3 * kUpdateBlock] = int(all[n]);
+}
+__device__ __forceinline__ float keptSite(const BlockShared& sm, int t, BlockSite& r) // returns the bead word
+{
+    uint32_t all[8];
+    KIRA_UNROLL
+    for (int n = 0; n < 8; ++n) all[n] = uint32_t(sm.force[n / 3][t + n % 3 * kUpdateBlock]);
+    r.at[0] = uint16_t(all[0]), r.at[1] = uint16_t(all[0] >> 16), r.at[2] = uint16_t(all[1]), r.at[3] = uint16_t(all[1] >> 16);
+    r.kind = uint8_t(all[2]), r.level = uint8_t(all[2] >> 8), r.count = uint8_t(all[2] >> 16), r.curved = uint8_t(all[2] >> 24);
+    r.first = int32_t(all[3]), r.p[0] = __uint_as_float(all[4]), r.p[1] = __uint_as_float(all[5]), r.p[2] = __uint_as_float(all[6]);
+    return __uint_as_float(all[7]);
+}
 struct PushInBlock
 {
     BlockShared&     sm;
@@ -329,6 +356,13 @@ struct BeadsInBlock // of a term
     __device__ __forceinline__ Vec<float> apart(uint4 a, uint4 b) const { return unpacked<Tilted>(a, b, step, st.tilt); }
     __device__ __forceinline__ void push(int m, Vec<float> f) const { give(row.a[m], f); }
 };
+__device__ __forceinline__ TermRow longRow(const UpdateDev& U, const ShortRow& r)
+{
+    const TermNumbers& n = U.numbers[r.last >> 16];
+    const float4       a = *reinterpret_cast<const float4*>(n.p);
+    const float2       b = *reinterpret_cast<const float2*>(n.p + 4);
+    return { { uint16_t((r.first & 1023u) | (r.last >> 10 & 63u) << 10), uint16_t(r.first >> 10 & 1023u), uint16_t(r.first >> 20 & 1023u), uint16_t(r.last & 1023u) }, { a.x, a.y, a.z, a.w, b.x, b.y } };
+}
 struct SiteInBlock : BlockSite
 {
     const BlockShared& sm;
@@ -439,11 +473,20 @@ __device__ __forceinline__ void holdWarp(const LaneRow& L, const State& st, cons
     if (L.sqrtmu > 0.0f) hold.count<Full>(d, st, k, U.invdt, vir, deviation);
     v = move(v, hold.kick(U.invdt));
 }
+// A bead's force and its share of the force on its group, as centreForcesKernel adds it
+__device__ __forceinline__ Vec<float> pushed(const GroupShare& a, const GroupForces& G, Vec<float> f)
+{
+    if (a.group < 0 || !(G.some >> a.group & 1U)) return f;
+    const Two none{ 0.0f, 0.0f };
+    return { f.x + (none + a.weight * G.force[a.group][0]).hi, f.y + (none + a.weight * G.force[a.group][1]).hi, f.z + (none + a.weight * G.force[a.group][2]).hi };
+}
+
 // Everything that a step does for the molecules of a block; all its threads. A thread has a bead at its first place, which may have constraints, one without constraints at the
 // second and a site at the third. m: what the sums need of the first two. Returns false if a new place can't be right.
 // Full: with everything that some steps want on top. The order saves registers: bonded terms before anything else is loaded, and what the sites need is read again after the constraints.
-template<bool Full, bool Tilted, bool Ties>
-__device__ __forceinline__ bool moveBlock(const State& st, const Step& k, const UpdateDev& U, const float* __restrict__ lambda, const float* __restrict__ friction, Moved& m)
+// Pulled: it adds the forces of pulling, too, which the launch of the terms has left for each group. Pushed: and those on groups of beads that the host has sent along
+template<bool Full, bool Tilted, bool Ties, bool Pulled, bool Pushed>
+__device__ __forceinline__ bool moveBlock(const State& st, const Step& k, const UpdateDev& U, const GroupForces& G, const float* __restrict__ lambda, const float* __restrict__ friction, Moved<kMostMoved>& m)
 {
     __shared__ BlockShared sm;
     const int         t = int(threadIdx.x);
@@ -462,21 +505,29 @@ __device__ __forceinline__ bool moveBlock(const State& st, const Step& k, const 
     for (int e = 0; e < 3; ++e) sm.force[0][t + e * kUpdateBlock] = sm.force[1][t + e * kUpdateBlock] = sm.force[2][t + e * kUpdateBlock] = 0;
     if (t == 0) sm.wide = 0;
     if constexpr (Ties)
-        if (const int first = U.blocks[blockIdx.x].firstBundle, count = U.blocks[blockIdx.x].nBundles; count > 0)
+    {
+        const bool brief = U.numbers != nullptr;
+        ShortRow   now{}, next{}; // next: of the round after this one, so that nobody waits for it then
+        if (brief) now = U.shortTerms[std::size_t(blockIdx.x) * kUpdateBlock + t];
+        const int first = U.blocks[blockIdx.x].firstBundle, count = U.blocks[blockIdx.x].nBundles;
+        // The slots, the first row and the head shall be on their way together. ptxas would move the first two into the branch, where they'd wait for the head, so the branch asks for them, too
+        constexpr uint32_t kNever = ~1u; // no slot and no row is that
+        if ((count > 0) | (slot[0] == kNever) | (slot[1] == kNever) | (slot[2] == kNever) | (now.last == kNever))
         {
+            const int end = 32 * (first + count);
+            int       n   = 32 * (first + (t >> 5)) + (t & 31);
+            if (brief && n + kUpdateBlock < end) next = U.shortTerms[n + kUpdateBlock];
+            uint4 p[3];
             KIRA_UNROLL
             for (int e = 0; e < 3; ++e)
-                if (slot[e] != kNobody)
-                {
-                    const uint4 p = st.p[slot[e]];
-                    sm.p[0][t + e * kUpdateBlock] = p.x, sm.p[1][t + e * kUpdateBlock] = p.y, sm.p[2][t + e * kUpdateBlock] = p.z;
-                }
+                if (slot[e] != kNobody) p[e] = st.p[slot[e]];
+            TermRow q = kEmptyRow;
+            if (n < end) q = brief ? longRow(U, now) : U.terms[n];
+            KIRA_UNROLL
+            for (int e = 0; e < 3; ++e)
+                if (slot[e] != kNobody) sm.p[0][t + e * kUpdateBlock] = p[e].x, sm.p[1][t + e * kUpdateBlock] = p[e].y, sm.p[2][t + e * kUpdateBlock] = p[e].z;
             const float3 len = edges(st.box), step = make_float3(len.x * 0x1p-32f, len.y * 0x1p-32f, len.z * 0x1p-32f);
             TermSums     sums = {};
-            const int    end = 32 * (first + count);
-            int          n   = 32 * (first + (t >> 5)) + (t & 31);
-            TermRow      q   = kEmptyRow;
-            if (n < end) q = U.terms[n]; // together with the places
             __syncthreads();
             while (n < end)
             {
@@ -484,7 +535,10 @@ __device__ __forceinline__ bool moveBlock(const State& st, const Step& k, const 
                 q.a[0] &= 1023;
                 if (kind != kNoTerm) tie<Full, false>(Kind(kind), beadsOf(Kind(kind)), q.p, BeadsInBlock<Tilted>{ sm, st, step, q, push }, sums, Full && k.couple.pressure);
                 n += kUpdateBlock;
-                if (n < end) q = U.terms[n];
+                if (n >= end) break;
+                now = next;
+                if (brief && n + kUpdateBlock < end) next = U.shortTerms[n + kUpdateBlock];
+                q = brief ? longRow(U, now) : U.terms[n];
             }
             if (Full)
             {
@@ -493,6 +547,7 @@ __device__ __forceinline__ bool moveBlock(const State& st, const Step& k, const 
             }
             if (sums.flags) atomicOr(&st.acc->flags, uint32_t(kGeometry));
         }
+    }
     if (Ties) __syncthreads(); // in blocks without terms, too: the head must not be merged with the one above
 
     // ---- the beads, and the forces of the sites on their parents
@@ -502,8 +557,20 @@ __device__ __forceinline__ bool moveBlock(const State& st, const Step& k, const 
     const bool      booked = Full && k.couple.pressure && (tied || (Ties && h.nBundles > 0) || (spread && h.curved));
     if (Ties) find(); // again, instead of keeping them in registers
     float4     x4[3], v4[2];
-    Vec<float> f[3];
+    Vec<float> f[3], onGroup[2];
+    BeadPull   share[2];
     Tether     tether[2];
+    if constexpr (Pulled)
+    {
+        KIRA_UNROLL
+        for (int e = 0; e < 2; ++e) share[e] = U.pulls[std::size_t(blockIdx.x) * kPlaces + t + e * kUpdateBlock];
+    }
+    GroupShare part[2];
+    if constexpr (Pushed)
+    {
+        KIRA_UNROLL
+        for (int e = 0; e < 2; ++e) part[e] = G.shares[std::size_t(blockIdx.x) * kPlaces + t + e * kUpdateBlock];
+    }
     KIRA_UNROLL
     for (int e = 0; e < 3; ++e)
     {
@@ -514,15 +581,39 @@ __device__ __forceinline__ bool moveBlock(const State& st, const Step& k, const 
         if (e < 2) v4[e] = st.v[slot[e]];
         if (e < 2 && tied) tether[e] = U.tethers[h.firstTether + t + e * kUpdateBlock];
     }
+    if constexpr (Pulled)
+    {
+        KIRA_UNROLL
+        for (int e = 0; e < 2; ++e) onGroup[e] = share[e].group >= 0 ? xyz(U.onGroup[share[e].group]) : Vec<float>{ 0.0f, 0.0f, 0.0f };
+    }
     LaneRow   L{};
     BlockSite row{};
     if (held && !Full) L = U.lanes[h.firstLane + t];
     if (spread && t < h.nRows) row = U.rows[h.firstRow + t];
+    if constexpr (Pulled) // the first force on top of what comes from memory, as in pullKernel
+    {
+        KIRA_UNROLL
+        for (int e = 0; e < 2; ++e)
+            if (share[e].group >= 0) f[e] = fused(share[e].weight, onGroup[e], f[e]);
+    }
+    if constexpr (Pushed) // the same: launch 7 comes before the forces that ride here
+    {
+        KIRA_UNROLL
+        for (int e = 0; e < 2; ++e) f[e] = pushed(part[e], G, f[e]);
+    }
     const Around box   = aroundOf(st);
     const auto   show  = [&](int e, Vec<float> x) { sm.x[t + e * kUpdateBlock] = x; };
     const auto   sumOf = [&](int e) { // from all sides
-        const int        place = t + e * kUpdateBlock;
-        const Vec<float> own   = sm.wide ? xyz(st.f[slot[e]]) : f[e];
+        const int  place = t + e * kUpdateBlock;
+        Vec<float> own   = f[e];
+        if (sm.wide)
+        {
+            own = xyz(st.f[slot[e]]);
+            if constexpr (Pulled)
+                if (const BeadPull a = e < 2 ? U.pulls[std::size_t(blockIdx.x) * kPlaces + place] : BeadPull{ 0.0f, -1 }; a.group >= 0) own = fused(a.weight, xyz(U.onGroup[a.group]), own);
+            if constexpr (Pushed)
+                if (e < 2) own = pushed(G.shares[std::size_t(blockIdx.x) * kPlaces + place], G, own);
+        }
         return fused(0x1p-11f, Vec<float>{ float(sm.force[0][place]), float(sm.force[1][place]), float(sm.force[2][place]) }, own);
     };
     if (tied)
@@ -563,6 +654,8 @@ __device__ __forceinline__ bool moveBlock(const State& st, const Step& k, const 
     KIRA_UNROLL
     for (int e = 0; e < 2; ++e)
         if (slot[e] != kNobody && given) f[e] = sumOf(e);
+    const bool keeps = !Full && spread; // with sums their places are taken
+    if (keeps && t < h.nRows) keepSite(sm, t, row, x4[2].w);
     if (slot[1] != kNobody)
     {
         const uint32_t word = __float_as_uint(x4[1].w);
@@ -593,7 +686,12 @@ __device__ __forceinline__ bool moveBlock(const State& st, const Step& k, const 
         __syncthreads();
         row       = BlockSite{};
         float4 at = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
-        if (t < h.nRows) row = U.rows[h.firstRow + t], at = st.x[slot[2]];
+        if (t < h.nRows && keeps)
+        {
+            const Vec<float> old = sm.x[t + 2 * kUpdateBlock];
+            at = make_float4(old.x, old.y, old.z, keptSite(sm, t, row));
+        }
+        else if (t < h.nRows) row = U.rows[h.firstRow + t], at = st.x[slot[2]];
         for (int level = 1;; ++level)
         {
             if (row.level == level)
@@ -618,48 +716,72 @@ __device__ __forceinline__ bool moveBlock(const State& st, const Step& k, const 
     return good;
 }
 
+// Beads that nothing holds, and those of large networks, which networkKernel has moved already. All blocks of a launch get the registers that blocks of molecules need, so only two of them fit on a
+// multiprocessor at a time. With one bead for each thread they would do little but wait for memory and keep others out: all beads of a thread are on their way together
+template<bool Full, bool Tilted, int Each, int N>
+__device__ __forceinline__ bool plainBlock(const State& st, const Step& k, const UpdateDev& U, int block, const float* __restrict__ lambda, const float* __restrict__ friction, Moved<N>& m)
+{
+    const bool network = block >= U.nPlain;
+    const int  first   = (network ? block - U.nPlain : block) * (kUpdateBlock * Each) + int(threadIdx.x);
+    int        slot[Each]; // -1: none, or another block moves it
+    float4     x4[Each], v4[Each];
+    Vec<float> f[Each];
+    KIRA_UNROLL
+    for (int e = 0; e < Each; ++e)
+    {
+        const int i = first + e * kUpdateBlock;
+        slot[e] = -1, x4[e] = v4[e] = make_float4(0.0f, 0.0f, 0.0f, 0.0f), f[e] = { 0.0f, 0.0f, 0.0f };
+        if (network && i < U.nNetwork) slot[e] = U.network[i], x4[e] = U.newX[i], v4[e] = U.newV[i];
+        if (!network && i < st.n) slot[e] = i, x4[e] = st.x[i];
+    }
+    if (!network)
+    {
+        KIRA_UNROLL
+        for (int e = 0; e < Each; ++e)
+        {
+            if (slot[e] >= 0 && bead::owner(__float_as_uint(x4[e].w)) != kOwnerPlain) slot[e] = -1;
+            if (slot[e] >= 0) v4[e] = st.v[slot[e]], f[e] = xyz(st.f[slot[e]]);
+        }
+    }
+    const Packer packer = makePacker(st.box, st.tilt);
+    bool         good   = true;
+    KIRA_UNROLL
+    for (int e = 0; e < Each; ++e)
+    {
+        if (slot[e] < 0) continue;
+        const uint32_t word = __float_as_uint(x4[e].w);
+        Vec<float>     x = xyz(x4[e]), v = xyz(v4[e]);
+        if (!network) leap<Full>(x, v, f[e], v4[e].w, word, k, U.dt, lambda, friction);
+        good = store<Tilted>(st, uint32_t(slot[e]), x, word, v, v4[e].w, packer) && good;
+        if (Full) take(m, e, v, v4[e].w, word);
+    }
+    return good;
+}
+
 enum Blocks : int // that a launch has
 {
     kNoBlocks,       // every bead moves by itself
     kWholeMolecules, // and blocks for constraints and sites
-    kWithTerms       // that do their bonded terms as well
+    kWithTerms,      // that do their bonded terms as well
+    kWithPull,       // and add the forces of pulling
+    kWithGroups      // or those on groups of beads
 };
 template<bool Full, bool Tilted, int With>
-__global__ void __launch_bounds__(kUpdateBlock) updateKernel(const State st, const Step k, const UpdateDev U, const float* __restrict__ lambda, const float* __restrict__ friction)
+__device__ __forceinline__ void updateBlock(const State& st, const Step& k, const UpdateDev& U, const GroupForces& G, const float* __restrict__ lambda, const float* __restrict__ friction)
 {
-    const int block = int(blockIdx.x), t = int(threadIdx.x);
-    Moved     m;
-    bool      good = true;
-    m.tc[0] = m.tc[1] = -1;
+    constexpr int kEach = With == kNoBlocks ? 1 : kBeadsEach, kMoved = With == kNoBlocks ? 1 : kMostMoved;
+    const int     block = int(blockIdx.x);
+    Moved<kMoved> m;
+    bool          good = true;
+    KIRA_UNROLL
+    for (int a = 0; a < kMoved; ++a) m.tc[a] = -1;
     if (With != kNoBlocks && block < U.nBlocks)
     {
-        if constexpr (With != kNoBlocks) good = moveBlock<Full, Tilted, With == kWithTerms>(st, k, U, lambda, friction, m);
+        if constexpr (With != kNoBlocks) good = moveBlock<Full, Tilted, (With >= kWithTerms), With == kWithPull, With == kWithGroups>(st, k, U, G, lambda, friction, m);
     }
     else
     {
-        const int  rest = block - U.nBlocks, i = (rest < U.nPlain ? rest : rest - U.nPlain) * kUpdateBlock + t;
-        int        slot = -1;
-        float4     x4, v4;
-        Vec<float> x, v;
-        if (rest < U.nPlain)
-        {
-            if (i < st.n)
-            {
-                x4 = st.x[i];
-                if (bead::owner(__float_as_uint(x4.w)) == kOwnerPlain)
-                {
-                    slot = i, v4 = st.v[i];
-                    x = xyz(x4), v = xyz(v4);
-                    leap<Full>(x, v, xyz(st.f[i]), v4.w, __float_as_uint(x4.w), k, U.dt, lambda, friction);
-                }
-            }
-        }
-        else if (i < U.nNetwork) slot = U.network[i], x4 = U.newX[i], v4 = U.newV[i], x = xyz(x4), v = xyz(v4);
-        if (slot >= 0)
-        {
-            good = store<Tilted>(st, slot, x, __float_as_uint(x4.w), v, v4.w, makePacker(st.box, st.tilt));
-            if (Full) take(m, 0, v, v4.w, __float_as_uint(x4.w));
-        }
+        good = plainBlock<Full, Tilted, kEach>(st, k, U, block - U.nBlocks, lambda, friction, m);
     }
     if (!good) atomicOr(&st.acc->flags, uint32_t(kNonFinite));
     if constexpr (Full)
@@ -669,7 +791,7 @@ __global__ void __launch_bounds__(kUpdateBlock) updateKernel(const State st, con
         {
             float sum[6] = {};
             KIRA_UNROLL
-            for (int a = 0; a < 2; ++a)
+            for (int a = 0; a < kMoved; ++a)
                 if (m.tc[a] == g) addVirial(sum, m.v[a], (-m.mass[a]) * m.v[a]); // 1/2 m v v
             blockSum<6, kUpdateBlock>(sum, [&](int n, float s) { addExactly(&st.acc->sums.kinetic[g][n], double(s)); });
             __syncthreads();
@@ -678,12 +800,22 @@ __global__ void __launch_bounds__(kUpdateBlock) updateKernel(const State st, con
         {
             float sum[4] = {};
             KIRA_UNROLL
-            for (int a = 0; a < 2; ++a)
+            for (int a = 0; a < kMoved; ++a)
                 if (m.tc[a] >= 0 && m.com[a] == g) sum[0] = fmaf(m.mass[a], m.v[a].x, sum[0]), sum[1] = fmaf(m.mass[a], m.v[a].y, sum[1]), sum[2] = fmaf(m.mass[a], m.v[a].z, sum[2]), sum[3] += m.mass[a];
             blockSum<4, kUpdateBlock>(sum, [&](int n, float s) { addExactly(&st.acc->sums.com[g][n], double(s)); });
             __syncthreads();
         }
     }
+}
+template<bool Full, bool Tilted, int With>
+__global__ void __launch_bounds__(kUpdateBlock) updateKernel(const State st, const Step k, const UpdateDev U, const float* __restrict__ lambda, const float* __restrict__ friction)
+{
+    updateBlock<Full, Tilted, With>(st, k, U, GroupForces{}, lambda, friction);
+}
+template<bool Full>
+__global__ void __launch_bounds__(kUpdateBlock) updateAndPushKernel(const State st, const Step k, const UpdateDev U, const GroupForces G, const float* __restrict__ lambda, const float* __restrict__ friction)
+{
+    updateBlock<Full, false, kWithGroups>(st, k, U, G, lambda, friction);
 }
 #endif // __CUDACC__
 
@@ -695,7 +827,8 @@ class Update
 public:
     Update(const System& s, const Card& card)
     {
-        const kira::MotionPlan plan = kira::planMotion(s);
+        const kira::MotionPlan plan = kira::planMotion(s, card);
+        if (!kira::marksFit(s, plan)) throw std::logic_error("the beads are marked for another card: markBeads() has to get the card of the loop");
         dev_.upload(arrays_, plan), sites_.upload(arrays_, plan.sites);
         const std::size_t beads = slots_.add(plan.beadInput), inPatches = slots_.add(plan.networks.beadInput), network = slots_.add(plan.networks.network), parents = slots_.add(plan.sites.beads);
         slots_.upload(arrays_);
@@ -707,22 +840,32 @@ public:
         dev_.warn = float(turned * turned);
         dev_.nTc = s.coupling.nTc, dev_.nCom = s.coupling.nCom;
         const bool plain = std::any_of(s.word.begin(), s.word.end(), [](uint32_t w) { return bead::owner(w) == kira::kOwnerPlain; });
-        dev_.nPlain      = plain ? (s.size() + kira::kUpdateBlock - 1) / kira::kUpdateBlock : 0;
-        blocks_          = dev_.nBlocks + dev_.nPlain + (dev_.nNetwork + kira::kUpdateBlock - 1) / kira::kUpdateBlock;
+        const int perBlock = kira::kUpdateBlock * (dev_.nBlocks ? kira::kBeadsEach : 1); // as in updateKernel
+        dev_.nPlain      = plain ? (s.size() + perBlock - 1) / perBlock : 0;
+        blocks_          = dev_.nBlocks + dev_.nPlain + (dev_.nNetwork + perBlock - 1) / perBlock;
         siteBlocks_      = kira::blocksFor(std::size_t(sites_.groups), 128, 16 * std::max(1, card.sms));
         otherBlocks_     = kira::blocksFor(std::size_t(sites_.groups - sites_.riding), 128, 16 * std::max(1, card.sms));
         ties_            = plan.nRiding > 0;
+        pulls_           = !plan.pulls.empty();
+        // Sites that no block moves give their forces to their parents before the update, but after PLUMED's: with those in the update the sums would round in another order
+        if (!s.box.tilted() && !pulls_ && !otherBlocks_)
+            for (std::size_t k = 0; k < plan.blocks.size() * std::size_t(kira::kPlaces); ++k) places_.push_back(plan.beadInput[k / std::size_t(kira::kPlaces) * std::size_t(kira::kAllPlaces) + k % std::size_t(kira::kPlaces)]);
+        if (pulls_) dev_.onGroup = kira::pullForces(*s.pull);
         path_ = "update=" + std::to_string(plan.held) + " constraints, " + std::to_string(dev_.nBlocks) + " blocks of molecules and " + std::to_string(dev_.nPatches) + " patches";
         if (sites_.groups) path_ += ", " + std::to_string(plan.rows.size()) + " sites ride";
-        if (ties_) path_ += ", " + std::to_string(plan.nRiding) + " bonded terms ride";
+        if (ties_) path_ += ", " + std::to_string(plan.nRiding) + " bonded terms ride" + (plan.shortTerms.empty() ? "" : " in short rows");
+        if (pulls_) path_ += ", pull forces ride";
         if (plan.nTethers) path_ += ", " + std::to_string(plan.nTethers) + " of them restraints";
         if (cudaDeviceSynchronize() != cudaSuccess) throw std::runtime_error("the constraints didn't get to the device");
         ++kira::updatesThatCarry; // last, because an Update that throws has no destructor
     }
     ~Update() { --kira::updatesThatCarry; }
     void remap(cudaStream_t q, const State& st) { slots_.remap(q, st); }
+    // GroupForces, forces on groups of beads that step() adds: the bead (input order) at each place that may have a share, -1: none. Empty: this update can't add any. And: does it on this step?
+    const std::vector<int>& places() const { return places_; }
+    bool                    carries(const Step& k) const { return !places_.empty() && kira::termsRide(k); }
     // lambda: [T groups], friction: [3], both on the device; read if the step asks for them
-    void step(cudaStream_t q, const State& st, const Step& k, const float* lambda, const float* friction)
+    void step(cudaStream_t q, const State& st, const Step& k, const float* lambda, const float* friction, const GroupForces& groups = {})
     {
         const bool full = k.scaleV || k.friction || k.energies || k.couple.kinetic || k.couple.pressure || k.couple.stopCom;
         if (dev_.nPatches)
@@ -730,7 +873,13 @@ public:
             if (full) kira::networkKernel<true><<<dev_.nPatches, kira::kNetworkBlock, 0, q>>>(st, k, dev_, lambda, friction);
             else kira::networkKernel<false><<<dev_.nPatches, kira::kNetworkBlock, 0, q>>>(st, k, dev_, lambda, friction);
         }
-        if (st.tilted) launch<true>(q, st, k, full, lambda, friction);
+        if (groups.shares)
+        {
+            if (!carries(k)) throw std::logic_error("this step of the update can't take forces on groups of beads");
+            if (full) kira::updateAndPushKernel<true><<<blocks_, kira::kUpdateBlock, 0, q>>>(st, k, dev_, groups, lambda, friction);
+            else kira::updateAndPushKernel<false><<<blocks_, kira::kUpdateBlock, 0, q>>>(st, k, dev_, groups, lambda, friction);
+        }
+        else if (st.tilted) launch<true>(q, st, k, full, lambda, friction);
         else launch<false>(q, st, k, full, lambda, friction);
         if (otherBlocks_) build<false>(q, st, sites_.riding, otherBlocks_);
     }
@@ -748,6 +897,7 @@ private:
     void launch(cudaStream_t q, const State& st, const Step& k, bool full, const float* lambda, const float* friction)
     {
         if (dev_.nBlocks == 0) launch<Tilted, kira::kNoBlocks>(q, st, k, full, lambda, friction);
+        else if (pulls_ && kira::termsRide(k)) launch<Tilted, kira::kWithPull>(q, st, k, full, lambda, friction);
         else if (ties_ && kira::termsRide(k)) launch<Tilted, kira::kWithTerms>(q, st, k, full, lambda, friction);
         else launch<Tilted, kira::kWholeMolecules>(q, st, k, full, lambda, friction);
     }
@@ -770,6 +920,8 @@ private:
     kira::SiteDev   sites_{};
     int             blocks_ = 0, siteBlocks_ = 0, otherBlocks_ = 0; // of the update; for all groups of sites; for those that don't ride
     bool            ties_ = false;                                  // some bonded terms ride
+    bool            pulls_ = false;                                 // pull forces ride
+    std::vector<int> places_;
     std::string     path_;
 };
 

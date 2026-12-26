@@ -2,7 +2,7 @@
 //
 //   pairsKernel   all pairs of two groups closer than the cutoff of the list, in the steps in which PLUMED would make a new list. No cells: 495 beads against 16,500
 //                 are 8 million distances, some microseconds every 10 or 20 steps
-//   ContactSums   the sums over the lists, and in steps with a pressure their derivatives by the box. Each block writes its share straight into the memory of the host.
+//   ContactSums   the sums over the lists, and in steps with a pressure their derivatives by the box. The block that is ready last sends them to the host, see Parcel.
 //                 Work for blocks of 128 threads, for up to kMostContacts variables: it shares a launch with the sums of the centres, see orion_v79_cards.cuh
 //   slopes        for the way back every bead has a sum, too: s'(r) d / r of all its pairs. PLUMED's force on the variable times this sum is the force on the bead, so nobody has
 //                 to go over the pairs again. ContactSums adds them up for each variable that had a force the last time; slopesKernel does it after PLUMED for one that hadn't
@@ -15,6 +15,7 @@
 #include "orion_v79_cv.hpp"
 
 #include <cfloat>
+#include <cstdlib>
 #include <stdexcept>
 #include <string>
 
@@ -57,43 +58,71 @@ __device__ __forceinline__ float3 placeOf(const State& st, int bead, float3 len,
     if (wrap) intoBox(q, len, st.tilt); // PLUMED gets the beads so if this step makes a new order
     return q;
 }
-// One block: 64 beads of the first group against 256 of the second, one bit per pair
+// One block: 64 beads of the first group against 256 of the second, one bit per pair. The 64 are measured from the middle of the box around them, and most beads of a large second
+// group are too far away from that box to look at any of the 64: neighbours in the input are neighbours in space, so whole warps have nothing to do.
 template<int = 0>
 __global__ void __launch_bounds__(kPairThreads) pairsKernel(const State st, const int* __restrict__ a, const int na, const int* __restrict__ b, const int nb, const PairRule rule,
                                                                const bool wrap, int2* __restrict__ list, const unsigned room, unsigned* __restrict__ count)
 {
-    __shared__ Place    row[kContactRow];
+    __shared__ Place    row[kContactRow]; // from the first of them, its nearest image
+    __shared__ float    low[3][kContactRow / 32], high[3][kContactRow / 32];
     __shared__ unsigned before[kPairThreads / 32 + 1];
-    const int           rows = (na + kContactRow - 1) / kContactRow, t = threadIdx.x;
+    const int           rows = (na + kContactRow - 1) / kContactRow, t = threadIdx.x, lane = t & 31;
     const int           firstA = (blockIdx.x % rows) * kContactRow, k = (blockIdx.x / rows) * kPairThreads + t, here = min(na - firstA, kContactRow);
     const bool          one = nb == 0; // pairs i < j of a single group
     if (one && firstA >= (blockIdx.x / rows + 1) * kPairThreads) return;
-    const float3 len = edges(st.box), inv = inverse(len);
-    if (t < here)
+    const float3 len = edges(st.box), inv = inverse(len), first = placeOf(st, a[firstA], len, wrap);
+    const auto   image = [&](float3 d) { return make_float3(fmaf(-len.x, rintf(d.x * inv.x), d.x), fmaf(-len.y, rintf(d.y * inv.y), d.y), fmaf(-len.z, rintf(d.z * inv.z), d.z)); };
+    if (t < kContactRow)
     {
-        const float3 p = placeOf(st, a[firstA + t], len, wrap);
-        row[t].x = p.x, row[t].y = p.y, row[t].z = p.z, row[t].bead = a[firstA + t];
+        float3 d = make_float3(0.0f, 0.0f, 0.0f); // the first bead itself
+        if (t < here)
+        {
+            const float3 p = placeOf(st, a[firstA + t], len, wrap);
+            d              = image(make_float3(p.x - first.x, p.y - first.y, p.z - first.z));
+            row[t].x = d.x, row[t].y = d.y, row[t].z = d.z, row[t].bead = a[firstA + t];
+        }
+        const float v[3] = { d.x, d.y, d.z };
+        for (int i = 0; i < 3; ++i)
+        {
+            float l = v[i], h = v[i];
+            for (int o = 16; o; o /= 2) l = fminf(l, __shfl_xor_sync(~0u, l, o)), h = fmaxf(h, __shfl_xor_sync(~0u, h, o));
+            if (lane == 0) low[i][t / 32] = l, high[i][t / 32] = h;
+        }
     }
     __syncthreads();
+    const float3 lo = make_float3(fminf(low[0][0], low[0][1]), fminf(low[1][0], low[1][1]), fminf(low[2][0], low[2][1]));
+    const float3 hi = make_float3(fmaxf(high[0][0], high[0][1]), fmaxf(high[1][0], high[1][1]), fmaxf(high[2][0], high[2][1]));
+    const float3 mid = make_float3(0.5f * (lo.x + hi.x), 0.5f * (lo.y + hi.y), 0.5f * (lo.z + hi.z)), half = make_float3(0.5f * (hi.x - lo.x), 0.5f * (hi.y - lo.y), 0.5f * (hi.z - lo.z));
+    // Is the image nearest to the middle of the row also the nearest one of each of the 64, as far as they are near enough to count? Otherwise each pair looks for its own
+    const float reach = sqrtf(rule.maybe) + 1e-3f;
+    const bool  same  = half.x + reach < 0.5f * len.x && half.y + reach < 0.5f * len.y && half.z + reach < 0.5f * len.z;
     unsigned long long hits = 0;
     int                bead = -1;
     if (k < (one ? na : nb))
     {
         bead           = one ? a[k] : b[k];
         const float3 q = placeOf(st, bead, len, wrap);
-        for (int i = 0; i < here; ++i)
+        float3       e = image(make_float3(q.x - first.x - mid.x, q.y - first.y - mid.y, q.z - first.z - mid.z));
+        const float3 g = make_float3(fmaxf(fabsf(e.x) - half.x, 0.0f), fmaxf(fabsf(e.y) - half.y, 0.0f), fmaxf(fabsf(e.z) - half.z, 0.0f));
+        if (!same || fmaf(g.x, g.x, fmaf(g.y, g.y, g.z * g.z)) < rule.maybe)
         {
-            const Place p = row[i];
-            float        x = q.x - p.x, y = q.y - p.y, z = q.z - p.z;
-            x = fmaf(-len.x, rintf(x * inv.x), x), y = fmaf(-len.y, rintf(y * inv.y), y), z = fmaf(-len.z, rintf(z * inv.z), z);
-            const float r2 = fmaf(x, x, fmaf(y, y, z * z));
-            if (!(r2 < rule.maybe) || (one ? firstA + i >= k : p.bead == bead)) continue;
-            if (r2 >= rule.sure)
+            e = make_float3(e.x + mid.x, e.y + mid.y, e.z + mid.z);
+            for (int i = 0; i < here; ++i)
             {
-                const double X = apart(p.x, q.x, double(len.x)), Y = apart(p.y, q.y, double(len.y)), Z = apart(p.z, q.z, double(len.z));
-                if (!(X * X + Y * Y + Z * Z <= rule.cut2)) continue;
+                const Place p = row[i];
+                float3      d = make_float3(e.x - p.x, e.y - p.y, e.z - p.z);
+                if (!same) d = image(d);
+                const float r2 = fmaf(d.x, d.x, fmaf(d.y, d.y, d.z * d.z));
+                if (!(r2 < rule.maybe) || (one ? firstA + i >= k : p.bead == bead)) continue;
+                if (r2 >= rule.sure)
+                {
+                    const float3 o = placeOf(st, p.bead, len, wrap);
+                    const double X = apart(o.x, q.x, double(len.x)), Y = apart(o.y, q.y, double(len.y)), Z = apart(o.z, q.z, double(len.z));
+                    if (!(X * X + Y * Y + Z * Z <= rule.cut2)) continue;
+                }
+                hits |= 1ull << i;
             }
-            hits |= 1ull << i;
         }
     }
     // places in the list: one atomic per block
@@ -132,8 +161,7 @@ struct ContactPart // one variable in a launch
 {
     Contact    c;
     PairSpan   span;
-    long long* out;         // in the memory of the host: a number per block for the sum, then for each derivative
-    unsigned*  countOut;    // there, too: length of the list
+    long long* out;         // length of the list, then a number per block for the sum, and for each derivative
     int        blocks, end; // its blocks, and the blocks up to its end
     float      shrink;      // its slopes are whole numbers of 2^-kSlopeBits / shrink
     unsigned long long* slopes; // [3 * beads], by the number of the bead in the input; null: nobody wants them
@@ -157,20 +185,34 @@ __device__ __forceinline__ void separation(const State& st, int2 pair, float3 le
     d[0] = apart(p.x, q.x, len.x, inv.x), d[1] = apart(p.y, q.y, len.y, inv.y), d[2] = apart(p.z, q.z, len.z, inv.z);
     r2   = square(d[0]) + square(d[1]) + square(d[2]);
 }
-__device__ __forceinline__ void addSlopes(const State& st, const ContactPart& p, int2 pair, const Two (&d)[3], float ds)
+// The slopes of a pair, as whole numbers: in every order their sums have the same bits
+__device__ __forceinline__ void slopesOf(const State& st, const ContactPart& p, const Two (&d)[3], float ds, long long (&w)[3])
 {
     for (int i = 0; i < 3; ++i)
     {
         const float f = product(ds, d[i].hi) * p.shrink;
-        if (!(fabsf(f) < 4194304.0f)) // 2^(62 - kSlopeBits); shrink keeps even the sum of all pairs below
+        if (fabsf(f) < 4194304.0f) w[i] = whole<kSlopeBits>(Two{ f, 0.0f }); // 2^(62 - kSlopeBits); shrink keeps even the sum of all pairs below
+        else atomicOr(&st.acc->flags, uint32_t(kNonFinite));
+    }
+}
+// Adds the slopes of the pairs that a warp has; all its lanes come here, those without a pair with zeros and bead -1. The list has the pairs of a bead of the smaller group one behind the other, and
+// all blocks want these few beads. So each such run of pairs is added up first: one atomic for up to 32 pairs
+__device__ __forceinline__ void addSlopes(const ContactPart& p, int2 pair, const long long (&w)[3])
+{
+    const unsigned lane  = threadIdx.x & 31;
+    const int      above = __shfl_up_sync(~0u, pair.y, 1);
+    const unsigned heads = __ballot_sync(~0u, lane == 0 || above != pair.y);
+    const unsigned later = heads & (0xfffffffeu << lane), last = later ? unsigned(__ffs(int(later))) - 2u : 31u; // of my run
+    for (int i = 0; i < 3; ++i)
+    {
+        if (w[i]) atomicAdd(p.slopes + 3 * std::size_t(pair.x) + i, (unsigned long long)(-w[i]));
+        long long sum = w[i]; // from my lane to the end of the run
+        for (unsigned o = 1; o < 32; o *= 2)
         {
-            atomicOr(&st.acc->flags, uint32_t(kNonFinite));
-            continue;
+            const long long more = __shfl_down_sync(~0u, sum, o);
+            if (lane + o <= last) sum += more;
         }
-        const long long w = whole<kSlopeBits>(Two{ f, 0.0f });
-        if (w == 0) continue;
-        atomicAdd(p.slopes + 3 * std::size_t(pair.y) + i, (unsigned long long)(w));
-        atomicAdd(p.slopes + 3 * std::size_t(pair.x) + i, (unsigned long long)(-w));
+        if ((heads >> lane & 1) && sum) atomicAdd(p.slopes + 3 * std::size_t(pair.y) + i, (unsigned long long)(sum));
     }
 }
 template<bool Slow> // Slow: some functions of this launch need FP64
@@ -212,40 +254,104 @@ struct ContactSums
         __shared__ long long shared[N * (kContactThreads / 32)];
         const ContactPart&   p    = of.part[of.find(block)];
         const PairSpan       span = p.span;
-        const unsigned       all = *span.count, n = min(all, span.room);
+        const unsigned       all = *span.count, n = min(all, span.room), lane = threadIdx.x & 31;
         const float3         len = edges(st.box), inv = inverse(len);
         int64_t              v[N];
         for (int i = 0; i < N; ++i) v[i] = 0;
         for (int j = 0; j < span.perThread; ++j)
         {
             const unsigned k = (unsigned(block) * span.perThread + j) * kContactThreads + threadIdx.x;
-            if (k >= n) break;
-            const int2 pair = span.list[k];
-            Two        d[3], r2, s;
-            float      ds;
-            separation(st, pair, len, inv, wrap, d, r2);
-            valueOf<Slow>(p.c, r2, s, ds);
-            v[0] += whole<kSumBits>(s);
-            if (p.slopes) addSlopes(st, p, pair, d, ds);
-            if (Box)
+            if (k - lane >= n) break; // a warp together, see addSlopes()
+            int2      pair = make_int2(-1, -1);
+            long long w[3] = { 0, 0, 0 };
+            if (k < n)
             {
-                const float x = d[0].hi, y = d[1].hi, z = d[2].hi;
-                const float w[6] = { x * x, y * y, z * z, x * y, x * z, y * z };
-                for (int i = 0; i < 6; ++i) v[Box ? 1 + i : 0] += whole<kBoxBits>(Two{ product(-ds, w[i]), 0.0f });
+                pair = span.list[k];
+                Two   d[3], r2, s;
+                float ds;
+                separation(st, pair, len, inv, wrap, d, r2);
+                valueOf<Slow>(p.c, r2, s, ds);
+                v[0] += whole<kSumBits>(s);
+                if (p.slopes) slopesOf(st, p, d, ds, w);
+                if (Box)
+                {
+                    const float x = d[0].hi, y = d[1].hi, z = d[2].hi;
+                    const float q[6] = { x * x, y * y, z * z, x * y, x * z, y * z };
+                    for (int i = 0; i < 6; ++i) v[Box ? 1 + i : 0] += whole<kBoxBits>(Two{ product(-ds, q[i]), 0.0f });
+                }
             }
+            if (p.slopes) addSlopes(p, pair, w);
         }
         sumOfBlock(v, shared);
-        if (threadIdx.x < N) p.out[threadIdx.x * p.blocks + block] = v[0];
-        if (block == 0 && threadIdx.x == 0) *p.countOut = all;
+        if (threadIdx.x < N) p.out[1 + threadIdx.x * p.blocks + block] = v[0];
+        if (block == 0 && threadIdx.x == 0) p.out[0] = all;
+    }
+};
+// What a launch has found out for the host. Its blocks leave their numbers in the memory of the card, and the one that is ready last sends all of them, in whole lines of 128 bytes. If each
+// block writes its few numbers into the memory of the host by itself, that takes longer than all the sums: 12 us instead of 4 behind an RTX 4080 in a PC, 60 us in a server (measured)
+struct Parcel
+{
+    static constexpr int kLine = 8; // numbers of 16 bytes in a line
+    struct Part
+    {
+        const uint4* from = nullptr; // on the card
+        uint4*       to   = nullptr; // in the memory of the host
+        int          n    = 0;       // a multiple of kLine
+    };
+    Part      first, second;
+    int*      ready   = nullptr; // on the card: blocks that have left their numbers, 0 again afterwards. Null: there is nothing to send, each block has done it by itself
+    unsigned* arrived = nullptr; // for the host: the number of the last launch whose parcel is there
+    unsigned  launch  = 0;       // the number of this one
+
+    // The numbers from..to-1 of two arrays, one on the card and one of the host, both with room for whole lines
+    template<class T>
+    static Part part(const T* card, T* host, std::size_t from, std::size_t to)
+    {
+        constexpr std::size_t each = std::size_t(kLine) * sizeof(uint4) / sizeof(T);
+        from = from / each * each, to = (to + each - 1) / each * each;
+        return { reinterpret_cast<const uint4*>(card + from), reinterpret_cast<uint4*>(host + from), int((to - from) / each) * kLine };
+    }
+    __device__ __forceinline__ void send(int blocks) const // blocks: of this launch. All kContactThreads threads of a block come here
+    {
+        constexpr int  kAtOnce = 4;
+        __shared__ int last;
+        if (!ready) return;
+        const int t = threadIdx.x, n = first.n + second.n;
+        __syncthreads(); // the numbers of this block are written
+        if (t == 0)
+        {
+            __threadfence(); // for everybody, before the count goes up
+            last = atomicAdd(ready, 1) == blocks - 1;
+            if (last) atomicAdd(ready, -blocks); // for the next launch
+            __threadfence(); // and those of the others, before this block reads them
+        }
+        __syncthreads();
+        if (!last) return;
+        for (int i = t; i < n; i += kAtOnce * kContactThreads)
+        {
+            uint4      v[kAtOnce];
+            const auto each = [&](auto&& f) { f(0), f(1), f(2), f(3); };
+            each([&](int k) {
+                const int j = i + k * kContactThreads;
+                if (j < n) v[k] = j < first.n ? first.from[j] : second.from[j - first.n];
+            });
+            each([&](int k) {
+                const int j = i + k * kContactThreads;
+                if (j < first.n) first.to[j] = v[k];
+                else if (j < n) second.to[j - first.n] = v[k];
+            });
+        }
+        if (t == 0) *arrived = launch;
     }
 };
 template<class Other, class Contacts_> // Other: the sums of the centres, or nothing
 // At least 6 blocks at a time for each processor: without the number the compiler wants 7 on sm_70 and puts a register into memory for that
-__global__ void __launch_bounds__(kContactThreads, 6) cardSumsKernel(const Other other, const Contacts_ contacts)
+__global__ void __launch_bounds__(kContactThreads, 6) cardSumsKernel(const Other other, const Contacts_ contacts, const Parcel parcel)
 {
     const int first = other.blocks(), block = blockIdx.x;
     if (block < first) other.run(block);
     else contacts.run(block - first);
+    parcel.send(gridDim.x);
 }
 struct NoSums
 {
@@ -258,18 +364,24 @@ __global__ void __launch_bounds__(kContactThreads) slopesKernel(const State st, 
     int                block = blockIdx.x;
     const ContactPart& p     = of.part[of.find(block)];
     const PairSpan     span  = p.span;
-    const unsigned     n     = min(*span.count, span.room);
+    const unsigned     n     = min(*span.count, span.room), lane = threadIdx.x & 31;
     const float3       len = edges(st.box), inv = inverse(len);
     for (int j = 0; j < span.perThread; ++j)
     {
         const unsigned k = (unsigned(block) * span.perThread + j) * kContactThreads + threadIdx.x;
-        if (k >= n) break;
-        const int2 pair = span.list[k];
-        Two        d[3], r2, s;
-        float      ds;
-        separation(st, pair, len, inv, false, d, r2); // launch 1 of the step has put the beads into the box
-        valueOf<Slow>(p.c, r2, s, ds);
-        addSlopes(st, p, pair, d, ds);
+        if (k - lane >= n) break;
+        int2      pair = make_int2(-1, -1);
+        long long w[3] = { 0, 0, 0 };
+        if (k < n)
+        {
+            pair = span.list[k];
+            Two   d[3], r2, s;
+            float ds;
+            separation(st, pair, len, inv, false, d, r2); // launch 1 of the step has put the beads into the box
+            valueOf<Slow>(p.c, r2, s, ds);
+            slopesOf(st, p, d, ds, w);
+        }
+        addSlopes(p, pair, w);
     }
 }
 struct ContactForces // PLUMED's forces on the variables, each on one unit of its slopes
@@ -306,9 +418,15 @@ class Contacts
 {
 public:
     // ahead: the slopes of variables that had a force the last time come along with the sums
+    // GMX5X_PLUMED_SEND=apart: a test, each block sends its numbers by itself. The same bits
     Contacts(const System& s, const std::vector<CardPairs>& pairs, cudaStream_t q, bool ahead = false) : s_(s), q_(q), ahead_(ahead)
     {
+        const char* set = std::getenv("GMX5X_PLUMED_SEND");
+        together_       = !set || std::string(set) != "apart";
         if (pairs.size() > std::size_t(CardBoard::kMostContactSums)) throw std::logic_error("contacts on the card: too many");
+        ready_ = make<int>(1);
+        check(cudaHostAlloc(reinterpret_cast<void**>(&arrived_), sizeof *arrived_, cudaHostAllocDefault), "pinned memory");
+        *arrived_ = 0;
         for (const CardPairs& p : pairs)
         {
             Variable v;
@@ -326,13 +444,19 @@ public:
             if (most > 2097152.0 && most < 1e30) v.shrink = std::ldexp(1.0f, 20 - std::ilogb(most));
             variables_.push_back(std::move(v));
         }
-        if (variables_.empty()) return;
+        if (variables_.empty())
+        {
+            renew();
+            return;
+        }
         std::sort(beads_.begin(), beads_.end());
         beads_.erase(std::unique(beads_.begin(), beads_.end()), beads_.end());
         onCard_ = make<int>(beads_.size());
         slopes_ = make<unsigned long long>(ofEach() * variables_.size());
         counts_ = make<unsigned>(kLists * variables_.size());
-        check(cudaHostAlloc(reinterpret_cast<void**>(&host_), variables_.size() * sizeof(Host), cudaHostAllocDefault), "pinned memory");
+        room_   = (2 * variables_.size() * (1 + 7 * std::size_t(kContactBlocks)) + 15) / 16 * 16; // twice, see settle()
+        numbers_ = make<long long>(room_);
+        check(cudaHostAlloc(reinterpret_cast<void**>(&host_), room_ * sizeof *host_, cudaHostAllocDefault), "pinned memory");
         renew();
     }
     Contacts(const Contacts&) = delete;
@@ -343,6 +467,7 @@ public:
         for (Variable& v : variables_)
             for (List& l : v.lists) cudaFree(l.pairs);
         if (host_) cudaFreeHost(host_);
+        if (arrived_) cudaFreeHost(arrived_);
     }
     std::size_t bytes() const
     {
@@ -353,37 +478,43 @@ public:
     }
     void renew() // the numbers of the beads go to the card again
     {
-        if (variables_.empty()) return;
+        check(cudaMemset(ready_, 0, sizeof *ready_), "clear");
         for (Variable& v : variables_) check(cudaMemcpy(v.onCard, v.beads.data(), v.beads.size() * sizeof(int), cudaMemcpyHostToDevice), "copy"), v.there = Variable::kAnything;
-        check(cudaMemcpy(onCard_, beads_.data(), beads_.size() * sizeof(int), cudaMemcpyHostToDevice), "copy");
+        if (!beads_.empty()) check(cudaMemcpy(onCard_, beads_.data(), beads_.size() * sizeof(int), cudaMemcpyHostToDevice), "copy");
         check(cudaStreamSynchronize(nullptr), "wait"); // our stream doesn't wait for the default one, and these copies may still be on their way
     }
 
-    // In front of launch 1 of a step: lists for those that PLUMED wants fresh, and the sums. box: their derivatives by the box, too. The work of `other` rides in the same launch
+    bool together() const { return together_; } // one block sends the numbers of all
+    // In front of launch 1 of a step: lists for those that PLUMED wants fresh, and the sums. box: their derivatives by the box, too. The work of `other` rides in the same launch.
+    // numbers: what `other` leaves on the card for the host
     template<class Other>
-    void ask(const State& st, const std::vector<CardNeed>& needs, int64_t step, bool wrap, bool box, const Other& other)
+    void ask(const State& st, const std::vector<CardNeed>& needs, int64_t step, bool wrap, bool box, const Other& other, const Parcel::Part& numbers = {})
     {
-        asked_ = needs, step_ = step, box_ = box;
+        asked_ = needs, step_ = step, box_ = box, place_ = 0;
         for (const CardNeed& n : needs)
             if (n.fresh) fresh(st, variables_[std::size_t(n.number)], n.number, wrap);
-        sums(st, needs, wrap, other);
+        sums(st, needs, wrap, other, numbers);
     }
     void ask(const State& st, const std::vector<CardNeed>& needs, int64_t step, bool wrap, bool box) { ask(st, needs, step, wrap, box, NoSums{}); }
     // When the stream has passed ask(): makes room for lists that were too long. In front of launch 10 of the same step.
     void settle(const State& st)
     {
+        there();
         for (const CardNeed& n : asked_)
         {
             Variable& v = variables_[std::size_t(n.number)];
             List&     l = v.lists[std::size_t(v.valid(step_))];
-            l.count     = host_[n.number].count;
+            l.count     = unsigned(host_[v.out]);
+            const std::size_t place = place_;
             while (l.count > l.room)
             {
+                place_ = place; // each try in the same place, behind the numbers of the others
                 v.room = unsigned(std::min(4294967295.0, 1.25 * double(l.count) + 4096.0));
                 if (n.fresh) fresh(st, v, n.number, false); // the beads are in the box by now if they have to be
-                sums(st, { n }, false, NoSums{});
+                sums(st, { n }, false, NoSums{}, {});
                 check(cudaStreamSynchronize(q_), "wait");
-                l.count = host_[n.number].count;
+                there();
+                l.count = unsigned(host_[v.out]);
             }
         }
     }
@@ -399,7 +530,7 @@ public:
             long long     high = 0, low = 0;
             for (int b = 0; b < v.blocks; ++b)
             {
-                const long long part = host_[number].parts[k * v.blocks + b];
+                const long long part = host_[v.out + 1 + std::size_t(k * v.blocks + b)];
                 high += part >> kLow, low += part & ((1ll << kLow) - 1);
             }
             r[std::size_t(k)] = std::ldexp(double(high), kLow - bits) + std::ldexp(double(low), -bits);
@@ -469,6 +600,7 @@ private:
     struct Variable
     {
         int              na = 0, nb = 0, blocks = 0, perThread = 0;
+        std::size_t      out = 0; // where its numbers of this step begin
         Contact          c{};
         std::vector<int> beads;
         int*             onCard = nullptr;
@@ -487,12 +619,11 @@ private:
             return best;
         }
     };
-    struct Host
+    std::size_t numbersOf(const Variable& v) const { return 1 + std::size_t(v.blocks) * (box_ ? 7 : 1); }
+    void        there() const // when the stream has passed a launch
     {
-        long long parts[7 * kContactBlocks];
-        unsigned  count;
-    };
-
+        if (together_ && *arrived_ != launches_) throw std::runtime_error("the card hasn't sent the sums for PLUMED");
+    }
     PairSpan spanOf(const Variable& v, int number) const
     {
         const int i = v.valid(step_);
@@ -510,11 +641,11 @@ private:
             if (v.there != Variable::kZeros) check(cudaMemsetAsync(p + (own ? v.from : 0), 0, (own ? v.size : ofEach()) * sizeof *p, q_), "clear");
             v.there = Variable::kOwn, v.slopesOf = step_;
         }
-        to.part[to.n] = { v.c, spanOf(v, number), host_[number].parts, &host_[number].count, v.blocks, to.blocks() + v.blocks, v.shrink, p };
+        to.part[to.n] = { v.c, spanOf(v, number), (together_ ? numbers_ : host_) + v.out, v.blocks, to.blocks() + v.blocks, v.shrink, p };
         ++to.n;
     }
     template<class Other>
-    void sums(const State& st, const std::vector<CardNeed>& needs, bool wrap, const Other& other)
+    void sums(const State& st, const std::vector<CardNeed>& needs, bool wrap, const Other& other, const Parcel::Part& numbers)
     {
         for (const CardNeed& n : needs)
         {
@@ -524,26 +655,37 @@ private:
             const double pairs = n.fresh ? v.lists[i].room : v.lists[i].count;
             v.perThread        = std::max(1, int(std::ceil(pairs / (double(kContactBlocks) * kContactThreads))));
             v.blocks           = std::max(1, int(std::ceil(pairs / (double(v.perThread) * kContactThreads))));
+            v.out              = place_, place_ += numbersOf(v);
         }
+        if (place_ > room_) throw std::logic_error("contacts on the card: no room for their numbers");
         std::size_t from = 0;
         do // the first launch takes the other work along, also if there is no contact at all
         {
-            ContactParts of{};
-            bool         slow = false;
+            ContactParts      of{};
+            Parcel            parcel;
+            bool              slow = false;
+            const std::size_t begin = from;
             for (; from < needs.size() && of.n < kMostContacts; ++from)
                 add(of, needs[from].number, ahead_ && variables_[std::size_t(needs[from].number)].forced), slow = slow || !of.part[of.n - 1].c.fast;
-            if (from <= kMostContacts) launch(st, of, wrap, slow, other);
-            else launch(st, of, wrap, slow, NoSums{});
+            if (from > begin)
+            {
+                const Variable &a = variables_[std::size_t(needs[begin].number)], &z = variables_[std::size_t(needs[from - 1].number)];
+                parcel.second     = Parcel::part(numbers_, host_, a.out, z.out + numbersOf(z));
+            }
+            if (begin == 0) parcel.first = numbers, launch(st, of, parcel, wrap, slow, other);
+            else launch(st, of, parcel, wrap, slow, NoSums{});
         } while (from < needs.size());
     }
     template<class Other>
-    void launch(const State& st, const ContactParts& of, bool wrap, bool slow, const Other& other)
+    void launch(const State& st, const ContactParts& of, Parcel parcel, bool wrap, bool slow, const Other& other)
     {
+        const int blocks = other.blocks() + of.blocks();
+        if (!blocks) return;
+        if (together_) parcel.ready = ready_, parcel.arrived = arrived_, parcel.launch = ++launches_;
         const auto go = [&](auto isSlow, auto withBox) {
             using Sums = ContactSums<decltype(isSlow)::value, decltype(withBox)::value>;
-            static_assert(sizeof(Other) + sizeof(Sums) <= 4096, "too much for the arguments of a launch");
-            const int blocks = other.blocks() + of.blocks();
-            if (blocks) cardSumsKernel<Other, Sums><<<blocks, kContactThreads, 0, q_>>>(other, Sums{ st, of, wrap });
+            static_assert(sizeof(Other) + sizeof(Sums) + sizeof(Parcel) <= 4096, "too much for the arguments of a launch");
+            cardSumsKernel<Other, Sums><<<blocks, kContactThreads, 0, q_>>>(other, Sums{ st, of, wrap }, parcel);
         };
         const bool box = box_ && of.n;
         if (slow) box ? go(std::true_type(), std::true_type()) : go(std::true_type(), std::false_type());
@@ -571,8 +713,12 @@ private:
         const double cut = std::sqrt(v.c.cut2), edge = *std::max_element(s_.box.edge.begin(), s_.box.edge.end()), margin = 2.0 * (cut + 1e-3) * 1e-6 * (4.0 * edge + 1.0);
         rule.cut2  = v.c.cut2;
         rule.sure  = float(v.c.cut2 - margin), rule.maybe = float(v.c.cut2 + margin);
-        const int nb = v.nb ? v.nb : v.na, blocks = ((v.na + kContactRow - 1) / kContactRow) * ((nb + kPairThreads - 1) / kPairThreads);
-        pairsKernel<><<<blocks, kPairThreads, 0, q_>>>(st, v.onCard, v.na, v.onCard + v.na, v.nb, rule, wrap, l.pairs, l.room, count);
+        // The rows come from the larger group: 64 neighbours of it fill a small box, and for most of them the whole other group is too far away. And the smaller group gives the runs that
+        // addSlopes() adds up. Which bead of a pair comes first changes no bit of the sums and slopes
+        const bool turned = v.nb > v.na;
+        const int *a = turned ? v.onCard + v.na : v.onCard, *b = turned ? v.onCard : v.onCard + v.na;
+        const int  na = turned ? v.nb : v.na, nb = turned ? v.na : v.nb, blocks = ((na + kContactRow - 1) / kContactRow) * (((nb ? nb : na) + kPairThreads - 1) / kPairThreads);
+        pairsKernel<><<<blocks, kPairThreads, 0, q_>>>(st, a, na, b, nb, rule, wrap, l.pairs, l.room, count);
     }
     template<class T>
     T* make(std::size_t n)
@@ -594,12 +740,16 @@ private:
     int*                  onCard_ = nullptr;
     unsigned long long*   slopes_ = nullptr;
     unsigned*             counts_ = nullptr;
-    Host*                 host_   = nullptr;
+    long long *           numbers_ = nullptr, *host_ = nullptr; // what the launches of a step find out, on the card and in the memory of the host
+    std::size_t           room_ = 0, place_ = 0;                 // for so many; the first free one
+    int*                  ready_    = nullptr;                   // see Parcel
+    unsigned*             arrived_  = nullptr;
+    unsigned              launches_ = 0;
     std::vector<void*>    owned_;
     std::size_t           bytes_ = 0;
     std::vector<CardNeed> asked_;
     int64_t               step_ = 0, safe_ = INT64_MIN + 1, before_ = 0, after_ = 0;
-    bool                  box_ = false, ahead_;
+    bool                  box_ = false, ahead_, together_ = true;
 };
 
 #endif // __CUDACC__

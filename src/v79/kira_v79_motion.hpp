@@ -7,6 +7,7 @@
 // constraints without their sites. What is left are networks of more than 32 coupled constraints. They are cut into patches for a launch in front of the update.
 // Restraints of positions ride with the beads that they hold. A bead that nothing else ties gets a place in a block for that.
 // Few terms don't ride if there is a launch for terms anyway, see the second planMotion().
+// Pull forces ride as well if the plan is simple and all pulled beads have a place in a block, see ridingPull(). For that, pulled beads that hang together with nothing get a place, too.
 //
 // For tests: GMX5X_CONSTRAINT_PATCH=N (8 to 512) makes patches of N constraints, sends networks of more than N / 2 there, and gives no block more than 4 N beads;
 // GMX5X_SITES=apart lets no molecule with sites ride, GMX5X_TERMS=apart no bonded term, GMX5X_TERMS=ride all that can,
@@ -15,10 +16,15 @@
 #define GMX5X_KIRA_V79_MOTION_HPP
 
 #include "kira_v79_physics.hpp"
+#include "kira_v79_pull.hpp"
+#include "solis_v79_mesh_plan.hpp"
 
 #include <algorithm>
 #include <array>
 #include <cstdlib>
+#include <cstring>
+#include <deque>
+#include <map>
 #include <numeric>
 #include <string>
 #include <tuple>
@@ -37,6 +43,7 @@ constexpr int kMaxBeadConstraints = 12;
 constexpr int kLaneCouplings = 6, kLaneEntries = 10;                 // in a warp: of a constraint with others, of a bead with constraints
 constexpr int kMostBundles = 64;                                     // bonded terms of a block, 32 of one kind each
 constexpr int kFewBundles = 256;                                     // of a system: so many have a warp each at the same time on every card
+constexpr int kFewBesideMesh = 512;                                  // the same where besideMesh() says yes: measured with up to 400
 constexpr float kBlockForce = 1048576.0f;                            // blocks add forces as integers of 2^-11 kJ/(mol nm), so a sum reaches to 2^20
 
 // ------------------------------------------------------------------------------------------------------- bonded terms
@@ -48,6 +55,14 @@ struct alignas(16) TermRow // of a term that rides
 {
     uint16_t a[4]; // places of its beads in the block, the first one + 1024 * kind
     float    p[6]; // its numbers; of a pair: c6, c12 and the product of the charges
+};
+struct alignas(8) ShortRow // the same in 8 bytes, with the numbers in a table
+{
+    uint32_t first, last; // 10 bits for each place: three of them; the fourth, then 6 bits for the kind and 16 for the numbers
+};
+struct alignas(16) TermNumbers
+{
+    float p[6], none[2];
 };
 constexpr int     kNoTerm = 63; // kind of a lane that has none
 constexpr TermRow kEmptyRow{ { uint16_t(kNoTerm << 10), 0, 0, 0 }, { 0, 0, 0, 0, 0, 0 } };
@@ -281,7 +296,9 @@ struct MotionPlan
     std::vector<BlockSite> rows;
     std::vector<uint16_t>  where;         // places and weights of the parents of sites with more than four
     std::vector<float>     weights;
-    std::vector<TermRow>   terms;         // [32 * bundles]
+    std::vector<TermRow>   terms;         // [32 * bundles], or
+    std::vector<ShortRow>  shortTerms;    // the first eight bundles of each block at 256 * block, then the others: bundle b >= 8 of a block at 32 * (firstBundle + b); and
+    std::vector<TermNumbers> numbers;     // of all of them, each set once
     std::vector<Tether>    tethers;       // [kPlaces * blocks with restraints]
     std::array<float, 3>   common{};      // the half of the reference that is the same for all of them
     bool                   scaled = false; // that is x0, so what they have of their own are fractions of the box vectors
@@ -291,8 +308,56 @@ struct MotionPlan
     SitePlan               sites;         // for launches
     NetworkPlan            networks;
     int                    held = 0;      // constraints
+    std::vector<BeadPull>  pulls;         // [kPlaces * blocks] what pulls the beads with a mass; empty: pull forces don't ride
 };
-inline MotionPlan planMotion(const System& s, bool withTerms) // false: no bonded term rides, no restraint either
+// Instructions that a warp needs for a bundle of terms of this kind (nvcc 12.2, sm_89, plain steps)
+inline int workOf(Kind k)
+{
+    switch (k)
+    {
+        case Kind::Bond: case Kind::HarmonicPotential: case Kind::FeneBond: case Kind::Pair14: case Kind::Pair14Charges: return 150;
+        case Kind::G96Bond: return 120;
+        case Kind::RestraintPotential: return 190;
+        case Kind::G96Angle: return 230;
+        case Kind::Angle: return 330;
+        case Kind::UreyBradley: case Kind::RestrictedAngle: return 390;
+        case Kind::RyckaertBellemans: case Kind::FourierDihedral: return 400;
+        case Kind::CombinedBendingTorsion: return 440;
+        case Kind::ImproperDihedral: case Kind::DihedralRestraint: return 470;
+        default: return 570; // ProperDihedral, PeriodicImproper
+    }
+}
+// Warp w of a block does its bundles w, w + 8, ..., and all of them wait for the last one. So each warp gets about the same work here: the dearest bundles first, always for the warp that has
+// the least so far. If that saves less than a tenth, the rows stay in the order of the kinds. first: where the rows of the block begin. Returns its number of bundles, with empty ones that fill
+// gaps. Forces are sums of whole numbers, so their bits don't depend on the order. It helps polymers with several kinds of dihedrals (717 -> 567 instructions), the others stay as they are.
+inline int shareBundles(std::vector<TermRow>& rows, std::size_t first)
+{
+    constexpr int                                  kWarps = kUpdateBlock / 32;
+    const int                                      n = int((rows.size() - first) / 32);
+    const char*                                    test = std::getenv("GMX5X_BUNDLES"); // = kinds: for measurements
+    std::vector<std::pair<int, int>>               all;                                 // work and number of each bundle
+    std::array<int, kWarps>                        inTurns{}, work{};
+    std::array<std::vector<int>, kWarps>           has;
+    if (n <= kWarps || (test && std::string(test) == "kinds")) return n;
+    for (int b = 0; b < n; ++b) all.push_back({ workOf(Kind(rows[first + std::size_t(32 * b)].a[0] >> 10)), b }), inTurns[std::size_t(b % kWarps)] += all.back().first;
+    std::stable_sort(all.begin(), all.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+    for (const auto& b : all)
+    {
+        const std::size_t w = std::size_t(std::min_element(work.begin(), work.end()) - work.begin());
+        work[w] += b.first, has[w].push_back(b.second);
+    }
+    if (10 * *std::max_element(work.begin(), work.end()) > 9 * *std::max_element(inTurns.begin(), inTurns.end())) return n;
+    std::stable_sort(has.begin(), has.end(), [](const auto& a, const auto& b) { return a.size() > b.size(); });
+    const std::vector<TermRow> old(rows.begin() + std::ptrdiff_t(first), rows.end());
+    int                        count = 0;
+    for (std::size_t w = 0; w < has.size(); ++w)
+        if (!has[w].empty()) count = std::max(count, int((has[w].size() - 1) * has.size() + w) + 1);
+    rows.resize(first), rows.resize(first + std::size_t(32 * count), kEmptyRow);
+    for (std::size_t w = 0; w < has.size(); ++w)
+        for (std::size_t r = 0; r < has[w].size(); ++r) std::copy_n(old.begin() + 32 * has[w][r], 32, rows.begin() + std::ptrdiff_t(first + 32 * (r * has.size() + w)));
+    return count;
+}
+inline MotionPlan planMotion(const System& s, bool withTerms, int atOnce) // withTerms false: no bonded term rides, no restraint either. atOnce: blocks that the card moves at a time
 {
     struct Held
     {
@@ -329,14 +394,12 @@ inline MotionPlan planMotion(const System& s, bool withTerms) // false: no bonde
     };
     std::vector<Which> bonded, restraints; // terms between beads, kind by kind; restraints of single beads
     const auto         apart = [](const char* name) { const char* v = std::getenv(name); return v && std::string(v) == "apart"; };
-    int                bundles = 0;
     if (withTerms)
         for (int k = 0; k < kKinds; ++k)
         {
             const bool single = beadsOf(Kind(k)) == 1;
             if (!isTerm(Kind(k)) || (single && apart("GMX5X_RESTRAINTS"))) continue;
             for (std::size_t m = 0; m < s.of(Kind(k)).size(); ++m) checkTerm(s, Kind(k), s.of(Kind(k))[m]), (single ? restraints : bonded).push_back({ k, int(m) });
-            if (!single) bundles += int((s.of(Kind(k)).size() + 31) / 32);
         }
     const auto termAt = [&](Which w) -> const Term& { return s.of(Kind(w.kind))[std::size_t(w.n)]; };
     const auto termOf = [&](int b) -> const Term& { return termAt(bonded[std::size_t(b)]); };
@@ -354,12 +417,19 @@ inline MotionPlan planMotion(const System& s, bool withTerms) // false: no bonde
         for (std::size_t m = 0; m < restraints.size(); ++m)
             if (const std::size_t b = std::size_t(termAt(restraints[m]).a[0]); s.mass[b] > 0.0f && tetherOf[b] < 0 && half(restraints[m], !out.scaled) == out.common) tetherOf[b] = int(m);
     }
-    if (held.empty() && found.groups.empty() && bonded.empty() && restraints.empty()) return out;
+    std::vector<BeadPull> pulled = ridingPull(pullPlan(s), s.size());
+    for (const Site& v : found.all) // the mass of a site is with its parents, so it only gets a force if it is a group by itself
+    {
+        if (pulled.empty()) break;
+        BeadPull& a = pulled[std::size_t(v.bead)];
+        if (a.group >= 0 && a.weight != 0.0f) pulled.clear();
+        else a.group = -1;
+    }
+    if (held.empty() && found.groups.empty() && bonded.empty() && restraints.empty() && pulled.empty()) return out;
     demand(held.empty() || (order >= 1 && order <= 12 && iter >= 0 && iter <= 8), "lincs", "lincs-order has to be 1 to 12 and lincs-iter 0 to 8");
     const char*       test    = std::getenv("GMX5X_CONSTRAINT_PATCH");
     const std::size_t inPatch = std::size_t(test ? std::min(std::max(std::atoi(test), 8), kNetworkBlock) : kNetworkBlock), inWarp = std::min(inPatch / 2, std::size_t(32));
     const int         beadsInBlock = int(std::min(4 * inPatch, std::size_t(kPlaces)));
-    const int         together = std::min(std::max((bundles / 128 + 7) / 8 * 8, 8), kMostBundles); // of several molecules: large systems fill their blocks, small ones use more of the card
 
     // ---- constraints of every bead, and constraints that share a bead
     std::vector<int> start(n + 1, 0);
@@ -627,7 +697,7 @@ inline MotionPlan planMotion(const System& s, bool withTerms) // false: no bonde
             rides(w.kind, w.n);
         }
         out.terms.resize((out.terms.size() + 31) / 32 * 32, kEmptyRow);
-        h.nBundles = int(out.terms.size() / 32) - h.firstBundle;
+        h.nBundles = shareBundles(out.terms, std::size_t(32) * std::size_t(h.firstBundle));
         for (int b : block.beads)
         {
             const int m = tetherOf[std::size_t(b)], q = placeOf[std::size_t(b)];
@@ -643,13 +713,11 @@ inline MotionPlan planMotion(const System& s, bool withTerms) // false: no bonde
         out.blocks.push_back(h);
         block = Family{}, load = Load{}, seats.clear();
     };
-    std::vector<char> done(n, 0);
-    const auto        put = [&](const Family& f) {
-        Load both = load;
-        if (!add(both, f, together, nullptr)) close();
-        (void)add(load, f, kMostBundles, &seats);
-        block.beads.insert(block.beads.end(), f.beads.begin(), f.beads.end()), block.groups.insert(block.groups.end(), f.groups.begin(), f.groups.end());
-        block.terms.insert(block.terms.end(), f.terms.begin(), f.terms.end());
+    std::vector<char>          done(n, 0);
+    std::deque<Family>         alone; // clusters of constraints and beads that belong to no family
+    std::vector<const Family*> queue; // in this order they go into the blocks
+    const auto                 put = [&](const Family& f) {
+        queue.push_back(&f);
         for (int b : f.beads) done[std::size_t(b)] = 1;
     };
     std::vector<int> piece, pieceStart{ 0 }; // networks, each from one end to the other
@@ -663,7 +731,7 @@ inline MotionPlan planMotion(const System& s, bool withTerms) // false: no bonde
             const Cluster& c = clusters[std::size_t(clusterOf[b])];
             if (c.fits)
             {
-                put({ c.beads, { clusterOf[b] }, {}, {}, 0, true });
+                put(alone.emplace_back(Family{ c.beads, { clusterOf[b] }, {}, {}, 0, true }));
                 continue;
             }
             const auto walk = [&](int from, std::vector<int>& to, char mark) { // breadth first
@@ -677,9 +745,41 @@ inline MotionPlan planMotion(const System& s, bool withTerms) // false: no bonde
             walk(int(b), once, 1), walk(once.back(), piece, 2); // starts at an end, so neighbours in the list are neighbours in the network
             pieceStart.push_back(int(piece.size()));
         }
-        else if (tetherOf[b] >= 0) put({ { int(b) }, {}, {}, {}, 0, true });
+        else if (tetherOf[b] >= 0 || (!pulled.empty() && pulled[b].group >= 0)) put(alone.emplace_back(Family{ { int(b) }, {}, {}, {}, 0, true }));
+    }
+    // How many molecules may share a block, in bundles of terms? The fewer, the sooner a block is done, because a warp works on its bundles one after the other. But blocks that the card
+    // can't move at once with the others only start when some of those have finished, and that takes longer than a few more bundles. If they are too many in any case, then hardly more than necessary
+    const auto blocksWith = [&](int bundles) {
+        int  count = 0;
+        Load now;
+        for (const Family* f : queue)
+        {
+            Load both = now;
+            if (count > 0 && add(both, *f, bundles, nullptr)) now = both;
+            else ++count, now = Load{}, (void)add(now, *f, kMostBundles, nullptr);
+        }
+        return count;
+    };
+    const int fewest = blocksWith(kMostBundles), most = fewest <= atOnce ? atOnce : fewest * 17 / 16;
+    int       together = 8;
+    while (together < kMostBundles && blocksWith(together) > most) together += 4;
+    for (const Family* f : queue)
+    {
+        Load both = load;
+        if (!add(both, *f, together, nullptr)) close();
+        (void)add(load, *f, kMostBundles, &seats);
+        block.beads.insert(block.beads.end(), f->beads.begin(), f->beads.end()), block.groups.insert(block.groups.end(), f->groups.begin(), f->groups.end());
+        block.terms.insert(block.terms.end(), f->terms.begin(), f->terms.end());
     }
     close();
+    for (std::size_t b = 0; b < pulled.size(); ++b)
+        if (pulled[b].group >= 0 && placeOf[b] < 0) pulled.clear(); // it belongs to a network
+    if (!pulled.empty())
+    {
+        out.pulls.assign(out.blocks.size() * std::size_t(kPlaces), BeadPull{ 0.0f, -1 });
+        for (std::size_t k = 0; k < out.pulls.size(); ++k)
+            if (const int b = out.beadInput[k / std::size_t(kPlaces) * std::size_t(kAllPlaces) + k % std::size_t(kPlaces)]; b >= 0) out.pulls[k] = pulled[std::size_t(b)];
+    }
     const int         riding = int(ordered.size());
     std::vector<int>  others;
     std::vector<char> taken(found.groups.size(), 0);
@@ -791,18 +891,79 @@ inline MotionPlan planMotion(const System& s, bool withTerms) // false: no bonde
     }
     return out;
 }
+// Short rows instead of the long ones, unless the terms have more than 65,536 different sets of numbers
+inline void shorten(MotionPlan& p)
+{
+    const char*                                 test = std::getenv("GMX5X_ROWS"); // = long: for measurements
+    const std::size_t                           most = test && std::string(test) == "long" ? 0 : 65536;
+    std::map<std::array<uint32_t, 6>, uint32_t> known;
+    std::vector<ShortRow>                       rows;
+    std::vector<TermNumbers>                    numbers;
+    rows.reserve(p.terms.size());
+    for (const TermRow& r : p.terms)
+    {
+        std::array<uint32_t, 6> bits;
+        std::memcpy(bits.data(), r.p, sizeof(bits));
+        const auto at = known.emplace(bits, uint32_t(numbers.size()));
+        if (at.second) numbers.push_back({ { r.p[0], r.p[1], r.p[2], r.p[3], r.p[4], r.p[5] }, { 0.0f, 0.0f } });
+        if (numbers.size() > most) return;
+        rows.push_back({ uint32_t(r.a[0] & 1023) | uint32_t(r.a[1]) << 10 | uint32_t(r.a[2]) << 20, uint32_t(r.a[3]) | uint32_t(r.a[0] >> 10) << 10 | at.first->second << 16 });
+    }
+    if (numbers.empty()) return;
+    // the first row of each thread at a place that it knows before it has read the head of its block
+    constexpr std::size_t kRound = std::size_t(kUpdateBlock);
+    p.shortTerms.assign(kRound * p.blocks.size(), ShortRow{ 0, uint32_t(kNoTerm) << 10 });
+    for (std::size_t b = 0; b < p.blocks.size(); ++b)
+    {
+        BlockHead&        h    = p.blocks[b];
+        const auto        from = rows.begin() + 32 * std::ptrdiff_t(h.firstBundle);
+        const std::size_t n    = std::size_t(32 * h.nBundles), here = std::min(n, kRound);
+        std::copy_n(from, here, p.shortTerms.begin() + std::ptrdiff_t(kRound * b));
+        h.firstBundle = int(p.shortTerms.size() / 32) - kUpdateBlock / 32;
+        p.shortTerms.insert(p.shortTerms.end(), from + std::ptrdiff_t(here), from + std::ptrdiff_t(n));
+    }
+    p.numbers = std::move(numbers), p.terms.clear();
+}
 // Terms of molecules that are too large, restraints that can't ride and the sums over pull groups need a launch in front of the update. Where there is one, few terms add nothing to
 // its time, because each bundle has a warp for itself, while the blocks of the update would work on them one after the other. So then all of them stay in that launch.
-inline MotionPlan planMotion(const System& s)
+// Beside a mesh there always is such a launch, for the places of the charges on the mesh and the excluded pairs. That alone is no reason on an Ada: on an RTX 4000 SFF Ada terms that ride are 1 to 2 % of a
+// step faster. But a V100 has to get the machine code of every launch from memory again, and with terms the update has a lot of it: there few terms in that launch save 4 to 10 % of a step, and 1 to 4 % on an
+// H100 (three boxes with a mesh on 2026-12-26, both ways in one program). Without a mesh it's the other way round, and so it is with more than kFewBesideMesh bundles: riding is 1 to 5 % faster there. An A100
+// and an A4500 haven't been measured. SOLIS's planner is asked about the box of the run input, so the answer stays the same during a run and after a
+// restart. If the lists of the charges refuse that cutoff later on, there may be no mesh after all; then this only costs time.
+inline bool besideMesh(const System& s, const Card& card)
 {
+    if (card.arch <= 0 || (card.arch >= 80 && card.arch != 90) || s.el.form != Coulomb::Ewald) return false;
+    const auto charges = std::count_if(s.charge.begin(), s.charge.end(), [](float q) { return q != 0.0f; });
+    const auto found   = ewald::ways(double(s.size()), double(charges), s.box, ewald::shareOf(card), ewald::Wish::fromEnvironment());
+    return !found.empty() && !found.front().direct;
+}
+// How many molecules share a block depends on the card, too, but not which beads are in one. besideMesh() does change that, so markBeads() has to get the same card as the parts of the loop: see marksFit()
+inline MotionPlan planMotion(const System& s, const Card& card = {})
+{
+    const int         atOnce = 2 * (card.sms > 0 ? card.sms : 64);
     const char*       test  = std::getenv("GMX5X_TERMS");
     const std::string terms = test ? test : "";
-    MotionPlan        plan  = planMotion(s, terms != "apart");
+    MotionPlan        plan  = planMotion(s, terms != "apart", atOnce);
     std::size_t       all = 0, bundles = 0;
     for (int k = 0; k < kKinds; ++k)
         if (isTerm(Kind(k))) all += s.of(Kind(k)).size(), bundles += (s.of(Kind(k)).size() + 31) / 32;
     const bool launch = s.pull || all > std::size_t(plan.nRiding);
-    return plan.nRiding > 0 && launch && bundles <= std::size_t(kFewBundles) && terms != "ride" ? planMotion(s, false) : plan;
+    const bool few    = (launch && bundles <= std::size_t(kFewBundles)) || (bundles <= std::size_t(kFewBesideMesh) && besideMesh(s, card));
+    if (plan.nRiding > 0 && few && terms != "ride") plan = planMotion(s, false, atOnce);
+    shorten(plan);
+    return plan;
+}
+// The update moves a bead by itself or in a block as markBeads() has marked it (bead::owner). With marks that were made for another card, a bead would move twice or not at all
+inline bool marksFit(const System& s, const MotionPlan& plan)
+{
+    std::vector<char> inBlock(s.word.size(), 0);
+    for (int b : plan.beadInput)
+        if (b >= 0) inBlock[std::size_t(b)] = 1;
+    for (int b : plan.networks.network) inBlock[std::size_t(b)] = 1;
+    for (std::size_t i = 0; i < s.word.size(); ++i)
+        if (!(s.word[i] & bead::kSite) && (bead::owner(s.word[i]) == kOwnerPlain) == bool(inBlock[i])) return false;
+    return true;
 }
 
 } // namespace kira

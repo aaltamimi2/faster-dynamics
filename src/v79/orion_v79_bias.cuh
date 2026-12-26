@@ -235,22 +235,32 @@ struct GivePositions
     const int* list;
     int        n;
     bool       wrap;
-    float3*    out; // both in the memory of the host
+    float3*    out; // both in the memory of the host. out: with room for whole blocks
     BiasHead*  head;
     V79_HD int blocks() const { return n > 128 ? (n + 127) / 128 : 1; }
     __device__ __forceinline__ void run(int block) const
     {
-        const int k = block * 128 + threadIdx.x;
+        __shared__ union
+        {
+            float3 one[128];
+            uint4  line[96];
+        } to; // the positions go to the host in whole lines of 128 bytes: single numbers would take much longer
+        const int t = threadIdx.x, k = block * 128 + t, words = (3 * min(n - block * 128, 128) + 31) / 32 * 8;
         if (k == 0)
         {
             for (int d = 0; d < 3; ++d) head->box[d] = st.box[d];
             head->flags = st.acc->flags;
         }
-        if (k >= n) return;
-        const float4 x = st.x[st.slotOfInput[list[k]]];
-        float3       q = make_float3(x.x, x.y, x.z);
-        if (wrap) intoBox(q, edges(st.box), st.tilt); // a lost bead sets a flag when the step makes its order
-        out[k] = q;
+        float3 q = make_float3(0.0f, 0.0f, 0.0f);
+        if (k < n)
+        {
+            const float4 x = st.x[st.slotOfInput[list[k]]];
+            q              = make_float3(x.x, x.y, x.z);
+            if (wrap) intoBox(q, edges(st.box), st.tilt); // a lost bead sets a flag when the step makes its order
+        }
+        to.one[t] = q;
+        __syncthreads();
+        if (t < words) reinterpret_cast<uint4*>(out)[96 * block + t] = to.line[t];
     }
 };
 template<int = 0>
@@ -299,7 +309,7 @@ public:
         check(cudaMalloc(&list_, n_ * sizeof(int)), "memory on the card");
         check(cudaHostAlloc(reinterpret_cast<void**>(&hostList_), n_ * sizeof(int), cudaHostAllocDefault), "pinned memory");
         check(cudaHostAlloc(reinterpret_cast<void**>(&hostForce_), n_ * sizeof(float3), cudaHostAllocDefault), "pinned memory");
-        check(cudaHostAlloc(reinterpret_cast<void**>(&hostPosition_), n_ * sizeof(float3), cudaHostAllocDefault), "pinned memory");
+        check(cudaHostAlloc(reinterpret_cast<void**>(&hostPosition_), (n_ + 127) / 128 * 128 * sizeof(float3), cudaHostAllocDefault), "pinned memory"); // see GivePositions
         check(cudaHostAlloc(reinterpret_cast<void**>(&head_), sizeof(BiasHead), cudaHostAllocDefault), "pinned memory");
         check(cudaEventCreateWithFlags(&arrived_, cudaEventDisableTiming), "event");
         check(cudaEventCreateWithFlags(&read_, cudaEventDisableTiming), "event");

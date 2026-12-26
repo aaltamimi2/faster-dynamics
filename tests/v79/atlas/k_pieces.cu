@@ -17,8 +17,6 @@ __global__ void __launch_bounds__(1024, 1) eightPiecesKernel(const Work w)
 template __global__ void onePieceKernel<ChargeWork>(const ChargeWork);
 template __global__ void eightPiecesKernel<ChargeWork>(const ChargeWork);
 template __global__ void onePieceKernel<ExcludedWork>(const ExcludedWork);
-template __global__ void gmx5x::v79::nb::directGuestKernel<Field, ExcludedGuest<Field>>(const DirectArgs, const ExcludedGuest<Field>);
-template __global__ void gmx5x::v79::nb::pairGuestKernel<Field, ExcludedGuest<Field>>(const Args, const ExcludedGuest<Field>);
 #define ALL(K) directKernel<Force, K>, directKernel<Planar, K>, directKernel<Virial, K>, directKernel<Energy, K>
 namespace gmx5x_lab
 {

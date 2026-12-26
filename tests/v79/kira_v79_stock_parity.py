@@ -27,6 +27,7 @@ COORDS = [  # type, geometry, groups, vector, dimensions, start, rate, force con
     ("umbrella", "angle-axis", "1 6", "0.3 1 0", None, 55, 0, 70), ("flat-bottom-high", "direction", "4 6", "0 1 1", None, 1.5, 0, 700), ("umbrella", "distance", "0 3", None, "Y N Y", 0.3, 0, 400),
     ("umbrella", "distance", "7 5", None, "N N Y", 0.4, 0, 350)]  # the layer of the cylinder as a whole, too
 PERIODIC = ("umbrella", "direction-periodic", "2 6", "1 0 0", None, 0.8, 0.02, 600)
+FEW = [*COORDS[:3], *COORDS[7:9]]  # forces that can ride in the update: no angle, no cylinder, and no bead in two of the groups. Steps 1 and 3 have no output, see SECOND
 ORIGIN = np.array([0.3, 0.4, 0.2])  # of the absolute reference
 MOVED = np.array([3.0, 2.875, 2.5])  # "moved": the molecule isn't around the corner of the box, so images that are taken around a wrong place show in the centres
 # The molecule is a ball around a corner of the box, so it crosses every face but doesn't reach its own images; stock refuses that. Hence larger boxes than ORION's.
@@ -45,6 +46,10 @@ CASES = {  # name: (box, charged, features, changes of the settings, stock)
     "frozen-rings": ("cube", True, {"rings", "bonds", "frozen"}, {"freezegrps": "HELD_1 HELD_2 HELD_3", "freezedim": "Y Y Y N Y N Y N Y", "comm-mode": "none", **STILL}),
     "frozen-network": ("cube", True, {"network", "frozen"}, {"freezegrps": "HELD_1 HELD_2 HELD_3", "freezedim": "Y Y Y N Y N Y N Y", "comm-mode": "none", **STILL}),
     "pull": ("cube", True, {"pull", "bonds"}, {}), "pull-skewed": ("skewed", True, {"pull", "bonds", "moved"}, {"pull-pbc-ref-prev-step-com": "yes", **SEMI}), "pull-periodic": ("cube", False, {"pull", "bonds", "periodic"}, STILL),
+    "pull-few": ("cube", True, {"pull", "bonds", "few", "periodic"}, {**STILL, **SECOND}),
+    "pull-few-skewed": ("skewed", True, TERMS | SITES | {"rings", "pull", "few", "moved"}, {"lincs-order": "8", "lincs-iter": "2", "pull-pbc-ref-prev-step-com": "yes", **SEMI, "pcoupl": "Berendsen", "nstpcouple": "1", "nsttcouple": "1", **SECOND}, o.NEW),
+    "pull-site": ("cube", True, SITES | {"pull", "few", "site"}, {**STILL, **SECOND}, o.NEW),
+    "pull-few-tethers": ("skewed", True, TERMS | SITES | {"rings", "pull", "few", "moved", "tethers"}, {"refcoord-scaling": "com", "lincs-order": "8", "lincs-iter": "2", "pull-pbc-ref-prev-step-com": "yes", **SEMI, "pcoupl": "Berendsen", "nstpcouple": "1", "nsttcouple": "1", **SECOND}, o.NEW),
     "everything": ("skewed", True, TERMS | SITES | {"restraints", "rings", "pull"}, {"refcoord-scaling": "com", "lincs-order": "6", "lincs-iter": "2", **SEMI, "pcoupl": "Berendsen"}, o.NEW),
     "coupled": ("skewed", True, TERMS | SITES | {"rings", "pieces"}, {"lincs-order": "8", "lincs-iter": "2", "pcoupl": "Berendsen", "tau-p": "0.5", "nstpcouple": "1", "nsttcouple": "1", **SECOND}, o.NEW),
     "coupled-energies": ("skewed", True, TERMS | SITES | {"rings", "pieces"}, {"lincs-order": "8", "lincs-iter": "2", "pcoupl": "Berendsen", "tau-p": "0.5", "nstpcouple": "1", "nsttcouple": "1", **SECOND, "nstcalcenergy": "1"}, o.NEW),
@@ -416,6 +421,10 @@ def make_system(out, shape, charged, seed=7):
     singles = [names[k] for k in np.sort(kinds)]
     x = np.concatenate([n.x, n.rest[np.argsort(kinds, kind="stable")]]) + MOVED * ("moved" in want)
     labels = ["NET_1"] * n.size + singles
+    if want & {"site", "loose"}:  # the group of one bead is a virtual site, or a bead beside the molecule, far enough from its partner that the flat bottom pulls it
+        where, b = np.arange(n.plain, n.size) if "site" in want else np.arange(n.size, len(x)), n.groups["PULL_2"]
+        d = nearest(x[where] - x[b[0]] - nearest(x[b] - x[b[0]], m).mean(0), m)
+        n.groups["PULL_5"] = where[[np.argmin(abs(np.hypot(d[:, 1], d[:, 2]) - 0.8) + 10 * (np.linalg.norm(d, axis=1) > 1.6))]]
 
     def gro(name, place):
         lines = ["network", f"{len(x)}"] + [f"{i % 99999 + 1:5d}{k[:5]:5s}{'B':>5s}{i % 99999 + 1:5d}" + "".join(f"{v:12.7f}" for v in p) for i, (k, p) in enumerate(zip(labels, place))]
@@ -449,7 +458,9 @@ def grompp(out, change, ok=True, stock=o.GMX):
     want = CASES[out.name][2]
     settings = {**o.MDP, **change}
     if "pull" in want:
-        coords = COORDS if "periodic" not in want else [*COORDS[:3], PERIODIC]
+        coords = FEW if "few" in want else COORDS
+        if "periodic" in want:
+            coords = [*(FEW if "few" in want else COORDS[:3]), PERIODIC]
         if stock == o.NEW:  # finds the sums of a cylinder only if no other coordinate comes before it: make_cyl_refgrps() counts its buffer in two ways
             coords = sorted(coords, key=lambda c: c[1] != "cylinder")
         settings.update({f"pull-group{g}-pbcatom": b for g, b in MIDDLE[out.name].items()})

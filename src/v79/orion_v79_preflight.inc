@@ -2,8 +2,10 @@
 // V78's own checks come first, word by word. If they refuse the input, GMX5X_LOOP=classic ends the program as V78 does; otherwise the universal loop gets the run.
 // It also gets those that V78 takes but can't keep: see orion_v79_choice.hpp.
 gmx5x::v79::MdrunLoop v79(fpLog_);
+v79.temperatureGroups(*ir);
 #ifdef GMX5X_EWALD
-v79.beforeClassic();
+v79.beforeClassic(state_->box, ftp2fn(efTPR, nFile_, fnm_), topGlobal_.natoms, usingPme(ir->coulombtype), ir->pressureCouplingOptions.epc != PressureCoupling::No, startingBehavior_ != StartingBehavior::NewSimulation,
+                  runScheduleWork_->simulationWork.useGpuNonbonded);
 #    define reportRefusal noReport
 #    define gmx_fatal(...) v79.classicRefuses(error.what())
 #    define checkBondedPlan(probe) \

@@ -30,9 +30,9 @@ struct Parts
     using Update   = v79::Update;
 
     // below: lists of the charges only with shorter cutoffs than this one
-    static ChargePlan planCharges(const System& s, const Frame& f, double below)
+    static ChargePlan planCharges(const System& s, const Frame& f, const Card& card, double below)
     {
-        return v79::planCharges(s, f, [&](double rc) { return rc < below && chargesFit(s, f, rc); });
+        return v79::planCharges(s, f, [&](double rc) { return rc < below && chargesFit(s, f, rc); }, card);
     }
     static int                   partners(const System& s, const Frame& f, double radius, bool charges) { return partnersWithin(s, f, radius, charges); }
     static std::array<double, 2> radii(const PairPlan& p) { return { double(p.radius), double(p.chargeRadius) }; } // of the lists of beads and charges
@@ -42,7 +42,7 @@ struct Parts
     // for the importer
     static void sortTypes(System& s) { v79::sortTypes(s); }
     static void tailCorrection(System& s) { v79::tailCorrection(s); }
-    static void markBeads(System& s) { v79::markBeads(s); }
+    static void markBeads(System& s) { v79::markBeads(s, thisCard()); } // which beads are in blocks of the update depends on the card
     static std::shared_ptr<const PullSetup> pull(const raw::Input& in, const System& s) { return pullSetup(in, s); }
     // Centres of the pull groups in front of the first step of a new run, if the input asks for them
     static std::vector<std::array<double, 3>> firstPullCentres(const System& s)

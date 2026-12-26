@@ -8,6 +8,7 @@
 //   ask()    one launch    for each chunk the sums of w y and, if wanted, of w y y, straight into the memory of the host. y: from the chunk's first bead
 //   value()  the host      sum of w, centre, sums of w d d about the centre
 //   push()   one launch    each bead gets w (a + b d) of all its centres, and F s of all its contacts. s: the sum over its pairs, made by orion_v79_contacts.cuh
+//   ride()   no launch     forces on centres alone, without b, go along with the update, which adds w a (GroupForces, kira_v79_common.cuh). The bits are the same
 // All of it in numbers of 48 bits (Two), added in an order that depends on the list only: the same positions give the same bits, a bead gets the same force as from PLUMED
 // down to the last bit (but for one in many thousands), and no card needs its slow FP64 unit.
 #ifndef GMX5X_KIRA_V79_CENTRES_CUH
@@ -17,6 +18,7 @@
 #include "orion_v79_cv.hpp"
 
 #include <cfloat>
+#include <memory>
 #include <utility>
 
 namespace gmx5x
@@ -374,7 +376,8 @@ public:
         rowsOnCard_ = arrays_.make<kira::CentreRow>(indexable(rows_));
         places_ = arrays_.make<kira::CentrePlace>(places);
         void* p = nullptr;
-        if (out && cudaHostAlloc(&p, out * sizeof(Two), cudaHostAllocDefault) != cudaSuccess) throw std::runtime_error("centres on the card: no pinned memory");
+        numbers_ = (out + 15) / 16 * 16; // whole lines of 128 bytes
+        if (out && cudaHostAlloc(&p, numbers_ * sizeof(Two), cudaHostAllocDefault) != cudaSuccess) throw std::runtime_error("centres on the card: no pinned memory");
         result_ = static_cast<Two*>(p);
         renew();
     }
@@ -384,7 +387,8 @@ public:
     {
         if (result_) cudaFreeHost(result_);
     }
-    std::size_t bytes() const { return arrays_.bytes(); }
+    std::size_t bytes() const { return arrays_.bytes() + (onUpdate_ ? onUpdate_->bytes() : 0); }
+    std::size_t numbers() const { return numbers_; } // in the memory of the results, CentreSums::out, for a launch that leaves them on the card at first (orion_v79_cards.cuh)
 
     // Queues the sums of these centres (rising numbers), in front of launch 1 of a step. wrap: this step makes a new order.
     void ask(const State& st, const std::vector<int>& which, bool wrap)
@@ -470,6 +474,50 @@ public:
         p.sums = sums;
         launch();
     }
+    // Which centres can ride in the update, see Update::places(): those whose beads all have a place there, and none of them in another one that rides. Centres that never get a b come first
+    void carriedBy(const std::vector<int>& places)
+    {
+        rideAs_.assign(centres_.size(), -1), shares_ = nullptr, onUpdate_.reset();
+        std::vector<int> placeOf(rowOf_.size(), -1);
+        for (std::size_t p = 0; p < places.size(); ++p)
+            if (places[p] >= 0) placeOf[std::size_t(places[p])] = int(p);
+        std::vector<kira::GroupShare> shares(places.size(), kira::GroupShare{ { 0.0f, 0.0f }, -1 });
+        int                           groups = 0;
+        for (const bool second : { false, true })
+            for (std::size_t c = 0; c < centres_.size() && groups < kira::kMostGroups; ++c)
+            {
+                const CardCentre& o    = centres_[c];
+                const auto        each = [&](auto&& f) {
+                    for (std::size_t i = 0; i < o.beads.size(); ++i)
+                        if (o.weight[i] != 0.0 && !f(placeOf[std::size_t(o.beads[i])], o.weight[i])) return false;
+                    return true;
+                };
+                if (o.second != second || !each([&](int p, double) { return p >= 0 && shares[std::size_t(p)].group < 0; })) continue;
+                each([&](int p, double w) { return shares[std::size_t(p)] = { two(w), groups }, true; });
+                rideAs_[c] = groups++;
+            }
+        if (!groups) return;
+        onUpdate_.reset(new kira::Arrays);
+        shares_ = onUpdate_->make<kira::GroupShare>(shares.size());
+        send(shares_, shares);
+        if (cudaStreamSynchronize(q_) != cudaSuccess) throw std::runtime_error("centres on the card: the shares don't get there");
+    }
+    // The same forces as in push(), for launch 10 of this step instead. False: not all of them can ride, and `to` is as it was
+    bool ride(const std::vector<std::pair<int, std::array<double, 9>>>& forces, GroupForces& to) const
+    {
+        GroupForces g;
+        for (const auto& force : forces)
+        {
+            const std::array<double, 9>& f = force.second;
+            if (std::all_of(f.begin(), f.end(), [](double a) { return a == 0.0; })) continue;
+            const int as = shares_ ? rideAs_[std::size_t(force.first)] : -1;
+            if (as < 0 || std::any_of(f.begin() + 3, f.end(), [](double b) { return b != 0.0; })) return false;
+            g.some |= 1U << as;
+            for (std::size_t k = 0; k < 3; ++k) g.force[as][k] = two(f[k]);
+        }
+        if (g.some) g.shares = shares_, to = g;
+        return true;
+    }
     // The lists go to the card again
     void renew()
     {
@@ -530,11 +578,14 @@ private:
     int                              nContacts_ = 0;
     std::vector<std::vector<double>> weights_; // of each chunk
     kira::CentrePlanes               planes_{};
-    std::size_t                      nBeads_ = 0, rows_ = 0;
+    std::size_t                      nBeads_ = 0, rows_ = 0, numbers_ = 0;
     kira::CentreBead*                beads_ = nullptr;
     kira::CentreRow*                 rowsOnCard_ = nullptr;
     kira::CentrePlace*               places_ = nullptr;
     Two*                             result_ = nullptr; // memory of the host that the card writes to
+    std::vector<int>                 rideAs_;           // the number of each centre in GroupForces, -1: it can't ride
+    kira::GroupShare*                shares_ = nullptr;
+    std::unique_ptr<kira::Arrays>    onUpdate_;
 };
 
 } // namespace v79
