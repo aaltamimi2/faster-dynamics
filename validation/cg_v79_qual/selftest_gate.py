@@ -249,8 +249,9 @@ def main():
     test("a complete release passes", code == 0 and "GATE_PASS" in text, text)
     r = copy.deepcopy(release())                                                      # V79 can also take V78's loop, which repeats nothing and says nothing about it
     r["judge/v100.json"]["cases"]["a0"]["path_end"] = r["speed/a100.json"]["rows"][3]["variants"]["v79"]["leg_metas"][0]["path_end"] = CLASSIC
-    r["drift/v100.json"]["rows"]["bulk/a"]["paths"] = {"loop": {"classic": 9}, "flags": {"0x0": 9}, "fallbacks": {"0": 9}}
-    code, text = gate(r)
+    before, v78s = last_release(), {"loop": {"classic": 9}, "flags": {"0x0": 9}, "fallbacks": {"0": 9}}
+    r["drift/v100.json"]["rows"]["bulk/a"]["paths"] = before["drift/v100.json"]["rows"]["bulk/a"]["paths"] = v78s
+    code, text = gate(r, previous=before)
     test("runs with V78's loop pass", code == 0 and "GATE_PASS" in text, text)
     for name, file, path, value, need in PLANTED:
         if need is None:
@@ -268,6 +269,16 @@ def main():
         r = {k: v for k, v in release().items() if not k.startswith(drop)}
         code, text = gate(r)
         test(name, code == 1 and need in text, text)
+    again = lambda drift: {"sif_sha256": IMAGE, "rows": {"bulk/a": {**release()["drift/v100.json"]["rows"]["bulk/a"], "nvt_drift": {"mean": drift, "limit": 150.0}}}}
+    for name, own, need in (("drift row of V79's own loop runs in V78's now", None, "drift/v100: all cases of the last release: missing: bulk/a in V79's own loop"), ("the same, and once more in V79's own loop", again(50.0), None),
+                            ("the same, and V79's own loop drifts too much", again(151.0), "drift/v100.universal/bulk/a/nvt_drift")):
+        r = release()
+        r["drift/v100.json"]["rows"]["bulk/a"]["paths"] = v78s
+        if own:
+            r["drift/v100.universal.json"] = own
+        code, text = gate(r)
+        lines = [line for line in text.splitlines() if line.startswith("FAIL") and "GATE" not in line]
+        test(name, (code == 1 and len(lines) == 1 and need in lines[0]) if need else (code == 0 and not lines), text)
     never = {k: v for k, v in last_release().items() if not k.startswith(("workflow/", "plumed/"))}      # as V78, whose release had no such receipts
     for kind in ("workflow", "plumed"):                                               # one of the two Ada cards is enough, another card doesn't count for them
         for other in ("sff_ada", "a100", None):
@@ -362,6 +373,21 @@ def main():
         code, text = gate(r)
         lines = [line for line in text.splitlines() if line.startswith("FAIL") and "GATE" not in line]
         test(name, code == 1 and len(lines) == 1 and f"judge: part {part} of LYRA's card kit: from 1 cards, 2 needed" in lines[0], text)
+    def moved(cards, part="c_2", lost=(), by=("rtx4080", "v100")):
+        """The last release had this part of LYRA's kit, four cases, on the cards in 'by', this one has it on others. lost: cases that a card doesn't have."""
+        q, before = {k: v for k, v in release().items() if f".{part}." not in k}, last_release()
+        full = lambda without=(): {"image_sha256": IMAGE, "cases": {f"{part}{i}-energies": {"path_end": END, "checks": {"forces": {"relF": {"value": 2e-6, "limit": 1e-5}}}} for i in range(4) if i not in without}}
+        before.update({f"judge/{c}.{part}.lyra.json": full() for c in by})
+        q.update({f"judge/{c}.{part}.lyra.json": full(dict(lost).get(c, ())) for c in cards})
+        return gate(q, previous=before)
+    line = "judge/{}.{}.lyra: all cases of the last release"
+    for name, need, how in (("part of LYRA's kit on the other Ada card", (), {"cards": ("sff_ada", "v100")}), ("the same with one case less", (line.format("rtx4080", "c_2"),), {"cards": ("sff_ada", "v100"), "lost": {"sff_ada": (2,)}}),
+                            ("half of the part on each Ada card", (line.format("rtx4080", "c_2"),), {"cards": ("rtx4080", "sff_ada", "v100"), "lost": {"rtx4080": (0, 1), "sff_ada": (2, 3)}}),
+                            ("part of LYRA's kit on a card of another architecture", (line.format("rtx4080", "c_2"),), {"cards": ("a100", "v100")}), ("the only card of its architecture is missing", (line.format("v100", "c_2"),), {"cards": ("rtx4080", "a100")}),
+                            ("LYRA's old tests on the other Ada card", (line.format("rtx4080", "old24"),), {"cards": ("sff_ada", "v100"), "part": "old24"})):
+        code, text = moved(**how)
+        lines = [q for q in text.splitlines() if q.startswith("FAIL") and "GATE" not in q]
+        test(name, code == bool(need) and len(lines) == len(need) and all(n in q for n, q in zip(need, lines)), text)
     r = release()                                                                     # a feature that only one card has seen
     for c in CARDS[1:]:
         del r[f"judge/{c}.json"]["cases"]["a2"]

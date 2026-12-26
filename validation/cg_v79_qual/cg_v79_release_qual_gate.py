@@ -28,7 +28,7 @@ Rules
   - A verdict in a receipt is never believed: value and limit are compared again, and a receipt that disagrees with its own numbers fails.
   - Limits may not be wider than those in gate_spec.json.
   - What a test covers is read from the run input or the PLUMED script itself (census), not from its name. Every feature in support.json needs evidence.
-  - Whatever the last release was tested with has to be there again on the same card (--previous). An input that it had to refuse is refused again, or it is judged now, under its old name.
+  - Whatever the last release was tested with has to be there again on the same card (--previous), LYRA's parts on the same or another card of its architecture. An input that it had to refuse is refused again, or it is judged now, under its old name.
   - A case without numbers, but with "bits", keeps the verdict of the last release if it has the same bits there, on the same card (NEON, 2026-12-25). The gate then compares the numbers of then with their limits.
   - Every part of LYRA's card kit has to be there from at least two cards. No other rule notices a part that never ran: part d has no feature of its own, but it is the only one with spots so dense that the
     lists of V79 once lost pairs there without a flag (2026-12-25).
@@ -320,15 +320,20 @@ class Gate:
             self.tell(f"judge/{k}: all inputs that the last release refused", not missing, f"neither refused nor judged: {', '.join(missing)}")
 
     def known(self, kind, got, names):
-        """Everything that the last release was tested with has to be there again on the same card, in whichever receipt. If one of two cards is enough (A|B), they count as one here, too."""
+        """Everything that the last release was tested with has to be there again on the same card, in whichever receipt. If one of two cards is enough (A|B), they count as one here, too.
+        A drift row that ran in V79's own loop has to run in it again, even if auto takes V78's there now: a receipt drift/CARD.universal.json does that.
+        The parts of LYRA's card kit may move to another card of the same architecture, which runs the same machine code. That card needs all cases of the part by itself."""
         if not self.old:
             return
         one = {c: pair for pair in self.spec[kind].get("cards", []) for c in pair.split("|")}
         now = collections.defaultdict(set)
         for k, r in got.items():
             now[one.get(k.split(".")[0], k.split(".")[0])] |= names(r)
+        cards, moves = self.spec["cards"], self.spec[kind].get("parts", {}).get("may_move", [])
         for k, r in self.receipts(kind, self.old).items():
-            missing = sorted(names(r) - now[one.get(k.split(".")[0], k.split(".")[0])])
+            card, *part = k.split(".")
+            alike = [c for c in cards if c != card and cards[c] == cards.get(card)] if part[1:] == ["lyra"] and part[0] in moves else []
+            missing = min((sorted(names(r) - now[c]) for c in [one.get(card, card), *alike]), key=len)
             self.tell(f"{kind}/{k}: all cases of the last release", not missing, f"missing: {', '.join(missing[:6])}{f' and {len(missing) - 6} more' if len(missing) > 6 else ''}")
 
     def drift(self):
@@ -363,7 +368,7 @@ class Gate:
                 if self.engine in want["names_loop"]:
                     self.tell(f"{where}: repeated steps", loops and faults == ({"0"} if "universal" in loops else set()), f"loops {sorted(loops) or 'not counted'}, card faults {sorted(faults) or 'not counted'}")
             self.lines.append(f"drift      {card:9s} {len(r['rows'])} systems, closest to a limit {far:.0%}")
-        self.known("drift", got, lambda r: set(r["rows"]))
+        self.known("drift", got, lambda r: set(r["rows"]) | {f"{n} in V79's own loop" for n, row in r["rows"].items() if "universal" in row.get("paths", {}).get("loop", {})})
 
     def long_runs(self):
         want, got, total = self.spec["long_run"], self.receipts("long"), 0

@@ -19,7 +19,7 @@
   ]
  },
  "judge": {
-  "_about": "whole_program: receipts whose cases are all runs of mdrun (LYRA's judge for V79). Each of them needs the engine's closing line. parts: the parts of LYRA's card kit, judge/CARD.PART.lyra.json, each on at least so many cards. Part d has the very dense spots, part f what V79.1 does in another way than V79.0, part g what came with its third state: lists that fill up on the way, sums for PLUMED on the card, small boxes that go the ways of large ones",
+  "_about": "whole_program: receipts whose cases are all runs of mdrun (LYRA's judge for V79). Each of them needs the engine's closing line. parts: the parts of LYRA's card kit, judge/CARD.PART.lyra.json, each on at least so many cards. may_move: what the last release had of these parts may come from another card of the same architecture now (NEON). Part d has the very dense spots, part f what V79.1 does in another way than V79.0, part g what came with its third state: lists that fill up on the way, sums for PLUMED on the card, small boxes that go the ways of large ones",
   "ceilings": {
    "relF": 1e-05
   },
@@ -27,6 +27,15 @@
    "lyra"
   ],
   "parts": {
+   "may_move": [
+    "a",
+    "b_2",
+    "c_2",
+    "d",
+    "e",
+    "f",
+    "g"
+   ],
    "names": [
     "a",
     "b_2",
