@@ -9,7 +9,9 @@ Limits. None of them comes from results of the program under test.
              constraints: they move the centre of mass of a body by about a unit in the last place of the distances from it, which counts below 2 fs):
              rms(z) <= 3, no body above 10
   terms      factor that is missing in one force term (Lennard-Jones, Coulomb, bonded, mesh): |b| <= 2e-5 + 6 standard errors
-  lost pairs mean factor of the pairs in a shell below the cutoff: |c| <= 0.002 + 6 standard errors, over all steps of a run and for each age of the list
+  lost pairs mean factor of the pairs in a shell below the cutoff: |c| <= 0.002 + 6 standard errors, over all steps of a run and for each age of the list. With
+             ewald-rtol below 1e-5 these pairs are so weak that an inexact Ewald function shows, too: it may be off by 5e-6 of the bare force (EWALD, see weak()),
+             and the ages of the list are compared with each other, so that pairs that an old list has lost still have to stay below 0.002
   extra pairs the same for shells beyond the cutoff: no pair may go on acting there
   velocity   atoms in constraints: 5 units in the last place of a position / dt
   position   half a unit for every rounding, more than the velocity explains: moved by a box length in either file, drift, barostat, SETTLE or
@@ -32,6 +34,7 @@ from . import files, forces as fo, tpr
 from .step import Stepper, water_and_bonds
 
 ZRMS, ZMAX, TERM, SHELL, LAMBDA = 3.0, 10.0, 2e-5, 2e-3, 1e-6
+EWALD = 5e-6                                                                           # GROMACS, simd/tests/simd_math.cpp: "Pme correction relative accuracy only needs to be ~1e-6 accuracy single", tolerance 5e-6
 TERMS = ("lj", "coul", "bonded", "mesh")
 
 
@@ -75,6 +78,7 @@ class System:
         self.nb, self.body = connected_components(coo_matrix((np.ones(len(e)), (e[:, 0], e[:, 1])), shape=(n, n)), directed=False)
         size = np.bincount(self.body, minlength=self.nb)
         self.free = (size[self.body] == 1) & self.step.has
+        self.weak = None                                                                       # see weak()
         self.ndf = float(r.nrdf.sum())
         self.rounds = np.full(n, 5.0)
         if self.step.lincs is not None:
@@ -137,6 +141,21 @@ def shells(rc):
     return [rc - a for a in d] + [rc] + [rc + a for a in d[::-1]]
 
 
+def weak(sys_, x, L):
+    """How far an Ewald function in single precision may move the factors of the six shells below the cutoff: EWALD of the bare force q q / r^2, in units of the force that these pairs have.
+    That matters only if ewald-rtol is below 1e-5, because it makes the forces near the cutoff so weak: with 1e-6 and a cutoff of 1.2 nm 3e-5 of the bare force are left there. GROMACS itself, off by up
+    to 5e-7 of the bare force, was then off by +0.0062(0.0006) of the force in the last 50 pm (five frames of a membrane, 2026 line, single precision, CPU). With 1e-5 and above nothing is allowed for."""
+    S, P, n = sys_.S, sys_.P, sys_.S["n"]
+    if P["beta"] <= 1.0001 * fo.ewald_beta(P["rc"], 1e-5):                            # 1e-5 in single precision is a little less than 1e-5
+        return [0.0] * 6
+
+    def size(S, P):                                                                    # 1 / rms of the forces of each shell
+        return fo.lost_pairs(S, x, L, P, np.arange(n), np.zeros((n, 3)), np.ones(n), shells(P["rc"]))[1][:6]
+    none = np.zeros_like(S["c6"])
+    return [EWALD * float(a / b) if np.isfinite(a) and np.isfinite(b) else 0.0
+            for a, b in zip(size(S, P), size({**S, "c6": none, "c12": none}, {**P, "beta": 0.0, "d6": np.zeros(3), "d12": np.zeros(3)}))]
+
+
 def judge_forces(sys_, x, L, r, err, var, body, F_terms):
     """err: (nb, 3) error of the force on each body, var: expected (sum of the three components). Fits the terms and looks for lost pairs."""
     ok = var > 0
@@ -150,6 +169,7 @@ def judge_forces(sys_, x, L, r, err, var, body, F_terms):
     scale = max(1.0, out["z_rms"])
     out["terms"] = {k: (float(b), float(scale * math.sqrt(C[i, i]))) for i, (k, b) in enumerate(zip(names, C @ y))}
     c, se, n, k, found = fo.lost_pairs(sys_.S, x, L, sys_.P, body, err, var / 3.0, shells(sys_.P["rc"]))
+    sys_.weak = weak(sys_, x, L) if sys_.weak is None else sys_.weak
     both = [(float(a), float(scale * b), int(m)) for a, b, m in zip(c, se, n)]
     out["shells"], out["beyond"] = both[:6], both[6:]
     out["single"], out["found"] = k, found[:5].tolist()
@@ -349,8 +369,10 @@ def verdict(sys_, recs, cycle=10):
             + (f", relF {max(r[key]['relF'] for r in rr):.1e}" if key == "file_force" else ""))
         t = pool_terms(rr, key)
         add(what + ": terms", all(abs(b) <= TERM + 6 * se for b, se in t.values()), ", ".join(f"{k} {b:+.1e}({se:.0e})" for k, (b, se) in t.items()))
-        p = pool(rr, key)
-        add(what + ": pairs near the cutoff", all(abs(c) <= SHELL + 6 * se for c, se in p), "factor in the last 100/50/20/10/5/2 pm: " + " ".join(f"{c:+.4f}({se:.4f})" for c, se in p))
+        p, room = pool(rr, key), sys_.weak
+        always = p[-1][0] if any(room) else 0.0                                         # the Ewald function is the same in all steps, lost pairs depend on the age of the list
+        add(what + ": pairs near the cutoff", all(abs(c) <= SHELL + w + 6 * se for (c, se), w in zip(p, room)), "factor in the last 100/50/20/10/5/2 pm: "
+            + " ".join(f"{c:+.4f}({se:.4f})" for c, se in p) + (f"; with ewald-rtol = {sys_.t.ir.ewald_rtol:g} the Ewald function may do " + " ".join(f"{w:.3f}" for w in room) if any(room) else ""))
         p = pool(rr, key, "beyond")
         add(what + ": pairs beyond the cutoff", all(abs(c) <= SHELL + 6 * se for c, se in p), "factor in the first 2/5/10/20/50/100 pm: " + " ".join(f"{c:+.4f}({se:.4f})" for c, se in p))
         ages = {}
@@ -358,8 +380,10 @@ def verdict(sys_, recs, cycle=10):
             ages.setdefault(r["step"] % cycle, []).append(r)
         for side, i, name in (("shells", -1, "last 2 pm"), ("beyond", 0, "first 2 pm beyond")):
             a = {k: pool(v, key, side)[i] for k, v in sorted(ages.items())}
+            mean = always if side == "shells" else 0.0
+            a = {k: (c - mean, se) for k, (c, se) in a.items()}
             worst = max(a, key=lambda k: abs(a[k][0]) / (SHELL + 6 * a[k][1]))
-            add(what + f": {name} by step mod {cycle}", all(abs(c) <= SHELL + 6 * se for c, se in a.values()), f"largest at {worst}: {a[worst][0]:+.4f}({a[worst][1]:.4f})")
+            add(what + f": {name} by step mod {cycle}", all(abs(c) <= SHELL + 6 * se for c, se in a.values()), f"largest at {worst}: {a[worst][0]:+.4f}({a[worst][1]:.4f})" + (" more than in all steps" if mean else ""))
         n = sum(r[key]["single"] for r in rr)
         add(what + ": single lost pairs", n == 0, f"{n}" + (f", first {[r[key]['found'][0] for r in rr if r[key]['single']][0]}" if n else ""))
     if max(r["v_held"] for r in recs) > 0:

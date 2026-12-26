@@ -28,7 +28,9 @@ CASES = {  # name: (file, changes, factor for the hydrogens, steps between two m
     "restraints": ("small.tpr", TEN, None, 1),
     "octahedron": ("octahedron.tpr", {**TEN, "lincs-order": 4, "lincs-iter": 1}, None, 1),
     "prism": ("prism.tpr", {**TEN, "lincs-order": 4, "lincs-iter": 1}, None, 1),
+    "charmm fine Ewald": ("reference/c27/npt_iso.tpr", {**TEN, "lincs-order": 4, "lincs-iter": 1, "ewald-rtol": 1e-6}, None, 1),
 }
+ALLOWED = "allowed: "                                                                  # an engine may be so
 CLEAN = [(c, None, True) for c in CASES] + [(c, None, False) for c in ("charmm", "amber tip4p semi", "octahedron", "prism")]
 PLANTS = [  # case, error, forces in the file
     ("charmm", "one pair lost at 0.8 rc in one step", False),
@@ -71,6 +73,11 @@ PLANTS = [  # case, error, forces in the file
     ("prism", "references of the restraints don't follow the box", False),
     ("octahedron", "old list: 5 % of the pairs in the last 2 pm lost at steps 8 and 9 of ten", False),
     ("octahedron", "mesh forces 0.01 % too large", False),
+    ("charmm fine Ewald", ALLOWED + "Ewald function of single precision: off by up to 2e-6 of the bare force", True),
+    ("charmm fine Ewald", "Ewald function of single precision: off by up to 1e-5 of the bare force", True),
+    ("charmm", "Ewald function of single precision: off by up to 1e-5 of the bare force", True),
+    ("charmm fine Ewald", "old list: half of the pairs in the last 2 pm lost at steps 8 and 9 of ten", True),
+    ("charmm fine Ewald", "one pair lost at 0.8 rc in one step", True),
 ]
 FOLLOW = [  # the same for whole stretches between two frames
     ("charmm 4 fs", None), ("amber tip4p semi", None), ("charmm split mesh", None), ("octahedron", None), ("prism", None),
@@ -150,7 +157,15 @@ def main():
         fake.run(y, out, 24, plant, forces, every=y.step.every)                        # energies belong to steps with the mesh
         recs = list(judge.steps(y, f"{out}.trr", f"{out}.edr"))
         ok, text = judge.report(y, recs, case)
-        good = ok == (plant is None)
+        good = ok == (plant is None or plant.startswith(ALLOWED))
+        if plant and plant.startswith(ALLOWED):                                        # it says something only if the usual limit would have refused it
+            usual = [abs(c) <= judge.SHELL + 6 * se for c, se in judge.pool(recs, "file_force")]
+            good = good and not all(usual)
+            print(f"{'ok ' if good else 'BAD'} {case}, {plant}: {'accepted' if ok else 'REJECTED'}, {usual.count(False)} shells above the limit for ewald-rtol = 1e-5")
+            wrong += not good
+            if not good:
+                print(text)
+            continue
         wrong += not good
         fails = [line.strip()[5:] for line in text.split("\n") if line.strip().startswith("FAIL")]
         if plant is None:

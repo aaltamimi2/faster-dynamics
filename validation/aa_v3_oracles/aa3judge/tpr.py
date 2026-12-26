@@ -202,7 +202,7 @@ def _inputrec(b, ver):
     b.r()
     b.r()                                                          # fourierspacing
     r.nk = tuple(int(k) for k in g("fourier-n", "i", 3))
-    r.pme_order, r.ewald_rtol, r.ewald_rtol_lj = b.i(), b.r(), b.r()
+    r.pme_order, r.ewald_rtol, r.ewald_rtol_lj = b.i(), g("ewald-rtol", "r"), b.r()
     r.ewald_geometry, r.epsilon_surface = b.i(), b.r()
     b.i()
     r.continuation = g("continuation", "b")

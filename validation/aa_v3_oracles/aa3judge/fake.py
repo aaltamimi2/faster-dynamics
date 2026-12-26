@@ -126,6 +126,18 @@ def spoil(sys_, r, s, x, L, plant, rng, before):
     elif plant == "list without cutoff test: 5 % of the pairs in the first 2 pm beyond it act at steps 8 and 9 of ten" and s % 10 in (8, 9):
         pr = pairs_between(S, x, L, rc, rc + 0.002)
         add(pr[rng.random(len(pr)) < 0.05], 1.0)
+    elif plant == "old list: half of the pairs in the last 2 pm lost at steps 8 and 9 of ten" and s % 10 in (8, 9):
+        pr = pairs_between(S, x, L, rc - 0.002, rc)
+        add(pr[rng.random(len(pr)) < 0.5], -1.0)
+    elif plant and "Ewald function of single precision: off by up to " in plant:           # as a fitted polynomial is: its error changes sign every 45 pm
+        pr = pairs_between(S, x, L, rc - 0.25, rc)
+        d = fo.near(x[pr[:, 1]] - x[pr[:, 0]], L)
+        q = np.sqrt((d * d).sum(1))
+        f = (float(plant.split("up to ")[1].split()[0]) * np.sin(2 * np.pi * q / 0.09) * P["fel"] * S["charge"][pr[:, 0]] * S["charge"][pr[:, 1]] / q ** 3)[:, None] * d
+        for a in range(3):
+            part = np.bincount(pr[:, 1], weights=f[:, a], minlength=S["n"]) - np.bincount(pr[:, 0], weights=f[:, a], minlength=S["n"])
+            r["near"][:, a] += part
+            r["coul"][:, a] += part
     elif plant == "mesh forces 0.01 % too large":
         r["mesh"] = r["mesh"] * 1.0001
     elif plant == "Coulomb constant wrong in the fifth digit":

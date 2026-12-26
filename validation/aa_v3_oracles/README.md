@@ -34,6 +34,9 @@ the folder `aqp_ensemble` of the files in Zenodo 3893789.
 All limits follow from single precision (`aa3judge/judge.py`, `aa3judge/follow.py`):
 - **Forces**: error at most 3 times the expected rounding error (rms), no atom or rigid group above 10 times. No force term off by more than 2e-5.
 - **Pair lists**: pairs just inside the cutoff act fully, pairs just outside not at all, both to 0.2 %, separately for every age of the list; no single pair lost.
+- **Ewald function**: with `ewald-rtol` below 1e-5 so little of the Coulomb force is left near the cutoff that the error of a single-precision Ewald function shows in these 0.2 %. It may be off by 5e-6 of the
+  bare force there: that is the tolerance of GROMACS's own unit test for this function. At 1e-6 GROMACS (2026 line, CPU) is off by 0.6 % of what is left in the last 50 pm. Pairs that an old list has lost still have to
+  stay below 0.2 %: the ages of the list are compared with each other. From 1e-5 on nothing is allowed for.
 - **Constraints, coupling**: positions to the rounding of the passes over each atom, thermostat factor 1e-6 (plus 6 standard errors of the measured factor, which counts for
   groups of a hundred atoms only), box 2 units in the last place, energies 0.002 kT per root of a degree of freedom.
 - **Rounding that the constraints restore**: it enters net force, virial and pressure with 1/dt^2. Allowed are six standard deviations of its random part, and one unit in the
@@ -48,7 +51,7 @@ All limits follow from single precision (`aa3judge/judge.py`, `aa3judge/follow.p
 ## Is the judge right?
 - `against_stock.py`: GROMACS in double precision, 18 systems up to 465,399 atoms: energies, virial and pressure agree to 6e-9, every force to 3e-7. Among them a dodecahedron, an
   octahedron, a hexagonal prism with held atoms, and the published hexagonal membrane with aquaporin. The same for 7 sets of whole steps, three of them with coupling, all in rectangular boxes. AMBER19SB in OPC water, all restraints, and constraints on all bonds against GROMACS 2026 in single precision, to its rounding.
-- `selftest.py`: a perfect single precision engine must pass, and 49 planted errors must be found, such as one lost pair in one step or a mesh force 0.01 % too large. In a tilted box a mesh
+- `selftest.py`: a perfect single precision engine must pass, and 53 planted errors must be found, such as one lost pair in one step or a mesh force 0.01 % too large. In a tilted box a mesh
   whose tilt is 0.03 % off is found, 0.01 % isn't.
 
 ## Is anything dropped silently?
