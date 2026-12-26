@@ -96,7 +96,7 @@ The last frames show which molecule goes wrong. If the short run doesn't stop, t
 What makes a system blow up although it ran fine at first:
 
 - **Torsions over angles that can become straight.** The force of a proper dihedral has no limit when one of its two angles reaches 180 degrees, and at 20 fs one such moment can tear a chain apart. This hits stock
-  and all versions of this engine alike. `python3 src/screen_dihedrals.py molecule.itp` estimates how often it happens. Restricted bending (angle type 10) prevents it, and a time step of 10 fs makes it much rarer.
+  and all versions of this engine. In the universal loop of V79.0 it can happen up to 10 times as often as in V78: a model near its longest time step needs a shorter one there, or `GMX5X_LOOP=classic` if V78 can take the box. `python3 src/screen_dihedrals.py molecule.itp` estimates how often it happens. Restricted bending (angle type 10) prevents it, and a time step of 10 fs makes it much rarer.
 - **Improper dihedrals over a soft angle.** An improper turns a bead around the axis through two others. If the angle between this bead and the axis can become straight, the same happens as with torsions.
   Put the improper around another edge, one that the bead stands at right angles to.
 - **Position restraints with fixed reference positions** (`refcoord-scaling = no`) together with pressure coupling and a short `tau-p`: they amplify each other. Use `refcoord-scaling = com` or a much longer `tau-p`.
