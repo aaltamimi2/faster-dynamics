@@ -218,6 +218,16 @@ case "${cmd}" in
             verify_cpt_meta "${CPT_FILE}"
             log "AUTO-RESUME: found existing checkpoint '${CPT_FILE}' ($(stat -c%s "${CPT_FILE}") B, sm=${CUR_SM}, lib=${CUR_LIB_SHA}) -> passing -cpi ${CPT_FILE} ${APPEND_FLAG}"
             EXTRA+=(-cpi "${CPT_FILE}" "${APPEND_FLAG}")
+            # With -deffnm NAME alone GROMACS doesn't look for NAME_pullx.xvg and NAME_pullf.xvg and refuses to append (handlerestart.cpp says so): name them
+            if [[ "${APPEND_FLAG}" == "-append" && " ${MDRUN_ARGS[*]} " != *" -px "* && " ${MDRUN_ARGS[*]} " != *" -pf "* ]]; then
+                for ((i = 0; i < ${#MDRUN_ARGS[@]} - 1; i++)); do
+                    if [[ "${MDRUN_ARGS[i]}" == "-deffnm" ]]; then
+                        for k in x f; do
+                            if [[ -e "${MDRUN_ARGS[i+1]}_pull${k}.xvg" ]]; then EXTRA+=("-p${k}" "${MDRUN_ARGS[i+1]}_pull${k}.xvg"); fi
+                        done
+                    fi
+                done
+            fi
         fi
 
         # Record active SM architecture, libgromacs hash, and SPME cutoff stamp beside checkpoint (only after passing guard)
