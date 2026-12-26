@@ -1,7 +1,7 @@
 # `aa_v3_md`: all-atom molecular dynamics on one GPU
 
 Runs GROMACS input for proteins, membranes, micelles and small molecules in water, up to 2,000,000 atoms. Everything of a step runs on the card, in CUDA graphs of one chain.
-Built for sm_70 to sm_90 (V100 to H100, RTX 20 to RTX 40); RTX 20 cards have less shared memory and end at about 1,100,000 atoms. **Real cards so far: RTX 4080 and V100.**
+Built for sm_70 to sm_90 (V100 to H100, RTX 20 to RTX 40); RTX 20 cards have less shared memory and end at about 1,100,000 atoms. **Real cards so far: RTX 4080, V100 and H100.**
 
 ```bash
 aa_v3_md -s md.tpr -deffnm md                                   # a run input file of gmx grompp, GROMACS 2020 to 2026
