@@ -390,9 +390,17 @@ template<int R,int Sign> AA_HD void dft(float2 (&v)[R])
         }
     }
 }
+// The same number, but the compiler no longer knows that. What follows from it is computed where it is needed, not kept in registers.
+AA_HD int again(int v)
+{
+#ifdef __CUDA_ARCH__
+    asm volatile("" : "+r"(v));
+#endif
+    return v;
+}
 // The same, but every result goes to 'out(q,value)' as soon as it is known: more than ten of them, with their turns, would
-// not fit into the registers at once.
-template<int R,int Sign,class Out> AA_HD void dftTo(float2 (&v)[R],Out&& out)
+// not fit into the registers at once. 'row()' gives 'out' for the next few results.
+template<int R,int Sign,class Row> AA_HD void dftTo(float2 (&v)[R],Row&& row)
 {
     if constexpr(R==12)
     {
@@ -403,6 +411,7 @@ template<int R,int Sign,class Out> AA_HD void dftTo(float2 (&v)[R],Out&& out)
         for(int d=0;d<4;++d)
         {
             dft3<Sign>(v[3*d],v[(4+3*d)%12],v[(8+3*d)%12]);
+            const auto out=row();
             AA_FFT_UNROLL
             for(int c=0;c<3;++c) out((4*c+9*d)%12,v[(4*c+3*d)%12]);
         }
@@ -422,6 +431,7 @@ template<int R,int Sign,class Out> AA_HD void dftTo(float2 (&v)[R],Out&& out)
             v[j]=p; v[13-j]=m;
             sum=add(sum,p);
         }
+        const auto out=row();
         out(0,sum);
         AA_FFT_UNROLL
         for(int q=1;q<7;++q)
@@ -463,6 +473,7 @@ template<int R,int Sign,class Out> AA_HD void dftTo(float2 (&v)[R],Out&& out)
                 u=a*c==4 ? quarter<Sign>(u) : Sign>0 ? times(u,w) : timesConj(u,w);
             }
             dft4<Sign>(v[4*c],v[4*c+1],v[4*c+2],v[4*c+3]);
+            const auto out=row();
             AA_FFT_UNROLL
             for(int d=0;d<4;++d) out(c+4*d,v[4*c+d]);
         }
@@ -525,14 +536,17 @@ template<int Sign,Place From,Place To>
 constexpr bool onePart=From==sums || To==spilled || (Sign<0 ? From==memory : To==memory);
 template<int Sign,Place From,Place To>
 constexpr bool onePoint=Sign<0 ? To==memory : From==memory;
-template<int Sign,Place From,Place To,int Most=largest<Sign,From,To>>
+// 'Tight': no register to spare around the transform. The limit of the loop and the addresses for the results are found again behind it.
+template<int Sign,Place From,Place To,int Most=largest<Sign,From,To>,bool Tight=false>
 AA_HD void pass(const Pass p,const Layout l,float2* s,const float2* in,float2* out,int memoryStep,
                            const float2* table,int thread,int threads,[[maybe_unused]] unsigned* high=nullptr)
 {
     withRadix<Most>(p.radix,[&](auto radix) {
         constexpr int R=decltype(radix)::value;
+        constexpr bool late=Tight && R>mostLast && To==memory;
+        static_assert(Sign>0 || !late); // on the way back no turns follow the transform
         const int total=l.lines*p.count,part=onePoint<Sign,From,To> ? 1 : p.part;
-        for(int b=thread;b<total;b+=threads)
+        for(int b=thread;b<(late ? again(l.lines)*p.count : total);b+=threads)
         {
             const int i=quotient(b,l.perLines),line=b-i*l.lines;
             if constexpr(From==memory || To==memory) if(line>=l.used) continue;
@@ -566,7 +580,14 @@ AA_HD void pass(const Pass p,const Layout l,float2* s,const float2* in,float2* o
                 if constexpr(To==spilled) if(first+j*part<spill) at[j*step+R*step]=a;
             };
             if constexpr(R>mostLast)
-                dftTo<R,Sign>(v,[&](int q,float2 a) { put(q,Sign<0 && q ? times(a,table[q*offset*p.step]) : a); });
+                dftTo<R,Sign>(v,[&] {
+                    if constexpr(late)
+                    {
+                        const int n=again(b),k=quotient(n,l.perLines),from=n-k*l.lines+k*(onePart<Sign,From,To> ? 1 : R)*memoryStep,way=again(part)*memoryStep;
+                        return [=](int q,float2 a) { out[from+q*way]=a; };
+                    }
+                    else return [&](int q,float2 a) { put(q,Sign<0 && q ? times(a,table[q*offset*p.step]) : a); };
+                });
             else
             {
                 if(Sign>0 && part>1) rotate<R,Sign>(v,table,offset*p.step);
@@ -928,7 +949,8 @@ template<int Threads=lineThreads> struct Line
         });
     }
     AA_HD void backward(int i) const { pass<1,shared,shared,mostLast>(a.pass[i],all(),s,nullptr,nullptr,0,turn(),thread,Threads); }
-    AA_HD void end(float2* spectrum) const { pass<1,shared,memory>(a.pass[0],all(),s,nullptr,spectrum,step,turn(),thread,Threads); }
+    // Tight: with 512 threads it is a part of the launch of the pair forces, see AaPmePhases
+    AA_HD void end(float2* spectrum) const { pass<1,shared,memory,mostX,(Threads>lineThreads)>(a.pass[0],all(),s,nullptr,spectrum,step,turn(),thread,Threads); }
 };
 } // namespace gmx5x::aa::v3::fft
 #undef AA_FFT_UNROLL

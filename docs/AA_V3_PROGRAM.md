@@ -55,7 +55,7 @@ The `.mdp` files need `tcoupl = v-rescale` and `pcoupl = C-rescale`. Where yours
 A box that changes during equilibration needs no care: when an edge has become 1 % shorter (or 5 % longer), the program plans its lists anew, with a note in the log.
 
 ## Speed
-Whole steps with lists and coupling, measured on 2026-12-24, one run each; cutoffs and meshes as the inputs have them. Writing energies and trajectories costs DHFR another 2 %.
+Whole steps with lists and coupling, measured on 2026-12-24, one run each; cutoffs and meshes as the inputs have them. Writing energies and trajectories costs DHFR another 2 %. Measured again on 2026-12-26 with an RTX 4080: at most 3 % faster or slower, STMV 44 ns/day.
 
 | System | Atoms | Time step | RTX 4080 | V100 |
 |---|---|---|---|---|
@@ -74,8 +74,16 @@ Whole steps with lists and coupling, measured on 2026-12-24, one run each; cutof
 
 `AA_JOINT=0` in the environment runs the PME mesh in kernels of its own instead of inside the pair forces. That is slower and only meant for comparisons.
 
+## Build
+One command in the container `nvidia/cuda:12.2.2-devel-ubuntu22.04`, 5 to 7 minutes on one core and 1.4 GB of memory:
+```bash
+nvcc -std=c++17 -O3 -arch=sm_89 -Isrc src/aa_v3_md_cli.cu -lcufft -o aa_v3_md
+```
+`-arch` has to fit the card: 70 V100, 75 RTX 20, 80 A100, 86 RTX 30 and A4500, 89 RTX 40 and RTX Ada, 90 H100. No `-use_fast_math`: the lists rely on exact rounding.
+One program for all of them: replace `-arch=sm_89` by one `-gencode arch=compute_NN,code=sm_NN` per card type; the time adds up, the memory doesn't.
+
 ## How it was checked
-- `tests/aa_v3_stock_parity.py`: 32 systems and settings against double precision GROMACS over two steps: forces, energies, pressure tensor, box, and the same from text files. The RTX 4080 passes all 32, the V100 the 23 it has run so far.
+- `tests/aa_v3_stock_parity.py`: 32 systems and settings against double precision GROMACS over two steps: forces, energies, pressure tensor, box, and the same from text files. The RTX 4080 passes all 32 (last on 2026-12-26), the V100 the 23 it has run so far.
 - The same comparison with files that others have made: a CHARMM-GUI membrane with maltoporin (138,195 atoms, stages 6.1, 6.3 and 7), RNase (24,040) and villin (5,006) of the public GROMACS benchmark set.
 - `tests/aa_v3_engine_test.cu`: every kernel in the step loop, graphs against single launches, pair lists of every step against a search over all pairs, up to 2,007,040 atoms.
 - `tests/aa_v3_program_test.py`: restarts, a shrinking box, lists that overflow or are too small from the start, the seven runs of a CHARMM-GUI membrane. `tests/aa_v3_blowup_test.cu`: 14 ways to break a run; it stops within 10 steps and touches no foreign memory.

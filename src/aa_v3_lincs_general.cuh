@@ -336,7 +336,7 @@ AA_HD bool aaConstraintOff(float3 xi, float3 xj, float len, float3 box, float3 i
 
 inline size_t aaConstraintDeviceBytes(const AaConstraintPlan& p)
 {
-    return p.stars.atoms.size() * (2 * sizeof(int4) + 2 * sizeof(float4)) + p.patches.size() * sizeof(AaPatchHead) + p.cons.size() * sizeof(AaPatchCons)
+    return p.patches.size() * sizeof(AaPatchHead) + p.cons.size() * sizeof(AaPatchCons)
            + p.atoms.size() * sizeof(AaPatchAtom) + p.coupledAtom.size() * (sizeof(int32_t) + 2 * sizeof(float4));
 }
 
@@ -383,7 +383,6 @@ __global__ void __launch_bounds__(kPatchBlock) aaCoupledConstraintsKernel(const 
     __shared__ AaPatchShared sm;
     const AaPatchHead        h   = P.d_head[blockIdx.x];
     const int                t   = threadIdx.x;
-    const float3             box = d_box->box, invBox = d_box->invBox;
     const bool               mine = t < h.nCons;
     AaPatchCons              c{};
     AaPatchAtom              a[2] = {};
@@ -399,6 +398,7 @@ __global__ void __launch_bounds__(kPatchBlock) aaCoupledConstraintsKernel(const 
         if (slot[e] < h.nAtoms) a[e] = aaLoadWhole(P.d_atom + h.firstAtom + slot[e]);
         else slot[e] = -1;
     }
+    const float3 box = d_box->box, invBox = d_box->invBox; // not earlier, the compiler makes the kernel wait for what all threads share
     for (int pass = twice ? 0 : 1; pass < 2; ++pass) // pass 0: only the virial, with the plain mesh force
     {
         const float w = pass ? weight : 1.0f;

@@ -52,8 +52,7 @@ inline AaNbLj aaNbMakeLj(const AaPhysicsParams& p, double c6, double c12)
 struct AaNbWaterFit // for sites at least r0 apart; F: the first charge of a water, O or M
 {
     // The degrees are a balance: with more terms the polynomials begin nearer, and a middle pair costs less than a near one. Counted in instructions,
-    // 9, 11 and 13 are best for a cutoff of 1.2 nm, and within 1 % of the best for 0.9 and 1.0 nm; one more for the oxygens, which would decide alone, so that
-    // kNbInside is possible at 1.2 nm. A larger error than kShdSmoothError is no way to begin nearer: it adds up in the virial (with 5e-7 to 0.04 bar).
+    // 9, 11 and 13 are best for a cutoff of 1.2 nm, and within 1 % of the best for 0.9 and 1.0 nm; one more for the oxygens, which would decide alone.
     float           r0; // 0: these parameters allow no such pairs
     AaShdSmooth<10> ff; // with three sites also the Lennard-Jones of the oxygens
     AaShdSmooth<11> fh;
@@ -61,7 +60,8 @@ struct AaNbWaterFit // for sites at least r0 apart; F: the first charge of a wat
     AaShdSmooth<5>  far; // two hydrogens of a far pair; degree 4 is enough for a cutoff of 1.2 nm, not for 1.0 nm
     AaShdSmooth<8>  oo;  // four sites: Lennard-Jones alone
 };
-constexpr int kNbInside = 8; // beside the kinds of AaNbKind: near pairs of waters whose atoms are all within the cutoff, however old the list is
+constexpr int    kNbInside      = 8;      // beside the kinds of AaNbKind: near pairs of waters whose atoms are all within the cutoff, however old the list is
+constexpr double kNbInsideError = 5.0e-7; // instead of kShdSmoothError if only this makes kNbInside possible, as at 1.2 nm. The virial is then up to 0.035 bar off, not 0.02.
 
 struct AaNbWater // constants of the pair loops; charges times the Coulomb constant and kShdForceScale
 {
@@ -121,7 +121,7 @@ inline float aaNbSiteDistance(const AaWaterModel& w) // from O to its first char
 }
 
 // Shortest distance r0 of two hydrogens from which the polynomials are good enough, and the polynomials.
-inline AaNbWaterFit aaNbMakeWaterFit(const AaPhysicsParams& p, const AaWaterModel& w)
+inline AaNbWaterFit aaNbMakeWaterFit(const AaPhysicsParams& p, const AaWaterModel& w, double error = kShdSmoothError)
 {
     AaNbWaterFit fit{};
     const double fc = p.fc, ff = fc * w.q0 * w.q0, fh = fc * w.q0 * w.qH, hh = fc * w.qH * w.qH, dOH = w.dOH, dOF = aaNbSiteDistance(w);
@@ -135,11 +135,11 @@ inline AaNbWaterFit aaNbMakeWaterFit(const AaPhysicsParams& p, const AaWaterMode
         return e;
     };
     double low = 0.4 * p.rc, high = double(p.rc) - dOH;
-    if (!(aaNbMakeSmooth(fit.far, p, high, hh, w.c6HH, w.c12HH, hh) < kShdSmoothError) || !(make(high) < kShdSmoothError)) return AaNbWaterFit{};
+    if (!(aaNbMakeSmooth(fit.far, p, high, hh, w.c6HH, w.c12HH, hh) < kShdSmoothError) || !(make(high) < error)) return AaNbWaterFit{};
     for (int k = 0; k < 16; ++k)
     {
         const double r0 = 0.5 * (low + high);
-        (make(r0) < kShdSmoothError ? high : low) = r0;
+        (make(r0) < error ? high : low) = r0;
     }
     make(high);
     fit.r0 = float(high);

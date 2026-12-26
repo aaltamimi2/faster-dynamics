@@ -158,10 +158,18 @@ AA_D bool aaNbUnitPair(const AaNbConst& c, const AaPhysicsParams& p, const AaSol
 }
 
 // Atoms of unit i with water j; lo and lh: scaled 6 C6 and 12 C12 of its atoms with O and H of the water. `site` and `give` as in aaNbWaterPair.
+// The compiler for sm_90 needs one register more than the others for the loop over the partners, so two things are written differently there. Results: the same but
+// for the rounding of a product.
+#if (defined(__CUDA_ARCH__) && __CUDA_ARCH__ == 900) || defined(ATLAS_NB_TIGHT)
+constexpr bool kNbTight = true;
+#else
+constexpr bool kNbTight = false;
+#endif
 template<bool EV, int Model, bool Switch, int Own, class Site, class Give>
 AA_D void aaNbUnitWater(const AaNbConst& c, const AaPhysicsParams& p, const float4 (&x)[Own], const float2 (&lo)[Own], const float2 (&lh)[Own], float (&f)[3 * Own], float (&e)[3], Site&& site, Give&& give)
 {
     constexpr bool Four = Model == kNbFour;
+    constexpr bool kChargeLast = kNbTight && !Four; // else the products of all atoms with a charge of the water stay in registers
     float3         m = make_float3(0.0f, 0.0f, 0.0f), o = m, h = m; // position of M; forces on O and on each H from the one on M
     if (Four)
     {
@@ -186,10 +194,11 @@ AA_D void aaNbUnitWater(const AaNbConst& c, const AaPhysicsParams& p, const floa
 #pragma unroll
         for (int a = 0; a < Own; ++a)
         {
-            const float dx = x[a].x - y.x, dy = x[a].y - y.y, dz = x[a].z - y.z, r2 = fmaf(dz, dz, fmaf(dy, dy, dx * dx)), qq = x[a].w * (b == 0 ? c.q0 : c.qH);
+            const float dx = x[a].x - y.x, dy = x[a].y - y.y, dz = x[a].z - y.z, r2 = fmaf(dz, dz, fmaf(dy, dy, dx * dx)), qw = b == 0 ? c.q0 : c.qH, qq = x[a].w * qw;
             const float ri = aaShdRsqrt(r2), t = fmaf(r2, c.water.fit.scale, -1.0f);
             const bool  in = r2 < c.water.rc2;
-            float       s = qq * fmaf(ri, ri * ri, -aaShdPolynomial(c.water.fit.force, t));
+            const float pme = fmaf(ri, ri * ri, -aaShdPolynomial(c.water.fit.force, t));
+            float       s   = kChargeLast ? x[a].w * (qw * pme) : qq * pme;
             if ((!Four && b == 0) || Model == kNbThreeLj) s += aaNbLjForce<EV, Switch>(c, p, b == 0 ? lo[a].x : lh[a].x, b == 0 ? lo[a].y : lh[a].y, r2, ri, in, e[0]);
             if (EV) e[1] = fmaf(qq * kShdForceUnit, in ? ri - aaShdPolynomial(c.water.fit.energy, t) - c.water.shift : 0.0f, e[1]);
             s = in ? s : 0.0f;
@@ -296,7 +305,9 @@ __global__ void __launch_bounds__((kNbMostThreads<Out == kNbEnergies>), 1) aaNbF
     };
     // `g`: unitWords
     const auto site = [&](int j, int b) { return make_float3(w[18 * j + 3 * b], w[18 * j + 3 * b + 1], w[18 * j + 3 * b + 2]); }; // position of O, H1 or H2 of a water
-    const auto pull = [&](int j, int b) { return reinterpret_cast<int*>(w) + 18 * j + 9 + 3 * b; };                                     // and the force on it
+    const auto pull = [&](int j, int b) { // and the force on it
+        return kNbTight ? reinterpret_cast<int*>(s_mem + kNbWaterBytes * j) + int(sizeof(AaNbForceMem) / 4) + 9 + 3 * b : reinterpret_cast<int*>(w) + 18 * j + 9 + 3 * b;
+    };
     const auto typesOf = [](const int* g, int i) { return reinterpret_cast<const uint8_t*>(g + 13 * i + 12); }; // four bytes
     const auto slotOf = [&](int k) { return v.active[size_t(mem.here[0]) * v.capActive + k] & kShdWaterMask; };
     const auto largest = [](float x, float y, float z) { return fmaxf(fabsf(x), fmaxf(fabsf(y), fabsf(z))); };
@@ -1156,13 +1167,13 @@ public:
     {
         AaNbView&  v = view;
         const auto even = [](double n, int most) { return int32_t(std::min<int64_t>((int64_t(n) + 32) / 32 * 32, most)); };
-        const double all = double(v.nUnits) + v.nWaters;
-        v.capSlots = even(kNbRoom * more * l.slots + 32, kNbMaxSlots);
-        if (1.15 * more * l.slots + 32 > kNbMaxSlots) return false;
-        v.capActive = even(kNbRoom * more * l.active + 32, 2 * kNbMaxActive);
-        if (kNbRoom * more * l.activeUnits > kNbMaxActive || kNbRoom * more * l.activeWaters > kNbMaxActive) return false;
+        const double all = double(v.nUnits) + v.nWaters; // a brick sees none of them twice, so no list of them ever needs more room, whatever `more` says
+        v.capSlots = even(std::min(kNbRoom * more * l.slots + 32, all), kNbMaxSlots);
+        if (tooMany(l, more)) return false;
+        v.capActive = even(std::min(kNbRoom * more * l.active + 32, all), 2 * kNbMaxActive);
+        if (std::min(kNbRoom * more * l.activeUnits, double(v.nUnits)) > kNbMaxActive || std::min(kNbRoom * more * l.activeWaters, double(v.nWaters)) > kNbMaxActive) return false;
         const int home = even(1.5 * more * std::max(double(l.home), all / v.nBricks) + 48, kNbMaxHome);
-        if (1.3 * more * l.home > kNbMaxHome) return false;
+        if (std::min(1.3 * more * l.home, all) > kNbMaxHome) return false;
         v.capUnits = std::min(home, even(v.nUnits + 1.0, kNbMaxHome)), v.capWaters = std::min(home, even(v.nWaters + 1.0, kNbMaxHome));
         v.capInner = even(1.3 * more * double(l.inner) + 256, 65504);
         if (kNbRoom * more * double(l.inner) > 65504) return false;
@@ -1178,8 +1189,13 @@ public:
         const size_t tables = size_t(aaNbFixedBytes(s_.nTypes, s_.water.ljOnH != 0)), share = shared / size_t(bricks);
         if (share < tables + kNbStaticBytes + 16) return false;
         v.pool = int32_t((share - tables - kNbStaticBytes) / 16 * 16);
-        return pruneBytes + kNbStaticBytes <= shared && sizeof(AaNbSearchMem) + kNbStaticBytes <= shared && aaNbPlanBytes(v) + kNbStaticBytes <= shared && kNbRoom * more * double(l.pool) <= double(v.pool);
+        return pruneBytes + kNbStaticBytes <= shared && sizeof(AaNbSearchMem) + kNbStaticBytes <= shared && aaNbPlanBytes(v) + kNbStaticBytes <= shared && poolFor(l, more) <= double(v.pool);
     }
+
+    bool tooMany(const AaNbLoad& l, double more) const { return std::min(1.15 * more * l.slots + 32, double(view.nUnits) + view.nWaters) > kNbMaxSlots; }
+    // Shared memory of the force kernel for the units and waters of a brick, at most for all that there are.
+    double poolOfAll() const { return double(aaNbPoolBytes(size_t(view.nUnits), size_t(view.nWaters))); }
+    double poolFor(const AaNbLoad& l, double more) const { return std::min(kNbRoom * more * double(l.pool), poolOfAll()); }
 
     // Time of the force kernel for n bricks with edges e, in units of a pair of waters (4 ns on a V100, 1.2 ns on an RTX 4080). A brick costs its pairs and
     // about as much as 12 more for every unit and water in it: they are loaded and stored, and their columns are not all full. The numbers are fitted to
@@ -1251,15 +1267,15 @@ public:
         for (const Grid& g : grids)
         {
             const double room = double(card_.sharedBytes) / g.perSm - tables;
-            if (want.grid[0] <= 0 && (0.95 * kNbRoom * more * bytes * g.active > room || g.slots > most)) continue;
+            if (want.grid[0] <= 0 && (std::min(0.95 * kNbRoom * more * bytes * g.active, poolOfAll()) > room || g.slots > most)) continue;
             if (++tries > 200) break;
             if (!cut(g.n[0], g.n[1], g.n[2])) continue;
             weigh(g.perSm);
             if (view.costPairs == 0) settle();
             AaNbLoad   l = load();
-            const bool many = 1.15 * more * l.slots + 32 > kNbMaxSlots;
+            const bool many = tooMany(l, more);
             bytes = double(l.pool) / g.active;
-            if (kNbRoom * more * double(l.pool) <= 1.05 * room && !many)
+            if (poolFor(l, more) <= 1.05 * room && !many)
             {
                 if (view.costPairs) settle(), l = load();
                 examine(l), special(), l.special = mostSpecial();
@@ -1268,6 +1284,12 @@ public:
             }
             const double over = many ? more * double(l.slots) / kNbMaxSlots : std::sqrt(double(pruneBytes + kNbStaticBytes) / double(card_.sharedBytes));
             if (many || over > 1.0) most = std::min(most, g.slots * std::min(0.995, 1.02 / over));
+        }
+        if (want.room > 1.0f) // then with less room: the run asks for more than usual after a full list, and new lists alone help it, too
+        {
+            AaNbChoice less = want;
+            less.room       = std::max(1.0f, 0.8f * want.room);
+            return choose(less);
         }
         throw std::runtime_error("no way to cut the box into bricks that fit this card's shared memory (" + std::to_string(card_.sharedBytes / 1024) + " KB): " + std::to_string(L[0]) + " x " + std::to_string(L[1]) + " x "
                                  + std::to_string(L[2]) + " nm, " + std::to_string(std::min(tries, 200)) + " of " + std::to_string(grids.size()) + " grids tried");
@@ -1362,14 +1384,21 @@ public:
         }
         if (want.skins.inner <= 0.0f) skins_.inner = std::max(skins_.inner, std::min(aaNbBestInner(s, units_), 0.4f * skins_.outer));
         const bool hasWater = s.nWaters > 0;
-        fit_   = want.smooth && hasWater ? aaNbMakeWaterFit(s.params, s.water) : AaNbWaterFit{};
-        if (fit_.r0 > 0.0f && want.skins.inner <= 0.0f)
-        {
-            // The largest inner skin with which near pairs of waters are all within the cutoff (v_.inside below). That saves 17 % of their work, and 5 %
-            // less skin costs about 1 % of the step.
-            const float fits = 0.5f * (rc - fit_.r0 - 4.0f * s.water.dOH - kShdLate - kShdMargin) - 1.0e-5f;
-            if (fits < skins_.inner && fits > 0.95f * skins_.inner) skins_.inner = fits;
-        }
+        // Are near pairs of waters all within the cutoff as long as an inner list lasts?
+        const auto inside = [&](const AaNbWaterFit& f, float inner) { return f.r0 > 0.0f && aaNbAllInside(s.params, s.water, f.r0 + 2.0f * s.water.dOH + 2.0f * inner + kShdMargin + kShdLate); };
+        fit_ = AaNbWaterFit{};
+        if (want.smooth && hasWater)
+            for (double error : {kShdSmoothError, kNbInsideError})
+            {
+                // That saves 17 % of their work, and 5 % less skin costs about 1 % of the step.
+                const AaNbWaterFit f = aaNbMakeWaterFit(s.params, s.water, error);
+                const float fits = 0.5f * (rc - f.r0 - 4.0f * s.water.dOH - kShdLate - kShdMargin) - 1.0e-5f;
+                const float inner = want.skins.inner > 0.0f ? skins_.inner : std::min(skins_.inner, std::max(fits, 0.95f * skins_.inner));
+                if (error == kShdSmoothError) fit_ = f;
+                if (!inside(f, inner)) continue;
+                fit_ = f, skins_.inner = inner;
+                break;
+            }
         c_     = aaNbMakeConst(s, fit_);
         model_ = aaNbModel(s.water), switch_ = s.params.useForceSwitch != 0, params_ = s.params;
         if (units_.rule == kNbGeometric && model_ == kNbThreeLj) throw std::runtime_error("Lennard-Jones on the hydrogens of water needs the Lorentz-Berthelot rule");
@@ -1381,7 +1410,7 @@ public:
         const float dOF = hasWater ? aaNbSiteDistance(s.water) : 0.0f;
         v_.rWater       = rc + 2.0f * v_.dOH + skins_.inner;
         v_.rWaterMiddle = fit_.r0 > 0.0f ? fit_.r0 + 2.0f * v_.dOH + skins_.inner + kShdMargin : 1.0e9f;
-        v_.inside       = fit_.r0 > 0.0f && aaNbAllInside(s.params, s.water, v_.rWaterMiddle + skins_.inner + kShdLate);
+        v_.inside       = inside(fit_, skins_.inner);
         v_.rWaterFar    = fit_.r0 > 0.0f ? rc + v_.dOH + dOF + skins_.inner + kShdMargin : 1.0e9f;
         pool_           = aaNbMakePool(s.nTypes, size_t(v_.pool));
         forceBytes_     = size_t(aaNbFixedBytes(s.nTypes, s.water.ljOnH != 0)) + size_t(v_.pool);
