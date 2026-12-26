@@ -331,7 +331,7 @@ def part_refusals(gmx, root):
     loops = ["auto", "universal", "classic"]
     for loop in loops:
         there = fresh(few, loop)
-        code, text = mdrun(gmx, there, "log", "-s", "../md.tpr", "-deffnm", "md", env={"GMX5X_LOOP": loop}, ok=False)
+        code, text = mdrun(gmx, there, "log", "-s", "../md.tpr", "-deffnm", "md", *(RELEASE if loop == "classic" else ()), env={"GMX5X_LOOP": loop}, ok=False)
         if loop == "auto" and "code=program " in text:
             loops.remove("classic")  # this program doesn't have the loop of V78
         files = sorted(f.name for f in there.iterdir() if f.name != "log.txt")

@@ -32,10 +32,14 @@ WITH_PLUMED = {
     "nvt_static": (-61.9253, -166245, -166245), "npt_static": (-61.9253, -166219, -166245), "nvt_stride_4": (-102.305, -166246, -166246), "npt_pme_mlcv": (-41.7243, -165870, -165862),
     "npt_wtmetad_walkers": (-75.9664, -166197, -166245), "nvt_metad_2d": (-37.8425, -166245, -166245), "nvt_opes": (-37.8425, -166245, -166245),
 }
-# Here a constant force drives two pull groups apart, or a layer that spans the box walks along itself, until 0.49 of the box are reached: from there on the distance has no defined image, and the
-# run stops with flag 0x4, as with stock. In the first card run that was after 17,200, 15,100, 19,800, 100 and 100 steps. (The stop itself is a case of orion_v79_mdrun_test.py.)
-MOST = {"T13_pull_general/" + run: steps for run, steps in (("constant_force_distance_z", 10000), ("two_coordinates", 10000), ("umbrella_angle_axis", 10000), ("constant_force_direction_npt", 100),
+# Here a constant force drives two pull groups apart, a layer that spans the box walks along itself, or two free particles drift apart (umbrella_angle holds only the angle), until 0.49 of the box
+# are reached: from there on the distance has no defined image, and the run stops with flag 0x4, as with stock. In the first card run that was after 17,200, 15,100, 19,800, 100 and 100 steps;
+# umbrella_angle stopped in 12 of 16 runs with other velocities, the first one after 4,402 steps. (The stop itself is a case of orion_v79_mdrun_test.py.)
+MOST = {"T13_pull_general/" + run: steps for run, steps in (("constant_force_distance_z", 10000), ("two_coordinates", 10000), ("umbrella_angle_axis", 10000), ("umbrella_angle", 2000), ("constant_force_direction_npt", 100),
                                                           ("umbrella_dihedral", 100))}
+# T04 with all its terms at 10 fs: now and then the inner angle under an improper becomes straight, where its force has no limit, and the box blows up, with V78, V79.0 and V79.1 alike (7 of 24 runs
+# over 300,000 steps with V79.0, 7 of 24 with V79.1; stock in double precision has the same forces in the frames in front of a stop). About 1 of 100 runs stops within these steps.
+MOST_DT10 = {"T04_reb_angle10/nvt_all_terms": 10000, "T04_reb_angle10/npt_all_terms": 10000}
 
 
 def energies(log):
@@ -99,7 +103,7 @@ def one(gmx, suite, root, case, run, info, beads, box):
     if info["expected_v79"] == "refuse" or not slow.exists():
         return single(gmx, suite, root / case / run, case, run, info, beads, box, suite / case / "tpr" / f"{run}.tpr", MOST.get(f"{case}/{run}", 10**9), True)
     start = single(gmx, suite, root / case / run, case, run, info, beads, box, suite / case / "tpr" / f"{run}.tpr", 200, True)
-    rest = single(gmx, suite, root / case / f"{run}_dt10", case, run, info, beads, box, slow, 10**9, False)
+    rest = single(gmx, suite, root / case / f"{run}_dt10", case, run, info, beads, box, slow, MOST_DT10.get(f"{case}/{run}", 10**9), False)
     return start[0] and rest[0], f"{start[1]}\n{'':5}{'':58s} 10 fs: {rest[1]}"
 
 
