@@ -221,6 +221,64 @@ def read_plan(path):
     return {"step": step, "height": height, "line": line}
 
 
+# entries of the state in a checkpoint, in the order of their bits (mdtypes/state.h, StateEntry)
+STATE = """lambda box box_rel box_v pres_prev nh_xi therm_integral x v sdx cgp ld_rng ld_rngi disre_initf disre_rm3tav orire_initf orire_dtav svir_prev nh_vxi veta vol0 nhpres_xi nhpres_vxi fvir_prev fep_state mc_rng mc_rngi
+baros_integral pull_com_prev_step""".split()
+KINETIC = "ekin_n ekinh dekindl mvcos ekinf ekinh_old ekinscalef_nhc ekinscaleh_nhc vscale_nhc ekin_total".split()          # behind them, with bits of their own (StateKineticEntry): what the thermostat remembers
+
+
+def read_state(path):
+    """The state in a checkpoint of GROMACS (fileio/checkpoint.cpp, version 23): step, t, and what it holds of STATE and KINETIC, tensors as 3x3. The name of the computer in the head of the file is passed over."""
+    b, at = Path(path).read_bytes(), 0
+
+    def whole_(n):
+        nonlocal at
+        at += 4 * n
+        return struct.unpack_from(f">{n}i", b, at - 4 * n)
+
+    def text():
+        nonlocal at
+        n = whole_(1)[0]
+        if not 0 <= n < 65536:
+            raise FileError(f"{path}: no checkpoint that the judge can read")
+        at += (n + 3) // 4 * 4
+    try:
+        if whole_(1)[0] != 171817:
+            raise FileError(f"{path}: no checkpoint of GROMACS")
+        for _ in range(6):
+            text()
+        if (version := whole_(1)[0]) != 23:
+            raise FileError(f"{path}: a checkpoint of version {version}, not 23")
+        whole_(1)
+        text()
+        whole_(7)
+        out, at = dict(zip(("step", "t"), struct.unpack_from(">qd", b, at))), at + 16
+        flags = whole_(5 + 9)[5:7]                                 # one bit for each entry
+        for names, has in zip((STATE, KINETIC), flags):
+            for k, name in enumerate(names):
+                if has >> k & 1:
+                    if name in ("ekinh", "ekinf", "ekinh_old"):    # one tensor for each temperature group: their number stands in front of them
+                        whole_(1)
+                    n, kind = whole_(2)
+                    a = np.frombuffer(b, {0: ">i4", 1: ">f4", 2: ">f8", 3: ">i8"}[kind], n, at)
+                    out[name] = a.astype(a.dtype.newbyteorder("="))
+                    at += a.nbytes
+        for k in ("box", "box_v", "pres_prev", "x", "v", "pull_com_prev_step"):
+            if k in out:
+                out[k] = out[k].reshape(-1, 3)
+        if "ekinh" in out:
+            out["ekinh"] = out["ekinh"].reshape(-1, 3, 3)
+        return out
+    except (struct.error, ValueError, KeyError) as err:
+        raise FileError(f"{path}: not a whole checkpoint: {err}") from err
+
+
+def read_centres(path):
+    """(step, centres of the pull groups one step earlier) from a checkpoint; None in place of the centres if it holds none: only pull-pbc-ref-prev-step-com needs them. Row 0 is the group of the fixed points."""
+    c = read_state(path)
+    return c["step"], c.get("pull_com_prev_step")
+
+
 def room(tpr=None):
     """For a machine that others use, too: waits until BEAD_ROOM megabytes of memory are free. Without this variable it doesn't wait.
     tpr: a run input. The judge needs about 56 times its size (1.4 kB for each bead); what is beyond 900 MB has to be free in addition."""

@@ -238,21 +238,22 @@ class Plumed:
     """One run of PLUMED in a folder. restart: as after mdrun -cpi. Used by step.Stepper(plumed=...).
     shadow: if the script asks for the potential energy, a second PLUMED runs in FOLDER_shadow with an energy that is off by one to two times this much, now up, now down. What it writes
     shows how far each number may be off for an error of the energy that the judge allows (compare_files). The same for a script with a network, whose twin has other last digits (rounded_network).
+    twin: the second PLUMED goes on with its own files (again). Otherwise it starts from those that lie in folder now, also after a restart: a run that is judged from its stop on (suite.one_run).
     program: the folder of the program under test, whose files the next part of a run starts from (again, take_over).
     real: 4 = PLUMED itself gets and gives single precision, as from a program (selftest.py); 8 = it gets the rounded numbers in double precision and gives its forces as it has calculated them."""
 
-    def __init__(self, S, dat, folder, restart=False, single=True, shadow=0.0, program=None, kept=None, real=8):
+    def __init__(self, S, dat, folder, restart=False, single=True, shadow=0.0, program=None, kept=None, real=8, twin=False):
         self.made, self.more, self.shadow, self.kept = (S, dat, folder, single, shadow, program, real), shadow, None, kept or {}
         network = rounded_network(dat, folder) if shadow else None
         if shadow and (network or re.search(r"^\s*(\S+:\s*)?ENERGY\b(?!=)", Path(dat).read_text(), re.M)):
-            twin, script = Path(f"{folder}_shadow"), dat
-            if not restart:
-                shutil.rmtree(twin, ignore_errors=True)
-                shutil.copytree(folder, twin)
+            beside, script = Path(f"{folder}_shadow"), dat
+            if not twin:
+                shutil.rmtree(beside, ignore_errors=True)
+                shutil.copytree(folder, beside)
             if network:
-                script = twin / "judge_rounded.dat"
+                script = beside / "judge_rounded.dat"
                 script.write_text(network)
-            self.shadow = Plumed(S, script, twin, restart, single)
+            self.shadow = Plumed(S, script, beside, restart, single)
         r, self.n, self.sites, self.folder = S["tpr"].ir, S["n"], S["sites"], Path(folder)
         self.real = (lambda v: np.asarray(np.asarray(v, np.float32), float)) if single else (lambda v: np.asarray(v, float))      # what the program under test rounds before PLUMED sees it
         u = np.float32(1.0 / length_unit(dat)) if single else 1.0
@@ -326,7 +327,7 @@ class Plumed:
         S, dat, folder, single, shadow, program, real = self.made
         if program is not None and end is not None:
             self.kept.update(take_over(folder, program, end))
-        return Plumed(S, dat, folder, restart=True, single=single, shadow=shadow, program=program, kept=self.kept, real=real)
+        return Plumed(S, dat, folder, restart=True, single=single, shadow=shadow, program=program, kept=self.kept, real=real, twin=True)
 
     def checkpoint(self):
         if self.shadow is not None:
@@ -398,6 +399,8 @@ def _change(rows, j):
 # V79.1 adds up centres, gyration tensors and contacts on the card and gives PLUMED only the sums, so the last digits aren't those of PLUMED's own sums. This share of the largest number of a column is
 # allowed then, and at least this much of 1: contacts are added as whole numbers, whose rounding doesn't shrink with the sum. The positions, in single precision, leave a variable hundreds of times more uncertain.
 CARD = 1e-10
+# PLUMED on another CPU, or built by another compiler: other last digits of a double (cv_56 on a V100's host: 7e-14 of the square of a bias force). A format like %14.8f shows them if a number is large.
+DOUBLE = 1e-12
 
 
 def _same_settings(a, b, card):
@@ -406,17 +409,57 @@ def _same_settings(a, b, card):
         a[k] == b[k] or _NUMBER.match(a[k]) and _NUMBER.match(b[k]) and abs(float(a[k]) - float(b[k])) <= 2 * max(_last_digit(a[k]), _last_digit(b[k])) + card * max(1.0, abs(float(a[k]))) for k in a)
 
 
-def compare_files(mine, theirs, units=2.0, shadow=None, ends=(), card=0.0, share=0.0, until=None):
+ENOUGH = 20                                                        # so many lines of a file loose() looks at, if need be in several tries
+
+
+def loose(S, dat, start, beside, frames, off):
+    """How far does each number that PLUMED writes move if the positions do? PLUMED on the same frames [(step, x, box, potential energy)], as they are and with every coordinate off by up to so much (nm; a number, or one for each bead). A variable
+    that hardly changes from line to line, like the shape of a stiff ring (cv_9: GYRATION TYPE=GTPC_2), shows little but its rounding, and no share of its largest change says how large that is.
+    start: the files that PLUMED finds; beside: a name for a folder next to those that the script looks for. Yields {name of a file: {(block, column): the largest distance}} after each try, over all tries so far.
+    One try says little about a file with a single line, like the hills of a system that comes apart in step 4: of two random numbers of the same size one is more than three times the other in one case of five.
+    So there are as many tries as it takes to see ENOUGH lines of each block; a file that has them gets a single one, and a long one gets no wider limit."""
+    d, out = Path(f"{beside}_moved"), {}
+
+    def written(rng):
+        shutil.rmtree(d, ignore_errors=True)
+        shutil.copytree(start, d)
+        try:
+            with Plumed(S, dat, d) as p:
+                for s, x, L, e in frames:
+                    y = np.asarray(x, float) + (np.reshape(off, (-1, 1)) * rng.uniform(-1.0, 1.0, np.shape(x)) if rng else 0.0)
+                    p.finish(s, y, L, {"near": np.zeros_like(y), "mesh": np.zeros_like(y), "vir": {"none": np.zeros((3, 3))}, "x": y}, lambda e=e: e)
+            return {a.name: _until(read_fields(a)) for a in d.iterdir() if a.is_file() and a.open(errors="replace").readline().split()[:3] == ["#!", "FIELDS", "time"]}
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+    still, seed, more = written(None), 0, True
+    while more:
+        seed, more = seed + 1, False
+        for name, B in written(np.random.default_rng(seed)).items():
+            far = out.setdefault(name, {})
+            for k, ((names, _, ra), (_, _, rb)) in enumerate(zip(still.get(name, ()), B)):
+                n = min(len(ra), len(rb))                          # at least one: _until leaves out empty blocks
+                more |= seed * n < ENOUGH
+                for j in range(len(names) if (seed - 1) * n < ENOUGH else 0):
+                    far[k, j] = max([far.get((k, j), 0.0), *(abs(float(u[j]) - float(v[j])) for u, v in zip(ra, rb) if len(u) == len(v) == len(names) and _NUMBER.match(u[j]) and _NUMBER.match(v[j]))])
+        yield {name: dict(far) for name, far in out.items()}
+
+
+def _until(blocks, end=math.inf):
+    """The lines up to a time (ps). PLUMED writes the head of a file with its first line, so a block without lines isn't there."""
+    return [(n, s, r) for n, s, rows_ in blocks if n[:1] == ["time"] and (r := [k for k in rows_ if float(k[0]) < end + 1e-5])]
+
+
+def compare_files(mine, theirs, units=2.0, shadow=None, ends=(), card=0.0, share=0.0, until=None, moved=None):
     """Every number of theirs (but the time of day) against mine, within some units of the last digit; shadow: the same file of a run with another energy, whose distance is allowed on top. Returns (lines
     compared, list of what is wrong). The time may come from a time step in single precision, as in GROMACS, or in double precision.
     In a file with the outputs of a network (NAME.node-0, ...) it is the largest distance within three lines: a bias depends on the distance of two outputs, and where both are off by the same it isn't seen.
     ends: times (ps) at which a part of the run ended. V79 puts the beads into the box there after PLUMED has seen them, so that the last frame and the checkpoint hold the same numbers. Each bead
     that crosses the boundary is rounded once more, by about a ten-thousandth of what it moves in a step. So there a number may be off by a thousandth of its largest change from line to line.
     card: CARD if the program has added up on the card for PLUMED, otherwise 0. For two runs of their own: share: what a number may be off, of its largest change from line to line; until: only the lines up to
-    this time (ps)."""
+    this time (ps); moved: what loose() has found for this file, of which a number may be off by three times as much."""
     a, b, c = read_fields(mine), read_fields(theirs), {}
     if until is not None:
-        a, b = ([(n, s, [r for r in rows if float(r[0]) < until + 1e-5]) for n, s, rows in w if n[:1] == ["time"]] for w in (a, b))
+        a, b = _until(a, until), _until(b, until)
     for k, ((names, _, rs), (_, _, ts)) in enumerate(zip(a, read_fields(shadow) if shadow else ())):
         far = {(i, j): abs(float(w) - float(p)) for i, (u, v) in enumerate(zip(rs, ts)) for j, (p, w) in enumerate(zip(u, v)) if _NUMBER.match(p) and _NUMBER.match(w)}
         near = 3 if any(".node-" in n for n in names) else 0
@@ -445,10 +488,11 @@ def compare_files(mine, theirs, units=2.0, shadow=None, ends=(), card=0.0, share
                         room += abs(want) * 2.0 ** -24
                     if last:
                         room += 1e-3 * _change(ra, j)
-                    if card:
-                        room += card * _largest(ra, j)
+                    room += (card + DOUBLE) * _largest(ra, j)
                     if share:
                         room += share * _change(ra, j)
+                    if moved:
+                        room += 3.0 * moved.get((k, j), 0.0)
                     same = abs(want - float(q)) <= room
                 if not same:
                     bad.append(f"block {k + 1}, line {i + 1}, {name}: {q} instead of {p}")

@@ -50,8 +50,8 @@ class Pull:
 
     def centres(self, s, x, L):
         """The centre of each group: the images of its beads next to pbcatom, or with pull-pbc-ref-prev-step-com next to the centre one step before. A run begins with the centre next to
-        pbcatom in its place; so does a look into the middle of a run, where a group as wide as the box may have had another centre."""
-        out, old = [], self.seen.get(s - 1, {})
+        pbcatom in its place. One that goes on takes it from the checkpoint (suite.remembered). For frames that are farther apart it is the centre in the last one."""
+        out, old = [], self.seen[max(k for k in self.seen if k < s)] if any(k < s for k in self.seen) else {}
         for k, (g, w) in enumerate(zip(self.p.groups, self.w)):
             if not len(g.atoms):
                 out.append(None)
@@ -70,7 +70,7 @@ class Pull:
         coordinate its value, its reference, the parts of its vectors and the centres of its groups, as far as the input asks for them; self.what: what each of them is, "nm", "degrees", "turn" (degrees
         that begin again after 360), or (number of the centre, axis). self.reach: see too_long."""
         t, X, V, W, cs = self.t0 + s * self.dt, self.centres(s, x, L), 0.0, np.zeros((3, 3)), self.p.coords
-        self.seen = {**{k: v for k, v in self.seen.items() if k == s - 1}, s: {k: v for k, v in enumerate(X) if v is not None}}
+        self.seen = {**{k: v for k, v in self.seen.items() if k == max((j for j in self.seen if j < s), default=None)}, s: {k: v for k, v in enumerate(X) if v is not None}}
         self.values, self.scalars, self.columns, self.what, self.reach, seen = [], [], [], [], [], 0
 
         def push(group, f):

@@ -366,7 +366,8 @@ int bead_pairs(int32_t n, const double* x, const double* box, const double* par,
 // body[n]: rigid body or atom group of each atom, err[3 nb]: error of the force on it, w[nb]: 1 / variance of one component of that error.
 // For every pair with r0 < r < rc the best c with error = c x (force of this pair): -1 a lost pair, +1 a pair counted twice, 0 a correct one.
 // shells: bounds of ns shells in rising order, the last one ends at `reach`; beyond the cutoff the forces go on by the same formulas. out[4 ns]: sum of w c, sum of w, number of pairs, unused; found[6 nmax]: i j r c sigma |f| of single pairs with |c| between 0.65 and 1.35
-// that stand out by more than `sure` standard errors. Returns how many there are, or -1/-2 as bead_pairs.
+// that stand out by more than `sure` standard errors and look like a mistake: a force that is missing or there twice, and beyond the cutoffs, where it has to be missing, one that is there. Returns how many there are, or -1/-2 as
+// bead_pairs.
 int64_t bead_lost(int32_t n, const double* x, const double* box, double reach, const double* par, const double* q, const int32_t* type, int32_t nt, const double* c6m, const double* c12m,
                  const int64_t* exStart, const int32_t* exJ, int32_t threads, const int32_t* body, const double* err, const double* w, int32_t ns, const double* shells,
                  double* out, double sure, int64_t nmax, double* found)
@@ -395,7 +396,8 @@ int64_t bead_lost(int32_t n, const double* x, const double* box, double reach, c
             double* o = sum[t].data() + 4 * size_t(m);
             o[0] += wc, o[1] += ww, o[2] += 1.0;
             const double c = wc / ww;
-            if (std::abs(std::abs(c) - 1.0) < 0.35 && wc * wc > sure * sure * ww)
+            const bool   inside = r < s.rc || (r < s.rq && q[i] * q[j] != 0.0);
+            if (std::abs((inside ? std::abs(c) : c) - 1.0) < 0.35 && wc * wc > sure * sure * ww)
             {
                 ++hits[t];
                 if (int64_t(hit[t].size()) < 6 * nmax)

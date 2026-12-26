@@ -402,14 +402,14 @@ def tail(S, P, V):
 def evaluate(S, x, L, P, edge=0.0, with_mesh=True, sites=True, noise=False, extras=(), place=True, parts=False, soft=None, shares=0):
     """Energies and forces at positions x (any image) in the box L. Returns a dict: E (terms), near, mesh, vir (terms), edge, pairs, far, closest.
     noise: adds "noise", the size of the error (all three components) that a careful program in single precision makes in the force on each bead.
-    edge: how far from the cutoff (nm) rounding decides whether a pair is inside. If it isn't zero, "edge" is what that means for the force on each bead, together with dihedrals whose sign rounding decides
+    edge: how far from the cutoff (nm) rounding decides whether a pair is inside. If it isn't zero, "edge" is what that means for the force on each bead ("cut": without the dihedrals), together with dihedrals whose sign rounding decides
     (bonded.LOST), and "poor" marks these beads and those of dihedrals with an end on their axis. "turned": what those signs mean for the energies, by their names in GROMACS, and for the virial.
     shares: into how many more parts than one, each rounded to the grid, the program divides the force that a charge gets from the others (judge.shares).
     extras: functions (S, x, L, F) -> (name, energy, virial) for forces from elsewhere or with a history, such as pulling. They may push virtual sites, too.
     sites: move the forces of virtual sites to their beads. place: put the sites in place first.
     parts: adds "parts", the forces of every kind of bonded term and extra on its own (after the sites have given theirs away).
     soft: the kinds of dihedrals for which stock's soft rule holds if an outer atom is close to the axis (bonded.SOFT), all others are cut off there. None: all of them, and if there are such terms "hard" is
-    added: for each kind what the hard rule changes in the forces, in the virial and in that of the sites. "met": how many such terms there are."""
+    added: for each kind what the hard rule changes in the forces, in the virial and in that of the sites, and how much force depends on rounding then. "met": how many such terms there are."""
     if "ex_start" not in S:
         prepare(S)
     n, st = S["n"], S["sites"]
@@ -472,17 +472,18 @@ def evaluate(S, x, L, P, edge=0.0, with_mesh=True, sites=True, noise=False, extr
         else:
             del E["background"], W["background"]
     E["tail"], pt, W["tail"] = tail(S, P, V)
+    cut = ed                                                                         # pairs on the cutoff only
     if edge:
         ed = ed + turned
     if sites and st.any:
         W["sites"] = st.spread(Flj + Fc + Fb + Fm, x, L, virial=True)
         for f in (Flj, Fc, Fb, Fm, *own.values()):
             st.spread(f, x, L)
-        ed = np.sqrt(st.spread_size(ed * ed, x, L))
+        ed, cut = (np.sqrt(st.spread_size(k * k, x, L)) for k in (ed, cut))
         at = at | (st.spread_size(1.0 * at, x, L) > 0) if edge else None
     out = {"met": met, "poor": (ed > 0) | at if edge else None, "turned": (turns, turn_w)}
     if hard is not None:
-        out["hard"] = {k: (d, w, st.spread(d, x, L, virial=True) if sites and st.any else 0.0) for k, (d, w) in hard.items()}
+        out["hard"] = {k: (d, w, st.spread(d, x, L, virial=True), np.sqrt(st.spread_size(e * e, x, L))) if sites and st.any else (d, w, 0.0, e) for k, (d, w, e) in hard.items()}
     if noise:
         # positions get rounded once when a program moves them into its box; every pair force is good to about 2 EPS, the sum of a few hundred of them
         # collects another 6 EPS of its size; the mesh part to 1e-5 of its size; and the engine rounds every sum of forces to a grid, so that their order doesn't matter
@@ -496,7 +497,7 @@ def evaluate(S, x, L, P, edge=0.0, with_mesh=True, sites=True, noise=False, extr
         out["cut_away"], out["charges"] = E_split, total
     if parts:
         out["parts"] = own
-    return {**out, "E": E, "vir": W, "near": Flj + Fc + Fb, "lj": Flj, "coul": Fc, "bonded": Fb, "mesh": Fm, "edge": ed, "edgeE": e[2:].copy(), "pairs": int(count[0]),
+    return {**out, "E": E, "vir": W, "near": Flj + Fc + Fb, "lj": Flj, "coul": Fc, "bonded": Fb, "mesh": Fm, "edge": ed, "cut": cut, "edgeE": e[2:].copy(), "pairs": int(count[0]),
             "edge_pairs": int(count[1]), "far": far, "closest": float(closest[0]), "p_tail": pt, "V": V, "x": x}
 
 
@@ -522,6 +523,18 @@ def lost_pairs(S, x, L, P, body, err, var, shells, sure=8.0, most=20, what="both
     return out[:, 0] / ww, np.where(out[:, 1] > 0, 1.0 / np.sqrt(ww), np.inf), out[:, 2].astype(int), int(k), found[: min(int(k), most)]
 
 
+def mesh_error(S, x, L, P, K, beta, rc):
+    """What the interpolation on a mesh of its own does to the forces of a program (judge.own_mesh): FP64's Ewald sum with that mesh, splines of order 6, minus the converged one. One vector for each bead."""
+    T, c, F, out = _coulomb_only(S), S["charged"], np.zeros((len(S["charged"]), 3)), np.zeros((S["n"], 3))
+    y = np.ascontiguousarray(np.asarray(x, float)[c])
+    _real_space(T, y, L, beta, rc, P["fel"], P["ex_reach"], F)
+    mesh(T, y, L, {"K": K, "order": 6, "beta": beta, "fel": P["fel"]}, F)
+    out[c] = F - exact_ewald(S, x, L, P)[0]
+    if S["sites"].any:
+        S["sites"].spread(out, x, L)
+    return out
+
+
 def aged_pairs(S, x, L, P, then, radius):
     """Pairs within the cutoff that were farther apart than radius at one of the times in then, a list of (positions, box): a pair list of that radius, made then, may lack them.
     Returns one row for each: i, j, distance now, largest distance then, force / distance of Lennard-Jones and Coulomb, their energies."""
@@ -540,12 +553,14 @@ def aged_pairs(S, x, L, P, then, radius):
         most = int(k)
 
 
-def old_pairs(S, x, L, P, lists, then, then_q):
+def old_pairs(S, x, L, P, lists, then, then_q, search=()):
     """Pairs that a program's lists (judge.Lists) don't have to hold by now, as rows of aged_pairs with the forces and energies that the program lacks without them; and how many of them come from the
-    lists for Lennard-Jones, which are first. then, then_q: states at which these lists and those of the charges may have been made; empty if they are new."""
+    lists for Lennard-Jones, which are first. then, then_q: states at which these lists and those of the charges may have been made; empty if they are new. search: the same for the last search, if the lists
+    are cut out of a larger one (lists.outer)."""
     out, own, m = [np.zeros((0, 8))], lists.charges, 0
-    if len(then):
-        k = aged_pairs(S, x, L, P, then, lists.radius)
+    if len(then) or len(search):
+        k = np.concatenate([aged_pairs(S, x, L, P, *a) for a in ((then, lists.radius), (search, lists.outer)) if len(a[0])])
+        k = k[np.unique(k[:, :2], axis=0, return_index=True)[1]] if len(search) else k          # both lists may lack it
         if own or P["kind"] != "field":                            # the charges are in other lists, or there are no lists for them
             k = k[k[:, 2] < P["rc"]]
             k[:, [5, 7]] = 0.0

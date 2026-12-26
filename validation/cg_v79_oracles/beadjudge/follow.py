@@ -17,9 +17,10 @@ import math
 
 import numpy as np
 
-from .bonded import near, rows, volume
+from .bonded import PhysicsError, near, rows, volume
 from .fake import Engine
 from .judge import SAID, Check, box_ulp, most, plans, ulp
+from .plumed import PlumedError
 from .pull import Pull
 from . import forces as fo
 
@@ -27,27 +28,31 @@ FACTOR, TWINS, EDGE = 3.0, 10, 4e-6                                             
 NAMES = ("x rms", "x max", "v rms", "v max")
 
 
-PULL, HELD = "pull groups are further apart than 0.49 of the box", "a constraint can't be held"           # the program's own words for two reasons to end a run
+PULL, HELD, APART = "pull groups are further apart than 0.49 of the box", "a constraint can't be held", "a position, force or energy is no number"           # the program's own words for three reasons to end a run
 
 
 def end(sys_, state, most_steps):
     """FP64 from a state that a program has written (step, x, v, box): the first step in which it can't go on, and why. (None, "") if it can for that many steps. A constraint can't be held: it is
-    10 % off after LINCS; where a molecule bursts that comes within a step or two of every other limit."""
+    10 % off after LINCS; where a molecule bursts that comes within a step or two of every other limit. The system comes apart: a number isn't finite, or a bead moves by more than half of the box in one step;
+    no list of a program can follow that, and forces that do it are beyond its fixed-point numbers."""
     q, S = sys_.step, sys_.S
     x, v, L, ek = state["x"].astype(float), state["v"].astype(float), np.asarray(state["box"], float), None
     pull = next((k for k in q.extras if isinstance(k, Pull)), None)
     for s in range(state["step"], state["step"] + most_steps):
         with np.errstate(all="ignore"):
-            r = q.forces(s, x, L)
-            if pull is not None and max(pull.reach, default=0.0) > 1:
-                return s, PULL
-            o = q.advance(s, x, v, L, ek, r, energies=False)
+            try:
+                r = q.forces(s, x, L)
+                if pull is not None and max(pull.reach, default=0.0) > 1:
+                    return s, PULL
+                o = q.advance(s, x, v, L, ek, r, energies=False)
+            except (PhysicsError, PlumedError):
+                return s, APART
         v, L, ek = o["v"], np.asarray(o["L"], float), o["ek"]
         x = S["sites"].place(o["x"], L)
-        if not (np.isfinite(x).all() and np.isfinite(v).all()):
-            return s, "numbers that aren't finite"
-        if q.lincs is not None and np.abs(np.linalg.norm(near(x[q.lincs.j] - x[q.lincs.i], L), axis=1) / q.lincs.d - 1).max() > 0.1:
+        if q.lincs is not None and np.isfinite(x).all() and np.abs(np.linalg.norm(near(x[q.lincs.j] - x[q.lincs.i], L), axis=1) / q.lincs.d - 1).max() > 0.1:
             return s, HELD
+        if not (np.isfinite(x).all() and np.isfinite(v).all() and np.abs(v[q.has]).max() * q.dt < 0.5 * np.diag(rows(L)).min()):
+            return s, APART
     return None, ""
 
 
@@ -141,7 +146,7 @@ class Stretch:
     def path(self, start, least, without=False, slip=0.0, count=True):
         """FP64 from the frame to the end. without: leaves out the pairs that a list may lack, else it only counts them. slip: added to the pressure of the first step. count: False if it's only one more path."""
         count = count and not without and not slip
-        q, S, dt, new, made = self.sys.step, self.sys.S, self.sys.step.dt, [[], []], [None, None]
+        q, S, dt, new, made, search = self.sys.step, self.sys.S, self.sys.step.dt, [[], []], [None, None], []
         x, v, L, ek = start["x"].astype(float), start["v"].astype(float), np.asarray(start["box"], float), None
         for s in range(self.start, self.end):
             q.soft = self.soft
@@ -161,7 +166,11 @@ class Stretch:
                     elif s <= self.start + (not self.aged) or due[k]:                   # new lists for a frame, and perhaps again for the graphs that follow it: both are possible then
                         new[k] = [(r["x"], L)] if s != self.start + 1 or due[k] else [*new[k], (r["x"], L)]
                         made[k] = {"step": s, "x": r["x"], "box": L}
-                k, _ = fo.old_pairs(S, r["x"], L, self.sys.P, lists, *([] if d or (s == self.start and not self.aged) else w for w, d in zip(new, due)))
+                if lists.outer and (s == self.start or s % lists.search == 0):
+                    search, just = [(r["x"], L)], True
+                else:
+                    just = False
+                k, _ = fo.old_pairs(S, r["x"], L, self.sys.P, lists, *([] if d or (s == self.start and not self.aged) else w for w, d in zip(new, due)), [] if just else search)
                 if len(k) and without:
                     fo.without(S, r, L, k)
                 elif len(k) and count:

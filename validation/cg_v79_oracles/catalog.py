@@ -1115,6 +1115,19 @@ def biased(name, text, mdp, start=None, late=None, swell=1.0, **more):
 
 
 @system
+def bias_stiff():
+    """The first number is a radius of gyration of a ring of constraints: it hardly changes, and what changes in it is mostly rounding (cv_9: 6e-8 nm on a V100)."""
+    return biased("bias_stiff", """UNITS LENGTH=nm ENERGY=kj/mol TIME=ps
+WHOLEMOLECULES ENTITY0={one}
+c1: COM ATOMS={one}
+stiff: GYRATION TYPE=GTPC_2 ATOMS={ring}
+d: DISTANCE ATOMS=c1,{atom}
+r: RESTRAINT ARG=d AT=1.0 KAPPA=200
+PRINT STRIDE=1 ARG=stiff,d,r.bias FILE=COLVAR FMT=%14.9f
+""", {})
+
+
+@system
 def bias_metad():
     """Metadynamics of two variables like the lab's script: grid, reweighting factor, walls, neighbour list, whole molecules; cubic pressure coupling."""
     old = [(1.2 + 1.1 * np.sin(0.7 * k) + 0.03 * k, 0.05 + 0.2 * np.cos(0.31 * k)) for k in range(60)]

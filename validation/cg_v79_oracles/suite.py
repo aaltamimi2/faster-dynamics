@@ -31,14 +31,16 @@ The runs of a system:
   cut       5,000 steps with output as in production; mdrun is killed (SIGKILL) shortly after it has written a checkpoint on the way, as if the machine had lost its power, and goes on from there with -append.
             In the end its files have to be those of a run that went through, byte for byte: every frame, record, sum and average once. Only the systems in CUT, only with mdrun. The inputs in TAKEOVER do
             the same with V78's loop, whose bits may part after a stop: there the files have to hold the same frames, records and sums, and the conserved energy must not jump. With V79's loop the same command
-            is then given once more, as in a chain of jobs: the run is over, so no file may change
+            is then given once more, as in a chain of jobs: the run is over, so no file may change. Three lawful differences: see counted_anew, other_plans and both_stopped
   mesh, direct, patches    like energies, with a switch that makes the program go a way it wouldn't choose itself: the other form of the Ewald sum, constraints of a small molecule in patches.
             It may refuse a way that it can't go, but only before any output, with a message, and with an exit code that is no signal; that counts as "not possible", neither as PASS nor as FAIL
   signal    mdrun gets SIGTERM after a third of a second, some thousand steps, and has to leave a checkpoint and return 1; from there on every step is judged. PLUMED starts from its own files.
             With LAUNCHER=.../gmx5x_hpc_run.sh it is started by that script, which has to return 99 and, called once more, to go on by itself; files of the pulling then have to hold every line once
+A run may stop because its system comes apart: right if every step until then is, and if FP64 comes apart there, too (came_apart).
 A step that writes x, v or f normally gets new lists. Where every step is written, GMX5X_OUTPUT_KEEPS_LISTS=1 leaves the lists as old as they are.
 And inputs that have to be refused (refused.py): with an exit code, a reason, and no frame written.
 Environment: GMX a gmx of the 2026 line (its dump reads the .xtc files), BEAD_PLUMED libplumed.so for the systems with a bias, BEAD_BUILD folder of the judge's library, BEAD_THREADS its threads, RUNS="energies steps" only these runs."""
+import contextlib
 import hashlib
 import json
 import os
@@ -51,6 +53,7 @@ import tempfile
 import time
 import traceback
 from pathlib import Path
+from typing import NamedTuple
 
 import numpy as np
 
@@ -344,7 +347,7 @@ def lost(name, mode, why, what="files"):
 AFTER_SILENCE = "the state after the first part, which wrote nothing"
 
 
-def silent_part(s, tpr_, steps_, first, lists, biased):
+def silent_part(s, tpr_, steps_, first, lists, biased, v78=""):
     """The state after a part of the run that wrote nothing. If it has other bits than the run that writes every step, it has to be as close to FP64 as after any other stretch, or, with a bias, as close
     to the run that wrote every step. Contract, section 6: a step has the same bits with and without output if all its forces are on the engine's grid. So other bits are an error, unless there are
       a mesh, pulling or PLUMED: forces off the grid;
@@ -352,7 +355,8 @@ def silent_part(s, tpr_, steps_, first, lists, biased):
       pairs that a list may lack: the frame of step 0 has lists of its own, so the lists of the two runs are one step apart until step 10.
     In tilted boxes the bits differ on a card, too, though the contract promises them: in a*b + c*d the compiler may fuse either product, and it chose differently in the two kernels that calculate
     bonded terms, one for steps with output and one for those without (KIRA, 25 December 2026; V79.1 is to write the fused forms out). Such a run gets a NOTE.
-    Returns the check and how far apart (nm) the beads of pull groups may be in the two runs."""
+    v78: the line GMX5X_PATH of V78's loop if that has done this part. V79.1 gives it runs without frames that it can do. Then the bits are others by right, and what counts are the lists and the rules of that loop.
+    Returns the check, how far apart (nm) the beads of pull groups may be in the two runs, and how far each bead really is, but no more than it may be."""
     what, at = AFTER_SILENCE, first["step"]
     zero, same = None, None
     for f in files.read_trr(steps_):
@@ -361,20 +365,22 @@ def silent_part(s, tpr_, steps_, first, lists, biased):
             same = f
             break
     if zero is None or same is None:
-        return Check(what, f"no frame of step {at} in the run that writes every step", yes(False)), 0.0
+        return Check(what, f"no frame of step {at} in the run that writes every step", yes(False)), 0.0, 0.0
     w, good = same_state(same, first)
     tilted = np.size(first["box"]) == 9 and bool(np.abs(first["box"] - np.diag(np.diag(first["box"]))).max() > 0)
     if w is None:
-        return Check(what, f"step {at}, {good}", yes(True)), 0.0
-    t = judge.System(tpr_)
-    t.axis = s.axis                                                 # the same run
-    k = follow.Stretch(t, zero, at, lists)
-    if not (biased or s.P["kind"] == "ewald" or s.step.extras or tilted or s.step.epc != "no" or k.lost):
-        return Check(what, w, yes(False)), 0.0
+        return Check(what, f"step {at}, {good}", yes(True)), 0.0, 0.0
+    apart = np.abs(near(first["x"].astype(float) - same["x"], rows(np.asarray(first["box"], float)))).max(1)
+    t = system(None, tpr_, v78) if v78 else judge.System(tpr_)
+    t.axis = t.axis if v78 else s.axis                              # the same run
+    k = follow.Stretch(t, zero, at, judge.Lists.read(v78) if v78 else lists)
+    if not (v78 or biased or s.P["kind"] == "ewald" or s.step.extras or tilted or s.step.epc != "no" or k.lost):
+        return Check(what, w, yes(False)), 0.0, 0.0
     c = k.pair(first, same) if biased else k.check(first)
-    alone = tilted and not (biased or s.P["kind"] == "ewald" or s.step.extras)
+    alone = tilted and not (v78 or biased or s.P["kind"] == "ewald" or s.step.extras or s.step.epc != "no")
     held = np.concatenate([g.atoms for g in t.t.ir.pull.groups[1:]]) if t.t.ir.pull else []
-    return c._replace(name=what, text=f"step {at}{', tilted box, other bits' if alone else ''}: {c.text}"), 2 * follow.FACTOR * k.two[1] + float(k.room[0][held].max(initial=0.0))
+    who = ", by V78's loop" if v78 else ", tilted box, other bits" if alone else ""
+    return c._replace(name=what, text=f"step {at}{who}: {c.text}"), 2 * follow.FACTOR * k.two[1] + float(k.room[0][held].max(initial=0.0)), np.minimum(apart, 2 * follow.FACTOR * k.two[1] + k.room[0])
 
 
 def columns(tpr_, fr):
@@ -391,44 +397,84 @@ def on_card(d):
     return pl.CARD if any("PLUMED leaves to the card: " in " ".join(p.read_text(errors="replace").split()) for p in d.glob("run*.log")) else 0.0
 
 
-def unseen(case, folder, upto, room):
-    """The mode silent: what the pulling and PLUMED have written in its first part, up to the step upto, against the run called steps."""
+def shaken(case, run, whole, upto, apart):
+    """For judge.without_frames: how the numbers of PLUMED answer to positions that are off by one unit in the last place and by what each bead was really apart in the two runs (nm), from the frames of the run in the
+    folder whole."""
+    def do():
+        E = {int(e["step"]): e.get("Potential", 0.0) for e in files.read_edr(whole / "run.edr")} if (whole / "run.edr").exists() else {}
+        frames = [(f["step"], f["x"], f["box"], E.get(f["step"], 0.0)) for f in files.read_trr(whole / "run.trr") if f["step"] <= upto and f["x"] is not None]
+        off = np.asarray(apart) + float(judge.ulp(np.max(frames[0][2])))
+        return pl.loose(judge.System(case / run).S, (case / "plumed.dat").resolve(), case / "plumed_start", whole.with_name(f"{whole.name}_shaken"), frames, off)
+    return do
+
+
+def unseen(case, folder, upto, room, apart, stopped=False):
+    """The mode silent: what the pulling and PLUMED have written in its first part, up to the step upto, against the run called steps. stopped: nothing came after that part, so there is no copy."""
     d, whole = folder / "silent", folder / "steps"
-    heard = d / "at_stop" if (case / "plumed.dat").exists() else None
+    heard = (d if stopped else d / "at_stop") if (case / "plumed.dat").exists() else None
     if heard and not heard.is_dir():
         return [Check("PLUMED in steps without a frame", "no copy of its files from the stop", yes(False))]
     t = tpr.read(case / "silent.tpr")
-    return judge.without_frames(t, columns(case / "steps.tpr", next(files.read_trr(whole / "run.trr"))) if t.ir.pull else None, whole, d, heard, upto, room, card=on_card(d)) if t.ir.pull or heard else []
+    return judge.without_frames(t, columns(case / "steps.tpr", next(files.read_trr(whole / "run.trr"))) if t.ir.pull else None, whole, d, heard, upto, room, card=on_card(d),
+                                loose=shaken(case, "silent.tpr", whole, upto, apart) if heard else None) if t.ir.pull or heard else []
 
 
 def lines_of(p, word="GMX5X_PATH "):
     return [w[w.index(word) + len(word) :].strip() for w in p.read_text(errors="replace").split("\n") if word in w] if p.exists() else []
 
 
+def by_v78(d):
+    """Has V78's loop done the first part of the run in folder d? Then its line GMX5X_PATH, else nothing. It writes that line on the screen, and it has no word loop= in it; the universal loop writes into the log."""
+    said = next(iter(lines_of(d / "run.log") + lines_of(d / "out.txt")), "")
+    return "" if "loop=" in said else said
+
+
 def handed_over(s, c, folder, first):
     """Takeover: V78's loop has done the first part without a frame. The state in its checkpoint has to be as close to FP64 as after any other stretch, and the conserved energy has to go on where it was."""
-    d, at = folder / "takeover", first["step"]
-    said = next(iter(lines_of(d / "run.log") + lines_of(d / "out.txt")), "")
-    m, start = re.search(r" inner=([\d.]+) .*?renew=(\d+)", said), folder / "energies/run.trr"
-    out = [Check("V78's loop did the first part", said[:160] or "no line GMX5X_PATH", yes(m and "loop=" not in said))]
+    d, at, start = folder / "takeover", first["step"], folder / "energies/run.trr"
+    said, lists = by_v78(d), judge.Lists.read(by_v78(d))
+    out = [Check("V78's loop did the first part", said[:160] or "no line GMX5X_PATH of that loop", yes(lists))]
     zero = next(files.read_trr(start), None) if start.exists() else None
     if zero is None:
         out.append(Check("the state that the first loop hands over", "no run energies, whose first frame is the start", yes(False)))
     else:
-        k = follow.Stretch(system(d, c / "second.tpr", said), zero, at, judge.Lists(float(m[1]), int(m[2])) if m else judge.Lists.read(said)).check(first)
+        k = follow.Stretch(system(d, c / "second.tpr", said), zero, at, lists).check(first)
         out.append(k._replace(name="the state that the first loop hands over", text=f"step {at}: {k.text}"))
+    return [*out, *goes_on_from(d, s.t.ir, at)]
+
+
+def goes_on_from(d, ir, at, due=True):
+    """The conserved energy at the step in which one loop takes over from the other, as both have written it. due: the second one has to write energies in that step."""
     a, b = (files.read_edr(d / k) if (d / k).exists() else [] for k in ("run.edr", "run.part0002.edr"))
     a, b = [e for e in a if e["step"] == at], [e for e in b if e["step"] == at]
     if a and b:
         a, b = a[-1]["Conserved En."], b[0]["Conserved En."]
-        out.append(Check("the conserved energy goes on", f"{a:.6g} and {b:.6g} kJ/mol at step {at}", {"kJ/mol": (a - b, 2 * judge.energy_limit(s.t.ir) + 4 * float(judge.ulp(b)))}))
-    else:
-        out.append(Check("the conserved energy goes on", f"not compared: {'the first loop' if b else 'the second loop'} wrote no energies at step {at}", yes(bool(b))))
-    return out
+        return [Check("the conserved energy goes on", f"{a:.6g} and {b:.6g} kJ/mol at step {at}", {"kJ/mol": (a - b, 2 * judge.energy_limit(ir) + 4 * float(judge.ulp(b)))})]
+    return [Check("the conserved energy goes on", f"not compared: {'the first loop' if b else 'the second loop'} wrote no energies at step {at}", yes(bool(b)))] if due else []
 
 
-def one_run(name, kit, folder, mode):
-    """Judges a run with all steps."""
+def remembered(s, d, first):
+    """With pull-pbc-ref-prev-step-com a run that goes on takes the centres of the pull groups from the checkpoint. After some thousand steps the beads of a loose group may be more than half a box away from
+    pbcatom, and no frame tells how the centre came to be where it is (umbrella on a V100: 12 of 196 beads after 142 ps, 0.05 nm). So the judge takes them from there, too, and looks whether they can be
+    right: the positions one step earlier are x - dt v, but for what the pressure coupling has done, and their centre, with every bead next to it, has to be the one in the checkpoint. A bead half a box away
+    from the centre may be on either side of it."""
+    q, at, L = s.step, first["step"], np.asarray(first["box"], float)
+    found = [(k, c) for k in ("run_prev.cpt", "run.cpt") if (d / k).exists() for step, c in [files.read_centres(d / k)] if step == at and c is not None]
+    if not found:
+        return []
+    p, (k, c) = q.extras[0], found[0]
+    x, H, off = first["x"].astype(float) - q.dt * first["v"], rows(L), (0.0, 5e-4)
+    p.seen = {at - 1: {g: c[g] for g in range(len(c)) if len(p.p.groups[g].atoms)}}
+    for g, now in enumerate(p.centres(at, x, L)):
+        if now is not None:
+            i, w = p.p.groups[g].atoms, p.w[g] / p.w[g].sum()
+            away = np.abs(np.abs((near(x[i] - c[g], L) @ np.linalg.inv(H))) - 0.5) * np.diag(H) < 0.03
+            off = max(off, (float(np.abs(now - c[g]).max()), 5e-4 + float((w[:, None] * away * np.diag(H)).sum())), key=lambda a: a[0] / a[1])
+    return [Check("centres of the pull groups in the checkpoint", f"{off[0]:.1e} nm from those that the step before must have had ({k})", {"nm": off})]
+
+
+def one_run(name, kit, folder, mode, until=None):
+    """Judges a run with all steps. until: the stop of a run that has ended by itself (came_apart)."""
     c, biased = kit / "cases" / name, (kit / "cases" / name / "plumed.dat").exists()
     d, mine = folder / mode, folder / f"{mode}_judge"
     parts = [d / "run.trr"] if (d / "run.trr").exists() else sorted(d.glob("run.part*.trr"))
@@ -444,7 +490,7 @@ def one_run(name, kit, folder, mode):
             return lost(name, mode, "no copy of PLUMED's files from the stop")
         shutil.copytree(d / "at_stop" if mode in ("signal", "silent") else c / "plumed_start", mine, ignore=shutil.ignore_patterns("*.xvg"))          # the files of the pulling aren't PLUMED's
     s = system(d, c / f"{MODES.get(mode, 'energies')}.tpr", plumed=(lambda S: pl.Plumed(S, c / "plumed.dat", mine, restart=mode in ("signal", "silent"), shadow=judge.energy_limit(S["tpr"].ir), program=d)) if biased else None)
-    want, extra = 24 if mode == "signal" else s.t.ir.nsteps, []
+    want, extra = until.last - s.t.ir.init_step if until else 24 if mode == "signal" else s.t.ir.nsteps, []
     mdrun = (d / "run.log").exists() or bool(list(d.glob("run.part*.log")))                  # orion_v79_md writes none
     try:
         first = next(files.read_trr(parts[0]), None)
@@ -454,14 +500,27 @@ def one_run(name, kit, folder, mode):
             extra.append(judge.start(s, first, mdrun))
         elif mode == "silent":
             want -= first["step"] - s.t.ir.init_step
-            state, room = silent_part(s, c / "steps.tpr", folder / "steps/run.trr", first, pair_lists(d), biased)
-            extra += [state, *unseen(c, folder, first["step"], room)]
+            state, room, apart = silent_part(s, c / "steps.tpr", folder / "steps/run.trr", first, pair_lists(d), biased, by_v78(d))
+            extra += [state, *unseen(c, folder, first["step"], room, apart)]
+            if by_v78(d):
+                extra += goes_on_from(d, s.t.ir, first["step"], (n := s.t.ir.out.get("nstenergy", 0)) > 0 and first["step"] % n == 0)
         elif mode == "takeover":
             want -= first["step"] - s.t.ir.init_step
             extra += handed_over(s, c, folder, first)
+        if first["step"] > s.t.ir.init_step and s.t.ir.pull and s.t.ir.pull.prev_step:
+            extra += remembered(s, d, first)
         plans = [pair_lists(d, k.with_suffix(".log")) for k in parts]                                       # with another run input a second part makes new plans: judge each part by its own
         extra += told(d, [k.with_suffix(".log") for k in parts])
-        recs = list(judge.steps(s, parts, [k.with_suffix(".edr") for k in parts] if mode not in ("steps", "restart", "silent") else None, lists=plans))
+        recs = list(judge.steps(s, parts, [k.with_suffix(".edr") for k in parts] if mode not in ("steps", "restart", "silent") else None, lists=plans, last=until.last - 1 if until else None))
+        if until:                                                  # PLUMED has seen all steps but the last good one, so FP64 goes on with its hills
+            end, state = list(files.read_trr(parts[-1]))[-1], last_good(d)
+            real = lambda f: {**f, "v": f["v"] * s.step.has[:, None]}                                    # the velocities of virtual sites are those of an older step there, as in a checkpoint of GROMACS
+            good = state and state["step"] == until.last == end["step"] and same_state(real(end), real(state))[0] is None
+            extra += [Check("last good state", f"step {state['step']}, " + ("as in the last frame" if good else f"not the last frame, that of step {end['step']}") if state else "none written", yes(good)),
+                      fp64_ends(s, end, until, follow.APART)]
+            if biased:
+                with contextlib.suppress(pl.PlumedError):          # it may have given up as well
+                    s.step.plumed.close()
         if mode == "signal" and recs:
             extra.append(Check("stopped by the signal", f"at step {recs[0]['step']}", yes(recs[0]["step"] > 0)))
             if (d / "again").is_dir():                             # the launcher once more, with the same command
@@ -476,6 +535,7 @@ def one_run(name, kit, folder, mode):
     said = path_line(d)
     if mdrun:                                                      # was it the engine at all?
         extra.append(Check("the engine did the run", said[:160] or "no line GMX5X_PATH in the log: GROMACS itself did it", yes("loop=" in said)))
+    if mdrun and not until:
         end = path_line(d, "GMX5X_PATH_END ", last=True)
         n, more = re.search(r"searches=(\d+)", end), sum(map(int, re.findall(r"new_(?:plans|boxes)=(\d+)", end)))      # new plans come with a search of their own
         # as many searches as planned, and some more where a box shrinks fast (one in 20 steps at most); far more of them mean that the judge has misread the plan and takes the lists for older than they are
@@ -487,11 +547,11 @@ def one_run(name, kit, folder, mode):
         beta = float(said.split(" beta=")[1].split()[0])
         extra.append(Check("split of the Ewald sum", f"beta {beta} by the log, {s.split:.5f} by the energies", {"1/nm": (beta - s.split, 2e-4 * beta)}))
     last = d / (parts[-1].stem + ".gro")
-    if mdrun and (last.exists() or mode in ("energies", "steps", "restart", "silent") and int((c / "half").read_text()) > 0):
+    if mdrun and not until and (last.exists() or mode in ("energies", "steps", "restart", "silent") and int((c / "half").read_text()) > 0):
         extra.append(last_structure(last, list(files.read_trr(parts[-1]))[-1]))
     extra.append(clocks(s.t.ir, parts, [k.with_suffix(".edr") for k in parts if k.with_suffix(".edr").exists()]))
     if biased:
-        extra += judge.plumed_files(mine, d, s.ends, card=on_card(d))
+        extra += judge.plumed_files(mine, d, s.ends, card=on_card(d), until=until and until.last * s.t.ir.dt)
     if recs and recs[0].get("pull"):                               # orion_v79_md needn't write them
         px, pf = ([p.with_name(f"{p.stem}_{k}.xvg") for p in parts] for k in ("pullx", "pullf"))
         if all(p.exists() for p in (*px, *pf)):
@@ -538,13 +598,13 @@ def path_line(d, word="GMX5X_PATH ", last=False):
         return next(iter(lines_of(d / "run.part0002.log", word)[:: -1 if last else 1]), "")
     found = ""
     for p in (d / "run.log", *sorted(d.glob("run.part*.log")), d / "out.txt"):
+        if found and p.name == "out.txt":                          # the logs have said it. On the screen there may be the line of V78's loop, which has done an earlier part (silent)
+            break
         for w in p.read_text(errors="replace").split("\n") if p.exists() else ():
             if word in w:
                 found = w[w.index(word) + len(word) :].strip()
                 if not last:
                     return found
-        if found and p.suffix == ".log" and not any(d.glob("run.part*.log")):
-            break
     return found
 
 
@@ -656,7 +716,7 @@ def crowded(s, parts):
 
 def quiet(name, kit, folder, mode="quiet"):
     s, lists = system(folder / mode, kit / "cases" / name / f"{mode}.tpr"), pair_lists(folder / mode)
-    s.step.shares = lists.shares
+    s.planned(lists)
     fr, out = [f for f in files.read_trr(folder / mode / "run.trr") if f["x"] is not None], told(folder / mode, [folder / mode / "run.log"])
     if not fr:
         return lost(name, mode, "the trajectory is empty")
@@ -673,8 +733,74 @@ def quiet(name, kit, folder, mode="quiet"):
 # shortest length of the box that counts. no_atom_reference: a spring pulls two molecules to a distance that the box doesn't have, and the box shrinks. no_charge_5: one bead has 5 charges, and a constraint next
 # to it bursts after 49 steps. The engine has one flag and one sentence for three causes (0x4: a site without a place, pull groups too far apart, a FENE bond too long); FP64 says which one it is. A burst
 # constraint (0x2) may bring its warning (0x40000) and numbers that aren't finite (0x1) with it
-FAR, BURST = (follow.PULL, (0x4,)), (follow.HELD, (0x2, 0x3, 0x40002, 0x40003))
+REASONS = {follow.PULL: (0x4,), follow.HELD: (0x2, 0x3, 0x40002, 0x40003), follow.APART: (0x1, 0x3, 0x40001, 0x40003)}
+FAR, BURST = ((k, REASONS[k]) for k in (follow.PULL, follow.HELD))
 STOPS = {("pull_prints", "later"): FAR, ("no_atom_reference", "later"): FAR, ("no_charge_5", "later"): BURST}
+
+
+class Stop(NamedTuple):
+    why: str                                                       # the program's own words
+    step: int                                                      # the step that it can't make
+    last: int                                                      # the last good one
+    flags: int
+
+
+def gave_up(d):
+    """The stop of a run that V79 has ended by itself, or None. mdrun breaks its messages into lines."""
+    said = " ".join((d / "out.txt").read_text(errors="replace").split()) if (d / "out.txt").exists() else ""
+    at, flags = re.search(r"The run can't go on: (.*?) in step (\d+)", said), re.search(r"GMX5X_V79 STOP step=(\d+) failure_flags=0x([0-9a-f]+)", said)
+    return Stop(at[1], int(at[2]), int(flags[1]), int(flags[2], 16)) if at and flags else None
+
+
+def last_good(d):
+    """The state that a run leaves behind when it stops, or None."""
+    end = list(files.read_trr(d / "run_stop.trr")) if (d / "run_stop.trr").exists() else []
+    return end[0] if len(end) == 1 and all(end[0][k] is not None and np.isfinite(end[0][k]).all() for k in ("x", "v")) else None
+
+
+def fp64_ends(sys_, state, stop, why):
+    """FP64 goes on from the last good state of a run. It has to end within 10 steps of the program, and for the same reason. A fixed step won't do: after some hundred steps each card has a path of its own."""
+    far = stop.step - state["step"]
+    there, because = follow.end(sys_, state, far + 11) if 0 <= far <= 300 else (None, "")
+    return Check("FP64 from that state ends there, too", f"in step {there}: {because}" if there is not None else f"no: it goes on for {far + 11} steps" if 0 <= far <= 300 else f"that state is {far} steps away",
+                 yes(there is not None and because == why and abs(stop.step - there) <= 10))
+
+
+def ends_early(folder, mode, codes):
+    """The stop of a run that isn't in STOPS, if the judge can look into its reason: the system has come apart, or both runs of the mode cut have ended by themselves."""
+    stop = gave_up(folder / mode) if any(codes) else None
+    if stop and mode == "cut":
+        return stop if codes == [1, 0, 1] and gave_up(folder / "cut/through") else None
+    return stop if stop and codes in ([1], [0, 1]) and follow.APART in stop.why and mode in ("energies", "steps", "repeat", "restart", "silent", *WAYS) else None
+
+
+def came_apart(name, kit, folder, mode, same, stop):
+    """A system that comes apart on the way, so that the program stops because a number isn't finite. That is right if every step until then was right and if FP64, which goes on from the last good state, comes apart within
+    10 steps, too. In cv_72 a random script of PLUMED does it: a stiff ABMD on a variable that jumps whenever a bead changes its image. On a V100 it stopped in step 32, and FP64 comes apart in the same step.
+    repeat and silent are compared with the run called steps, which has to have stopped as well."""
+    d, case, out = folder / mode, kit / "cases" / name, [Check("stops because a number isn't finite", f"in step {stop.step}, after step {stop.last}; flags 0x{stop.flags:x}", yes(stop.flags in REASONS[follow.APART] and 0 < stop.step - stop.last <= 100))]
+    if mode not in ("repeat", "silent"):
+        r = one_run(name, kit, folder, mode, until=stop)
+        return Result(f"{name} {mode}", f"stops after step {stop.last}, judged until then", out + r.checks)
+    twin, state, biased = gave_up(folder / "steps"), last_good(d), (case / "plumed.dat").exists()
+    if mode == "repeat":
+        a, b = (folder / k / "run_stop.trr" for k in ("steps", mode))
+        out += [Check("same bits", "yes" if same == "same" else "other bits, or run.sh hasn't compared them", yes(same == "same")),
+                Check("stops as the first run did", f"after step {twin.last}, flags 0x{twin.flags:x}" if twin else "that one goes on", yes(twin == stop and b.exists() and a.exists() and a.read_bytes() == b.read_bytes()))]
+        if biased:
+            a, b = (texts(folder / k) for k in ("steps", mode))
+            out.append(Check("same files of PLUMED", f"{len(a)} files", yes(a and a == b)))
+        return Result(f"{name} {mode}", f"stops after step {stop.last}", out)
+    out.append(Check("stops where the run does that writes every step", f"that one in step {twin.step}" if twin else "that one goes on", {"steps": (stop.step - twin.step, 10)} if twin else yes(False)))
+    room = apart = 0.0
+    if state is not None:
+        s = system(d, case / "steps.tpr")
+        c, room, apart = silent_part(s, case / "steps.tpr", folder / "steps/run.trr", state, pair_lists(d), biased)
+        out.append(c)
+    else:                                                          # V79.1 opens its files for good with the first output; a run that stops before that leaves none, whatever its message says about run_stop.trr
+        left = sorted(p.name for p in d.glob("run*"))
+        out.append(Check("last good state", f"none, though there are {' '.join(left)}" if left else "none: the run has stopped before its first output, and V79.1 leaves no files then", yes(not left)))
+    return Result(f"{name} {mode}", f"stops after step {stop.last}, without a frame", out + unseen(case, folder, stop.last, room, apart, stopped=True))
 
 
 def stopped(name, kit, folder, mode, codes):
@@ -682,23 +808,16 @@ def stopped(name, kit, folder, mode, codes):
     for the same reason. A fixed step won't do: after some hundred steps each card has a path of its own (no_atom_reference on 25 December 2026: step 571 on one card, 2599 on another, and FP64 ends in the
     same two steps from their states). The state may be the one of the very step that can't be made, but then the limit was not passed one step earlier (follow.late).
     What the program wrote until then is judged as usual, and in none of these frames the pull groups may be too far apart already."""
-    d, (why, allowed) = folder / mode, STOPS[name, mode]
-    said = " ".join((d / "out.txt").read_text(errors="replace").split()) if (d / "out.txt").exists() else ""
-    at, flags = re.search(r"The run can't go on: (.*?) in step (\d+)", said), re.search(r"GMX5X_V79 STOP step=\d+ failure_flags=0x([0-9a-f]+)", said)
-    ok = bool(at and why in at[1] and codes == [1] and flags and int(flags[1], 16) in allowed)
-    checks = [Check("stops for the reason that it has to", f"in step {at[2]}: {at[1]}; exit code {codes}, flags 0x{flags[1] if flags else '?'}" if at else f"no reason given, exit code {codes}", yes(ok))]
+    d, (why, allowed), at = folder / mode, STOPS[name, mode], gave_up(folder / mode)
+    checks = [Check("stops for the reason that it has to", f"in step {at.step}: {at.why}; exit code {codes}, flags 0x{at.flags:x}" if at else f"no reason given, exit code {codes}", yes(at and why in at.why and codes == [1] and at.flags in allowed))]
     s = system(d, kit / "cases" / name / f"{MODES[mode]}.tpr")
-    s.step.shares = pair_lists(d).shares
+    s.planned(pair_lists(d))
     fr = [f for f in files.read_trr(d / "run.trr") if f["x"] is not None] if (d / "run.trr").exists() else []
-    end = [f for f in files.read_trr(d / "run_stop.trr")] if (d / "run_stop.trr").exists() else []
-    good = len(end) == 1 and all(end[0][k] is not None and np.isfinite(end[0][k]).all() for k in ("x", "v"))
-    over = follow.late(judge.System(kit / "cases" / name / f"{MODES[mode]}.tpr"), end[0]) if good else ""
-    checks.append(Check("last good state", f"step {end[0]['step']}" + (f"; the run should have ended before: {over}" if over else "") if end else "none written", yes(good and not over)))
-    if good and at:
-        far = int(at[2]) - end[0]["step"]
-        there, because = follow.end(judge.System(kit / "cases" / name / f"{MODES[mode]}.tpr"), end[0], far + 11) if 0 <= far <= 300 else (None, "")
-        checks.append(Check("FP64 from that state ends there, too", f"in step {there}: {because}" if there is not None else f"no: it goes on for {far + 11} steps" if 0 <= far <= 300 else f"that state is {far} steps away",
-                            yes(there is not None and because == why and abs(int(at[2]) - there) <= 10)))
+    end = last_good(d)
+    over = follow.late(judge.System(kit / "cases" / name / f"{MODES[mode]}.tpr"), end) if end else ""
+    checks.append(Check("last good state", f"step {end['step']}" + (f"; the run should have ended before: {over}" if over else "") if end else "none written", yes(end and not over)))
+    if end and at:
+        checks.append(fp64_ends(judge.System(kit / "cases" / name / f"{MODES[mode]}.tpr"), end, at, why))
     if not fr:
         return Result(f"{name} {mode}", "stops", [*checks, Check("frames until then", "none", yes(False))])
     recs, reach = [], [0.0]
@@ -714,7 +833,7 @@ def later(name, kit, folder):
     """The frames of a long run, each by itself."""
     d = folder / "later"
     s = system(d, kit / "cases" / name / "later.tpr")
-    s.step.shares = pair_lists(d).shares
+    s.planned(pair_lists(d))
     fr, en = [f for f in files.read_trr(d / "run.trr") if f["x"] is not None], {int(e["step"]): e for e in files.read_edr(d / "run.edr")}
     if not fr or any(f[k] is None or not np.isfinite(f[k]).all() for f in fr for k in ("x", "v", "f")):
         return lost(name, "later", "no frames, or numbers that aren't finite")
@@ -768,6 +887,56 @@ def appended(d, ir, last):
     return out
 
 
+def both_stopped(name, kit, folder, d, ends, blocks):
+    """cut with a system that can't make 5,000 steps: in tug a constant force pulls two groups beyond 0.49 of the box, on a V100 in step 1209. Both runs have to stop there with the same last state, and FP64 has to end
+    from that state as well (follow.end), but not before it (follow.late)."""
+    system_ = lambda: judge.System(kit / "cases" / name / "cut.tpr")
+    a, b = ends
+    why, (p, q), state = next((k for k, flags in REASONS.items() if k in a.why and a.flags in flags), None), (k / "run_stop.trr" for k in (d / "through", d)), last_good(d)
+    out = [Check("both runs stop by themselves", f"in steps {a.step} and {b.step}: {a.why}", yes(why and a == b)),
+           Check("the same last good state", f"step {state['step']}" if state else "none written", yes(state and state["step"] == a.last and p.exists() and p.read_bytes() == q.read_bytes()))]
+    if state and why:
+        over = follow.late(system_(), state)
+        out += [Check("and not later than they have to", over or "the state is still a good one", yes(not over)), fp64_ends(system_(), state, a, why)]
+    first, second = blocks
+    return out + [Check("the same energies in the log", f"{len(first)} and {len(second)} blocks", yes(first and first == second and all(len(k) == 2 and k[0] <= a.last for k in first)))]
+
+
+def counted_anew(a, b, ir, at):
+    """GROMACS writes the history of the energies into a checkpoint only if it holds a sum (fileio/checkpoint.cpp). A run that goes on from a checkpoint in front of the first step with energies has forgotten how many
+    steps it had made by then, so the first record after it says so many steps less (far_ahead on a V100: 301 instead of 354), and so does the line above the averages in the log (4948 instead of 5001). The averages
+    themselves are the same, as is everything else in the two files. Returns the number of steps and a text if that is all, or None."""
+    S, gone = ([], []), at - ir.init_step
+    if not all((k / "run.edr").exists() for k in (a, b)) or any(k % ir.out["nstcalcenergy"] == 0 for k in range(ir.init_step, at)):
+        return None
+    p, q = (files.read_edr(k / "run.edr", s) for k, s in zip((a, b), S))
+    i = next((i for i, k in enumerate(S[0]) if k[0] > at), None)
+    if i is None or repr(p) != repr(q) or repr([(*k[:2], k[2] - gone * (j == i), *k[3:]) for j, k in enumerate(S[0])]) != repr(S[1]):
+        return None
+    return gone, f"only the number of steps in the record of step {S[0][i][0]}, {S[1][i][2]} instead of {S[0][i][2]}: the {gone} steps in front of the checkpoint, which has no step with energies before it"
+
+
+def other_plans(a, b, ir):
+    """After it has written a checkpoint the loop also looks at the box at the next end of an epoch. So if the box changes by more than 2 %, the steps in which a run makes new plans depend on the steps at which it has
+    written checkpoints, and mdrun writes these by the clock. From the first step on in which only one of two runs has new plans they have other lists and other last bits (pr_semi and skew on a V100, which wrote none
+    in one run and many in the other; on the emulator a run that is cut off has the bits of one that wrote the same checkpoints). Up to that step everything has to be the same. Returns checks."""
+    A, B = ({int(n) for n in re.findall(r"^GMX5X_V79 step (\d+): new plans for a box of ", (k / "run.log").read_text(errors="replace"), re.M)} for k in (a, b))
+    if not ir.epc or A == B:                                       # a box that doesn't change gives no reason for new plans
+        return []
+    s0, bad, n = min(A ^ B), [], 0
+    F, G = ({f["step"]: f for f in files.read_trr(k / "run.trr")} for k in (a, b))
+    for s in sorted(k for k in F if k <= s0):                      # the forces of that step are the first ones with the new plans
+        n += 1
+        if s not in G or any((F[s][k] is None) != (G[s][k] is None) or F[s][k] is not None and not np.array_equal(F[s][k], G[s][k]) for k in ("x", "v", "box", *["f"] * (s < s0))):
+            bad.append(f"frame {s}")
+    for what, p, q in ([("compressed frame", *(compressed(k / "run.xtc") for k in (a, b)))] if (a / "run.xtc").exists() else []) + [("record", *([(k["step"], k) for k in files.read_edr(d / "run.edr")] for d in (a, b)))]:
+        p, q = ([k for k in w if k[0] < s0 + (what != "record")] for w in (p, q))
+        n += len(p)
+        bad += [f"{what} {int(k[0])}" for k, m in zip(p, q) if repr(k) != repr(m)] + ["other numbers of them"] * (len(p) != len(q))
+    return [Check("the same until the box got other plans", f"new plans in step{'s' * (len(A) != 1)} {', '.join(map(str, sorted(A))) or 'none'} without, {', '.join(map(str, sorted(B))) or 'none'} with checkpoints; {n} frames and records up to step {s0}"
+                  + (f", other ones: {', '.join(bad[:4])}" if bad else " have the same bits"), yes(n and not bad))]
+
+
 def cut_off(name, kit, folder, same):
     """The run called cut: killed on the way and gone on from its last checkpoint. run.sh has compared its files with those of the run that went through; the logs hold other times, so their energies are compared here."""
     d, ir = folder / "cut", tpr.read(kit / "cases" / name / "cut.tpr").ir
@@ -779,18 +948,51 @@ def cut_off(name, kit, folder, same):
     others = " ".join((d / "other.txt").read_text().split()) if (d / "other.txt").exists() else "run.sh hasn't compared them"
     first = next((f"block {i + 1}: {p[0]} and {q[0]}" for i, (p, q) in enumerate(zip(a, b)) if p != q), f"{len(a)} and {len(b)} blocks") if a != b else f"{len(a)} blocks"
     end, old, said = [k for k in a if len(k) == 3], (kit / "cases" / name / "takeover").exists(), path_line(d)
+    ends, begun = (gave_up(d / "through"), gave_up(d)), at[-1] if at else ir.init_step
+    if any(ends) and not old:
+        last = min(k.step for k in ends if k)
+    plans = other_plans(d / "through", d, ir) if same == "other" and not old and "trr" in others.split() else []
     changed = (d / "ended.txt").read_text().split() if (d / "ended.txt").exists() else None
     out = [Check("killed on the way", f"went on from the checkpoint of step {at[-1] if at else '?'}; first step {ir.init_step}, last step {last}", yes(at and again == 1 and ir.init_step < at[-1] < last)),
            Check("V78's loop did the run" if old else "the engine did the run", said[:160] or "no line GMX5X_PATH in the log: GROMACS itself did it", yes(said and ("loop=" in said) != old))]
-    if old and same != "same":
-        out += same_places(d / "through", d, at[-1] if at else ir.init_step)
+    if all(ends) and not old:
+        return Result(f"{name} cut", f"stops after step {ends[0].last}", out + [Check("the same files as without the interruption", "same bytes" if same == "same" else f"other bytes: {others}", yes(same == "same"))]
+                      + both_stopped(name, kit, folder, d, ends, (a, b)))
+    if (old or plans) and same != "same":
+        out += plans + same_places(d / "through", d, begun)
         a, b = ([(*k[:-1], sorted(k[-1])) for k in w] for w in (a, b))
         first = f"{len(a)} and {len(b)} blocks"
     else:
-        out.append(Check("the same files as without the interruption", "same bytes" if same == "same" else f"other bytes: {others}", yes(same == "same")))
+        less = counted_anew(d / "through", d, ir, begun) if others == "edr" and same == "other" else None
+        out.append(Check("the same files as without the interruption", "same bytes" if same == "same" else f"other bytes: {others}" + (f", {less[1]}" if less else ""), yes(same == "same" or less)))
+        if less and end and a[:-1] == b[:-1] and b[-1] == (a[-1][0] - less[0], *a[-1][1:]):
+            a, first = b, f"{len(b)} blocks, the averages over {less[0]} steps less"
     if not old:
         out.append(Check("started once more after its end", "run.sh hasn't tried it" if changed is None else f"changed: {' '.join(changed)}" if changed else "no file changes", yes(changed == [])))
-    return Result(f"{name} cut", f"{ir.nsteps} steps", out + [Check("the same energies and averages in the log" if same == "same" else "the same blocks in the log", first, yes(a == b and len(end) == 1 and end[0][0] == ir.nsteps + 1))])
+    return Result(f"{name} cut", f"{ir.nsteps} steps", out + [Check("the same blocks in the log" if (old or plans) and same != "same" else "the same energies and averages in the log", first, yes(a == b and len(end) == 1 and end[0][0] == ir.nsteps + 1)), *last_step(name, kit, d)])
+
+
+def last_step(name, kit, d):
+    """The last step of a run with thousands of them, against FP64. Nothing else in the mode cut looks at the forces so late: its frames hold positions, velocities and forces of different steps. But the last checkpoint has the
+    positions, velocities and box of the last step, and the last record the energies and the pressure that the program has found for them, after all the new plans that it has made on the way. Returns checks."""
+    what = "the last step against FP64"
+    if gone := [k for k in ("run.cpt", "run.edr") if not (d / k).exists()]:
+        return [Check(what, f"missing: {', '.join(gone)}", yes(False))]
+    c, e = files.read_state(d / "run.cpt"), files.read_edr(d / "run.edr")[-1]
+    if c["step"] != e["step"]:
+        return [Check(what, f"the last checkpoint is of step {c['step']}, the last record of step {e['step']}", yes(False))]
+    s = system(d, kit / "cases" / name / "cut.tpr")
+    q = s.step
+    if q.epc == "parrinello-rahman":
+        q.bv, q.pprev = (c[k].astype(float) for k in ("box_v", "pres_prev"))
+    if q.extras and c.get("pull_com_prev_step") is not None:
+        p = q.extras[0]
+        p.seen = {c["step"] - 1: {g: a for g, a in enumerate(c["pull_com_prev_step"]) if len(p.p.groups[g].atoms)}}
+    L = c["box"].astype(float)
+    rec = judge.frame(s, {"step": c["step"], "t": c["t"], "x": c["x"].astype(float), "v": c["v"].astype(float), "box": np.diag(L) if np.ndim(s.S["box"]) == 1 else L, "f": None}, energies=e, ek=c["ekinh"].astype(float) if "ekinh" in c else None)
+    if "energy" not in rec:
+        return [Check(what, f"step {c['step']}: the checkpoint doesn't tell the kinetic energy that the thermostat needs", yes(False))]
+    return [k._replace(name=f"{what}: {k.name}") for k in judge.verdict(s, [rec])]
 
 
 def same_places(a, b, at):
@@ -799,6 +1001,9 @@ def same_places(a, b, at):
     if (a / "run.xtc").exists():
         p, q = ([(*f[:3], f[4].shape) for f in compressed(d / "run.xtc")] if (d / "run.xtc").exists() else None for d in (a, b))
         out.append(Check("the same compressed frames", f"{len(p)} and {len(q or ())}, steps {', '.join(str(k[0]) for k in (q or ())[-2:])} at the end", yes(p == q)))
+    if any((d / "run.trr").exists() for d in (a, b)):              # V78's loop writes none
+        p, q = ([(f["step"], f["t"], *(f[k] is not None for k in ("x", "v", "f"))) for f in files.read_trr(d / "run.trr")] if (d / "run.trr").exists() else [] for d in (a, b))
+        out.append(Check("the same frames", f"{len(p)} and {len(q)}" + (f", first other one: step {next(iter({k[0] for k in set(p) ^ set(q)}), '?')}" if p != q else ""), yes(p == q)))
     p, q = (files.read_edr(d / "run.edr", s) for d, s in zip((a, b), S))
     out.append(Check("the same records of the energies", f"{len(p)} and {len(q)}", yes([(r["step"], r["t"], sorted(r)) for r in p] == [(r["step"], r["t"], sorted(r)) for r in q])))
     out.append(Check("sums over the same steps", f"{sum(k[1] for k in S[1])} values in {sum(k[2] for k in S[1])} steps", yes([k[:3] for k in S[0]] == [k[:3] for k in S[1]])))
@@ -826,7 +1031,7 @@ def own_intervals(name, kit, folder):
         return lost(name, "files", "the run called energies has other steps")
     near_ = lambda a, L: near(a, rows(L))
     change = {k: max(np.abs(near_(whole[a + 1][k] - whole[a][k], whole[a]["box"]) if k == "x" else whole[a + 1][k] - whole[a][k]).max() for a in steps[:-1]) for k in kinds}
-    out, share = [], dict.fromkeys(kinds, 0.0)
+    out, share, apart = [], dict.fromkeys(kinds, 0.0), 0.0
 
     def due(key):
         return [k for k in steps if o[key] > 0 and k % o[key] == 0]
@@ -846,11 +1051,13 @@ def own_intervals(name, kit, folder):
             if f[k] is not None:
                 off = float(np.abs(near_(f[k] - a[k], a["box"]) if k == "x" else f[k] - a[k]).max())
                 share[k] = max(share[k], off and (off / (0.05 * float(change[k])) if change[k] else np.inf))          # a lone bead: nothing changes, and nothing may be off
+                apart = np.maximum(apart, np.minimum(np.abs(near_(f[k] - a[k], a["box"])).max(1), 0.05 * change[k])) if k == "x" else apart
         boxes = max(boxes, float((np.abs(np.asarray(f["box"]) - a["box"]) / np.max(a["box"])).max()) if a else 0.0)
     add("frames at intervals of their own", f"{len(have)} frames, x v f off by {', '.join(f'{100 * share[k]:.2g}' for k in kinds)} % of the limit", wrong, **{k: (share[k], 1) for k in kinds}, box=(boxes, 2e-6))
     # the pulling and PLUMED
     far = 2 * 0.05 * share["x"] * change["x"]
-    out += judge.without_frames(t, columns(case / "energies.tpr", whole[steps[0]]) if ir.pull else None, e, d, d if (case / "plumed.dat").exists() else None, steps[-1], far, share=0.05, card=on_card(d))
+    out += judge.without_frames(t, columns(case / "energies.tpr", whole[steps[0]]) if ir.pull else None, e, d, d if (case / "plumed.dat").exists() else None, steps[-1], far, share=0.05, card=on_card(d),
+                                loose=shaken(case, "energies.tpr", e, steps[-1], apart))
     # compressed frames
     beads, fr, worst, wrong = np.flatnonzero(t.group["xtc"] == 0), compressed(d / "run.xtc"), 0.0, []
     fine = o["x-compression-precision"] if len(beads) > 9 else -1                                  # the format compresses nothing below ten beads and says so with -1
@@ -931,6 +1138,13 @@ def same_pulling(a, b):
     return Check("same files of the pulling", f"{n} lines" + (f"; {len(bad)} differ, first: {bad[0]}" if bad else ""), {"lines that differ": (len(bad), 0)}) if n or bad else None
 
 
+def why_other_bits(case, d):
+    """Reasons for which a run that was stopped may lawfully have other last bits than one that wasn't (contract, section 8.6; V79.1's user guide). "" means that somebody has to look."""
+    script, every, at = (case / "plumed.dat").read_text() if (case / "plumed.dat").exists() else "", judge.searches(path_line(d)), tpr.read(case / "steps.tpr").ir.init_step + int((case / "half").read_text())
+    return "; ".join([f"step {at} lies between two searches, which come every {every} steps"] * bool(every and at % every) + ["PLUMED reads its hills from files with rounded digits"] * bool(re.search(r"\b(PB)?METAD\b|\bOPES_", script))
+                     + ["PLUMED makes its lists of contacts anew after the stop"] * ("NL_STRIDE" in script))
+
+
 def by_mode(name, kit, folder, m, same, expect):
     """The verdict on one run. same: what run.sh found when it compared the files with those of the run called steps."""
     if m in ("quiet", "aged", "later"):
@@ -952,7 +1166,7 @@ def by_mode(name, kit, folder, m, same, expect):
             r.checks.append(went_back(folder / m))
         if m == "silent":
             case = kit / "cases" / name
-            r.checks.extend(unseen(case, folder, tpr.read(case / "silent.tpr").ir.init_step + int((case / "half").read_text()), 0.0))
+            r.checks.extend(unseen(case, folder, tpr.read(case / "silent.tpr").ir.init_step + int((case / "half").read_text()), 0.0, 0.0))
         elif m != "restart" and (kit / "cases" / name / "plumed.dat").exists():
             a, b = (texts(folder / k) for k in ("steps", m))
             w = sorted(k for k in a.keys() | b.keys() if a.get(k) != b.get(k))
@@ -969,7 +1183,8 @@ def by_mode(name, kit, folder, m, same, expect):
         more = sorted((folder / m).glob("run.part*.trr")) or [folder / m / "run.trr"]
         w = frames_equal(files.read_trr(folder / "steps/run.trr"), files.read_trr(more[-1])) if more[-1].exists() else None
         if w:
-            print(f"NOTE {name} {m}: right at every step, but not the same bits as {'without a stop' if m == 'restart' else 'without a full list'}: {w}")
+            why = why_other_bits(kit / "cases" / name, folder / m) if m == "restart" else "new plans"
+            print(f"NOTE {name} {m}: right at every step, but not the same bits as {'without a stop' if m == 'restart' else 'without a full list'}: {w}. {f'As it may be: {why}' if why else 'NOT EXPLAINED'}")
     return r
 
 
@@ -1129,22 +1344,28 @@ def judge_all(out, kit, names, part, verbose, like=None):
                     print(f"{name} {m}: not possible, {said[-1][:300]}")
                     continue
                 tpr_sha, bits = sha256(kit / "cases" / name / f"{needs}.tpr"), print_of(folder / m)
+                early = ends_early(folder, m, mine) if (name, m) not in STOPS else None
                 if (name, m) in STOPS:
                     r = stopped(name, kit, folder, m, mine)
                     results.append((r.ok, r.text, {"name": f"stops {name}-{m}", "ok": r.ok, "tpr_sha256": tpr_sha, "bits": bits, "checks": r.receipt(), "text": r.text}))
                     continue
-                old = known.get((f"{name}-{m}", tpr_sha, bits))
+                old = known.get((f"{name}-{m}", tpr_sha, bits)) if not early else None
                 if old and mine and not any(mine):
                     text = f"{name} {m}: PASS   (the same bits as in {Path(like).name}, judged there)"
                     results.append((True, text, {**old, "text": text, "path_end": path_line(folder / m, "GMX5X_PATH_END "), "same_bits_as": Path(like).name}))
                     continue
                 try:
-                    r = by_mode(name, kit, folder, m, same.get(m), expect)
+                    r = came_apart(name, kit, folder, m, same.get(m), early) if early and m != "cut" else by_mode(name, kit, folder, m, same.get(m), expect)
                 except (tpr.TprError, PhysicsError, judge.JudgeError, files.FileError) as err:
                     r = lost(name, m, f"runs, and the judge doesn't know this physics: {err}" if expect and isinstance(err, (tpr.TprError, PhysicsError)) else str(err))
                 except Exception as err:                           # one run that the judge can't take doesn't keep it from the others
                     traceback.print_exc()
                     r = lost(name, m, f"the judge itself stopped: {type(err).__name__}: {err}")
+                if early:                                          # no closing line, so its row is one of those that stop
+                    print(f"NOTE {name} {m}: stops in step {early.step}, " + ("as it has to" if r.ok else "and not all of it is right"))
+                    r.checks.extend(no_fault(folder / m))
+                    results.append((r.ok, r.text, {"name": f"stops {name}-{m}", "ok": r.ok, "tpr_sha256": tpr_sha, "bits": bits, "checks": r.receipt(), "text": r.text}))
+                    continue
                 if any(mine) and not r.ok:
                     r.checks.append(Check("last words of the program", last_words(folder / m), yes(False)))
                 if expect not in (None, "right", "either", "loud"):

@@ -22,7 +22,7 @@ FP64 physics for everything the universal loop takes, written from the formulas 
 export GMX_D=.../2021.7-double/bin/gmx_d GMX=.../2026/bin/gmx BEAD_PLUMED=.../libplumed.so BEAD_BUILD=folder/for/the/library
 python3 -B systems.py SYSTEMS                       # about 1 minute each
 python3 -B against_stock.py SYSTEMS
-python3 -B selftest.py SYSTEMS                      # SYSTEMS plants --json FILE: the planted errors, for the gate
+python3 -B selftest.py SYSTEMS                      # SYSTEMS plants --json FILE: the planted errors, for the gate; SYSTEMS perfect --seed 2: other roundings
 python3 -B options.py SYSTEMS OPTIONS               # OPTIONS is a folder of systems, too
 python3 -B scripts.py SYSTEMS SCRIPTS 1-40          # and so is SCRIPTS
 python3 -B suite.py prepare KIT SYSTEMS
@@ -70,12 +70,17 @@ steps instead of 1.308 nm for ten, and all of the pairs that were missing in ste
 nothing at all in its first part and works in graphs, as production does. Where it stops, it has to have the same x, v and box as the run that was judged step by step, to the last bit; only beads that
 the end of a part puts back into the box are rounded once more. So what the judge says about each step holds for a run without output, too. The contract (section 6) promises these bits if all forces
 are on the engine's grid. If the bits differ, it is an error, except in the following cases, where the state has to be as close to FP64 as after any other stretch (with PLUMED: as close to the run
-that wrote every step). The first three were seen on a card on 25 December 2026:
+that wrote every step). The first three were seen on a card on 25 December 2026, the last one a day later:
 
 - a mesh, pulling or PLUMED: forces off the grid, which a step without output may add in another order;
 - a tilted box: in a sum of two products the compiler may fuse either one, and in the two kernels for bonded terms it chose differently (KIRA). The suite prints a NOTE;
 - a barostat: the virial is added up in single precision, block by block, and by another kernel on steps without output. In VERA's `VES_1` the box was scaled by 1 + 8.5e-9 more, and every bead with it;
-- pairs that an old list may lack: the frame of step 0 gets lists of its own, so the lists of the two runs are one step apart at first.
+- pairs that an old list may lack: the frame of step 0 gets lists of its own, so the lists of the two runs are one step apart at first;
+- another loop. `GMX5X_LOOP=auto` gives a run without frames to V78's loop if that can do it, and goes on with the universal loop as soon as the input asks for frames. The judge sees that from the line `GMX5X_PATH`,
+  which V78's loop writes on the screen and without the word `loop=` (`suite.by_v78`), and then takes the lists and the rules of that loop. It has two lists: an outer one, made at each search, and an inner one that is
+  cut out of it every few steps (`outer=`, `search=`, `inner=`, `renew=`), and it may lack a pair that was outside of either when that was made. In `melt_2` on a V100 (1.382 nm for 25 steps, 1.25 nm for nine) these
+  were 189 pairs in 50 steps. Up to version 15 the judge took the lists of the universal loop instead and called the state wrong, 12 times farther from FP64 than rounding; with the right ones it is 0.9 times. If the input
+  asks for energies in that step, the conserved energy has to go on, too.
 
 An engine may take other ways in steps that write nothing. In V79.1 the launch that moves the beads also applies the forces of simple pulling and those that PLUMED puts on centres, but only in such steps, so no force in
 any file shows whether it does that rightly. Three systems are made for that: `tug` (pulling at eight coordinates, files with means over three and four steps), `tug_bias` (PLUMED as well, some beads get both forces) and
@@ -91,6 +96,8 @@ last bits (KIRA). A restart repeats the bits, because the kernel depends on the 
 Repeats, single launches and the steps after a restart are compared bit by bit on the machine with the card, equal files are deleted there.
 A repeat with other bits is an error, too, unless every bead that differs first carries a force component above 8,192 kJ/(mol nm): the engine's sums are exact only below that (contract, section 8.6). Then
 all of its steps are judged, and a NOTE names the step and the bead.
+**Other bits after a restart** get a NOTE that says why, if there is a reason: the stop lies between two searches, PLUMED reads its hills from files with rounded digits, or it makes its lists of contacts anew. "NOT EXPLAINED"
+means that somebody has to look, although every step was right.
 A minimization (`refused/steep.tpr`) isn't counted if `gmx` made the run: GROMACS' own code does it, as V79's user guide says. Only `orion_v79_md` has to refuse it.
 
 One run (`files`) gives each kind of output an interval of its own, as in production: positions every 10 steps, velocities 15, forces 8, compressed positions 7, energies 12 with sums over every fourth step, the
@@ -102,7 +109,17 @@ One run (`cut`, twelve systems) is killed with SIGKILL shortly after it has writ
 checkpoint, and the sums of the energies since the last record come out of it. In the end all files have to be those of a run that went through, byte for byte. A stop by SIGTERM (`signal`) shows none of that,
 since it ends with a checkpoint of the last step. Five inputs of V78's tests do the same with V78's loop. Its bits may part after a stop, so there the files have to hold the same frames, records and sums, each of
 them once, and the conserved energy must not jump. V79's own runs are then started a third time, although they are complete, as a queue may do: that has to end with exit code 0 and leave every file as it is.
-On a slow machine `AFTER` (seconds from the first checkpoint to the kill, 0.15) can be larger. The self-test puts thirteen errors into such runs.
+FP64 then does the last step once more (`last_step`). The last checkpoint holds its positions, velocities and box, and the last record holds the energies and the pressure that the program has found for them, after thousands
+of steps, a kill and all the new plans on the way. The self-test finds a single pair that is missing in that step.
+On a slow machine `AFTER` (seconds from the first checkpoint to the kill, 0.15) can be larger. The self-test puts more than twenty errors into such runs.
+
+In three cases these files may lawfully be others. All three were seen on a V100 first, and each has its own rule in `suite.py`:
+- **The number of steps after an early checkpoint** (`counted_anew`): GROMACS keeps the history of the energies in a checkpoint only if there is a sum already. If the checkpoint comes before the first step whose energies
+  count, the run forgets how many steps it had made. That may change one number in the first record after it and one in the line above the averages of the log, by exactly these steps, and nothing else.
+- **New plans for a box that changes** (`other_plans`): the engine also looks at the box at the first end of a block after a checkpoint. So the step in which it plans anew depends on the steps with checkpoints, and mdrun
+  writes these by the clock. Until the first step in which only one of the two runs has new plans, all files have to be the same; after it the same frames, records and sums, and the conserved energy must not jump. On the
+  CPU emulator a run that was killed has the bits of one that has written the same checkpoints.
+- **A system that can't make 5,000 steps** (`both_stopped`): in `tug` a constant force pulls two groups too far apart. Both runs have to stop in the same step with the same last state, and FP64 has to end from there, too.
 
 One run (`later`) is 5,000 steps long and writes eleven frames (fewer above 20,000 beads). Each of them is judged by itself: forces, sites, constraints, all energies and the pressure. Some errors need
 thousands of steps with the same plans to show: V79 once lost pairs in half-empty boxes only after 5,400 steps. Not with PLUMED, whose bias no single frame tells (there the run with a SIGTERM does it),
@@ -112,6 +129,10 @@ covers this one, with exit code 1 and its last good state on the disk. FP64 goes
 limit just where a block of steps ends, this state is the one of the very step that can't be made; so one step earlier (x - dt v) the distance still has to be allowed. The step itself isn't fixed, because
 after some hundred steps each card has a path of its own: `no_atom_reference`, one of the inputs that V78 refused, ended in step 571 on one card and in step 2,599 on another, and FP64 ended in the same two
 steps. What the engine has written until then has to be right.
+
+**Systems that come apart.** A script of `scripts.py` may tear its system apart: in `cv_72` a stiff `ABMD` pulls at a variable that jumps when a bead changes its image. Then the engine stops because a number isn't finite.
+That is no error if every step until then was right and FP64, from the last good state on and with the same hills, comes apart within 10 steps as well (`suite.came_apart`); without frames (`silent`) the run has to stop
+within 10 steps of the one that writes them. Such a verdict is called `stops ...` and doesn't count as a run in the receipt. A wrong force of the engine that tears a system apart is found by the steps before.
 
 The engine works in stretches of 100 steps and makes new plans in between if the box has changed. Nine systems therefore run 130 steps. In `stretch` each edge grows by
 about 2 % at every coupling, in `squeeze` and `bias_squeeze` it shrinks by 2.6 % at the first one and by less later.
@@ -175,6 +196,13 @@ lines of the program's files (`plumed.take_over`). They are compared like all th
 far from FP64 as the other (rms 2e-8). So the judge lets a second PLUMED run with a network that is off by 1.2e-7, one unit in the last place of 1, now up, now down (`data/model_rounded.ptc`), and allows
 each number the distance between the two. In the self-test outputs that are off by a millionth are found. A network without such a twin in `data` gets no allowance.
 
+Other sums of PLUMED in double precision also have other last digits on another CPU: 7e-14 of a bias in `cv_56`, printed with 15 digits. A number may therefore be off by 1e-12 of the largest one in its column.
+
+**Numbers that hardly change.** In `silent` and `files` a number of PLUMED may be off by a share of what it changes from line to line. That is no measure for the shape of a rigid ring (`GYRATION TYPE=GTPC_2` in `cv_9`), which changes
+by nothing but rounding. If a number misses that limit, PLUMED calculates all frames again, as they are and with every coordinate off by up to one unit in the last place plus what this bead is really apart in the two
+runs (`plumed.loose`, `suite.shaken`), and the number may be off by three times what that does to its column. In a file with a few lines one such try shows hardly anything (`bias_card` comes apart in step 4, after one line of
+hills), so there it is the farthest of as many tries as it takes to see 20 lines. In the self-test (`bias_stiff`) a number that is off by 2e-6 nm is found.
+
 **Sums from the card (V79.1).** RC1 gives PLUMED all positions, and PLUMED's files agree with those of the judge to the last printed digit (2 units are allowed). V79.1 adds up centres, gyration tensors
 and contacts itself and gives PLUMED the sums, in double precision but in another order, so the last digits differ. If the program's log says so ("PLUMED leaves to the card: ..."), a number may be off by
 1e-10 of the largest one in its column, and at least by 1e-10, also in the head of a file (`#! SET`, the weights of OPES). On the CPU emulator at most 9e-12 was seen. The rounding of the positions alone
@@ -193,7 +221,9 @@ The third one differs from stock on purpose, because it stops fewer runs (signed
 `--dihedrals cut` that of V79.0; without it the universal loop may go either, but only one of them in the whole run. The judge reads from the forces which rule each kind of dihedral has followed in each step, wherever
 rounding can't hide it. In real molecules a bead comes that close once in millions of steps. So there is a system for it: in `straight` 224 terms are that close all the time, because their beads are a million times
 heavier than others, and it has steps with energies, steps with nothing but a virial, and plain ones. A limit at 4.5e-4 instead of 4.9e-4 nm is found there. Its beads stay where they are for some hundred steps only,
-so it has no run `later`.
+so it has no run `later`. The forces of such dihedrals are huge, and if one of the four positions is rounded, the forces on all four beads change together. So the standard error of a kind's factor counts a whole
+molecule as one sample there. Beads counted one by one gave a standard error that was too small, and 1 of 40 right runs failed.
+Where a dihedral is cut off, the force jumps at 3.5e-4 nm. If the bead is so close to that limit that the rounding of the positions decides (about 1e-6 nm), the judge accepts both (seen with other seeds: 2 of 12).
 
 If both ends of a dihedral are on the axis at once, single precision can't know the sign of its angle, because that comes from the triple product of the three bonds. Where this product is less than 2^-23 of the product of
 their lengths, a program may take the angle with the other sign; the judge allows what that changes (`bonded.LOST`). In 60 steps of `straight` on the CPU emulator it changed a force by more than 5 kJ/(mol nm) nine
@@ -227,8 +257,19 @@ direct part of an Ewald sum may also be shared among up to 8 blocks. The error s
   Asking the forces alone went wrong where a bead at the edge of a dense spot had three such partners in nearly the same direction (`gather_beads`): then many combinations fit.
   How old a list is follows from `every=` and `search=` in the log. With the switch `GMX5X_SEARCH` it is what the end of the line GMX5X_PATH says; lines with later plans don't repeat that. The number of searches
   that the program counts has to fit to it.
+- **Pairs on the cutoff**: the engine calculates each pair from both sides. Where rounding decides whether it is inside, it may count for one of its beads only, and both beads get room for that. If the common motion is
+  taken away in the same step, the whole group answers to the push. That shows only where a few heavy bodies share it (seen on a V100 in a random script), and the judge allows as much as these pairs explain.
+- **Single lost pairs**: do the errors of two beads look like the force of their pair, missing or there twice, or there although the pair is beyond the cutoff? Close to the end of a force switch these forces are smaller
+  than what the interpolation on the engine's mesh does to a charge (about 1e-3 kJ/(mol nm)), and by chance that error can look like such a pair (one false finding in 1,500 runs on a V100, in a random mixture).
+  So a pair that stands out is looked at once more without that error, which FP64 calculates with the numbers of the mesh in the log. Only what still stands out counts, and the verdict says how many didn't. No other
+  check makes room for that error, so a mesh that is too coarse shows as before.
 - **Restarts**: the step across the gap, and the same state as without a stop. The structure that mdrun writes at the end has to be the last frame.
-- **Frames that are far apart**: at most 3 times as far from FP64 as the farthest of up to ten runs in single precision, each with other roundings. Beads of a pair that passes the cutoff
+- **Centres of pull groups after a restart** (`pull-pbc-ref-prev-step-com`): each centre comes from the images next to the centre of the step before, so after a drift only the checkpoint knows it. The judge reads it there
+  (`suite.remembered`) and asks whether the positions one step earlier (x - dt v) have that centre, to 5e-4 nm; a bead half a box away may be on either side.
+- **Frames that are far apart**: at most 3 times as far from FP64 as the farthest of up to ten runs in single precision, each with other roundings. These runs also round the positions inside of LINCS, before the first and
+  after every pass, as GROMACS and V79 do: the velocities of constrained beads get what the multipliers make of that, on two cards a third of the last place of a position in each step, along the constraint and never
+  across it. Without it the runs were too close to FP64: in `every_step`, 203 beads, a right run missed the limit by a tenth. The price: from frames 20 steps apart, lists that end 0.03 nm too early after new
+  plans aren't seen any more in `plain` (3.0 times the farthest run), 0.04 nm are (7.7 times); if every step is written, 0.03 nm still is. Beads of a pair that passes the cutoff
   within 4e-6 nm get one step of that pair's force as extra room, because rounding decides there whether the force acts. If that isn't enough, two more FP64 paths, with the cutoff 4e-6 nm farther out and
   farther in, show what these beads hand on to their neighbours. If old lists may lack a pair, every bead gets half more than what that changes in FP64.
 

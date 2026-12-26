@@ -98,16 +98,22 @@ class Lincs:
                 sol += cur
         return sol
 
-    def __call__(self, x, xu, L):
-        """Moves xu in place. Returns the multipliers (kg m^2 units of LINCS) and the directions."""
-        i, j, d, im, blc = self.i, self.j, self.d, self.im, self.blc
+    def __call__(self, x, xu, L, rounded=None):
+        """Moves xu in place. Returns the multipliers (kg m^2 units of LINCS), the directions and what rounding the positions after each pass has moved the beads by (rounded: the function that does it), which isn't
+        in the multipliers."""
+        i, j, d, im, blc, off = self.i, self.j, self.d, self.im, self.blc, 0.0
         r = near(x[i] - x[j], L)
         r /= np.linalg.norm(r, axis=1)[:, None]
         B = self.coef * np.einsum("ij,ij->i", r[self.rows], r[self.cols])
 
         def move(lam):
+            nonlocal off
             for k in range(3):
                 xu[:, k] += np.bincount(j, weights=im[j] * lam * r[:, k], minlength=len(xu)) - np.bincount(i, weights=im[i] * lam * r[:, k], minlength=len(xu))
+            if rounded:
+                y = rounded(xu)
+                off = off + (y - xu)
+                xu[:] = y
         lam = blc * self._expand(B, blc * (np.einsum("ij,ij->i", r, near(xu[i] - xu[j], L)) - d))
         move(lam)
         for _ in range(self.iter):
@@ -116,7 +122,7 @@ class Lincs:
             more = blc * self._expand(B, blc * (d - np.sqrt(np.maximum(q, 0.0))))
             move(more)
             lam = lam + more
-        return lam, r
+        return lam, r, off
 
 
 # ------------------------------------------------------------------------------------------------------------------------- the step
@@ -140,6 +146,8 @@ class Stepper:
         self.old = old                                                                 # GROMACS 2021: sites move with the box instead of being placed again; no Parrinello-Rahman at a run's first step
         self.r, self.dt, self.soft = r, r.dt, None
         self.shares = None                                                             # function step -> what judge.shares says about the program's plan, if it is known
+        self.own_mesh = None                                                           # function step -> what judge.own_mesh says about it
+        self.rounded = None                                                            # fake.Engine: rounds the positions for which the constraints are solved, as a program in single precision does
         if r.integrator != 0:
             raise PhysicsError("only integrator = md")
         self.etc, self.epc, self.shape = THERMOSTAT.get(r.etc), BAROSTAT.get(r.epc), SHAPE.get(r.epct)
@@ -228,11 +236,11 @@ class Stepper:
         return lam, work
 
     def constrain(self, x, xu, L):
-        """Returns the constrained positions and the virial of the constraint forces."""
-        xc, vir = xu.copy(), np.zeros((3, 3))
+        """Returns the constrained positions and the virial of the constraint forces. self.off: what the positions were rounded by on the way."""
+        xc, vir, self.off = xu.copy(), np.zeros((3, 3)), 0.0
         f = 1.0 / self.dt ** 2
         if self.lincs is not None:
-            lam, r = self.lincs(x, xc, L)
+            lam, r, self.off = self.lincs(x, xc, L, self.rounded)
             vir += 0.5 * f * np.einsum("i,ia,ib->ab", lam * self.lincs.d, r, r)
         if self.w is not None:
             w = self.w
@@ -262,7 +270,8 @@ class Stepper:
         v = v * self.free
         x = self.constrain(x, x, L)[0]                                                 # also along the frozen axes of beads that are free along others
         back = x - self.dt * v
-        v = (v - (self.constrain(x, back, L)[0] - back) / self.dt) * self.free
+        back = self.rounded(back) if self.rounded else back
+        v = (v - (self.constrain(x, back, L)[0] - back - self.off) / self.dt) * self.free
         if self.r.comm_mode == 0:
             v = v - self.drift(v)[1]
         return x, np.where(self.has[:, None], v, 0.0)
@@ -344,6 +353,7 @@ class Stepper:
         fun = [lambda S, y, B, F, e=e: e.forces(s, y, B, F) for e in self.extras]
         more = self.shares(s)[0 if self.plain(s) else 1] if noise and self.shares else 0
         r = evaluate(self.S, x, L, self.P, edge=edge, noise=noise, extras=fun, place=not self.old, parts=parts, soft=self.soft and self.soft(s), shares=more)
+        r["own_mesh"] = self.own_mesh(s) if noise and self.own_mesh else None
         return r if self.plumed is None else self.plumed.finish(s, x, L, r, lambda: gromacs_terms(r["E"])["Potential"])
 
     def advance(self, s, x, v, L, ek=None, r=None, energies=True):
@@ -367,8 +377,9 @@ class Stepper:
             push = -long * v @ M.T * self.has[:, None] * self.free
         vu = v * lam[self.S["tc"]][:, None] + F * (self.im * dt) + push
         xu = x + vu * dt
+        xu = self.rounded(xu) if self.rounded else xu
         xc, cvir = self.constrain(x, xu, L)
-        vc = vu + (xc - xu) / dt
+        vc = vu + (xc - xu - self.off) / dt
         if self.frozen:
             xc, vc = np.where(self.free, xc, x), vc * self.free
         out = {"free": vu, "lam": lam, "heat": heat, "F": F, "r": r, "work": 0.0, "mu": np.eye(3), "bv": self.bv.copy()}

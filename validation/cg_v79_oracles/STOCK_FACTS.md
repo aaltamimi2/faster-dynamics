@@ -88,3 +88,7 @@ Checked by numbers against 2021.7 in double precision and our own line (`05a553d
    group of its own while the common motion is taken away (3 - 3/N). With exactly one it stops as well, because it makes a gamma distribution of order zero before it looks at the number.
 38. When the disk is full, `mdrun` stops with exit code 1 as soon as a frame, an energy record, the log or a checkpoint can't be written, and it goes on from its last checkpoint later. Only the last structure
    (`confout.gro`) isn't checked: it is cut short and the exit code is 0. The same holds for V79, whose files GROMACS' own code writes (tested with `ulimit -f`; after more room all files were equal, byte for byte).
+39. `pull-pbc-ref-prev-step-com = yes`: the images of a group's beads are those next to its centre in the step before. That centre is part of the state, and the checkpoint holds it in double precision (`PullComPrevStep` in
+   `checkpoint.cpp`). In a loose group beads may drift more than half a box away from `pbcatom`; then no frame of the trajectory tells where the centre is, only the checkpoint does.
+40. A checkpoint holds the history of the energies only if there is a sum in it (`nsum > 0 || nsum_sim > 0` in `checkpoint.cpp`). If it was written before the first multiple of `nstcalcenergy`, the run that goes on counts its
+   steps anew: the first energy record after it and the line above the averages in the log name too few steps. The sums and averages themselves are right.

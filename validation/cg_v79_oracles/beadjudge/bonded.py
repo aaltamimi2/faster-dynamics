@@ -473,17 +473,21 @@ def dihedral_restraints(S, x, L, F):
 
 
 def other_rule(S, x, L):
-    """For each kind of dihedral: forces and virial by the hard rule for atoms close to the axis, less those by the soft one."""
-    out, before = {}, Axis.rule
+    """For each kind of dihedral: forces and virial by the hard rule for atoms close to the axis, less those by the soft one, and the force that each atom gets from terms whose end is so close to the limit of the
+    hard rule that rounding decides: four standard deviations of the distance, on which the rounded places of three atoms act with the weights 1, 2 and 1."""
+    global HARD
+    out, before, limit = {}, Axis.rule, HARD
+    wide = 4.0 * math.sqrt(6.0) * Noise.sx
     for key in ("PDIHS", "PIDIHS", "IDIHS", "RBDIHS", "FOURDIHS", "DIHRES"):
         if key in S:
             name, fun = TERMS[key]
-            F, W = np.zeros((2, *x.shape)), []
-            for k, rule in enumerate(("soft", "hard")):
-                Axis.rule = rule
+            F, W = np.zeros((4, *x.shape)), []
+            for k, (rule, off) in enumerate((("soft", 0.0), ("hard", 0.0), ("hard", -wide), ("hard", wide))):
+                Axis.rule, HARD = rule, (math.sqrt(limit) + off) ** 2 if off else limit
                 W.append(fun(S, x, L, F[k])[1])
+            HARD = limit
             if (F[0] != F[1]).any():
-                out[name] = F[1] - F[0], W[1] - W[0]
+                out[name] = F[1] - F[0], W[1] - W[0], _norm(F[3] - F[2])
     Axis.rule = before
     return out
 

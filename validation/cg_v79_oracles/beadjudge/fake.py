@@ -8,6 +8,7 @@ Order of one step: forces - bias - update, coupling, sites - rounding. A plant h
   script   do(text) -> text            the script that the engine gives to PLUMED
 A plant has random numbers of its own, so that one that changes nothing leaves every bit as it is (selftest.idle)."""
 import copy
+import struct
 
 import numpy as np
 
@@ -31,6 +32,7 @@ class Engine:
         self.act("input")
         self.q = q = Stepper(self.S, self.P, sys_.step.order, sys_.step.iterations, extras=pull.attach(self.S), plumed=plumed(self.told, cpt is not None) if plumed else None)
         q.soft = lambda s: sys_.soft(s, "stock")                                                             # dihedrals with an end on their axis: as GROMACS on a CPU
+        q.rounded = lambda x: x.astype(f32).astype(float)                                                    # before and after each pass of LINCS, as in GROMACS. The multipliers make up for it, and the velocities get that: 5e-6 nm/ps
         self.act("step")
         self.act("bias")
         S, self.ek, self.booked, self.s = self.S, None, 0.0, q.r.init_step
@@ -116,7 +118,11 @@ class Engine:
                     self.made[k] = r["x"], L
                 else:
                     old[k] = [self.made[k]]
-            gone, _ = fo.old_pairs(self.S, r["x"], L, self.P, plan[1], *old)
+            if plan[1].outer and (s == self.begin or s % plan[1].search == 0):
+                self.found, now = [(r["x"], L)], True                                                     # V78's loop: the list from which the others are cut
+            else:
+                now = False
+            gone, _ = fo.old_pairs(self.S, r["x"], L, self.P, plan[1], *old, [] if now or not plan[1].outer else self.found)
             if len(gone):
                 fo.without(self.S, r, L, gone)
         self.act("force", s, x, L, r)
@@ -184,6 +190,20 @@ class Engine:
         files.write_edr(f"{out}.edr", [k for k in due[0] if k not in ("step", "t")], [{k: v if k in ("step", "t") else float(f32(v)) for k, v in r.items()} for r in due])
         for lines, name in zip(self.pulls, ("pullx", "pullf")) if self.q.extras else ():
             files.write_xvg(f"{out}_{name}.xvg", [str(i) for i in range(1, len(lines[0]) if lines else 1)], lines)
+
+
+def write_cpt(path, step, state, centres=None):
+    """A checkpoint of GROMACS, version 23, with the box, the positions and velocities of a frame, or with everything that Engine.checkpoint() gives: box velocity, stored pressure and the kinetic energies of the groups,
+    too. centres: those of the pull groups one step earlier. files.read_state has to find its way in it."""
+    i, text = lambda *a: struct.pack(f">{len(a)}i", *a), lambda t: struct.pack(">i", len(t) + 1) + t.encode().ljust((len(t) + 4) // 4 * 4, b"\0")
+    have, heat = {1: (1, rows(state["box"] if "box" in state else state["L"])), 7: (1, state["x"]), 8: (1, state["v"]), **({28: (2, centres)} if centres is not None else {})}, state.get("ek")
+    have.update({k: (1, state[w]) for k, w in ((3, "bv"), (4, "pprev")) if state.get(w) is not None})
+    head = i(171817) + b"".join(map(text, ("made", "by", "a", "test", "of", "the judge"))) + i(23, 0) + text("no computer") + i(len(state["x"]), 1, 0, 0, 0, 0, 1) + struct.pack(">qd", step, 0.02 * step)
+    body = b"".join(i(np.size(a), kind) + np.asarray(a).astype({1: ">f4", 2: ">f8"}[kind]).tobytes() for _, (kind, a) in sorted(have.items()))
+    if heat is not None:                                                                    # the number of the groups, and once more in front of their tensors
+        body += i(1, 0, len(heat), len(heat), np.size(heat), 1) + np.asarray(heat).astype(">f4").tobytes()
+    with open(path, "wb") as f:
+        f.write(head + i(*[0] * 5, sum(1 << k for k in have), 3 * (heat is not None), *[0] * 7) + body + i(171819))
 
 
 def pair_force(S, P, i, j, x, L):

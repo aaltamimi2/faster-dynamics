@@ -1032,6 +1032,7 @@ def _(e):
 
 
 @plant("PLUMED's bias on the energy scales only the forces", "bias_energy", "bias", 3)
+@plant("a second part judged alone: PLUMED's bias on the energy scales only the forces", "bias_energy", "bias", 6, stop=-11)
 def _(e):
     def finish(f, s, x, L, r, energy):
         w = dict(r["vir"])
@@ -1055,7 +1056,9 @@ def network(name):
 
 
 plant("a network calculated on another kind of CPU, so with other last digits", "bias_learned", "script", where=ALLOWED)(network("model_other_cpu.ptc"))
+plant("a second part judged alone: a network calculated on another kind of CPU", "bias_learned", "script", stop=-11, where=ALLOWED)(network("model_other_cpu.ptc"))
 plant("the outputs of a network are off by a millionth", "bias_learned", "script")(network("model_wrong.ptc"))
+plant("a second part judged alone: the outputs of a network are off by a millionth", "bias_learned", "script", stop=-11)(network("model_wrong.ptc"))
 
 
 def instead(old, new):
@@ -1363,6 +1366,14 @@ def _(e):
     wrap(e.q, "pr_push", push)
 
 
+@plant("a second part judged alone: PLUMED has forgotten its hills", "bias_learned", "bias", 6, stop=-11)
+def _(e):
+    """In the second part PLUMED starts anew, as if there had been no first one: it moves the old hills out of the way."""
+    if [k for k in (e.q.plumed.folder / "HILLS").read_text().split("\n") if k.strip() and k.lstrip()[0] != "#"]:
+        e.q.plumed.close()
+        e.q.plumed = e.make(e.told, False)
+
+
 # ---------------------------------------------------------------------------------------------------------------- files of the pulling
 def turns(e):
     """Columns with the value and the reference of the first dihedral."""
@@ -1471,8 +1482,10 @@ def later_plan(e, **what):
     e.lists = judge.Plans(first[1], None, [(n, later._replace(**what), *more)])
 
 
-for stop_, how_ in ((-22, ""), (-23, ", seen from frames 20 steps apart")):
-    plant(f"after new plans on the way the pair lists end 0.03 nm earlier than the program says{how_}", "plain", "input", 30, stop=stop_)(lambda e: later_plan(e, radius=e.lists.at(13).radius - 0.03))
+plant("after new plans on the way the pair lists end 0.03 nm earlier than the program says", "plain", "input", 30, stop=-22)(lambda e: later_plan(e, radius=e.lists.at(13).radius - 0.03))
+# from frames 20 steps apart 0.03 nm is just below what the judge can see here (2.8 and 3.0 times the farthest twin, limit 3)
+plant("after new plans on the way the pair lists end 0.04 nm earlier than the program says, seen from frames 20 steps apart", "plain", "input", 30, stop=-23)(
+    lambda e: later_plan(e, radius=e.lists.at(13).radius - 0.04))
 
 
 @plant("new plans on the way, with lists that end 0.05 nm earlier, and the program doesn't say so", "plain", "input", 30, stop=-2)
