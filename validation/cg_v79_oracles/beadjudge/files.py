@@ -15,6 +15,14 @@ class FileError(Exception):
     pass
 
 
+FIRST = 0                                       # first step of the run in question, set by judge.System
+
+
+def whole(step):
+    """A .trr file (an .xtc file as well) holds the lower 32 bits of a step only: at 20 fs they begin again after 43 microseconds, with negative numbers. This is the step next to FIRST that has these bits."""
+    return FIRST + (step - FIRST + 2 ** 31) % 2 ** 32 - 2 ** 31
+
+
 def read_trr(path, want=None):
     """Yields frames as dicts: step, t, lam, box (three edges, or the matrix of a tilted box), x, v, f (None if not in the frame), double. want(step) -> False skips the data."""
     with open(path, "rb") as fh:
@@ -29,7 +37,7 @@ def read_trr(path, want=None):
                 raise FileError(f"{path}: not a .trr file")
             fh.read((n + 3) // 4 * 4)
             h = struct.unpack(">13i", fh.read(52))
-            box_b, vir_b, pres_b, x_b, v_b, f_b, natoms, step = h[2], h[3], h[4], h[7], h[8], h[9], h[10], h[11]
+            box_b, vir_b, pres_b, x_b, v_b, f_b, natoms, step = h[2], h[3], h[4], h[7], h[8], h[9], h[10], whole(h[11])
             if h[0] or h[1] or h[5] or h[6]:
                 raise FileError(f"{path}: unknown parts in a frame")
             size = box_b // 9 if box_b else (x_b or v_b or f_b) // (3 * natoms)
@@ -63,10 +71,10 @@ def write_trr(path, frames, double=False):
     real, size = (">f8", 8) if double else (">f4", 4)
     with open(path, "wb") as fh:
         for fr in frames:
-            n = len(fr["x"] if fr.get("x") is not None else fr["v"])
+            n = len(next(fr[k] for k in "xvf" if fr.get(k) is not None))
             b = [3 * n * size if fr.get(k) is not None else 0 for k in "xvf"]
             fh.write(struct.pack(">iii", 1993, 13, 12) + b"GMX_trn_file")
-            fh.write(struct.pack(">13i", 0, 0, 9 * size, 0, 0, 0, 0, b[0], b[1], b[2], n, fr["step"], 0))
+            fh.write(struct.pack(">13i", 0, 0, 9 * size, 0, 0, 0, 0, b[0], b[1], b[2], n, (fr["step"] + 2 ** 31) % 2 ** 32 - 2 ** 31, 0))
             fh.write(np.array([fr.get("t", 0.0), 0.0]).astype(real).tobytes())
             box = np.asarray(fr["box"], float)
             fh.write((np.diag(box) if box.ndim == 1 else box).astype(real).tobytes())
@@ -75,8 +83,9 @@ def write_trr(path, frames, double=False):
                     fh.write(np.asarray(fr[k]).astype(real).tobytes())
 
 
-def read_edr(path):
-    """Energy file of format 5: list of dicts {name: value} with 'step' and 't'. Reads the last value of each term, not the sums."""
+def read_edr(path, sums=None):
+    """Energy file of format 5: list of dicts {name: value} with 'step' and 't'. These are the values of the step itself. sums: a list that gets (step, steps in the sums, steps since the record before,
+    {name: (sum, sum of the squared deviations from the mean)}) for every record; one step alone has no sums."""
     d = memoryview(open(path, "rb").read())
     at = 0
 
@@ -121,7 +130,7 @@ def read_edr(path):
         t, = ints(1, "d")
         step, = ints(1, "q")
         nsum, = ints(1)
-        ints(1, "q")
+        count, = ints(1, "q")
         ints(1, "d")
         n, _, nblock = ints(3)
         if nblock:
@@ -137,6 +146,8 @@ def read_edr(path):
         at += n * width
         rec.update(zip(names, vals[:, 0]))
         out.append(rec)
+        if sums is not None:
+            sums.append((step, nsum, count, {k: (v[2], v[1]) for k, v in zip(names, vals)} if nsum > 0 else {}))
     return out
 
 
@@ -164,17 +175,17 @@ def read_gro(path):
     return a[:, :3], a[:, 3:], np.array(b) if len(b) == 3 else np.array([[b[0], b[3], b[4]], [b[5], b[1], b[6]], [b[7], b[8], b[2]]])
 
 
-def write_edr(path, names, records):
-    """Energy file in double precision, as read_edr reads it. records: dicts with 'step', 't' and the names."""
+def write_edr(path, names, records, sums=None):
+    """Energy file in double precision, as read_edr reads it. records: dicts with 'step', 't' and the names. sums: for each record what read_edr gives."""
     def text(s):
         b = s.encode()
         return struct.pack(">i", len(b)) + b + b"\0" * (-len(b) % 4)
     with open(path, "wb") as fh:
         fh.write(struct.pack(">iii", -55555, 5, len(names)) + b"".join(text(k) + text("") for k in names))
-        for r in records:
-            fh.write(struct.pack(">diidqiqd", -2e10, -7777777, 5, r["t"], r["step"], 0, 1, 0.0))
+        for r, (_, n, count, S) in zip(records, sums or [(0, 0, 1, None)] * len(records)):
+            fh.write(struct.pack(">diidqiqd", -2e10, -7777777, 5, r["t"], r["step"], n, count, 0.0))
             fh.write(struct.pack(">6i", len(names), 0, 0, 32 * len(names), 0, 0))
-            fh.write(np.array([r[k] for k in names], dtype=">f8").tobytes())
+            fh.write(np.array([(r[k], S[k][1], S[k][0]) if n else r[k] for k in names], dtype=">f8").tobytes())
 
 
 def write_xvg(path, names, rows):

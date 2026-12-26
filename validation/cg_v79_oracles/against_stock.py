@@ -41,6 +41,9 @@ NOT_STOCK = {"pull_relative": "GROMACS adds a force to the reference groups that
              "pull_turns": "a dihedral's reference is taken back by one turn only (pull.cpp, make_periodic_2pi)",
              "bias_energy": "GROMACS never tells PLUMED the energy",
              "switch_lump": "the switched part of the force acts on excluded pairs, but only where a cluster has a charge (STOCK_FACTS.md, 24)"}
+# share of the energies that GROMACS itself loses in single precision, because it adds them up one by one: 0.6 kJ/mol for 3,200 ions, 0.02 kJ/mol of the kinetic energy of 4,096 beads (added up one by one in
+# single precision here: 0.01). In double precision it agrees with the judge to 4e-12 in both systems; gather_bias is gather_waves with a bias
+ROUGH = {"gather_waves": 2e-5, "gather_bias": 2e-5, "gather_tug": 5e-6}
 ONLY_DOUBLE = {"melt_2": "GROMACS adds up the Coulomb energy of its thousands of charges in single precision, which leaves it off by 0.75 kJ/mol, 5e-6 of all energies"}
 
 
@@ -118,6 +121,7 @@ def by_mistake(S, P, r, L, left):
 def compare(d, kind, gmx, precision="double"):
     name, lim, single = {"step0": "p0", "start10": "p10", "every": "p1", "plain": "p2"}[kind], LIMITS[precision], precision == "single"
     d = d.resolve()
+    lim = {**lim, "energies": ROUGH[d.name]} if single and d.name in ROUGH else lim
     source, biased = d / ("run.tpr" if single else "double.tpr"), (d / "plumed.dat").exists()
     if biased and not single:                                      # 2021.7 has no interface to PLUMED
         return None
@@ -137,6 +141,8 @@ def compare(d, kind, gmx, precision="double"):
             shutil.copytree(d / "plumed_start", k)
     en, fr = stock(gmx, d, name, plumed=here[0])
     book = {int(e["step"]): e for e in en}
+    files.FIRST = t.ir.init_step                                    # .trr files hold 32 bits of a step
+    fr = [dict(f, step=files.whole(f["step"])) for f in fr]
     S = fo.prepare(tpr.flatten(t))
     S["sites"].forward = True                                      # GROMACS' order when it hands on the forces of sites (STOCK_FACTS.md, 26): matters only for type N built from type N
     if not single and len(S.get("PIDIHS", ())) and not len(S.get("IDIHS", ())):                      # 2021.7 has one name for both kinds of impropers
@@ -164,7 +170,7 @@ def compare(d, kind, gmx, precision="double"):
         now = fo.gromacs_terms(r["E"])["Potential"] + o["ekin"] + o["box_energy"]
         if e and s - 1 in book and "Conserved En." in e:           # its change: the sum of heat and work begins somewhere
             miss = e["Conserved En."] - book[s - 1]["Conserved En."] - (now - before - o["heat"] + o["work"])
-            w["conserved"] = (abs(miss) / abs(e["Potential"]), "Conserved En.", miss)
+            w["conserved"] = (abs(miss) / max(abs(e["Potential"]), abs(r["E"].get("self", 0.0)) if single else 0.0), "Conserved En.", miss)      # a few charges alone: their sum over the mesh is as large as their self-energy
         before = now
         for key, (share, term, diff) in w.items():
             worst[key] = worse(worst.get(key, (0.0, lim[key], "")), (share, lim[key], f"{term} {diff:+.1e}"))

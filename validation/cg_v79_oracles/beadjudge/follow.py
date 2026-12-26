@@ -81,6 +81,7 @@ class Stretch:
         np.minimum.at(least, sys_.body[q.has], q.m[q.has])
         self.least, self.met = least, 0                                                 # met: steps with a dihedral that has an end on its axis
         self.room = np.zeros((2, S["n"]))                                               # nm and nm/ps, for the pairs on the cutoff
+        self.pulls = {}                                                                 # what the pulling does in each step of the FP64 path: columns and forces
         self.exact = self.path(start, least)
         self.spare = np.zeros_like(self.exact[2])                                       # nm, the same for the box
         if self.lost:
@@ -147,6 +148,8 @@ class Stretch:
             r = q.forces(s, x, L, edge=EDGE)
             q.soft = None
             self.met += count and r["met"] > 0
+            if count and q.extras:
+                self.pulls[s] = list(q.extras[0].columns), list(q.extras[0].scalars)
             if r["edge"].any() and count:
                 push = (self.sys.sum(r["edge"]) * dt / least)[self.sys.body]
                 self.room += push * np.array([[(self.end - s) * dt], [1.0]])

@@ -57,9 +57,17 @@ class Engine:
     def go_back(self, cpt):
         """In the step that is due a list is full: the engine makes the steps since its last search (cpt: the state there) once more, with the lists of the new plan (judge.Plans). Frames that stand in the file stay
         as they are, the energies are collected anew. PLUMED sees no step twice: its bias comes from the first time."""
+        self.twice = set()                                                                                 # what a plant lets it do wrongly: "lines", "means"
         self.act("restart", cpt)
+        since = self.since
         self.resume(cpt)
         self.second, self.records = True, [r for r in self.records if r["step"] < self.s]
+        if "means" in self.twice:
+            self.since = since
+        if self.q.extras and "lines" not in self.twice:
+            p = self.q.extras[0]
+            for lines in self.pulls:
+                lines[:] = [k for k in lines if k[0] < p.t0 + (self.s - 0.5) * self.q.dt]
 
     def act(self, stage, *more):
         if self.plant is not None and self.plant.stage == stage:
@@ -123,11 +131,11 @@ class Engine:
         self.booked += o["work"] - o["heat"]
         rec = judge.energy_terms(q, o, r, L)
         rec["Conserved En."] = rec["Total Energy"] + o["box_energy"] + self.booked
-        rec.update(step=s, t=s * q.dt)
+        rec.update(step=s, t=q.r.init_t + s * q.dt)
         self.act("record", s, rec)
         self.records.append(rec)
         if not self.frames or s > self.frames[-1]["step"]:
-            self.frames.append({"step": s, "t": s * q.dt, "box": self.L.copy(), "x": self.x.copy(), "v": self.v.copy(), "f": (r["near"] + r["mesh"]).astype(f32)})
+            self.frames.append({"step": s, "t": q.r.init_t + s * q.dt, "box": self.L.copy(), "x": self.x.copy(), "v": self.v.copy(), "f": (r["near"] + r["mesh"]).astype(f32)})
         if q.extras:
             p = q.extras[0]
             for k, now in ((0, p.columns), (1, p.scalars)):
@@ -135,7 +143,7 @@ class Engine:
                 nst, mean = ((p.p.nstxout, p.p.xout_average), (p.p.nstfout, p.p.fout_average))[k]
                 if nst and s % nst == 0:
                     self.act("line", k)
-                    self.pulls[k].append((s * q.dt, *(np.mean(self.since[k], axis=0) if mean else now)))
+                    self.pulls[k].append((p.t0 + s * q.dt, *(np.mean(self.since[k], axis=0) if mean else now)))
                     self.since[k] = []
         L1 = np.asarray(o["L"]).astype(f32)
         o.update(L=L1, v=o["v"].astype(f32), x=self.placed(o["x"].astype(f32), L1))

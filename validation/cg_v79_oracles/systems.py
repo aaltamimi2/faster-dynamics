@@ -300,12 +300,12 @@ class System:
                 d = near(free[a : a + 500, None] - big[None], L)
                 keep[a : a + 500] = (d ** 2).sum(2).min(1) > 0.43 ** 2
             free = free[keep]
-        free = free[rng.permutation(len(free))]
         fills = [fill] if isinstance(fill, str) else list(fill)
+        free = free[rng.permutation(len(free))] if fills else free[:0]                           # fill=[]: the molecules alone, in an empty box
         if ions:
             charges = [(one("ION_1", fills[0], 1.0), ions[0]), (one("ION_2", fills[-1], -1.0), ions[1])]
         self.parts += charges                                                                    # single beads: they sit where the lattice is free
-        left, kinds = len(free) - sum(k for _, k in charges), len(fills)
+        left, kinds = len(free) - sum(k for _, k in charges), max(1, len(fills))
         share = [left // kinds + (k < left % kinds) for k in range(kinds)]
         self.parts += [(one(f"BEAD_{k + 1}" if kinds < 1000 else f"B{k}", t, 0.0, self.types[int(t[1:])][2]), share[k]) for k, t in enumerate(fills) if share[k]]
         self.x = np.concatenate([big, free])

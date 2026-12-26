@@ -406,14 +406,17 @@ def _same_settings(a, b, card):
         a[k] == b[k] or _NUMBER.match(a[k]) and _NUMBER.match(b[k]) and abs(float(a[k]) - float(b[k])) <= 2 * max(_last_digit(a[k]), _last_digit(b[k])) + card * max(1.0, abs(float(a[k]))) for k in a)
 
 
-def compare_files(mine, theirs, units=2.0, shadow=None, ends=(), card=0.0):
+def compare_files(mine, theirs, units=2.0, shadow=None, ends=(), card=0.0, share=0.0, until=None):
     """Every number of theirs (but the time of day) against mine, within some units of the last digit; shadow: the same file of a run with another energy, whose distance is allowed on top. Returns (lines
     compared, list of what is wrong). The time may come from a time step in single precision, as in GROMACS, or in double precision.
     In a file with the outputs of a network (NAME.node-0, ...) it is the largest distance within three lines: a bias depends on the distance of two outputs, and where both are off by the same it isn't seen.
     ends: times (ps) at which a part of the run ended. V79 puts the beads into the box there after PLUMED has seen them, so that the last frame and the checkpoint hold the same numbers. Each bead
     that crosses the boundary is rounded once more, by about a ten-thousandth of what it moves in a step. So there a number may be off by a thousandth of its largest change from line to line.
-    card: CARD if the program has added up on the card for PLUMED, otherwise 0."""
+    card: CARD if the program has added up on the card for PLUMED, otherwise 0. For two runs of their own: share: what a number may be off, of its largest change from line to line; until: only the lines up to
+    this time (ps)."""
     a, b, c = read_fields(mine), read_fields(theirs), {}
+    if until is not None:
+        a, b = ([(n, s, [r for r in rows if float(r[0]) < until + 1e-5]) for n, s, rows in w if n[:1] == ["time"]] for w in (a, b))
     for k, ((names, _, rs), (_, _, ts)) in enumerate(zip(a, read_fields(shadow) if shadow else ())):
         far = {(i, j): abs(float(w) - float(p)) for i, (u, v) in enumerate(zip(rs, ts)) for j, (p, w) in enumerate(zip(u, v)) if _NUMBER.match(p) and _NUMBER.match(w)}
         near = 3 if any(".node-" in n for n in names) else 0
@@ -444,6 +447,8 @@ def compare_files(mine, theirs, units=2.0, shadow=None, ends=(), card=0.0):
                         room += 1e-3 * _change(ra, j)
                     if card:
                         room += card * _largest(ra, j)
+                    if share:
+                        room += share * _change(ra, j)
                     same = abs(want - float(q)) <= room
                 if not same:
                     bad.append(f"block {k + 1}, line {i + 1}, {name}: {q} instead of {p}")

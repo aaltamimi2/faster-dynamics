@@ -119,6 +119,7 @@ class System:
         self.S = S = fo.prepare(tpr.flatten(self.t))
         self.P = fo.run_params(self.t, real, ewald)
         r, n = self.t.ir, S["n"]
+        files.FIRST = r.init_step
         self.step = q = Stepper(S, self.P, order, iterations, extras=pull.attach(S), real=real, plumed=plumed(S) if plumed else None)
         e = [np.zeros((0, 2), int)]
         if q.lincs is not None:
@@ -359,13 +360,13 @@ def plans(k):
     return k if isinstance(k, Plans) else Plans(k)
 
 
-def as_seen(before, fr, begin, search):
+def as_seen(before, fr, begin, search, dt):
     """The positions of the last step of a part as PLUMED has seen them. V79 puts all beads into the box when it reads out the state at the end of a part, and then PLUMED has already done its work; only in a
     step that looks for the neighbours anew (the first one of the part, and all multiples of search) it does so before. Whole edges of the box matter to variables that know no periodic images (NOPBC).
     before: the frame of the step before; search: None if the frames show what PLUMED has seen."""
     if search is None or before is None or fr["step"] != before["step"] + 1 or fr["step"] == begin or fr["step"] % search == 0 or any(k is None for k in (before["x"], fr["v"])):
         return fr["x"]
-    d = fr["x"].astype(float) - before["x"] - fr["v"] * (fr["t"] - before["t"])
+    d = fr["x"].astype(float) - before["x"] - fr["v"] * dt
     return fr["x"] + (near(d, np.asarray(fr["box"], float)) - d)
 
 
@@ -404,7 +405,7 @@ def steps(sys_, source, edr=None, first=None, last=None, edge_ulps=3.0, on_step=
                 raise JudgeError(f"step {s} is in the files twice, with different numbers")
             if q.plumed is not None:                                                     # the end of the first part belongs to it, the start of the second one to the next
                 sys_.ends.append(s * q.dt)
-                q.forces(s, as_seen(before, old, begin, search or now.search(s)), fr["box"])
+                q.forces(s, as_seen(before, old, begin, search or now.search(s), q.dt), fr["box"])
                 q.plumed = q.plumed.again(s * q.dt)
             old, begin = {**old, **{k: fr[k] for k in ("x", "v", "f") if fr[k] is not None or k == "f"}}, s
             if ek_step == s and old["v"] is not None:                                        # who made the first part may have had other forces than this judge: the thermostat goes on from the velocities in its file
@@ -431,7 +432,7 @@ def steps(sys_, source, edr=None, first=None, last=None, edge_ulps=3.0, on_step=
         before, old, begin = old, fr, s if begin is None else begin
     if q.plumed is not None and old is not None and last is None:                        # PLUMED sees the last step as well
         sys_.ends.append(old["step"] * q.dt)
-        q.forces(old["step"], as_seen(before, old, begin, search or now.search(old["step"])), old["box"])
+        q.forces(old["step"], as_seen(before, old, begin, search or now.search(old["step"]), q.dt), old["box"])
         q.plumed.close()
 
 
@@ -722,8 +723,19 @@ def one(sys_, s, a, b, ek, energies, edge_ulps, old=None):
 
 def pull_record(q, s):
     p = q.extras[0]
-    return {"pull": [q.dt * s, list(p.columns), list(p.scalars)], "pull_what": list(p.what), "pull_k": [c.k if c.type != "constant-force" else 0.0 for c in p.p.coords],
+    return {"pull": [p.t0 + q.dt * s, list(p.columns), list(p.scalars)], "pull_what": list(p.what), "pull_k": [c.k if c.type != "constant-force" else 0.0 for c in p.p.coords],
             "pull_deg": [c.geometry in pull.DEGREES for c in p.p.coords]}
+
+
+def pull_share(theirs, mine, k, kinds, n, H, room=0.0):
+    """How far the numbers in a line of a pull file are off, as shares of the limit. k: 1 coordinates, 2 forces. kinds: pull_record() of any step. n: steps in a mean. room: nm that the beads themselves may be off."""
+    what = kinds["pull_what"] if k == 1 else ["degrees" if d else "nm" for d in kinds["pull_deg"]]
+    deg, turn = np.array([w in ("degrees", "turn") for w in what]), np.array([w == "turn" for w in what])
+    stiff = np.maximum(np.abs(np.array(kinds["pull_k"])), 1e-3) if k == 2 else 1.0
+    off = theirs - mine
+    off -= np.where(turn, 360.0 / n * np.rint(off * n / 360.0), 0.0)
+    off = in_any_image(off, what, H / n)
+    return np.abs(off) / (1.1e-5 * np.abs(mine) + (3e-6 + room) * np.where(deg, 60.0, 1.0) * stiff)
 
 
 def pull_files(recs, x, f, p, L, start=0):
@@ -733,18 +745,21 @@ def pull_files(recs, x, f, p, L, start=0):
     checked. A centre may sit in another image of the box."""
     out, H, first = [], rows(np.asarray(L, float)), recs[0]["step"]
     for paths, k, nst, mean in ((x, 1, p.nstxout, p.xout_average), (f, 2, p.nstfout, p.fout_average)):
-        have = [{round(r[0], 4): r[1:] for r in files.read_xvg(q)[1]} for q in ([paths] if isinstance(paths, (str, Path)) else paths)]
-        bad, worst, lost, count = [], [], 0, 0
-        what = recs[0]["pull_what"] if k == 1 else ["degrees" if d else "nm" for d in recs[0]["pull_deg"]]
-        deg, turn = np.array([w in ("degrees", "turn") for w in what]), np.array([w == "turn" for w in what])
-        stiff = np.maximum(np.abs(np.array(recs[0]["pull_k"])), 1e-3) if k == 2 else 1.0
-        since, known = [], not mean or first == start or nst == 0 or (first - 1) % nst == 0  # the numbers of all steps since the last line
+        have, bad, worst, lost, count, back = [], [], [], 0, 0, 0
+        for q in [paths] if isinstance(paths, (str, Path)) else paths:
+            have.append({round(r[0], 4): r[1:] for r in files.read_xvg(q)[1]})
+            t = [round(r[0], 4) for r in files.read_xvg(q)[1]]
+            again = [b for a, b in zip(t, t[1:]) if b <= a]
+            bad += [f"after a later line there is one for {b:.4f} ps" for b in again]
+            back += len(again)
+        since, room, known = [], 0.0, not mean or first == start or nst == 0 or (first - 1) % nst == 0  # the numbers of all steps since the last line
         for r in recs:
             since.append(r["pull"][k])
+            room = max(room, r.get("pull_room", 0.0))                                   # nm: steps that were made again (suite.done_again)
             if nst == 0 or r["step"] % nst:
                 continue
             mine, n, t = np.mean(since, axis=0) if mean else np.array(r["pull"][k]), len(since) if mean else 1, round(r["pull"][0], 4)
-            since = []
+            since, far, room = [], room, 0.0
             if not known:
                 known = True
                 continue
@@ -753,18 +768,15 @@ def pull_files(recs, x, f, p, L, start=0):
                     bad.append(f"step {r['step']}: {'no line' if theirs is None else f'{len(theirs)} numbers instead of {len(mine)}'}")
                     lost += 1
                     continue
-                off = theirs - mine
-                off -= np.where(turn, 360.0 / n * np.rint(off * n / 360.0), 0.0)
-                off = in_any_image(off, what, H / n)
-                share = np.abs(off) / (1.1e-5 * np.abs(mine) + 3e-6 * np.where(deg, 60.0, 1.0) * stiff)
+                share = pull_share(theirs, mine, k, recs[0], n, H, far)
                 worst.append(float(share.max()))
                 count += len(mine)
                 if not share.max() <= 1:
                     i = int(share.argmax())
                     bad.append(f"step {r['step']}, {'column' if k == 1 else 'coordinate'} {i + 1}: {theirs[i]:.6g} instead of {mine[i]:.6g}")
-        if count or lost or recs[-1]["step"] - first >= nst > 0:
+        if count or lost or back or recs[-1]["step"] - first >= nst > 0:
             out.append(Check(f"file of the pull {'coordinates' if k == 1 else 'forces'}", f"{count} numbers, {100 * most(worst):.0f} % of the limit" + (f"; {len(bad)} bad, first: {bad[0]}" if bad else ""),
-                             {"share of the limit": (most(worst), 1), "missing lines": (lost, 0)}))
+                             {"share of the limit": (most(worst), 1), "missing lines": (lost, 0), "lines that go back in time": (back, 0)}))
     return out
 
 
@@ -796,6 +808,38 @@ def plumed_files(mine, theirs, ends=(), skip=("PLUMED.OUT", "judge_plumed.err", 
         twin = Path(f"{mine}_shadow") / a.name
         lines, bad = plumed.compare_files(a, b, shadow=twin if twin.exists() else None, ends=ends, card=card)
         out.append(Check(f"PLUMED: {a.name}", f"{lines} lines" + (f"; {len(bad)} differ, first: {bad[0][:160]}" if bad else " agree") + (f"; sums from the card, {card:.0e} allowed" if card else ""), {"lines that differ": (len(bad), 0)}))
+    return out
+
+
+def without_frames(t, kinds, whole, mine, heard, upto, room=0.0, share=0.01, card=0.0):
+    """What the pulling and PLUMED have written up to the step upto of a run whose steps left no frames, against the run that wrote every step and has been judged line by line; both have the input t but for the
+    output. whole: the folder of that run; mine, heard: folders with the pull files and with those of PLUMED. kinds: pull_record() of any step, or None. room: nm that the beads of the two runs may be apart.
+    share: what a number of PLUMED may be off, of its largest change from line to line: a line that belongs to the step before is off by all of that.
+    A mean that begins in these steps and ends after a stop stands in the pull files of the second part, whose own frames can't show it: it is compared here, too."""
+    from . import plumed
+    out, p, ir, H = [], t.ir.pull, t.ir, rows(np.asarray(t.box, float))
+    for k, name, nst, mean in ((1, "pullx", p.nstxout, p.xout_average), (2, "pullf", p.nstfout, p.fout_average)) if kinds else ():
+        if nst == 0:
+            continue
+        said = lambda p, last: [r for r in (files.read_xvg(p)[1] if p.exists() else ()) if r[0] < ir.init_t + (last + 0.5) * ir.dt]
+        after = Path(mine) / f"run.part0002_{name}.xvg"
+        last = (upto // nst + 1) * nst if mean and upto % nst and after.exists() else upto
+        a, b = said(Path(whole) / f"run_{name}.xvg", last), said(Path(mine) / f"run_{name}.xvg", upto) + (said(after, last) if last > upto else [])
+        same, worst = [round(r[0], 4) for r in a] == [round(r[0], 4) for r in b], [math.inf]
+        if same:
+            worst = [float(pull_share(r[1:], q[1:], k, kinds, nst if mean else 1, H, room).max()) for q, r in zip(a, b)]
+        out.append(Check(f"pull {'coordinates' if k == 1 else 'forces'} in steps without a frame", f"{len(b)} lines, " + f"the last one a mean over the stop in step {upto}, " * (last > upto) + (f"{100 * most(worst):.0f} % of the limit" if same else f"{len(a)} in the run that wrote every step, or "
+                         "other times"), {"share of the limit": (most(worst), 1)}))
+    for a in sorted(Path(whole).iterdir()) if heard else ():
+        if not a.is_file() or a.name.startswith("bck.") or a.open(errors="replace").readline().split()[:3] != ["#!", "FIELDS", "time"]:
+            continue
+        if plumed.read_fields(a)[0][1].get("action", "").endswith("_state"):          # OPES writes its whole state at every checkpoint, too, and the two runs have them in other steps
+            continue
+        if not (heard / a.name).exists():
+            out.append(Check(f"PLUMED in steps without a frame: {a.name}", "the program's PLUMED didn't write it", yes(False)))
+            continue
+        lines, bad = plumed.compare_files(a, heard / a.name, until=upto * ir.dt, share=share, card=card)
+        out.append(Check(f"PLUMED in steps without a frame: {a.name}", f"{lines} lines" + (f"; {len(bad)} differ, first: {bad[0][:160]}" if bad else " agree"), {"lines that differ": (len(bad), 0)}))
     return out
 
 
@@ -860,6 +904,23 @@ OTHERS = ("step", "t", "Conserved En.", "Constr. rmsd", "pV", "Enthalpy", "#Surf
 MAY_LACK = ("Volume", "Density", "Box-", "T-", "Pres-YX", "Pres-ZX", "Pres-ZY", "Vir-YX", "Vir-ZX", "Vir-ZY", "Pres. DC")      # stock leaves some of them out, by ensemble
 
 
+def room_for(sys_, k, y, tolE, tolP, V):
+    """By how much a term k of the energy file may be off its value y."""
+    q, last = sys_.step, 2 * float(ulp(y))
+    if k == "Temperature":
+        return 2 * tolE / (sys_.ndf * fo.BOLTZ) + last
+    if k.startswith("T-"):
+        nf = float(q.r.nrdf[list(q.S["tpr"].groupnames["tc"]).index(k[2:])])
+        return 0.002 * 2 * sys_.T / math.sqrt(2 * max(nf, 1.0)) + last
+    if k in ("Pressure", "Pres. DC"):
+        return tolP + last
+    if k.startswith("Pres-"):
+        return 3 * tolP + last
+    if k.startswith("Vir-"):
+        return 3 * tolP * V / (2 * fo.PRESFAC) + last
+    return last if k.startswith("Box-") else 1e-6 * y if k in ("Volume", "Density") else tolE + last
+
+
 def judge_energies(sys_, o, r, e, L, tolE, tolP):
     q, V, out, bad, two = sys_.step, volume(L), {}, [], ("Coulomb (SR)", "Coul. recip.")
     turns, turn_w = r.get("turned") or ({}, 0.0)                                         # dihedrals whose sign single precision can't know (bonded.LOST)
@@ -879,25 +940,11 @@ def judge_energies(sys_, o, r, e, L, tolE, tolP):
             if not k.startswith(MAY_LACK):
                 bad.append(f"{k} is missing")
             continue
-        d, tol = e[k] - y, tolE + 2 * float(ulp(y))
+        d, tol = e[k] - y, room_for(sys_, k, y, tolE, tolP, V)
         if k in ("LJ (SR)", "Coulomb (SR)", "Potential", "Total Energy"):
             tol += float(np.abs(r["edgeE"]).sum())
-        tol += room if k in ("Potential", "Total Energy") else turns.get(k, 0.0)
-        if k == "Temperature":
-            tol = 2 * tolE / (sys_.ndf * fo.BOLTZ) + 2 * float(ulp(y))
-        elif k.startswith("T-"):
-            nf = float(q.r.nrdf[list(q.S["tpr"].groupnames["tc"]).index(k[2:])])
-            tol = 0.002 * 2 * sys_.T / math.sqrt(2 * max(nf, 1.0)) + 2 * float(ulp(y))
-        elif k in ("Pressure", "Pres. DC"):
-            tol = tolP + 2 * float(ulp(y))
-        elif k.startswith("Pres-"):
-            tol = 3 * tolP + 2 * float(ulp(y)) + 2 * fo.PRESFAC / V * turn_w
-        elif k.startswith("Vir-"):
-            tol = 3 * tolP * V / (2 * fo.PRESFAC) + 2 * float(ulp(y)) + turn_w
-        elif k.startswith("Box-"):
-            tol = 2 * float(ulp(y))
-        elif k in ("Volume", "Density"):
-            tol = 1e-6 * y
+        tol += room if k in ("Potential", "Total Energy") else turns.get(k, 0.0) if not k.startswith("Pres-") else 2 * fo.PRESFAC / V * turn_w
+        tol += turn_w if k.startswith("Vir-") else 0.0
         out[k] = (float(d), float(d / tol))
         if not abs(d) <= tol:
             bad.append(f"{k} off by {d:.4g} (limit {tol:.3g})")

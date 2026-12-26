@@ -101,7 +101,9 @@ def thermostat(nrdf, step, seed, real=f32):
     """R1 and the sum of nrdf - 1 squared normal numbers."""
     rng, nd = ThreeFry(seed, THERMOSTAT), Normal(real)
     rng.restart(step)
-    r1 = nd(rng)
+    r1, n = nd(rng), real(nrdf) - real(1)
+    if n < real(2) + real(0.0001):                                 # so few that GROMACS adds up single numbers, and it takes only whole numbers of them
+        return float(r1), float(sum((real(g * g) for g in (nd(rng) for _ in range(round(float(n))))), real(0)))
     return float(r1), 2.0 * float(_gamma(rng, real(0.5 * float(real(nrdf) - real(1))), real))
 
 

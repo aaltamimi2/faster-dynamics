@@ -34,6 +34,7 @@ python3 -B handover.py OUT KIT PROGRAM              # needs GMX and PROGRAM on t
 NumPy, SciPy and g++ are needed. One thread and about 200 MB are enough for 3,500 beads. `BEAD_ROOM=4400` lets each run of `selftest.py` and `suite.py judge` wait until 4,400 MB of memory are free, and for boxes above about 700,000 beads accordingly more (the judge needs 1.4 kB for each bead).
 
 `IMAGE=SHA256` in front of `run.sh` names the container in the receipts, `LAUNCHER=.../gmx5x_hpc_run.sh` starts the runs that get a SIGTERM with that script (it has to return 99 and go on by itself).
+One of them is `umbrella`, an ordinary window of umbrella sampling: with `-deffnm` alone GROMACS refuses to append to the files of the pulling, so the launcher has to name them (it does since 26 December 2026).
 `suite.py receipt OUT CARD FOLDER` writes the receipts for `cg_v79_release_qual_gate.py`: every check with its value and its limit. If a card has more than one kit, each gets a name of its own (`a4500.a`, `a4500.b_2`): the gate reads the card before the first dot, and an existing file is never replaced. `suite.py judge OUT KIT --like OTHER` takes over the verdict of
 another card for every run whose files have the same bits.
 
@@ -43,7 +44,7 @@ SYSTEMS may also be a folder of plain `.tpr` files, such as those of `validation
 
 `suite.py` runs each system with energies at every step, with forces only, twice, with a stop in between, with frames far apart, launch by launch instead of in graphs (`GMX5X_NATIVE=direct`),
 with a SIGTERM, and with the engine's rarer ways (`GMX5X_EWALD=mesh`, `GMX5X_EWALD=direct`, `GMX5X_CONSTRAINT_PATCH=8`, and lists of charges, which small systems don't need by themselves:
-`GMX5X_EWALD=mesh GMX5X_CHARGES=bricks`); the line `GMX5X_PATH` of the log must show that way.
+`GMX5X_EWALD=mesh GMX5X_CHARGES=bricks`); the line `GMX5X_PATH` of the log must show that way. With 32 charges or fewer there is no list to make.
 
 `suite.py prepare KIT SYSTEMS --switches SEED` gives each system random switches for all of its runs (file `env` in the kit; the same seed and name always give the same ones): mesh or direct sum, lists of the
 charges or all pairs, another cutoff of the Ewald sum, other intervals of the search, constraints in patches, launches joined or apart, each stretch twice (`GMX5X_TWICE=1`). Small systems take few of the
@@ -76,6 +77,13 @@ that wrote every step). The first three were seen on a card on 25 December 2026:
 - a barostat: the virial is added up in single precision, block by block, and by another kernel on steps without output. In VERA's `VES_1` the box was scaled by 1 + 8.5e-9 more, and every bead with it;
 - pairs that an old list may lack: the frame of step 0 gets lists of its own, so the lists of the two runs are one step apart at first.
 
+An engine may take other ways in steps that write nothing. In V79.1 the launch that moves the beads also applies the forces of simple pulling and those that PLUMED puts on centres, but only in such steps, so no force in
+any file shows whether it does that rightly. Three systems are made for that: `tug` (pulling at eight coordinates, files with means over three and four steps), `tug_bias` (PLUMED as well, some beads get both forces) and
+`tug_sites` (the groups contain virtual sites of all kinds, whose share has to go on to their parents). Besides the state, the lines that the pulling and PLUMED have written in the silent part are compared with those of the
+run that wrote every step (`judge.without_frames`): the same times, and a number of PLUMED may be off by 1 % of its largest change from line to line. That includes the mean which begins in the silent part and ends after
+the stop; whether the checkpoint has kept its first steps shows nowhere else. The file `STATE` of OPES is left out: it holds whole states, one for each checkpoint, too. The self-test puts up to eleven errors into such parts that no
+frame shows, among them forces that are one step late.
+
 Equal bits are only asked for because `steps` leaves the lists alone. In production a step with output sorts the beads anew, and with a thermostat or a barostat another output interval always gives other
 last bits (KIRA). A restart repeats the bits, because the kernel depends on the step alone.
 
@@ -84,6 +92,17 @@ Repeats, single launches and the steps after a restart are compared bit by bit o
 A repeat with other bits is an error, too, unless every bead that differs first carries a force component above 8,192 kJ/(mol nm): the engine's sums are exact only below that (contract, section 8.6). Then
 all of its steps are judged, and a NOTE names the step and the bead.
 A minimization (`refused/steep.tpr`) isn't counted if `gmx` made the run: GROMACS' own code does it, as V79's user guide says. Only `orion_v79_md` has to refuse it.
+
+One run (`files`) gives each kind of output an interval of its own, as in production: positions every 10 steps, velocities 15, forces 8, compressed positions 7, energies 12 with sums over every fourth step, the
+log 9, and a last step that belongs to none of them. The runs that write everything in every step can't show whether a frame comes from the right step, or whether the averages that `gmx energy` prints hold the
+right steps. The judge compares with the run `energies`; the two round differently, and a number may be off by 5 % of what one step changes in it. The self-test puts 24 errors into such files. Scripts with a `NOPBC` variable don't
+get this run: a step with output puts the beads back into the box, and such a variable sees that. In one random script a centre of 61 beads moved by 0.1 nm that way, and the angle at it by 0.03 rad.
+
+One run (`cut`, twelve systems) is killed with SIGKILL shortly after it has written a checkpoint on the way, as if its machine had lost its power, and goes on with `-append`. mdrun cuts its files back to the
+checkpoint, and the sums of the energies since the last record come out of it. In the end all files have to be those of a run that went through, byte for byte. A stop by SIGTERM (`signal`) shows none of that,
+since it ends with a checkpoint of the last step. Five inputs of V78's tests do the same with V78's loop. Its bits may part after a stop, so there the files have to hold the same frames, records and sums, each of
+them once, and the conserved energy must not jump. V79's own runs are then started a third time, although they are complete, as a queue may do: that has to end with exit code 0 and leave every file as it is.
+On a slow machine `AFTER` (seconds from the first checkpoint to the kill, 0.15) can be larger. The self-test puts thirteen errors into such runs.
 
 One run (`later`) is 5,000 steps long and writes eleven frames (fewer above 20,000 beads). Each of them is judged by itself: forces, sites, constraints, all energies and the pressure. Some errors need
 thousands of steps with the same plans to show: V79 once lost pairs in half-empty boxes only after 5,400 steps. Not with PLUMED, whose bias no single frame tells (there the run with a SIGTERM does it),
@@ -99,13 +118,14 @@ about 2 % at every coupling, in `squeeze` and `bias_squeeze` it shrinks by 2.6 %
 
 **Lists that fill up on the way.** In `gather_beads`, `gather_waves` and `gather_bias` a thin gas flies together in the middle of the box, slower than its beads move anyway, so that each bead or ion soon has two to three
 times as many partners. The lists that were planned for the start overflow after some 150 steps. The engine then has to go back to the last search, plan anew and do the same steps again. No step may be missing,
-doubled or wrong, and the run without output has to do the same. With metadynamics (`gather_bias`) PLUMED has seen these steps already: no hill and no line may come twice. The log names the most partners within the
+doubled or wrong, and the run without output has to do the same. In `gather_tug` the files of the pulling hold means over seven and nine steps, in which a repeated step mustn't count twice. With metadynamics (`gather_bias`) PLUMED has seen these steps already: no hill and no line may come twice. The log names the most partners within the
 old radius, now and when the old plans were made (`GMX5X_NEW_PLAN ... partners= partners_old=`); the judge counts them in the frames of these two steps. These systems run 330 steps. A file `env` in a system's folder
 holds switches for all of its runs, here `GMX5X_SEARCH=10`: nothing may crowd together faster than its lists allow for, and those of the charges would live for 50 steps.
 In production every step that is written is a search, so the engine never goes back behind a frame. With `GMX5X_OUTPUT_KEEPS_LISTS=1`, which only these tests set, it does. In `gather_beads` the list of step 95 is full in step
 152: frames 95 to 151 stay in the file as the first pass has written them, frame 152 is from the second pass, and nothing in the file shows that they don't follow from each other. The judge learns it from the
 log (`GMX5X_V79 step 95: in step 152 ... back to this step with new plans`, `judge.Plans`). It judges the frames of the first pass with the old lists, and the second pass from step 95 to frame 152 as a stretch
-without frames (`suite.done_again`), with the bias of the first pass, because PLUMED sees every step only once. The energies of these steps are from the second pass, so they aren't compared with the frames.
+without frames (`suite.done_again`), with the bias of the first pass, because PLUMED sees every step only once. The energies of these steps are from the second pass, so they aren't compared with the frames, and the lines
+of the pulling are compared with those of that stretch.
 
 **Neither few charges nor many.** Below some hundred charges the engine always takes the direct Ewald sum, with some thousands always a mesh. In between it chooses by speed, from the third state of V79.1 on by the
 kind of card (SOLIS): the direct sum up to about 900 charges on a card with 48 SMs, up to 1,900 with 108. None of my systems lay there, so `waves_640`, `waves_1300` (tilted box) and `waves_2100` were added: ions, charges
@@ -118,6 +138,16 @@ In `pull_turns` the references of two dihedrals turn by 94 and 62 degrees in eac
 720 degrees (`STOCK_FACTS.md`, 27), V79.0 as well. V79.1 takes back all of them.
 
 `pr_moving` starts with a box that is moving already, as after `grompp -t npt.cpt -e npt.edr`: with Parrinello-Rahman the run input then holds how fast the edges change. The first push comes on top of that.
+
+`far_ahead` passes step 2^31 (43 microseconds at 20 fs). V79 counts with 64 bits. Files of the kinds `.trr` and `.xtc` hold only 32 bits of a step, in GROMACS as well, so the judge adds the rest; `.edr`, `.cpt` and the log hold the whole number.
+
+**Other shapes, and hardly any beads.** Nearly all systems of this suite are roughly cubic and hold some thousand beads. `column` (4 x 4 x 30 nm, a mesh, C-rescale), `beam` (30 x 4 x 4 nm, reaction field,
+Parrinello-Rahman) and `sheet` (12 x 12 x 3.6 nm) aren't, so bricks, mesh and waves have to be divided in other ways. `lone_chain` (16 beads), `lone_ions` (2) and `lone_bead` (one charge) are alone in an empty box.
+
+Below three degrees of freedom the thermostat adds up single squared random numbers instead of drawing their sum at once, and GROMACS takes only whole numbers of them (`STOCK_FACTS.md`, 37). `few_ways` has groups of one
+bead with two and with three. In `one_way` a bead has only one: GROMACS stops there by accident, but the physics is clear, so the engine may stop with a reason or be right. In `not_whole` (2.999) and `ten_beads` (2.7) one
+bead has a thermostat of its own while the common motion is taken away. There GROMACS stops on purpose and no right answer exists, so the engine has to refuse them. The second state of V79.1 took the nearest whole number and
+said nothing; the bead of `ten_beads` then had 339 +- 7 K instead of 300 K.
 
 Four systems are far denser than any real one, because V79 once lost pairs there without a flag (25 December 2026: the number of partners that two beads share was kept in 8 bits). Beads of normal size have
 75 partners, in `dense` 200, in the grain of `grain_2` 430, where every bead has a site at its own place. `grain_3` (645) and `grain_4` (860) are more than the lists can hold. They may stop, but only with a

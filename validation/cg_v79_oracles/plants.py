@@ -681,6 +681,29 @@ for _what, _name, _which, _step in (("the random numbers of the thermostat begin
     plant(_what, _name, "step", 262)(lambda e, which=_which, step_=_step: wrap(e.q, which, lambda f, s, *a: f(step_(s), *a)))
 
 
+for _what, _which in (("thermostat", "lambdas"), ("barostat", "mu")):
+    plant(f"the random numbers of the {_what} count the steps with 32 bits", "far_ahead", "step", 14)(lambda e, which=_which: wrap(e.q, which, lambda f, s, *a: f(s - 2 ** 32 * (s >= 2 ** 31), *a)))
+
+
+def squares(change):
+    """Another number of squared random numbers for the thermostat of groups with fewer than three degrees of freedom."""
+    def do(e):
+        def lambdas(f, s, ek):
+            kept = noise.thermostat
+            noise.thermostat = lambda nf, step, seed, real: change(kept, nf, step, seed, real) if nf < 3.0001 else kept(nf, step, seed, real)
+            try:
+                return f(s, ek)
+            finally:
+                noise.thermostat = kept
+        wrap(e.q, "lambdas", lambdas)
+    return do
+
+
+for _name in ("few_ways", "one_way", "lone_ions"):
+    plant("a group with fewer than three degrees of freedom gets as many squared random numbers as it has degrees, one too many", _name, "step", 7)(squares(lambda f, nf, *a: f(nf + 1, *a)))
+plant("a group with two degrees of freedom gets the random numbers of one with three", "few_ways", "step", 7)(squares(lambda f, nf, *a: f(3, *a)))
+
+
 @plant("thermostat at every second of its steps", "intervals", "step")
 def _(e):
     e.q.r = e.own_input()
@@ -853,6 +876,12 @@ def _no_reaction(e, p, s, x, L, F, V, W):
 
 
 plant("pulling: no force on the reference group", "pull_plate", "step", 3)(_pull(_no_reaction))
+def _not_on_sites(e, p, s, x, L, F, V, W):
+    F[e.S["sites"].is_site] = 0.0
+    return V, W
+
+
+plant("pulling: forces on sites lost", "tug_sites", "step", 3)(_pull(_not_on_sites))
 plant("virial of the pulling missing", "pull_all", "step", 3)(_pull(lambda e, p, s, x, L, F, V, W: (V, 0.0 * W)))
 plant("virial of the pulling transposed", "pull_all", "step", 3)(_pull(lambda e, p, s, x, L, F, V, W: (V, W.T)))
 
@@ -942,8 +971,9 @@ plant("PLUMED: only the diagonal of the virial", "bias_learned", "bias", 3)(_bia
 plant("PLUMED: no bias on every second step", "bias_learned", "bias", 3)(_bias(lambda e, s, f, w: (f * (s % 2 == 0), w * (s % 2 == 0))))
 
 
+@plant("PLUMED: forces on sites lost", "tug_sites", "bias", 3)
 @plant("PLUMED: forces on sites lost", "bias_walkers", "bias", 3)
-def _(e):
+def bias_not_on_sites(e):
     st = e.q.plumed.sites = copy.copy(e.q.plumed.sites)
 
     def spread(F, x, L, virial=False):
@@ -1528,6 +1558,10 @@ def _(e, cpt):
 
 plant("the program goes back, and the random numbers of its thermostat go on", "salts", "step", 30, stop=-24)(
     lambda e: wrap(e.q, "lambdas", lambda f, s, ek: f(s + 20 * e.second, ek)))
+
+
+plant("the pull files have the lines twice of the steps that are made again", "pull_prints", "restart", 30, stop=-24)(lambda e, cpt: e.twice.add("lines"))
+plant("the steps that are made again count twice in the means of the pull files", "pull_prints", "restart", 30, stop=-24)(lambda e, cpt: e.twice.add("means"))
 
 
 @plant("PLUMED sees the steps twice that are made again", "bias_metad", "restart", 30, stop=-24)

@@ -79,3 +79,12 @@ Checked by numbers against 2021.7 in double precision and our own line (`05a553d
    formula in `dih_angle`; it didn't happen in the steps compared here.
 33. `mdrun` on the CPU has a second pair list inside the first. In `straight` it reached 0.014 nm beyond the cutoff and was made every five steps, so in step 2 two pairs were missing that had come in from outside of it.
    Forces of single beads are then off by a few tenths of a kJ/(mol nm). That is the planned buffer, not an error: compare forces with stock only in steps that make lists, or allow for it.
+34. `.trr` and `.xtc` files hold the lower 32 bits of a step (`trrio.cpp`, `xtcio.cpp`: "we used a default int for the step number"). From step 2^31 on, 43 microseconds at 20 fs, the numbers begin again at -2,147,483,648;
+   the times go on. Energy files and checkpoints hold 64 bits.
+35. Velocities of virtual sites in checkpoints and in the last structure (`confout.gro`) are those of an earlier step, unless the step writes velocities (`md.cpp`: "vsite velocities might not be up-to-date in checkpoint or
+   confout files"; it makes them anew every 1,000 steps). Nothing in the dynamics reads them. V79 does the same.
+36. With pulling and `-deffnm NAME`, `-cpi -append` doesn't find `NAME_pullx.xvg` and `NAME_pullf.xvg` again and ends with exit code 1, unless `-px` and `-pf` name them (`handlerestart.cpp` says so itself).
+37. The v-rescale thermostat takes only whole numbers of degrees of freedom below three (within 1e-4, `vrescale_sumnoises` in `coupling.cpp`) and stops at the first coupling otherwise: for instance with one bead that has a
+   group of its own while the common motion is taken away (3 - 3/N). With exactly one it stops as well, because it makes a gamma distribution of order zero before it looks at the number.
+38. When the disk is full, `mdrun` stops with exit code 1 as soon as a frame, an energy record, the log or a checkpoint can't be written, and it goes on from its last checkpoint later. Only the last structure
+   (`confout.gro`) isn't checked: it is cut short and the exit code is 0. The same holds for V79, whose files GROMACS' own code writes (tested with `ulimit -f`; after more room all files were equal, byte for byte).

@@ -22,14 +22,17 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 from beadjudge import files, follow, judge, plumed as pl, tpr  # noqa: E402
+from beadjudge.bonded import PhysicsError  # noqa: E402
 from beadjudge.fake import SEARCH, Engine  # noqa: E402
-from plants import ALLOWED, PLANTS, Plant  # noqa: E402
+from plants import ALLOWED, PLANTS, Plant, _bias, _pull, bias_not_on_sites  # noqa: E402
 import numpy as np  # noqa: E402
 from scipy.spatial import cKDTree  # noqa: E402
 import suite  # noqa: E402
 
 BIG = 5000                                                         # beads; larger systems get two steps
+NO_ANSWER = dict.fromkeys(("not_whole", "ten_beads"), "degrees of freedom: below three")          # systems that GROMACS refuses, and what the judge has to say about them
 BACK, FULL = 8, 22
+QUIET = 20                                                         # steps without output
 
 
 def idle(e, d, plant):
@@ -212,6 +215,261 @@ def stops(d, perfect, plants):
         shutil.rmtree(work)
 
 
+def own_files(name, frames, records, more, to):
+    """What mdrun leaves behind if every kind of output has an interval of its own (suite.OWN): the last arguments of suite.own_intervals. more: words that an error changes, see WRONG."""
+    o, at, X = {**suite.OWN, "prec": 10000, **more}, {f["step"]: f for f in frames}, {r["step"]: r for r in records}
+    first, last, names = min(at), min(at) + o["nsteps"], [k for k in records[0] if k not in ("step", "t")]
+    due = lambda key: [s for s in range(first, last + 1) if s % o[key] == 0]
+    was = lambda key, s, a: a.get(s - o.get(key, 0), a[s])         # an error: the numbers of an earlier step
+    want = {s: {k: (was(k, s, at)[k] if s in due(n) or s == o.get(f"{k} too") else None) for k, n in (("x", "nstxout"), ("v", "nstvout"), ("f", "nstfout"))} for s in at if s <= last}
+    write = [{**at[s], **w, "t": at[s]["t"] - o.get("tinit", 0.0)} for s, w in want.items() if any(a is not None for a in w.values()) and s != o.get("no frame")]
+    files.write_trr(to / "run.trr", write)
+    beads = o["beads"]
+    write = [{"step": s, "t": at[s]["t"], "box": was("box", s, at)["box"], "x": was("compressed", s, at)["x"][beads], "v": None, "f": None} for s in due("nstxout-compressed") if s != o.get("no compressed")]
+    files.write_trr(to / "part.trr", write)
+    subprocess.run([os.environ["GMX"], "-quiet", "trjconv", "-f", str(to / "part.trr"), "-o", str(to / "run.xtc"), "-ndec", str(len(str(o["prec"])) - 1)], check=True, capture_output=True)
+    (to / "part.trr").unlink()
+
+    def total(steps):
+        T = {k: np.array([X[s][k] for s in steps]) for k in names}
+        return {k: (v.sum(), ((v - (v[-1] if o.get("from the last") else v.mean())) ** 2).sum()) for k, v in T.items()}
+    rows, sums, before = [], [], first - 1
+    for s in sorted({*due("nstenergy"), last}):
+        if s == o.get("no record"):
+            continue
+        rows.append({**was("record", s, X), "step": s, "t": X[s]["t"]})
+        S = [k for k in range(before + 1, s + 1) if k % o["nstcalcenergy"] == 0 or k == o.get("sum too")]
+        S = [k for k in S if k != o.get("not in the sums") and not (o.get("frames end sums") and any(k <= b < s for b in due("nstxout")))]
+        sums.append((s, len(S) if len(S) > 1 else 0, s - before, total(S) if len(S) > 1 else None))
+        before = s
+    files.write_edr(to / "run.edr", names, rows, sums)
+
+    def block(r):
+        shown = [k for k in names if k in ("Bond", "LJ (SR)", "Coulomb (SR)", "Potential", "Kinetic En.", "Total Energy", "Conserved En.", "Temperature", "Pressure")]
+        rows = [shown[k : k + 5] for k in range(0, len(shown), 5)]
+        return "   Energies (kJ/mol)\n" + "".join("".join(f"{'Pressure (bar)' if k == 'Pressure' else k:>15}" for k in w) + "\n" + "".join(f"{r[k]:15.5e}" for k in w) + "\n" for w in rows) + "\n"
+    text = "GMX5X_PATH loop=universal pairs=table32\n" + "".join(f"\n           Step           Time\n{s:>15}{X[s]['t']:15.5f}\n\n{block(was('log', s, X))}" for s in sorted({first, *due("nstlog"), last}))
+    S = due(o.get("averages", "nstcalcenergy"))
+    (to / "run.log").write_text(f"{text}\n\tStatistics over {last - first + 1} steps using {len(S)} frames\n\n{block({k: v[0] / len(S) for k, v in total(S).items()})}")
+    f, v = was("structure", last, at), was("structure v", last, at)["v"]
+    (to / "run.gro").write_text(f"{name}\n{len(v):5d}\n" + "".join(f"{1:5d}{'A':<5}{'B':>5}{1:5d}{a[0]:8.3f}{a[1]:8.3f}{a[2]:8.3f}{b[0]:8.4f}{b[1]:8.4f}{b[2]:8.4f}\n" for a, b in zip(f["x"], v))
+                                + "".join(f"{k:10.5f}" for k in f["box"]) + "\n")
+
+
+# what is wrong with these files, and how. The run goes over step 2^31, S is its first step; its box changes at S + 1, + 9 and + 17, and the last step, S + 23, belongs to nstxout, nstvout and nstlog
+WRONG = lambda S: (
+    ("a frame holds the positions of the step before", {"x": 1}), ("a frame holds the velocities of the step before", {"v": 1}), ("a frame holds the forces of the step before", {"f": 1}),
+    ("a frame is missing", {"no frame": S + 13}), ("a frame holds forces that nobody has asked for", {"f too": S + 13}), ("the times of the trajectory begin at 0 instead of tinit", {"tinit": 500.0}),
+    ("velocities as often as positions", {"nstvout": 10}), ("a compressed frame holds the positions of the step before", {"compressed": 1}), ("a compressed frame is missing", {"no compressed": S + 6}),
+    ("the compressed frames hold other beads", {"beads": slice(0, 50)}), ("the compressed frames hold all beads", {"beads": slice(None)}), ("the compressed frames are ten times as coarse as asked for", {"prec": 1000}),
+    ("the compressed frames have the box of three steps before", {"box": 3}), ("a record holds the energies of the step before", {"record": 1}), ("a record is missing", {"no record": S + 5}),
+    ("the sums hold every step", {"nstcalcenergy": 1}), ("the sums leave one step out", {"not in the sums": S + 9}), ("the sums begin anew after a frame of the trajectory", {"frames end sums": True}),
+    ("the sums hold the last step, too", {"sum too": S + 23}), ("the deviations are those from the last value", {"from the last": True}), ("a block in the log holds the energies of the step before", {"log": 1}),
+    ("the averages in the log hold only the steps of its blocks", {"averages": "nstlog"}), ("the last structure is the one of the step before", {"structure": 1}),
+    ("the last structure has the velocities of the step before", {"structure v": 1}))
+
+
+def own(d, perfect, plants):
+    """The files of a run in which every kind of output has an interval of its own, as a perfect engine writes them, and with errors in them. The run beside it rounds differently. Yields as stops does."""
+    name, work = d.name, d / f"trial_own_{perfect:d}{plants:d}"
+    shutil.rmtree(work, ignore_errors=True)
+    try:
+        for k in ("kit/cases", "out"):
+            (work / k / name).mkdir(parents=True)
+        every = {"nstxout": 1, "nstvout": 1, "nstfout": 1, "nstxout-compressed": 0, "nsteps": 24, "nstenergy": 1, "nstcalcenergy": 1, "tinit": 500.0}
+        judge.tpr.edit(d / "run.tpr", work / "kit/cases" / name / "energies.tpr", every)
+        t = judge.tpr.edit(d / "run.tpr", work / "kit/cases" / name / "files.tpr", {**suite.OWN, "tinit": 500.0})
+        run = [Engine(judge.System(work / "kit/cases" / name / "energies.tpr"), None, seed) for seed in (1, 2)]
+        for e in run:
+            e.go(25)
+        (work / "out" / name / "energies").mkdir()
+        run[0].write(work / "out" / name / "energies/run")
+        (work / "out" / name / "energies/run.log").write_text("GMX5X_PATH loop=universal pairs=table32\n")
+        for what, more in [("a perfect engine", {})] * perfect + list(WRONG(t.ir.init_step)) * plants:
+            to = work / "out" / name / "files"
+            shutil.rmtree(to, ignore_errors=True)
+            to.mkdir()
+            own_files(name, run[1].frames, run[1].records, {"beads": np.flatnonzero(t.group["xtc"] == 0), **more}, to)
+            yield what, not more, suite.own_intervals(name, work / "kit", work / "out" / name)
+    finally:
+        shutil.rmtree(work)
+
+
+def cuts(d, perfect, plants):
+    """The logs of a run that was killed after its step 10 and has gone on from there, as they have to be, and with errors in them. Yields as stops does."""
+    name, work = d.name, d / f"trial_cut_{perfect:d}{plants:d}"
+    shutil.rmtree(work, ignore_errors=True)
+    try:
+        for k in ("kit/cases", "out"):
+            (work / k / name).mkdir(parents=True)
+        t = judge.tpr.edit(d / "run.tpr", work / "kit/cases" / name / "cut.tpr", suite.OWN)
+        e, r, S = Engine(judge.System(work / "kit/cases" / name / "cut.tpr")), work / "out" / name / "cut", t.ir.init_step
+        e.go(24)
+        (r / "through").mkdir(parents=True)
+        own_files(name, e.frames, e.records, {"beads": slice(0, 5)}, r / "through")
+        whole = (r / "through/run.log").read_text()
+        at = [m.start() for m in re.finditer(r"\n +Step +Time\n", whole)]                     # the blocks of the steps S, S + 8, S + 17 and S + 23; after them the averages
+        stop = lambda s: f"Writing checkpoint, step {s} at Sat\n\n\n" + "Restarting from checkpoint, appending to previous log file.\n\n\n"
+        good, wrong = whole[: at[2]] + stop(S + 10) + whole[at[2] :], whole.replace("using ", "using 1")
+        tries = [("a perfect engine", True, good, "same")] * perfect + [
+            ("it was over before it was killed", False, whole[: at[3]] + stop(S + 23) + whole[at[3] :], "same"), ("it has begun anew instead of going on", False, whole, "same"),
+            ("a block stands in the log twice", False, good[: good.index("Writing")] + whole[at[1] : at[2]] + good[good.index("Writing") :], "same"),
+            ("the averages hold other steps", False, wrong[: at[2]] + stop(S + 10) + wrong[at[2] :], "same"), ("the averages are missing", False, good[: good.index("\tStatistics")], "same"),
+            ("the energy file has other bytes", False, good, "other"), ("started again after its end, it writes its last frame once more", False, good, "same", "run.trr\n"),
+            ("nobody has started it again after its end", False, good, "same", None)] * plants
+        for what, fits, log, bits, *ended in tries:
+            (r / "ended.txt").unlink(missing_ok=True)
+            if ended != [None]:
+                (r / "ended.txt").write_text(ended[0] if ended else "")
+            (r / "run.log").write_text(log)
+            (r / "other.txt").write_text("edr\n")
+            yield what, fits, suite.cut_off(name, work / "kit", work / "out" / name, bits)
+        # the same with V78's loop, whose bits may part: the run that was killed rounds in another way
+        (work / "kit/cases" / name / "takeover").write_text("universal\n")
+        e2 = Engine(judge.System(work / "kit/cases" / name / "cut.tpr"), None, 2)
+        e2.go(24)
+        more = [("V78's loop, a perfect engine", True, {})] * perfect + [
+            ("V78's loop, a compressed frame is missing", False, {"no compressed": S + 13}), ("V78's loop, a record is missing", False, {"no record": S + 17}),
+            ("V78's loop, the sums don't hold what stood in the checkpoint", False, {"not in the sums": S + 9}), ("V78's loop, the 300 kJ/mol that the thermostat has taken are forgotten", False, {"jump": -300.0}),
+            ("V78's loop, V79's loop has gone on", False, {"loop": "loop=universal "})] * plants
+        for what, fits, w in more:
+            records = [{**k, "Conserved En.": k["Conserved En."] + w.get("jump", 0.0) * (k["step"] > S + 10)} for k in e2.records]
+            own_files(name, e2.frames, records, {"beads": slice(0, 5), **w}, r)
+            log = (r / "run.log").read_text().replace("loop=universal ", w.get("loop", ""))
+            k = [m.start() for m in re.finditer(r"\n +Step +Time\n", log)]
+            (r / "run.log").write_text(log[: k[2]] + stop(S + 10) + log[k[2] :])
+            yield what, fits, suite.cut_off(name, work / "kit", work / "out" / name, "other")
+    finally:
+        shutil.rmtree(work)
+
+
+def pulled(d, perfect, plants):
+    """The files of the pulling after the launcher has started a run again (suite.appended): the first part has ended with a checkpoint in step S + 43, the second one in S + 97. Yields as stops does."""
+    ir, work = judge.tpr.read(d / "run.tpr").ir, d / f"trial_files_{perfect:d}{plants:d}"
+    S, stop, end = ir.init_step, ir.init_step + 43, ir.init_step + 97
+    shutil.rmtree(work, ignore_errors=True)
+    work.mkdir()
+    write = lambda k, steps, t0=0.0: (work / f"run_{k}.xvg").write_text("# made by a test\n@    title \"Pull\"\n" + "".join(f"{ir.init_t + (s - (t0 if s > stop else 0)) * ir.dt:.4f}\t2.2\n" for s in steps))
+    due = lambda every: [s for s in range(S, end + 1) if s % every == 0]
+    wrong = (("the second part has begun the file anew", lambda w: [s for s in w if s > stop], 0), ("the second part has written nothing", lambda w: [s for s in w if s <= stop], 0),
+             ("a line stands there twice", lambda w: w[:4] + w[3:], 0), ("a line is missing", lambda w: w[:6] + w[7:], 0), ("the times of the second part begin at 0", lambda w: w, stop), ("there is no such file", None, 0))
+    try:
+        for what, do, t0 in [("a perfect engine", lambda w: w, 0)] * perfect + list(wrong) * plants:
+            write("pullx", due(ir.pull.nstxout))
+            if do:
+                write("pullf", do(due(ir.pull.nstfout)), t0)
+            else:
+                (work / "run_pullf.xvg").unlink()
+            yield what, what == "a perfect engine", suite.Result(f"{d.name} signal", "", suite.appended(work, ir, end))
+    finally:
+        shutil.rmtree(work)
+
+
+def unseen(d, perfect, plants):
+    """The mode silent (suite.silent_part, judge.without_frames): steps that write nothing, in which a program may take another way than in the others. V79.1 lets the launch that moves the beads apply the forces of
+    simple pulling and those of PLUMED on centres. Planted: errors that only such steps have, so that no force in a file shows them, and wrong lines of the pulling and of PLUMED. Yields as stops does."""
+    source, script, tag, folders = (d / "run.tpr").resolve(), (d / "plumed.dat").resolve(), f"trial_unseen_{perfect:d}{plants:d}", []
+
+    def run_(plant, seed, after=None):
+        """The state after QUIET steps, with the files of the run in a folder of its own. The first run, with which all others are compared, goes some steps further without a stop; the others go on from their
+        checkpoint if a line of the pulling is a mean, because the first one of these begins before the stop."""
+        folders.append(d.resolve() / f"{tag}_{len(folders)}")
+        shutil.rmtree(folders[-1], ignore_errors=True)
+        shutil.copytree(d / "plumed_start", folders[-1]) if script.exists() else folders[-1].mkdir()
+        e = Engine(judge.System(source), plant, seed, (lambda S, again, to=folders[-1]: pl.Plumed(S, script, to, restart=again, real=4)) if script.exists() else None)
+        cpt = e.go(QUIET + (len(folders) == 1 and more))
+        if after:
+            after(e, folders[-1])
+        e.write(folders[-1] / "run")
+        if more and len(folders) > 1:
+            on = Engine(judge.System(source), None, seed + 50, None, cpt)
+            on.go(more)
+            on.write(folders[-1] / "run.part0002")
+        return next(f for f in e.frames if f["step"] == e.begin + QUIET)
+
+    def lost(e, p, s, x, L, F, V, W):
+        F[:] = 0.0
+        return V, W
+
+    def late(e, p, s, x, L, F, V, W):
+        old, e.memo = e.memo, F.copy()
+        F[:] = 0.0 if old is None else old
+        return V, W
+
+    def not_on_sites(e, p, s, x, L, F, V, W):
+        F[e.S["sites"].is_site] = 0.0
+        return V, W
+
+    def not_both(e, s, f, w):
+        p, f = e.q.extras[0].p, f.copy()
+        f[np.concatenate([p.groups[k].atoms for c in p.coords for k in c.group if k])] = 0.0
+        return f, w
+
+    def older(k):
+        def do(e, folder):
+            e.pulls[k][:] = [(b[0], *a[1:]) for a, b in zip(e.pulls[k][:1] + e.pulls[k], e.pulls[k])]
+        return do
+
+    def one_less(e, folder):
+        del e.pulls[1][3]
+
+    def last_line(change):
+        def do(e, folder):
+            w = (folder / "COLVAR").read_text().split("\n")
+            k = max(k for k, line in enumerate(w) if line.strip() and line[:1] != "#")
+            w[k] = change(w[k - 1].split(), w[k].split())
+            (folder / "COLVAR").write_text("\n".join(w))
+        return do
+
+    s, biased = judge.System(source), script.exists()
+    more = 4 if not biased and (s.t.ir.pull.xout_average or s.t.ir.pull.fout_average) else 0
+    st, groups = s.S["sites"], s.t.ir.pull.groups
+    held = {k for c in s.t.ir.pull.coords for k in c.group if k}
+    wrong = [("the forces of the pulling are missing", "step", _pull(lost), None), ("the forces of the pulling are those of the step before", "step", _pull(late), None),
+             ("the coordinates in the pull file are those of the line before", "", None, older(0)), ("the forces in the pull file are those of the line before", "", None, older(1)),
+             ("a line of the pull file is missing", "", None, one_less)]
+    wrong += [("the virial of the pulling doesn't reach the barostat", "step", _pull(lambda e, p, s, x, L, F, V, W: (V, 0 * W)), None)] * (s.step.epc != "no")
+    wrong += [("the first mean after the stop begins at the stop", "restart", lambda e, cpt: cpt.update(since=[[], []]), None)] * bool(more)
+    wrong += [("forces of the pulling on virtual sites get lost", "step", _pull(not_on_sites), None)] * any(st.any and st.is_site[groups[k].atoms].all() for k in held)
+    if biased:
+        wrong += [("beads that are pulled get no force from PLUMED", "bias", _bias(not_both), None), ("a line of COLVAR holds the numbers of the step before", "", None, last_line(lambda a, b: " ".join([b[0], *a[1:]]))),
+                  ("a line of COLVAR is missing", "", None, last_line(lambda a, b: ""))]
+        wrong += [("forces of PLUMED on virtual sites get lost", "bias", bias_not_on_sites, None)] * ("sites" in d.name)
+    try:
+        run_(None, 1)
+        whole, zero = folders[0], next(files.read_trr(folders[0] / "run.trr"))
+        kinds = suite.columns(source, zero)
+        for seed, (what, stage, do, after) in enumerate([("a perfect engine with other roundings", "", None, None)] * perfect + wrong * plants, 2):
+            end = run_(do and Plant(what, d.name, QUIET, stage, do), seed, after)
+            state, room = suite.silent_part(s, source, whole / "run.trr", end, None, biased)
+            lines = judge.without_frames(s.t, kinds, whole, folders[-1], folders[-1] if biased else None, end["step"], room)
+            yield what, do is None and after is None, suite.Result(f"{d.name} silent", "", [state, *lines])
+    finally:
+        for k in folders:
+            shutil.rmtree(k)
+
+
+def repeated(d, perfect, plants):
+    """What V79 writes about steps that it has repeated after a flag (suite.no_fault). A flag that has come again is none of the card's faults. Yields as stops does."""
+    work = d / f"trial_faults_{perfect:d}{plants:d}"
+    shutil.rmtree(work, ignore_errors=True)
+    work.mkdir()
+    end, first = "GMX5X_PATH_END loop=universal flags=0x0 fallbacks=0 constraint_warnings=0 card_faults={}\n", "GMX5X_V79 step 95: {}; the same steps once more, to see whether it comes again\n"
+    full, waited = "the Lennard-Jones lists are full (rows of a group 33 of 32)", "a block has waited in vain for others of the same launch"
+    try:
+        for what, fits, said in [("a list was full, that has come again, and the run has gone on with new plans", True, first.format(full) + f"GMX5X_V79 step 95: it has come again in step 97: {full}; the same steps with all "
+                                  f"tables copied to the card anew\nGMX5X_V79 step 95: in step 97 {full}; back to this step with new plans\n" + end.format(0))] * perfect + [
+                ("a flag didn't come again, the card has made a short error", False, first.format(full) + end.format(1)),
+                ("a flag didn't come again beside large forces, which the program doesn't count", False, first.format(full) + 'GMX5X_V79 step 95: "the Lennard-Jones lists are full" didn\'t come again when the '
+                 "same steps were repeated, but there are forces of up to 9000 kJ/(mol nm). Steps with such forces can't be repeated exactly, so this says nothing about the card. The run goes on\n" + end.format(0)),
+                ("a launch has waited for itself in vain, which the program doesn't count", False, f"GMX5X_V79 step 95: {waited}. This card or driver may start them in another order than all others so far. "
+                 "The same steps again, and the mesh gets separate launches from here on\n" + end.format(0))] * plants:
+            (work / "run.log").write_text(said)
+            yield what, fits, suite.Result(f"{d.name} energies", "", suite.no_fault(work))
+    finally:
+        shutil.rmtree(work)
+
+
 def numbers(at, new, tag=b"l"):
     """Another number in the list of a plan (at: its place), as it stands in the file."""
     def do(b):
@@ -389,7 +647,7 @@ def main():
         jobs += [(k, None, j) for k in ("plain", "salts", "sites_mesh", "prism", "pr_aniso", "types512", "held_charges", "melt_2") for j in (-2, -3) if k in have and (not names or k in names)]
         jobs += [(k, None, -12) for k in ("plain", "salts") if k in have and (not names or k in names)]
         jobs += [(k, None, j) for k in ("plain", "salts", "melt_2") for j in (-22, -23) if k in have and (not names or k in names)]
-        jobs += [(k, None, -24) for k in ("plain", "salts", "melt_2", "sites_mesh", "pr_aniso", "bias_metad", "bias_energy") if k in have and (not names or k in names)]
+        jobs += [(k, None, -24) for k in ("plain", "salts", "melt_2", "sites_mesh", "pr_aniso", "bias_metad", "bias_energy", "pull_prints", "tug") if k in have and (not names or k in names)]
         jobs += [(p.system, p, p.stop) for p in ALLOWED if not names or p.system in names]
     if "plants" in what:
         jobs += [(p.system, p, p.stop) for p in PLANTS if not names or any(k in p.name or k == p.system for k in names)]
@@ -411,9 +669,13 @@ def main():
             large = judge.tpr.read(have[name] / "run.tpr").natoms > BIG
             res = trial(have[name], f"{'s' if p is None else 'v' if p in ALLOWED else 'p'}{k}", p, 2 if large else p.steps if p else 30 if stop in (-2, -22, -24) else 12, stop)
             ok, text = res.ok, res.text
-        except Exception:                                          # noqa: BLE001
+        except Exception as err:                                   # noqa: BLE001
             ok, text = None, traceback.format_exc()
-        right = ok is not None and ok == (p is None or p in ALLOWED)
+            if name in NO_ANSWER and isinstance(err, PhysicsError) and NO_ANSWER[name] in str(err):
+                print(f"ok   {name}: {title}: there is none, and the judge says so: {err} ({time.time() - t:.0f} s)", flush=True)
+                good += 1
+                continue
+        right = name not in NO_ANSWER and ok is not None and ok == (p is None or p in ALLOWED)
         good, bad = good + right, bad + (not right)
         lines = text.split("\n")
         fails = [w.strip()[5:] for w in lines if w.startswith("  FAIL")]
@@ -422,15 +684,19 @@ def main():
         print(f"{'ok  ' if right else 'BAD '} {name}: {title}: " + ("PASS" if ok else "ERROR" if ok is None else f"found by {len(fails)} checks: " + " | ".join(f[:110] for f in fails[:3])) + f" ({time.time() - t:.0f} s)", flush=True)
         if not right:
             print("     " + "\n     ".join(lines[-12:] if ok is None else lines), flush=True)
-    if i == 1 and "pull_prints" in have and (not names or "pull_prints" in names):
+    for name, what_, tries in (("pull_prints", "a run that has to stop", stops), ("far_ahead", "every kind of output at an interval of its own", own), ("far_ahead", "killed on the way", cuts),
+                              ("umbrella", "started again by the launcher", pulled), ("chains", "steps that were repeated", repeated), ("tug", "steps without output", unseen),
+                              ("tug_bias", "steps without output", unseen), ("tug_sites", "steps without output", unseen)):
+        if i != 1 or name not in have or (names and name not in names):
+            continue
         t = time.time()
-        for how, fits, res in stops(have["pull_prints"], "perfect" in what, "plants" in what):
-            title, right = f"a run that has to stop: {how}", res.ok == fits
+        for how, fits, res in tries(have[name], "perfect" in what, "plants" in what):
+            title, right = f"{what_}: {how}", res.ok == fits
             good, bad = good + right, bad + (not right)
             fails = [c for c in res.checks if not c.ok]
             if not fits:
-                found[f"pull_prints: {title}"] = {"detected": not res.ok, "by": [c.name for c in fails]}
-            print(f"{'ok  ' if right else 'BAD '} pull_prints: {title}: " + ("PASS" if res.ok else f"found by {len(fails)} checks: " + " | ".join(f"{c.name}: {c.text}"[:110] for c in fails[:3])) + f" ({time.time() - t:.0f} s)", flush=True)
+                found[f"{name}: {title}"] = {"detected": not res.ok, "by": [c.name for c in fails]}
+            print(f"{'ok  ' if right else 'BAD '} {name}: {title}: " + ("PASS" if res.ok else f"found by {len(fails)} checks: " + " | ".join(f"{c.name}: {c.text}"[:110] for c in fails[:3])) + f" ({time.time() - t:.0f} s)", flush=True)
             t = time.time()
     if i == 1 and not names and "perfect" in what:
         right, text = gone_back(Path(a[0]))

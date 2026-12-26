@@ -1,7 +1,7 @@
 """The test systems: every kind of interaction, ensemble and box that the universal loop takes, each in a box of about 3,500 beads."""
 import numpy as np
 
-from beadjudge.bonded import near
+from beadjudge.bonded import near, rows
 from systems import BOXES, Molecule, System, chain_a, chain_b, net_1, one, ring_1, rod_1, sites_1, slab_1
 
 MASS = (72.0, 54.0, 36.0)
@@ -160,7 +160,7 @@ def system(f):
 def base(name, mdp=None, box=(7.0, 7.4, 7.8), charged=True, **more):
     parts = [(chain_a(T12, charged), 6), (sites_1(T12, charged), 5), (ring_1(T12, charged=charged), 6), (rod_1(T12), 5)]
     return System(name, np.array(box, float), parts, types(12), fill=["T0", "T3"], ions=(20, 20) if charged else 0, mdp={**TWO, **(mdp or {})},
-                  groups={"Rest": rest("CHAIN_A")}, **more)
+                  groups={"Rest": rest("CHAIN_A"), **more.pop("groups", {})}, **more)
 
 
 # ---- pair forces
@@ -230,6 +230,81 @@ def slab():
     """Matter in the middle of a long box, 60 % of it empty: a hole longer than half of the box."""
     return System("slab", np.array([6.4, 6.6, 21.0]), [(chain_a(T12), 3), (sites_1(T12), 3), (ring_1(T12, charged=True), 4)], types(12), fill=["T0", "T3"], ions=(20, 20), mdp=MESH,
                   where=lambda f: np.abs(f[:, 2] - 0.5) < 0.2)
+
+
+@system
+def column():
+    """Seven times as long as wide, as for a molecule that is pulled along z."""
+    return base("column", {**MESH, "pcoupl": "C-rescale", **SEMI}, box=(4.2, 4.4, 30.0))
+
+
+@system
+def beam():
+    """Long along x: other bricks than in a box that is long along z."""
+    return base("beam", {"pcoupl": "Parrinello-Rahman", **SEMI}, box=(30.0, 4.4, 4.2))
+
+
+@system
+def sheet():
+    """Flat, just high enough for the pair lists."""
+    return base("sheet", {**MESH, "pcoupl": "C-rescale", **SEMI}, box=(12.0, 12.4, 3.6))
+
+
+def alone(name, parts, mdp=None, box=(6.0, 6.2, 6.4), **more):
+    """Nothing but these molecules in an empty box."""
+    return System(name, np.array(box), parts, types(12), fill=[], mdp={"nstcomm": 10, **(mdp or {})}, **more)
+
+
+@system
+def lone_chain():
+    """One molecule in vacuum, 16 beads."""
+    return alone("lone_chain", [(chain_a(T12), 1)])
+
+
+@system
+def lone_ions():
+    """Two charges, nothing else. Three degrees of freedom: the thermostat adds up single random numbers instead of drawing their sum."""
+    return alone("lone_ions", [(one("ION_1", "T0", 1.0), 1), (one("ION_2", "T3", -1.0), 1)], MESH)
+
+
+@system
+def lone_bead():
+    """One charge with the background that makes the box neutral: no force at all, but a pressure."""
+    return alone("lone_bead", [(one("ION_1", "T0", 1.0), 1)], {**MESH, "comm-mode": "None", "nstcomm": 0}, shape=lambda sp, x, v: v.__setitem__(0, (0.21, -0.13, 0.17)))
+
+
+def few(name, ways, **more):
+    """Temperature groups of one bead each, which may move along so many axes."""
+    names = {1: ("One", "Y N Y"), 2: ("Two", "Y N N"), 3: ("Three", "")}
+    held, groups = [names[k] for k in ways if k < 3], {names[k][0]: (lambda sp, i=i: np.array([sp["BEAD_1"][0] + i])) for i, k in enumerate(ways)}
+    groups["Rest"] = lambda sp: np.setdiff1d(np.arange(sp["CHAIN_A"][1], max(b for _, b, _ in sp.values())), sp["BEAD_1"][0] + np.arange(len(ways)))
+    stay = {"freezegrps": " ".join(n for n, _ in held), "freezedim": " ".join(d for _, d in held)} if held else {}
+    mdp = {"tc-grps": f"CHAIN_A {' '.join(names[k][0] for k in ways)} Rest", "tau-t": " ".join(["1.0"] + ["0.7"] * len(ways) + ["1.0"]), "ref-t": " ".join(["300"] * (len(ways) + 2)), "nsttcouple": 5, **stay}
+    return base(name, {**mdp, **more.pop("mdp", {})}, groups=groups, **more)
+
+
+@system
+def few_ways():
+    """Groups with two and three degrees of freedom: the thermostat adds up one or two squared random numbers."""
+    return few("few_ways", (2, 3), mdp={"comm-mode": "None", "nstcomm": 0})
+
+
+@system
+def one_way():
+    """A group with one degree of freedom: GROMACS stops at its first coupling, because it asks for a gamma distribution of order zero."""
+    return few("one_way", (1,), mdp={"comm-mode": "None", "nstcomm": 0}, expect="loud")
+
+
+@system
+def ten_beads():
+    """One bead of ten has a thermostat of its own: 2.7 degrees of freedom. GROMACS stops here as well; whoever rounds them to a whole number keeps the bead 11 % too hot."""
+    return alone("ten_beads", [(one("BEAD_A", "T0"), 1), (one("BEAD_B", "T3"), 9)], {"tc-grps": "BEAD_A BEAD_B", "tau-t": "0.5 1.0", "ref-t": "300 300", "nsttcouple": 5}, box=(4.0, 4.2, 4.4), expect="loud")
+
+
+@system
+def not_whole():
+    """A group of one bead that shares in the common motion that is taken away: 2.997 degrees of freedom. GROMACS stops, below three it wants whole numbers."""
+    return few("not_whole", (3,), expect="loud")
 
 
 @system
@@ -436,6 +511,13 @@ def intervals():
     return base("intervals", {"nstlist": 7, "nsttcouple": 3, "nstcomm": 6, "pcoupl": "C-rescale", **SEMI, "nstpcouple": 4})
 
 
+@system
+def far_ahead():
+    """A run that passes step 2,147,483,648, more than 32 bits can count: after 43 microseconds at 20 fs, a day or two for a small system. The intervals fit into 2^32, so an error there changes nothing but random numbers.
+    Its compressed frames hold a part of the beads only, ten times as exactly as usual."""
+    return base("far_ahead", {**MESH, "pcoupl": "C-rescale", **SEMI, "nsttcouple": 4, "nstpcouple": 8, "compressed-x-grps": "RING_1 ION_1", "compressed-x-precision": 10000}, late={"init-step": 2 ** 31 - 1})
+
+
 def every(name, mdp):
     """Coupling in every step. V79.1 draws the random numbers of 256 couplings at a time, so the 330 steps of these runs need two sets of them, and a run without output takes 300 steps in graphs over that border."""
     return System(name, np.array([2.9, 3.0, 3.1]), [(ring_1(T12), 3), (rod_1(T12, 5), 2)], types(12), fill=["T0", "T3"], ions=(6, 6), groups={"Rest": rest("RING_1")},
@@ -474,6 +556,21 @@ def gather(name, box, beads, ball, flow, mdp, kinds, fill, **more):
 def gather_beads():
     """A thin gas of beads of 0.3 nm that becomes a dense liquid."""
     return gather("gather_beads", [8.0, 8.1, 8.2], [("BEAD_3", "T0", 0.0, 1800)], 3.2, 0.27, {"dt": 0.01}, [(0.27, 1.5, 36.0)] + types(2), "T0", density=8.0)
+
+
+@system
+def gather_tug():
+    """The same with pulling, whose files hold means over seven and nine steps: a step that the engine does again when a list is full mustn't count twice there, nor stand there twice."""
+    s = {"start": "yes"}
+    coords = [("umbrella", "distance", "1 2", {**s, "init": 0.06, "k": 300}), ("umbrella", "direction", "3 4", {**s, "vec": "0 0.6 0.8", "init": -0.04, "rate": 0.003, "k": 250}), ("constant-force", "distance", "1 5", {**s, "k": 20}),
+              ("flat-bottom-high", "distance", "2 4", {**s, "init": 0.05, "k": 200})]
+    a = gather("gather_tug", [8.0, 8.1, 8.2], [("BEAD_3", "T0", 0.0, 1800)], 3.2, 0.27, {"dt": 0.01, **pulling([f"H{k}" for k in range(1, 6)], coords, pull_nstxout=7, pull_nstfout=9, pull_xout_average="yes",
+               pull_fout_average="yes")}, [(0.27, 1.5, 36.0)] + types(2), "T0", density=8.0)
+    first, last, _ = a.spans()["BEAD_3"]
+    far = np.linalg.norm(near(a.x[first:last] - np.diag(rows(a.H)) / 2, a.H), axis=1)
+    for k, i in enumerate(np.argsort(far)[[0, 3, 6, 9, 12]], 1):                          # near the middle, where everything goes
+        a.groups[f"H{k}"] = lambda sp, i=int(i): np.array([sp["BEAD_3"][0] + i])
+    return a
 
 
 def ions(name, **more):
@@ -755,6 +852,76 @@ def pull_prints():
     return a
 
 
+TUGS = {"T1": ("CHAIN_A", slice(4, 12)), "T2": ("SITES_1", [2]), "T3": ("SITES_1", [4]), "T4": ("RING_1", slice(0, 4)), "T5": ("SITES_1", [0]), "T6": ("ROD_1", [3]), "T7": ("CHAIN_A", [0]), "T8": ("SITES_1", [1]),
+        "T9": ("RING_1", slice(0, 4)), "T10": ("ROD_1", [0]), "T11": ("RING_1", [3]), "T12": ("BEAD_1", None)}
+TUG_SITES = {**TUGS, "T2": ("SITES_1", [8]), "T3": ("SITES_1", [9]), "T4": ("RING_1", None), "T5": ("SITES_1", [16]), "T6": ("SITES_1", [11]), "T7": ("SITES_1", [14]), "T8": ("SITES_1", [10]), "T9": ("RING_1", None),
+             "T10": ("SITES_1", [6]), "T11": ("RING_1", [4])}
+PARTNERS = {"T2": "T1", "T3": "T1", "T4": "T1", "T5": "T4", "T7": "T4", "T8": "T1", "T9": "T2", "T10": "T9", "T11": "T3", "T12": "T11"}
+
+
+def tugging(fifth, weights="1 2 0.5 1"):
+    """Eight coordinates without angles and cylinders. fifth: the geometry of the last but two, since GROMACS wants a fixed box for direction-periodic."""
+    s = {"start": "yes"}
+    names = [f"T{k}" for k in range(1, 13)]
+    names[8] = {"name": "T9", "weights": weights}
+    return pulling(names, [("umbrella", "distance", "1 2", {**s, "init": 0.06, "k": 400}), ("umbrella", "direction", "1 3", {**s, "vec": "1 0.3 -0.2", "init": -0.05, "k": 350}),
+                           ("constant-force", "distance", "4 5", {**s, "k": 30}), ("umbrella", "distance", "0 6", {**s, "origin": "3.1 2.9 3.3", "init": 0.08, "k": 300}),
+                           ("flat-bottom-high", "distance", "4 7", {**s, "init": 0.08, "k": 330}), ("umbrella", fifth, "1 8", {**s, "vec": "0 0 1", "init": 0.05, "rate": 0.002, "k": 260}),
+                           ("umbrella", "distance", "9 10", {**s, "dim": "Y N Y", "init": 0.05, "k": 380}), ("constant-force", "direction", "11 12", {**s, "vec": "0.2 1 0.4", "k": 25})])
+
+
+def tied(a, tugs):
+    """The groups of tugging(), each from the molecule that is nearest to its partner: grompp refuses distances of more than 0.49 of the box. No bead in two groups."""
+    sp, at, taken = a.spans(), {}, set()
+    for g, (name, pick) in tugs.items():
+        size = (sp[name][1] - sp[name][0]) // sp[name][2]
+        where = at[PARTNERS[g]] if g in PARTNERS else np.array([3.1, 2.9, 3.3])
+        far = {k: np.linalg.norm(near(a.x[mol(name, k, pick)(sp)].mean(0) - where, a.H)) for k in range(size) if (name, k) not in taken or name == "SITES_1"}
+        k = min(far, key=far.get)
+        at[g], a.groups[g] = a.x[mol(name, k, pick)(sp)].mean(0), mol(name, k, pick)
+        taken.add((name, k))
+    return a
+
+
+@system
+def tug():
+    """Pulling as V79.1 takes it into the launch that moves the beads: at most eight coordinates, no angles, no cylinders, no virtual sites, no bead in two groups. The ordinary window (umbrella) has only one.
+    The lines in its files are means over three and four steps."""
+    means = {"pull-nstxout": 3, "pull-nstfout": 4, "pull-xout-average": "yes", "pull-fout-average": "yes"}
+    return tied(base("tug", {"pcoupl": "C-rescale", **ISO, **tugging("direction"), **means}), TUGS)
+
+
+CENTRES = """UNITS LENGTH=nm ENERGY=kj/mol TIME=ps
+s: CENTER ATOMS={four} WEIGHTS=1,2,3,1.5
+q: CENTER ATOMS={frame}
+m: COM ATOMS={ring}
+v: CENTER ATOMS={lone}
+c1: COM ATOMS={one}
+d: DISTANCE ATOMS=c1,s
+e: DISTANCE ATOMS=m,q
+f: DISTANCE ATOMS=v,c1
+g: GYRATION TYPE=RADIUS ATOMS={frame}
+a: ANGLE ATOMS=s,c1,q
+r: RESTRAINT ARG=d,e,f,g AT=0.5,0.5,0.5,0.4 KAPPA=40,60,50,400
+h: METAD ARG=a PACE=2 HEIGHT=1.0 SIGMA=0.2 FILE=HILLS
+PRINT STRIDE=1 ARG=* FILE=COLVAR FMT=%14.8f
+"""
+
+
+@system
+def tug_bias():
+    """The same with PLUMED: centres and a gyration tensor, and no sums over contacts beside them. Then V79.1 takes these forces into the launch that moves the beads, too. Some beads get both, and forces of sites."""
+    return tied(biased("tug_bias", CENTRES, tugging("direction-periodic"), four=beads("SITES_1", 0, [0, 1, 3, 4]), frame=beads("SITES_1", 1, slice(0, 5)), lone=beads("RING_1", 1, [3])), TUGS)
+
+
+@system
+def tug_sites():
+    """The same with virtual sites of every kind in the groups of the pulling and of PLUMED. A site has no mass and isn't moved by itself: the force on it has to reach the beads that it is made of, so it mustn't come
+    later than the step that hands these forces on. Two groups have a site in them that counts nothing, because their centre goes by mass."""
+    return tied(biased("tug_sites", CENTRES, {"pcoupl": "C-rescale", **SEMI, **tugging("direction", "1 2 0.5 1 3")}, four=beads("SITES_1", 0, [6, 9, 11, 16]), frame=beads("SITES_1", 1), lone=beads("RING_1", 1, [4])),
+                TUG_SITES)
+
+
 @system
 def pull_turns():
     """Two dihedrals whose references turn by 94 degrees forward and by 62 degrees backward in each step, so that they are many turns away from the molecules soon. The force has to follow from the angle between
@@ -786,6 +953,21 @@ def pull_plate():
     return System("pull_plate", np.array([7.0, 7.0, 7.8]), parts, types(12), fill=["T0", "T3"], ions=(20, 20),
                   mdp={"pcoupl": "C-rescale", **SEMI, **pulling(names, coords, pull_cylinder_r=1.6, pull_pbc_ref_prev_step_com="yes")},
                   groups={"P2": mol("CHAIN_A", 1), "P3": mol("CHAIN_A", 3), "P4": mol("RING_1", 0)})
+
+
+@system
+def umbrella():
+    """A window of umbrella sampling as people run it every day: one molecule held at its height above a plate, reference at rest, mesh, membrane coupling, a line of the pulling now and then. The other systems with
+    pulling don't last: they have to stop when a distance passes 0.49 of the box. This one gets a SIGTERM, too: with -deffnm alone, as in our job files, GROMACS refuses to append to the files of the pulling, so
+    until 26 December 2026 such a run ended with an error when the launcher started it again, and no test had ever done that."""
+    parts = [(slab_1(T12, (14, 14), 0.5, k=150.0), 1), (chain_a(T12), 4), (ring_1(T12, charged=True), 5)]
+    a = System("umbrella", np.array([7.0, 7.0, 9.6]), parts, types(12), fill=["T0", "T3"], ions=(20, 20),
+               mdp={**MESH, "pcoupl": "C-rescale", **SEMI, **pulling([{"name": "SLAB_1", "pbcatom": 106}, "HELD"], [("umbrella", "distance", "1 2", {"dim": "N N Y", "start": "yes", "k": 1000})],
+                                                                     pull_nstxout=10, pull_nstfout=10, pull_pbc_ref_prev_step_com="yes")})
+    sp, plate = a.spans(), a.x[a.spans()["SLAB_1"][0] :][:196].mean(0)
+    far = [abs(near(a.x[mol("CHAIN_A", k)(sp)].mean(0) - plate, a.H)[2]) for k in range(4)]
+    a.groups["HELD"] = mol("CHAIN_A", int(np.argmin(np.abs(np.array(far) - 2.2))))                  # neither in the plate nor near half of the box
+    return a
 
 
 @system

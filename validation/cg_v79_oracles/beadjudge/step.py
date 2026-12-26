@@ -219,6 +219,8 @@ class Stepper:
                     work += (lam[g] ** 2 - 1.0) * k
                     continue
                 c = math.exp(-dtc / tau) if tau / dtc > 0.1 else 0.0
+                if nf < 3.0001 and abs(nf - round(nf)) > 1e-4:
+                    raise PhysicsError(f"a temperature group with {nf:.5g} degrees of freedom: below three GROMACS takes only whole numbers of them and stops, so there is no right answer")
                 r1, sn = noise.thermostat(nf, s, self.r.ld_seed, self.real)
                 new = k + (1 - c) * (ref * (sn + r1 * r1) / nf - k) + 2 * r1 * math.sqrt(k * ref / nf * (1 - c) * c)
                 lam[g] = math.sqrt(max(new, 0.0) / k)
