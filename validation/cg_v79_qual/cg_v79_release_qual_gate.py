@@ -17,10 +17,10 @@ RELEASE is a folder:
     long/CARD.json            long_runs.py: runs that only look for rare faults, cases with "tpr_sha256", "stops", and the lines GMX5X_PATH, GMX5X_PATH_END and
                               GMX5X_NATIVE complete of all starts as "path", "path_end" and "complete"
     speed/CARD.json           paired timing against the last release
-    speed/CARD.classic.json   the same with GMX5X_LOOP=classic, for the boxes named under safer_loop
-    speed/CARD.repeats.json   boxes timed again because the rounds of one engine differed by more than 1 % (also CARD.classic.repeats.json)
+    speed/CARD.repeats.json   boxes timed again because the rounds of one engine differed by more than 1 %
     workflow/CARD.json        qualify.py: whole workflows of all archetypes
     plumed/CARD.json          plumed_kit.py check: "plumed" {"version", "libtorch"}, cases with "script_sha256", "path_end" (one line per start) and "checks" {name: {"value", "limit"}}
+                              "variables" is what the engine says about PLUMED, one line per start; the numbers on_card and network come from it and from PLUMED's own log
     refusals/*.json           inputs that the engine has to refuse: "tpr_sha256", "exit_code", "reason", "files_written"
     mutations/*.json          planted errors: {name: {"detected": true}}
 
@@ -36,14 +36,16 @@ Rules
   - A run without the engine's closing line fails: if mdrun quietly fell back to GROMACS's own loop, all numbers would be right.
   - After a flag the universal loop repeats the same steps. If the flag doesn't come again, the loop goes on and counts a fault of the card (card_faults); the flags stay 0x0. A race between our own kernels
     looks the same, so a test with such a fault fails. If it comes again on another card, the program is wrong. V78's loop repeats nothing and doesn't have this field.
+  - From V79.1 on PLUMED leaves centres, gyration tensors and contacts to the card, and it calculates simple networks without LibTorch. All numbers would be right, too, if it had done neither. So every PLUMED case
+    says who calculated its variables (on_card, network), and those with something on the card are there a second time as NAME.cpu, run as V79.0 did.
   - Rare faults only show up in long runs. gate_spec.json says how many searches they need in boxes like those in which V77's charge lists failed (long_run). Only runs count in which the universal
     loop used the mesh and lists of charges: V78's loop, the direct sum and all pairs without lists (up to 384 charges) would test something else. A stop fails the release wherever it happens.
     If a flag comes back even with fresh tables, the loop makes new lists with more room and goes on with flags=0x0 card_faults=0. A sort that fails each time from the same state would end like that,
     and a mix-up that fills no list shows at most as a warning. So the long runs may have neither warnings nor new lists of this kind (new_plans). Those for a box that has changed its size (new_boxes) are harmless.
     Charges that crowd together after the start fill a list, too (HELD_22, 2026-12-25). Then NEON may accept the new lists of this one run by a ruling, if a count of the partners from the positions alone
     shows the crowding. The searches of such a run don't count.
-  - GMX5X_LOOP=auto leaves V78's loop where its lists could run full, and V79's own loop can be slower. For boxes of V78's benchmark that gate_spec.json names (safer_loop) the floor of the speed counts for the
-    run with GMX5X_LOOP=classic; the speed with auto has to be there as well and is printed beside it (NEON, 2026-12-25). In any other box a slower auto fails.
+  - GMX5X_LOOP=auto leaves V78's loop where its lists could run full. V79's own loop has to reach the floor of the speed there, too. V79.0 had an exception for W3_POPG_pme, which ended with V79.1
+    (NEON, 2026-12-26). In the mean of a card such a box counts as 1.00 at most: a gain there must not hide a loss in the others.
   - If a box was timed again, all rounds of both timings count, by their median. Which boxes are timed again depends on the scatter of either engine, never on who was faster.
   - A failed number may be accepted by a ruling in release.json: {"check": exact name, "by": who, "why": reason}. It stays visible in the verdict.
 """
@@ -110,6 +112,24 @@ def must_be_refused(case):
 
 def path_line(text):
     return dict(re.findall(r"(\w+)=(\S+)", text or ""))
+
+
+def crowded(line):
+    """One line GMX5X_NEW_PLAN, which V79.1 writes for each list that was full. Beads or charges have really crowded together, and the card hasn't just miscounted, if the planner would give the old lists more room today
+    (asks), without any extra (room=1), and the host counts more partners from the positions alone than when the old plan was made. What the new plan has (new) says nothing: a shorter cutoff needs fewer rows, and
+    slots, groups and columns are what one block of the card holds. If a number is missing (no memory for the trial, charge_other), a ruling has to decide."""
+    q = path_line(line)
+    try:
+        return float(q["room"]) == 1 and min(int(q["used"]), int(q["asks"])) > int(q["old"]) and int(q["partners"]) > int(q["partners_old"]) > 0
+    except (KeyError, ValueError):
+        return False
+
+
+def explained(case):
+    """Whether every full list of a long run has such lines, and all of them are fine. False if no list was full, and for RC1, which doesn't write them."""
+    lines, ends = case.get("new_plans", []), [path_line(q).get("new_plans", "") for q in case["path_end"]]
+    steps = {path_line(q).get("step") for q in lines}
+    return bool(lines) and all(q.isdigit() for q in ends) and len(steps) == max(len(case.get("full_lists", [])), sum(map(int, ends))) and all(crowded(q) for q in lines)
 
 
 def counted_searches(case, box, want):
@@ -339,7 +359,11 @@ class Gate:
                 self.tell(f"long/{card}/{name}: stops", c.get("stops") == 0, f"{c.get('stops')} stops")
                 plans, warnings = ([path_line(q).get(k) for q in c.get(part) or []] for part, k in (("path_end", "new_plans"), ("complete", "warnings")))
                 full = c.get("full_lists", [])                                                          # also those of an earlier part of the run, whose closing lines a restart has cut off
-                self.tell(f"long/{card}/{name}: lists", set(plans) == {"0"} and not full, f"new lists {plans}" + (f", {'; '.join(full)}" if full else ""))
+                fine = explained(c)
+                self.tell(f"long/{card}/{name}: lists", (set(plans) == {"0"} and not full and not c.get("new_plans")) or fine, f"new lists {plans}" + "".join(f"; {q}" for q in (*full, *c.get("new_plans", []))))
+                if fine:
+                    self.lines.append(f"long runs  {card}/{name}: beads or charges had crowded together, new plans in step " + ", ".join(
+                        f"{q['step']} ({q['partners_old']} -> {q['partners']} partners)" for q in map(path_line, c["new_plans"])))
                 self.tell(f"long/{card}/{name}: warnings", len(plans) == len(warnings) and set(warnings) == {"0"}, f"warnings {warnings}")
                 searches += counted_searches(c, self.features.get(c.get("tpr_sha256"), {}), want)
             total += searches
@@ -350,8 +374,8 @@ class Gate:
     def own_loop(self, row):
         return any(path_line(leg["path_end"]).get("loop") == "universal" for leg in row["variants"][self.engine]["leg_metas"])
 
-    def timed(self, got, receipt, name, last, asked="auto"):
-        """How many times as fast as the last release this engine is in one box. None: nothing to compare. asked: the setting of GMX5X_LOOP that the receipt has to show."""
+    def timed(self, got, receipt, name, last):
+        """How many times as fast as the last release this engine is in one box. None: nothing to compare."""
         news, olds = [], []
         for part in (receipt, f"{receipt}.repeats"):
             where, row = f"speed/{part}/{name}", next((q for q in got.get(part, {"rows": []})["rows"] if q["id"] == name), None)
@@ -364,7 +388,7 @@ class Gate:
                 self.chain(f"{where}/{leg['round']}-{leg['leg']}", leg["path_end"])
             if self.engine in self.spec["speed"]["names_loop"]:
                 said = sorted({path_line(leg.get("route_line")).get("asked", "nothing") for leg in new["leg_metas"]})
-                self.tell(f"{where}: GMX5X_LOOP", said == [asked], f"asked for {' and '.join(said) or 'nothing'}, it has to be {asked}")
+                self.tell(f"{where}: GMX5X_LOOP", said == ["auto"], f"asked for {' and '.join(said) or 'nothing'}, it has to be auto")
             if not old or not row.get("compare", True):
                 return None
             news.append(new)
@@ -379,29 +403,24 @@ class Gate:
         for card, r in got.items():
             self.image(f"speed/{card}", r)
             if "." in card:                                    # read together with the main receipt of the card
-                self.tell(f"speed/{card}: name", card.split(".", 1)[1] in ("classic", "repeats", "classic.repeats") and card.split(".")[0] in got, "nothing reads a receipt with this name")
+                self.tell(f"speed/{card}: name", card.split(".", 1)[1] == "repeats" and card.split(".")[0] in got, "nothing reads a receipt with this name")
                 continue
-            ratios, beside, same, twice = {}, "", set(), {row["id"] for q in (f"{card}.repeats", f"{card}.classic.repeats") for row in got.get(q, {"rows": []})["rows"]}
+            ratios, own, twice = {}, set(), {row["id"] for row in got.get(f"{card}.repeats", {"rows": []})["rows"]}
             for row in r["rows"]:
                 name, where = row["id"], f"speed/{card}/{row['id']}"
                 ratio = self.timed(got, card, name, last)
-                if ratio and name in want["safer_loop"] and self.own_loop(row):
-                    beside += f", {name} with auto {ratio:.2f}"
-                    where = f"speed/{card}.classic/{name}"
-                    row = next((q for q in got.get(f"{card}.classic", {"rows": []})["rows"] if q["id"] == name), None)
-                    ratio = self.timed(got, f"{card}.classic", name, last, "classic")
-                    self.tell(f"{where}: loop", ratio and not self.own_loop(row), f"this has to be a run in the loop of {last}, next to {last} itself")
                 if ratio:
                     ratios[name] = ratio
                     self.tell(where, ratio >= want["each_row"], f"{ratio:.3f} times the speed of {last}, at least {want['each_row']}")
-                    if self.engine in want["names_loop"] and not self.own_loop(row):          # the loop of the last release, same code: it can't be much faster either. That is noise, and noise can also hide a loss
-                        same.add(name)
+                    if self.engine not in want["names_loop"] or self.own_loop(row):
+                        own.add(name)
+                    else:                                      # the loop of the last release, same code: it can't be much faster either. That is noise, and noise can also hide a loss
                         self.tell(f"{where}: noise", ratio <= 1 / want["each_row"], f"{ratio:.3f} times the speed of the same loop in {last}, at most {1 / want['each_row']:.3f}: too noisy, time it again")
             if self.tell(f"speed/{card}: rows compared", len(ratios) >= want["rows"], f"{len(ratios)} of {want['rows']}"):
-                mean = math.exp(sum(map(math.log, ratios.values())) / len(ratios))
+                mean = math.exp(sum(math.log(min(q, 1) if name in own else q) for name, q in ratios.items()) / len(ratios))
                 self.tell(f"speed/{card}: mean", mean >= want["card_mean"], f"{mean:.3f}, at least {want['card_mean']}")
-                if same == set(ratios):
-                    self.tell(f"speed/{card}: mean, noise", mean <= 1 / want["card_mean"], f"{mean:.3f} with the same loop everywhere, at most {1 / want['card_mean']:.3f}: too noisy, time it again")
+                self.tell(f"speed/{card}: mean, noise", mean <= 1 / want["card_mean"], f"{mean:.3f}, at most {1 / want['card_mean']:.3f}: too noisy, time it again")
+                beside = f", own loop, at most 1 in the mean: {', '.join(f'{q} {ratios[q]:.3f}' for q in sorted(own))}" if own else ""
                 beside += f", timed again: {', '.join(sorted(twice))}" if twice else ""
                 self.lines.append(f"speed      {card:9s} {len(ratios)} systems, {mean:.3f} times {last} (slowest {min(ratios.values()):.3f}){beside}")
         self.known("speed", got, lambda r: {row["id"] for row in r["rows"]})

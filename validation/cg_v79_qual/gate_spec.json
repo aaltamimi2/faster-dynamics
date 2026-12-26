@@ -60,17 +60,13 @@
   "searches": 5000000
  },
  "speed": {
-  "_about": "systems that the last release can run, too: speed new/old. Repeats differ by 1 to 2 %. Limits by NEON on 2026-12-25, before any timing of V79's RC1, for the 12 boxes of the V78 benchmark. Where this engine runs the loop of the last release, which is the same code, 1/limit is the highest value: a timing that shows more is noise, and noise can also hide a loss. card_mean: at 1.00 an equally fast engine would fail on every second card. names_loop: engines whose receipts have to show the GMX5X_ROUTE line",
+  "_about": "systems that the last release can run, too: speed new/old. Repeats differ by 1 to 2 %. Limits by NEON on 2026-12-25, before any timing of V79's RC1, for the 12 boxes of the V78 benchmark. Where this engine runs the loop of the last release, which is the same code, 1/limit is the highest value: a timing that shows more is noise, and noise can also hide a loss. card_mean: at 1.00 an equally fast engine would fail on every second card. A box in this engine's own loop counts as 1.00 at most in this mean (since V79.1): a gain there must not hide a loss in the others. names_loop: engines whose receipts have to show the GMX5X_ROUTE line",
   "names_loop": [
    "v79"
   ],
   "rows": 12,
   "each_row": 0.98,
-  "card_mean": 0.995,
-  "_safer_loop": "boxes that auto takes away from V78's loop for safety: there the floor counts for GMX5X_LOOP=classic (speed/CARD.classic.json)",
-  "safer_loop": {
-   "W3_POPG_pme": "8.34 nm high with pressure coupling, V78's bricks need 8.4 nm on cards with 76 SMs or more and 10.5 nm on those with 48 or 56"
-  }
+  "card_mean": 0.995
  },
  "workflow": {
   "cards": [
@@ -97,7 +93,7 @@
   "_about": "cards: one of A|B is enough, both run the kernels of sm_89. Receipts come from qualify.py check: 10 ns of every box (200 ns of TINY_1 and TINY_2) with SIGTERM, restart and extension, averages against stock."
  },
  "plumed": {
-  "_about": "Engine with PLUMED. Receipts come from plumed_kit.py check. Every case needs these numbers; ceilings are the widest limits that a receipt may use.",
+  "_about": "Engine with PLUMED. Receipts come from plumed_kit.py check. Every case needs these numbers; ceilings are the widest limits that a receipt may use. From V79.1 on PLUMED leaves centres, gyration tensors and contacts to the card, and it calculates networks without LibTorch. on_card and network say that it really did; the cases NAME.cpu run as V79.0 did",
   "engines": [
    "v79"
   ],
@@ -121,117 +117,31 @@
    "pressure": 0.1,
    "exit_code": 0,
    "overrun": 1,
-   "card_faults": 0
+   "card_faults": 0,
+   "on_card": 0,
+   "network": 0
   },
   "cases": {
-   "metad_2d": [
-    "colvar",
-    "bias",
-    "hills",
-    "lost_lines",
-    "lost_hills",
-    "bias_force",
-    "relF",
-    "virial",
-    "pressure",
-    "card_faults"
-   ],
-   "wt_metad_walkers": [
-    "colvar",
-    "bias",
-    "hills",
-    "lost_lines",
-    "lost_hills",
-    "bias_force",
-    "relF",
-    "card_faults"
-   ],
-   "ml_cv_walls": [
-    "colvar",
-    "bias",
-    "hills",
-    "lost_lines",
-    "lost_hills",
-    "bias_force",
-    "relF",
-    "virial",
-    "card_faults"
-   ],
-   "opes": [
-    "colvar",
-    "bias",
-    "hills",
-    "lost_lines",
-    "lost_hills",
-    "bias_force",
-    "relF",
-    "card_faults"
-   ],
-   "npt_bias_virial": [
-    "colvar",
-    "bias",
-    "bias_force",
-    "relF",
-    "virial",
-    "pressure",
-    "card_faults"
-   ],
-   "npt_tilted": [
-    "colvar",
-    "bias",
-    "bias_force",
-    "relF",
-    "virial",
-    "pressure",
-    "card_faults"
-   ],
-   "volume_bias": [
-    "colvar",
-    "bias",
-    "relF",
-    "virial",
-    "pressure",
-    "card_faults"
-   ],
-   "energy_cv": [
-    "colvar",
-    "bias",
-    "bias_force",
-    "relF",
-    "virial",
-    "pressure",
-    "card_faults"
-   ],
-   "sparse_steps": [
-    "colvar",
-    "bias",
-    "bias_force",
-    "relF",
-    "lost_lines",
-    "card_faults"
-   ],
-   "bias_on_sites": [
-    "colvar",
-    "bias",
-    "bias_force",
-    "relF",
-    "card_faults"
-   ],
-   "stop_and_resume": [
-    "colvar",
-    "bias",
-    "hills",
-    "lost_lines",
-    "lost_hills",
-    "exit_code",
-    "card_faults"
-   ],
-   "stop_flag": [
-    "colvar",
-    "exit_code",
-    "overrun",
-    "card_faults"
-   ]
+   "metad_2d": ["colvar", "bias", "hills", "lost_lines", "lost_hills", "bias_force", "relF", "virial", "pressure", "card_faults", "on_card"],
+   "wt_metad_walkers": ["colvar", "bias", "hills", "lost_lines", "lost_hills", "bias_force", "relF", "card_faults", "on_card"],
+   "ml_cv_walls": ["colvar", "bias", "hills", "lost_lines", "lost_hills", "bias_force", "relF", "virial", "card_faults", "on_card", "network"],
+   "opes": ["colvar", "bias", "hills", "lost_lines", "lost_hills", "bias_force", "relF", "card_faults", "on_card"],
+   "npt_bias_virial": ["colvar", "bias", "bias_force", "relF", "virial", "pressure", "card_faults", "on_card"],
+   "npt_tilted": ["colvar", "bias", "bias_force", "relF", "virial", "pressure", "card_faults", "on_card"],
+   "volume_bias": ["colvar", "bias", "relF", "virial", "pressure", "card_faults", "on_card"],
+   "energy_cv": ["colvar", "bias", "bias_force", "relF", "virial", "pressure", "card_faults", "on_card"],
+   "sparse_steps": ["colvar", "bias", "bias_force", "relF", "lost_lines", "card_faults", "on_card"],
+   "bias_on_sites": ["colvar", "bias", "bias_force", "relF", "card_faults", "on_card"],
+   "stop_and_resume": ["colvar", "bias", "hills", "lost_lines", "lost_hills", "exit_code", "card_faults", "on_card"],
+   "stop_flag": ["colvar", "exit_code", "overrun", "card_faults", "on_card"],
+   "metad_2d.cpu": ["colvar", "bias", "hills", "lost_lines", "lost_hills", "bias_force", "relF", "virial", "pressure", "card_faults", "on_card"],
+   "wt_metad_walkers.cpu": ["colvar", "bias", "hills", "lost_lines", "lost_hills", "bias_force", "relF", "card_faults", "on_card"],
+   "ml_cv_walls.cpu": ["colvar", "bias", "hills", "lost_lines", "lost_hills", "bias_force", "relF", "virial", "card_faults", "on_card", "network"],
+   "opes.cpu": ["colvar", "bias", "hills", "lost_lines", "lost_hills", "bias_force", "relF", "card_faults", "on_card"],
+   "npt_bias_virial.cpu": ["colvar", "bias", "bias_force", "relF", "virial", "pressure", "card_faults", "on_card"],
+   "sparse_steps.cpu": ["colvar", "bias", "bias_force", "relF", "lost_lines", "card_faults", "on_card"],
+   "stop_and_resume.cpu": ["colvar", "bias", "hills", "lost_lines", "lost_hills", "exit_code", "card_faults", "on_card"],
+   "stop_flag.cpu": ["colvar", "exit_code", "overrun", "card_faults", "on_card"]
   },
   "features": [
    "plumed_COM",

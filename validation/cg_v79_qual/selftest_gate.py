@@ -222,6 +222,10 @@ PLANTED = [      # what is wrong, file, place in it, new value (None = delete), 
     ("hills lost at a restart", "plumed/v100.json", ("cases", "stop_and_resume", "checks", "lost_hills", "value"), 1, "plumed/v100/stop_and_resume/checks/lost_hills"),
     ("limit for lost hills opened", "plumed/v100.json", ("cases", "stop_and_resume", "checks", "lost_hills", "limit"), 2, "is wider than"),
     ("PLUMED run falls back to the CPU", "plumed/v100.json", ("cases", "ml_cv_walls", "path_end"), END.replace("fallbacks=0", "fallbacks=1"), "plumed/v100/ml_cv_walls: path"),
+    ("PLUMED kept its variables although the card could have them", "plumed/v100.json", ("cases", "metad_2d", "checks", "on_card", "value"), 1, "plumed/v100/metad_2d/checks/on_card"),
+    ("nobody has looked who calculated the variables", "plumed/v100.json", ("cases", "opes", "checks", "on_card"), None, "plumed/v100/opes: complete"),
+    ("network in LibTorch", "plumed/v100.json", ("cases", "ml_cv_walls", "checks", "network", "value"), 1, "plumed/v100/ml_cv_walls/checks/network"),
+    ("no run with all variables on the CPU", "plumed/v100.json", ("cases", "metad_2d.cpu"), None, "plumed/v100: all cases"),
     ("PLUMED action that no script has", "census/scripts.json", ("s0.dat", "features"), [], "coverage: " + SPEC["plumed"]["features"][0]),
     ("judge blind to a planted error", "mutations/judge.json", ("lost pair", "detected"), False, "mutations/judge/lost pair"),
     ("no mutation tests", "mutations/judge.json", ("wrong sign",), None, None),
@@ -269,33 +273,30 @@ def main():
             code, text = gate(r, previous=None if other == "sff_ada" else never)
             lines = [line for line in text.splitlines() if line.startswith("FAIL")]
             test(f"{kind} receipt of {other or 'no card'} instead of the RTX 4080", (code == 0 and not lines) if other == "sff_ada" else (code == 1 and len(lines) == 1 and f"{kind}/rtx4080|sff_ada: receipt" in lines[0]), text)
-    box = next(iter(SPEC["speed"]["safer_loop"]))                                      # auto takes V79's own loop there: slower, but the lists can't run full
+    box = "W3_POPG_pme"                                                                # auto takes V79's own loop there. For V79.0 the speed in V78's loop counted instead, for V79.1 nothing does (NEON, 2026-12-26)
     timing = lambda us, end, route=AUTO: {"us_per_step_med": us, "leg_metas": [{"round": 0, "leg": "long", "path_end": end, "route_line": route}]}
 
-    def slower_box(name, now=CLASSIC, us=20.0, drop=None, route=BY_HAND):
-        q = release()
+    def own_loop_box(us, others=20.0, beside=False):
+        """V79's own loop in one box, V78's in all others; time per step, V78 needs 20. beside: with a timing in V78's loop as for V79.0."""
+        q, before = release(), last_release()
         for c in CARDS:
-            q[f"speed/{c}.json"]["rows"][3] = {"id": name, "variants": {"v79": timing(27.0, END), "v78": timing(20.0, CLASSIC)}}
-            q[f"speed/{c}.classic.json"] = {"sifs": q[f"speed/{c}.json"]["sifs"], "rows": [{"id": name, "variants": {"v79": timing(us, now, route), "v78": timing(20.0, CLASSIC)}}]}
-        if drop == "classic":
-            del q["speed/a100.classic.json"]
-        if drop == "auto":                                                            # the run in V78's loop alone: nobody would see how slow auto is
-            q["speed/a100.json"]["rows"][3] = q["speed/a100.classic.json"]["rows"][0]
-        before = last_release()
-        for c in CARDS:
-            before[f"speed/{c}.json"]["rows"][3]["id"] = name
+            r = q[f"speed/{c}.json"]
+            for row in r["rows"]:
+                row["variants"] = {"v79": timing(others, CLASSIC), "v78": timing(20.0, CLASSIC)}
+            r["rows"][3] = {"id": box, "variants": {"v79": timing(us, END), "v78": timing(20.0, CLASSIC)}}
+            before[f"speed/{c}.json"]["rows"][3]["id"] = box
+            if beside:
+                q[f"speed/{c}.classic.json"] = {"sifs": r["sifs"], "rows": [{"id": box, "variants": {"v79": timing(20.0, CLASSIC, BY_HAND), "v78": timing(20.0, CLASSIC)}}]}
         return gate(q, previous=before)
-    code, text = slower_box(box)
-    test("auto is slower for safety, V78's loop is as fast as before", code == 0 and f"{box} with auto 0.74" in text, text)
-    for name, need, how in (("the same without the run in V78's loop", f"speed/a100.classic/{box}: measured", {"drop": "classic"}), ("the same without the run with auto", f"speed/a100/{box}: GMX5X_LOOP", {"drop": "auto"}), ("the same, that run took V79's loop as well", f"speed/a100.classic/{box}: loop", {"now": END}), ("the same, that run was a second one with auto", f"speed/a100.classic/{box}: GMX5X_LOOP", {"now": END, "route": AUTO}),
-                            ("the same, V78's loop is slower", f"speed/a100.classic/{box}: 0.952 times", {"us": 21.0}), ("the same, V78's loop ended with a flag", f"speed/a100.classic/{box}/0-long: path", {"now": CLASSIC.replace("0x0", "0x4")})):
-        code, text = slower_box(box, **how)
-        test(name, code == 1 and any(line.startswith("FAIL") and need in line for line in text.splitlines()), text)
-    code, text = slower_box("R03")
-    test("auto is slower in a box that nobody has named", code == 1 and "speed/a100/R03: 0.741 times" in text, text)
+    for name, need, how in (("V79's own loop is 1.5 % slower in W3_POPG_pme", None, {"us": 20.3}), ("V79's own loop is 2.4 % slower there", f"speed/a100/{box}: 0.976 times", {"us": 20.5}),
+                            ("V79's own loop is much slower there, V78's isn't", f"speed/a100/{box}: 0.741 times", {"us": 27.0, "beside": True}), ("a timing in V78's loop beside the one with auto", "speed/a100.classic: name", {"us": 20.0, "beside": True}),
+                            ("V79's own loop is 30 % faster there", None, {"us": 15.4}), ("the same hides that all other boxes are 0.8 % slower", "speed/a100: mean: 0.993", {"us": 15.4, "others": 20.16})):
+        code, text = own_loop_box(**how)
+        lines = [line for line in text.splitlines() if line.startswith("FAIL")]
+        test(name, any(need in line for line in lines) and code == 1 if need else code == 0 and not lines and f"{box} {20 / how['us']:.3f}" in text, text)
     for name, faster, rows, end, need in (("one box 3 % faster in the loop of V78: that is noise", 1.03, 1, CLASSIC, "speed/a100/R00: noise"), ("one box 1.9 % faster in the loop of V78", 1.019, 1, CLASSIC, None),
                                           ("one box 3 % faster in V79's own loop", 1.03, 1, END, None), ("all boxes 0.8 % faster in the loop of V78: noise", 1.008, 12, CLASSIC, "speed/a100: mean, noise"),
-                                          ("all boxes 0.4 % faster in the loop of V78", 1.004, 12, CLASSIC, None), ("all boxes 0.8 % faster, one of them in V79's own loop", 1.008, 11, CLASSIC, None)):
+                                          ("all boxes 0.4 % faster in the loop of V78", 1.004, 12, CLASSIC, None), ("eleven boxes 0.8 % faster in the loop of V78, one runs in V79's own", 1.008, 11, CLASSIC, "speed/a100: mean, noise")):
         r = release()
         for i in range(rows):
             r["speed/a100.json"]["rows"][i]["variants"] = {"v79": timing(20.0, end), "v78": timing(20.0 * faster, CLASSIC)}
@@ -399,6 +400,21 @@ def main():
         code, text = gate(r)
         test(f"{what} of a long run can't be ruled away", code == 1 and f"FAIL   long/a100/b: {name}" in text, text)
         b[key] = good
+    line = "GMX5X_NEW_PLAN step=7 full=charge_rows used=41 old=40 new=48 asks=64 room=1 rc_old=4.500 rc=3.600 radius_old=4.555 partners=347 partners_old=183"      # V79.1 says why a list was full
+    r["release.json"]["rulings"] = []
+    b["full_lists"] = ["GMX5X_V79 step 7: in step 7 the charge lists are full"]
+    for what, lines, good in (("charges that had crowded together", [line], True), ("fewer rows with a shorter cutoff", [line.replace("new=48", "new=32")], True), ("no lists of this kind any more", [line.replace("new=48", "new=none")], True),
+                              ("two lists full in the same step", [line, line.replace("charge_rows", "charge_slots").replace("new=48", "new=40")], True), ("no line about it", [], False),
+                              ("more room than the positions ask for", [line.replace("room=1", "room=1.5")], False), ("the planner would give no more room today", [line.replace("asks=64", "asks=40")], False),
+                              ("nobody knows what the planner would give", [line.replace(" asks=64", "")], False), ("as many partners as before", [line.replace("partners=347", "partners=183")], False),
+                              ("nobody knows the partners of before", [line.split(" partners_old")[0]], False), ("no count of the partners of before", [line.replace("partners_old=183", "partners_old=0")], False),
+                              ("a list that wasn't full", [line.replace("used=41", "used=40")], False), ("one of two lines is wrong", [line, line.replace("charge_rows", "lj_rows").replace("asks=64", "asks=40")], False),
+                              ("a full list in another step without a line", [line, None], False)):
+        b["new_plans"], b["full_lists"][1:] = [q for q in lines if q], ["GMX5X_V79 step 9: in step 9 the charge lists are full"] if None in lines else []
+        code, text = gate(r)
+        test(f"new plans in V79.1: {what}", (code == 0 and "crowded together" in text and "RULED" not in text) if good else (code == 1 and "FAIL   long/a100/b: lists" in text), text)
+    b["path_end"], b["full_lists"], b["new_plans"] = [MANY], [], [line]
+    test("new plans in V79.1: a line without new plans", gate(r)[0] == 1)
     r = release()
     del r["judge/v100.json"]["cases"]
     r["judge/v100.json"]["engine"] = 5

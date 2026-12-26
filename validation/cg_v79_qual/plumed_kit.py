@@ -12,7 +12,7 @@ The judge doesn't repeat the dynamics, so chaos plays no part. It takes the fram
     forces, virial      unmodified GROMACS without PLUMED and with a finer mesh (mdrun -rerun; virials of five frames from runs of zero steps, because a rerun doesn't write them), plus the forces and the
                         3 x 3 virial that PLUMED itself (plumed driver, double precision) gives for these frames.
                         For a bias on virtual sites: unmodified GROMACS with and without PLUMED.
-    COLVAR, HILLS       plumed driver with the same script. Frames come at every step at which PLUMED prints or adds a hill, so the driver rebuilds the whole history of the bias.
+    COLVAR, HILLS       plumed driver with the same script. It knows no card and calculates networks with LibTorch, so the ways that are new in V79.1 are judged by the old ones. Frames come at every step at which PLUMED prints or adds a hill, so the driver rebuilds the whole history of the bias.
                         NL_STRIDE has to be a multiple of the steps between frames: the driver can renew a neighbour list only at a frame, and an older list gives other contacts.
 
 Numbers: colvar, bias, hills    largest deviation of a column, relative to its largest value, beyond the digits that were printed
@@ -24,6 +24,11 @@ Numbers: colvar, bias, hills    largest deviation of a column, relative to its l
          exit_code               0 if the launcher ends with 99 after SIGTERM and the same command then finishes the run, and if a run that PLUMED stops ends with 0, as a finished one
          overrun                 steps that a run still made after PLUMED's stop flag
          card_faults             how often, in all starts, the universal loop repeated steps after a flag that then didn't come again: a short fault of the card, or a race between our own kernels
+         on_card                 starts in which PLUMED left something else to the card than ON_CARD says. All other numbers would be right, too, if everything had stayed in PLUMED
+         network                 starts in which PLUMED calculated a PYTORCH_MODEL in another way than the case is for: by itself, after a comparison with LibTorch (PLUMED.OUT says so), or in LibTorch as V79.0 did
+
+Every case in which PLUMED leaves something to the card is there twice. NAME.cpu runs as V79.0 did, with GMX5X_PLUMED_CARD=0 GMX5X_PLUMED_MODEL=0. Each run is judged by itself: their forces are rounded in
+different ways, so after some hundred steps they have nothing in common.
 
 Environment: GMX (engine and stock are the same program), LAUNCHER = command of the release (".../gmx5x_hpc_run.sh" or "apptainer run --nv IMAGE.sif", for stop_and_resume), PLUMED (default plumed), PLUMED_KERNEL,
              ENGINE = settings that switch the engine on (default GMX5X_NATIVE=graph GMX5X_FULL=1 GMX_DD_SINGLE_RANK=0)."""
@@ -50,7 +55,7 @@ from archetypes import settings  # noqa: E402
 KT = 300 * 0.0083144626
 BAR = 16.605391                                     # kJ/mol/nm^3 in bar
 CUTOFF = 1.1                                        # nm, in all boxes of archetypes.py
-LIMITS = {"colvar": 1e-5, "bias": 1e-5, "hills": 1e-5, "lost_lines": 0, "lost_hills": 0, "bias_force": 5e-3, "relF": 2e-5, "virial": 1e-2, "pressure": 0.1, "exit_code": 0, "overrun": 1, "card_faults": 0}
+LIMITS = {"colvar": 1e-5, "bias": 1e-5, "hills": 1e-5, "lost_lines": 0, "lost_hills": 0, "bias_force": 5e-3, "relF": 2e-5, "virial": 1e-2, "pressure": 0.1, "exit_code": 0, "overrun": 1, "card_faults": 0, "on_card": 0, "network": 0}
 
 # ---------------------------------------------------------------------------------------------------------------- scripts
 # PLUMED stops when a variable leaves its grid, so the grids hold every value that can occur: half the box (7.3 nm), 4,835 contacts (all space around the chain filled with
@@ -169,7 +174,7 @@ PR = {"pcoupl": "Parrinello-Rahman", "tau-p": 12}
 CASES = {
     "metad_2d":         ("FILM_1", METAD_2D, {}, 50, [(0, 2000)], "colvar bias hills lost_lines lost_hills bias_force relF virial pressure"),
     "wt_metad_walkers": ("FILM_1", WALKERS, {}, 50, [(0, 1000), (1, 1000), (0, 2000)], "colvar bias hills lost_lines lost_hills bias_force relF"),
-    "ml_cv_walls":      ("FILM_1", ML_CV, {}, 50, [(0, 1000)], "colvar bias hills lost_lines lost_hills bias_force relF virial"),
+    "ml_cv_walls":      ("FILM_1", ML_CV, {}, 50, [(0, 1000)], "colvar bias hills lost_lines lost_hills bias_force relF virial network"),
     "opes":             ("FILM_1", OPES, {}, 50, [(0, 2000)], "colvar bias hills lost_lines lost_hills bias_force relF"),
     "npt_bias_virial":  ("POLY_1", NPT, ISO, 20, [(0, 500)], "colvar bias bias_force relF virial pressure"),
     "npt_tilted":       ("GEL_1", NPT, PR, 20, [(0, 500)], "colvar bias bias_force relF virial pressure"),
@@ -180,6 +185,12 @@ CASES = {
     "stop_and_resume":  ("FILM_1", RESUME, {}, 500, [(0, "stop"), (0, 50000)], "colvar bias hills lost_lines lost_hills exit_code"),
     "stop_flag":        ("POLY_1", STOP, {}, 50, [(0, "flag")], "colvar exit_code overrun"),
 }
+# What PLUMED leaves to the card: centres or gyration tensors, their beads together, sums over contacts. The other cases have none of them, or a tilted box, where all stays in PLUMED.
+ON_CARD = {"metad_2d": (3, 3696, 4), "wt_metad_walkers": (3, 3696, 0), "ml_cv_walls": (3, 3696, 1), "opes": (3, 3696, 0), "npt_bias_virial": (2, 200, 0), "sparse_steps": (1, 120, 0), "stop_and_resume": (3, 3696, 0),
+           "stop_flag": (2, 200, 0)}
+AS_BEFORE = {"GMX5X_PLUMED_CARD": "0", "GMX5X_PLUMED_MODEL": "0"}
+CASES.update({f"{name}.cpu": CASES[name] for name in ON_CARD})
+LEAVES, ALONE = "PLUMED leaves to the card: {} centres or gyration tensors of {} beads together, {} sums over contacts", "PLUMED calculates all its variables on the CPU"
 ENGINE = "GMX5X_NATIVE=graph GMX5X_FULL=1 GMX_DD_SINGLE_RANK=0"
 FLAG_STEP, LENGTH = 1500, {"stop": 50000, "flag": 5000}
 
@@ -357,7 +368,7 @@ def make(states, out, wanted):
                 shutil.copyfile(HERE / "model.ptc", folder / f"w{w}/model.ptc")
         (folder / "walkers").mkdir()
         json.dump({"case": name, "box": box, "every": every, "dt": 0.02, "beads": b["beads"], "tpr_sha256": digest(folder / "topol.tpr"), "script_sha256": digest(folder / "w0/plumed.dat")}, open(folder / "case.json", "w"), indent=1)
-        print(f"{name:17s}{box:7s}{b['beads']:7d} beads, frames every {every} steps, runs {runs}", flush=True)
+        print(f"{name:21s}{box:7s}{b['beads']:7d} beads, frames every {every} steps, runs {runs}", flush=True)
 
 
 # ---------------------------------------------------------------------------------------------------------------- running
@@ -365,14 +376,30 @@ def step_of(cpt):
     return int(re.search(r"^\s*step = (\d+)", gmx("dump", "-cp", cpt), re.M).group(1))
 
 
+def last_start(log):
+    """The log from the engine's first line of the last start on; lines of earlier starts can still stand before it. It has to be read before the next start, which writes over the log from the last checkpoint on."""
+    text = log.read_text(errors="replace") if log.exists() else ""
+    begin = max(text.rfind("\nGMX5X_ROUTE "), 0) or max(text.rfind("\nGMX5X_PATH loop="), 0)
+    return text[begin:] if begin else ""
+
+
 def closing(output, log):
-    """The line with which the engine ends, and the one that names its loop. V78's loop ends in its output, the universal loop in the log, where lines of earlier starts can still stand.
-    It has to be read before the next start, which writes over the log from the last checkpoint on."""
-    text, log = output.read_text(errors="replace"), log.read_text(errors="replace") if log.exists() else ""
-    begin = max(log.rfind("\nGMX5X_ROUTE "), 0) or max(log.rfind("\nGMX5X_PATH loop="), 0)
-    now = log[begin:] if begin else ""
-    path, route = re.findall(r"^GMX5X_PATH_END .*$", text + "\n" + now, re.M), re.findall(r"^GMX5X_ROUTE .*$", now, re.M)
+    """The line with which the engine ends, and the one that names its loop. V78's loop ends in its output, the universal loop in the log."""
+    now = last_start(log)
+    path, route = re.findall(r"^GMX5X_PATH_END .*$", output.read_text(errors="replace") + "\n" + now, re.M), re.findall(r"^GMX5X_ROUTE .*$", now, re.M)
     return path[-1].strip() if path else "", route[-1].strip() if route else ""
+
+
+def who_calculated(w):
+    """Who calculated the variables in the last start: what the engine says about PLUMED (nothing in V79.0), and how many networks PLUMED calculates by itself, after the same numbers as from LibTorch."""
+    said = re.findall(r"^GMX5X_V79 (PLUMED (?:leaves to the card|calculates all its variables).*)$", last_start(w / "run.log"), re.M)
+    out = (w / "PLUMED.OUT").read_text(errors="replace") if (w / "PLUMED.OUT").exists() else ""
+    return {"variables": said[-1].strip() if said else "", "own_networks": len(re.findall(r": the same as LibTorch at \d+ points", out))}
+
+
+def wanted_line(name):
+    """What the engine has to say about PLUMED in this case. The real line goes on after a full stop if something is on the card."""
+    return LEAVES.format(*ON_CARD[name]) if name in ON_CARD else ALONE + ": GMX5X_PLUMED_CARD=0" * name.endswith(".cpu")
 
 
 def repeats(line):
@@ -393,14 +420,15 @@ def begin_part(folder, i, walker):
 def run(folder):
     """The runs of one case. parts.json keeps where each of them began and how it ended."""
     name, parts = folder.name, []
+    before = AS_BEFORE if name.endswith(".cpu") else {}
     threads = os.environ.get("OMP_NUM_THREADS", "4")                                                  # the launcher sets 1 if the variable is missing, and mdrun refuses two different numbers
-    env = {**os.environ, "GMX_MAXBACKUP": "-1", "OMP_NUM_THREADS": threads, **dict(q.split("=", 1) for q in os.environ.get("ENGINE", ENGINE).split())}
+    env = {**os.environ, "GMX_MAXBACKUP": "-1", "OMP_NUM_THREADS": threads, **dict(q.split("=", 1) for q in os.environ.get("ENGINE", ENGINE).split()), **before}
     for walker, until in CASES[name][4]:
         w = folder / f"w{walker}"
         begin = begin_part(folder, len(parts), walker)
         tpr = folder / f"until_{until}.tpr"
         args = ["-s", tpr if tpr.exists() else folder / "topol.tpr", "-deffnm", "run", "-plumed", "plumed.dat", "-ntmpi", "1", "-ntomp", threads, "-pin", "off"]
-        if name == "stop_and_resume":                                                                 # the same command twice, as a queue would start it
+        if name.startswith("stop_and_resume"):                                                        # the same command twice, as a queue would start it
             args = [*shlex.split(os.environ["LAUNCHER"]), "mdrun", "--cpt-file", "run.cpt", *args]
         else:
             args = [os.environ.get("GMX", "gmx"), "-quiet", "mdrun", *args, *(["-cpi", "run.cpt"] if begin else [])]
@@ -413,9 +441,9 @@ def run(folder):
                 if p.poll() is None:
                     p.send_signal(signal.SIGTERM)
             code = p.wait()
-        parts.append({"walker": walker, "begin": begin, "code": code, "until": until, "path_end": closing(w / f"out.{len(parts)}", w / "run.log")[0]})
+        parts.append({"walker": walker, "begin": begin, "code": code, "until": until, "path_end": closing(w / f"out.{len(parts)}", w / "run.log")[0], **who_calculated(w)})
         json.dump(parts, open(folder / "parts.json", "w"))
-        print(f"{name:17s}walker {walker} from step {begin}: exit code {code}", flush=True)
+        print(f"{name:21s}walker {walker} from step {begin}: exit code {code}", flush=True)
         if code != (99 if until == "stop" else 0):
             return False
     return True
@@ -453,7 +481,7 @@ def judge(folder):
             (d / "COLVAR").unlink()
         if folder.name != "energy_cv":
             call([os.environ.get("PLUMED", "plumed"), "--no-mpi", "driver", "--plumed", "plumed.dat", "--itrr", "frames.trr", "--trajectory-stride", 0, "--timestep", info["dt"], "--kt", KT, "--mc", "../masses",
-                  "--dump-forces", "forces", "--dump-forces-fmt", "%.10g", "--dump-full-virial", *(["--restart"] if p["begin"] else [])], cwd=d)
+                  "--dump-forces", "forces", "--dump-forces-fmt", "%.10g", "--dump-full-virial", *(["--restart"] if p["begin"] else [])], cwd=d, env={"GMX5X_PLUMED_MODEL": "0"})
         (d / "frames.trr").unlink()
 
 
@@ -609,7 +637,10 @@ def score(folder, energies=energies):
         value["exit_code"] = sum(p["code"] != (99 if p["until"] == "stop" else 0) for p in parts)
     path = [p.get("path_end", "") for p in parts]
     value["card_faults"] = sum(map(repeats, path))
-    return {"script_sha256": info["script_sha256"], "tpr_sha256": info["tpr_sha256"], "path_end": path, "beads_at_cutoff": single, "checks": {c: {"value": float(f"{q:.3g}"), "limit": LIMITS[c]} for c, q in value.items()}}
+    value["on_card"] = sum(p.get("variables", "").split(". ")[0] != wanted_line(name) for p in parts)
+    if "network" in value:
+        value["network"] = sum(p.get("own_networks", 0) != (0 if name.endswith(".cpu") else script.count("PYTORCH_MODEL")) for p in parts)
+    return {"script_sha256": info["script_sha256"], "tpr_sha256": info["tpr_sha256"], "path_end": path, "variables": [p.get("variables", "") for p in parts], "beads_at_cutoff": single, "checks": {c: {"value": float(f"{q:.3g}"), "limit": LIMITS[c]} for c, q in value.items()}}
 
 
 def check(folder):
@@ -621,14 +652,14 @@ def check(folder):
         print(f"{folder.name}: not judged, {type(error).__name__}: {error}", flush=True)
         info, parts = (json.load(open(folder / q)) if (folder / q).exists() else {} for q in ("case.json", "parts.json"))
         result = {"script_sha256": info.get("script_sha256", ""), "tpr_sha256": info.get("tpr_sha256", ""), "path_end": [p.get("path_end", "") for p in parts], "beads_at_cutoff": 0,
-                  "checks": {c: {"value": math.inf, "limit": LIMITS[c]} for c in [*CASES[folder.name][5].split(), "card_faults"]}, "error": f"{type(error).__name__}: {error}"[:500]}
+                  "checks": {c: {"value": math.inf, "limit": LIMITS[c]} for c in [*CASES[folder.name][5].split(), "card_faults", "on_card"]}, "error": f"{type(error).__name__}: {error}"[:500]}
     show(folder.name, result)
     return result
 
 
 def show(name, result):
     bad = [c for c, q in result["checks"].items() if not q["value"] <= q["limit"]]
-    print(f"{name:17s}{'FAIL' if bad else 'PASS'}  " + "  ".join(f"{c} {q['value']:g}{' (limit ' + format(q['limit'], 'g') + ')' if c in bad else ''}" for c, q in result["checks"].items()) + (f"  (pairs right at the cutoff left out at {n} beads)" if (n := result["beads_at_cutoff"]) else ""), flush=True)
+    print(f"{name:21s}{'FAIL' if bad else 'PASS'}  " + "  ".join(f"{c} {q['value']:g}{' (limit ' + format(q['limit'], 'g') + ')' if c in bad else ''}" for c, q in result["checks"].items()) + (f"  (pairs right at the cutoff left out at {n} beads)" if (n := result["beads_at_cutoff"]) else ""), flush=True)
 
 
 # ------------------------------------------------------------------------------------------------------- without an engine
@@ -662,7 +693,7 @@ def pretend(folder, states):
     for walker, until in CASES[name][4]:
         w, i = folder / f"w{walker}", len(parts)
         begin = max((p["end"] for p in parts if p["walker"] == walker), default=0)
-        end = {"stop": 20 * every, "flag": FLAG_STEP}.get(until, until if name != "stop_and_resume" else 40 * every)
+        end = {"stop": 20 * every, "flag": FLAG_STEP}.get(until, 40 * every if name.startswith("stop_and_resume") else until)
         copy_folder(folder / "walkers", folder / f"walkers.{i}")
         if (w / "HILLS").exists():
             shutil.copyfile(w / "HILLS", w / f"HILLS.{i}")
@@ -683,7 +714,8 @@ def pretend(folder, states):
             (w / "COLVAR").write_text("#! FIELDS time e scale.bias scale.force2\n" + "".join(f" {s * info['dt']:f} {q:.12g} {0.02 * q:.12g} 0.0004\n" for s, q in e.items()))
             change_frames(w / "run.trr", lambda s, f: 1.02 * f)
         (w / "in.trr").unlink()
-        parts.append({"walker": walker, "begin": begin, "end": end, "code": 99 if until == "stop" else 0, "until": until, "path_end": "GMX5X_PATH_END loop=universal flags=0x0 card_faults=0"})
+        parts.append({"walker": walker, "begin": begin, "end": end, "code": 99 if until == "stop" else 0, "until": until, "path_end": "GMX5X_PATH_END loop=universal flags=0x0 card_faults=0",
+                      "variables": wanted_line(name) + ". The first time" * (name in ON_CARD), "own_networks": (w / "plumed.dat").read_text().count("PYTORCH_MODEL") * (not name.endswith(".cpu"))})
         json.dump(parts, open(folder / "parts.json", "w"))
 
 
@@ -804,7 +836,16 @@ def spoil(out):
             ("repeated steps not counted by the engine", "wt_metad_walkers", parts(" card_faults=0", "", 1), "card_faults"),
             ("bias on the volume left out", "volume_bias", lambda f: tilt_energies(f, lambda e, s, b: add_virial(e, s, b, -1.0)), "virial"),
             ("PLUMED's stop flag ignored", "stop_flag", further, "overrun"),
-            ("hills of the other walker not read", "wt_metad_walkers", lines("w1/COLVAR", lambda r: column(r, 2, lambda k, q: "0")), "bias")]
+            ("hills of the other walker not read", "wt_metad_walkers", lines("w1/COLVAR", lambda r: column(r, 2, lambda k, q: "0")), "bias"),
+            ("one of four sums over contacts stayed in PLUMED", "metad_2d", parts("4 sums", "3 sums"), "on_card"),
+            ("nothing on the card", "opes", parts(LEAVES.format(3, 3696, 0), ALONE), "on_card"),
+            ("nothing on the card in the first of two starts", "stop_and_resume", parts(LEAVES.format(3, 3696, 0), ALONE, 1), "on_card"),
+            ("an engine that says nothing about PLUMED", "volume_bias", parts(ALONE, ""), "on_card"),
+            ("a PLUMED that can't leave anything to the card", "sparse_steps", parts(LEAVES.format(1, 120, 0), ALONE + ": this one can't leave centres and contacts to the card"), "on_card"),
+            ("centres of a tilted box on the card", "npt_tilted", parts(ALONE, LEAVES.format(2, 20, 0)), "on_card"),
+            ("centres on the card in spite of the switch", "npt_bias_virial.cpu", parts(ALONE + ": GMX5X_PLUMED_CARD=0", LEAVES.format(2, 200, 0)), "on_card"),
+            ("network still in LibTorch", "ml_cv_walls", parts('"own_networks": 1', '"own_networks": 0'), "network"),
+            ("network not in LibTorch in spite of the switch", "ml_cv_walls.cpu", parts('"own_networks": 0', '"own_networks": 1'), "network")]
 
 
 def selftest(states, out, names):
@@ -835,7 +876,7 @@ def selftest(states, out, names):
             found = [c for c, q in result.items() if not q["value"] <= q["limit"]]
             good = check in found if check else pairs and not found
             bad += not good
-            print(f"{('found ' if check else 'passed') if good else 'MISSED' if check else 'ALARM '}  {name:17s}{text}: " + (", ".join(f"{c} {result[c]['value']:g}" for c in found) if check else f"{pairs} beads, relF {result['relF']['value']:g}"), flush=True)
+            print(f"{('found ' if check else 'passed') if good else 'MISSED' if check else 'ALARM '}  {name:21s}{text}: " + (", ".join(f"{c} {result[c]['value']:g}" for c in found) if check else f"{pairs} beads, relF {result['relF']['value']:g}"), flush=True)
         shutil.rmtree(f)
     print(f"{'PASS' if not bad else 'FAIL'}: {bad} surprises", flush=True)
     return bad
@@ -849,7 +890,7 @@ def main():
     a = a.parse_args()
     if a.command == "list":
         for name, (box, _, change, every, runs, checks) in CASES.items():
-            print(f"{name:17s}{box:7s} runs {runs}, frames every {every} steps: {checks}")
+            print(f"{name:21s}{box:7s} runs {runs}, frames every {every} steps: {checks}")
         return 0
     k = 2 if a.command in ("make", "selftest") else 1
     folders, wanted = [pathlib.Path(p).resolve() for p in a.paths[:k]], a.paths[k:] or list(CASES)
