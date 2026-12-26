@@ -51,6 +51,21 @@ def end(sys_, state, most_steps):
     return None, ""
 
 
+def late(sys_, state):
+    """Should a program have stopped before it wrote this state as its last good one? The reason, or "". The constraints of the state have to be held, and one step before it (x - dt v) the pull groups may not have
+    been too far apart. In the state itself they may be: blocks of steps end every 50 steps or so, and if the groups pass the limit just then, the first step after the state is the one that can't be made."""
+    q, S = sys_.step, sys_.S
+    x, v, L = state["x"].astype(float), state["v"].astype(float), np.asarray(state["box"], float)
+    if q.lincs is not None and np.abs(np.linalg.norm(near(x[q.lincs.j] - x[q.lincs.i], L), axis=1) / q.lincs.d - 1).max() > 0.1:
+        return HELD
+    pull = next((k for k in q.extras if isinstance(k, Pull)), None)
+    if pull is not None:
+        q.forces(state["step"] - 1, S["sites"].place(x - q.dt * v, L), L)
+        if max(pull.reach, default=0.0) > 1:
+            return PULL
+    return ""
+
+
 class Stretch:
     """The FP64 path and its twins from one frame to a later step. lists: judge.Lists, or judge.Plans if the program has planned anew on the way."""
 

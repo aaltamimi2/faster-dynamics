@@ -121,7 +121,8 @@ STOPPED = (                                                        # what is wro
 
 
 def stops(d, perfect, plants):
-    """A run that can't come to its end: the engine pulls two molecules apart until they are too far apart, and writes what V79 writes then. Yields (what, right?, result) for it and for copies with an error."""
+    """A run that can't come to its end: the engine pulls two molecules apart until they are too far apart, and writes what V79 writes then, with the last state 1 to 99 steps before the stop.
+    Then the same with the state of the very step that can't be made, and with one that is three steps later. Yields (what, has to pass?, result) for these and for copies with an error."""
     name, work = d.name, d / "trial_stop"
     shutil.rmtree(work, ignore_errors=True)
     try:
@@ -138,12 +139,21 @@ def stops(d, perfect, plants):
         files.write_trr(good / "run_stop.trr", [e.frames[last // 100 * 100]])
         (good / "out.txt").write_text(f"GMX5X_V79 STOP step={last // 100 * 100} failure_flags=0x4\nFatal error:\nThe run can't go on: a virtual site has no defined position, {follow.PULL}, or a FENE bond is\n"
                                       f"longer than it can be in step {last} (after step {last // 100 * 100})\n")
-        for what, do, code in ([(None, None, 1)] if perfect else []) + (list(STOPPED) if plants else []):
+        for _ in range(3):
+            e.step()
+
+        def at(k):
+            def do(d):
+                files.write_trr(d / "run_stop.trr", [e.frames[k]])
+                (d / "out.txt").write_text((good / "out.txt").read_text().replace(f"STOP step={last // 100 * 100} ", f"STOP step={k} ").replace(f"in step {last} (after step {last // 100 * 100})", f"in step {k} (after step {k})"))
+            return do
+        for what, fits, do, code in ([("a perfect engine", True, None, 1), ("a perfect engine, in the first step after its last state", True, at(last), 1)] if perfect else []) + \
+                ([(w, False, do, code) for w, do, code in (*STOPPED, ("it stops 3 steps too late, and its last state is the one of that step", at(last + 3), 1))] if plants else []):
             shutil.rmtree(work / "bad" / name / "later", ignore_errors=True)
             shutil.copytree(good, work / "bad" / name / "later")
             if do:
                 do(work / "bad" / name / "later")
-            yield what, suite.stopped(name, work / "kit", work / "bad" / name, "later", [code])
+            yield what, fits, suite.stopped(name, work / "kit", work / "bad" / name, "later", [code])
     finally:
         shutil.rmtree(work)
 
@@ -234,11 +244,11 @@ def main():
             print("     " + "\n     ".join(lines[-12:] if ok is None else lines), flush=True)
     if i == 1 and "pull_prints" in have and (not names or "pull_prints" in names):
         t = time.time()
-        for wrong, res in stops(have["pull_prints"], "perfect" in what, "plants" in what):
-            title, right = f"a run that has to stop: {wrong or 'a perfect engine'}", res.ok == (wrong is None)
+        for how, fits, res in stops(have["pull_prints"], "perfect" in what, "plants" in what):
+            title, right = f"a run that has to stop: {how}", res.ok == fits
             good, bad = good + right, bad + (not right)
             fails = [c for c in res.checks if not c.ok]
-            if wrong:
+            if not fits:
                 found[f"pull_prints: {title}"] = {"detected": not res.ok, "by": [c.name for c in fails]}
             print(f"{'ok  ' if right else 'BAD '} pull_prints: {title}: " + ("PASS" if res.ok else f"found by {len(fails)} checks: " + " | ".join(f"{c.name}: {c.text}"[:110] for c in fails[:3])) + f" ({time.time() - t:.0f} s)", flush=True)
             t = time.time()

@@ -75,7 +75,8 @@ One run (`later`) is 5,000 steps long and writes eleven frames (fewer above 20,0
 thousands of steps with the same plans to show: V79 once lost pairs in half-empty boxes only after 5,400 steps. Not with PLUMED, whose bias no single frame tells (there the run with a SIGTERM does it),
 and not for the systems in `RUNS_AWAY`, whose boxes or pulled molecules run away. That list comes from GROMACS itself: its CPU code ran 52 of the systems for 5,000 steps (those that get a SIGTERM for 100,000).
 `pull_prints` can't come to its end, either (`suite.STOPS`): a constant force pulls two molecules apart until they are farther apart than GROMACS allows. There the engine has to stop with a reason that
-covers this one, with exit code 1 and its last good state on the disk. FP64 goes on from that state and has to end within 10 steps of the engine, for the same reason. The step itself isn't fixed, because
+covers this one, with exit code 1 and its last good state on the disk. FP64 goes on from that state and has to end within 10 steps of the engine, for the same reason. If the groups pass the
+limit just where a block of steps ends, this state is the one of the very step that can't be made; so one step earlier (x - dt v) the distance still has to be allowed. The step itself isn't fixed, because
 after some hundred steps each card has a path of its own: `no_atom_reference`, one of the inputs that V78 refused, ended in step 571 on one card and in step 2,599 on another, and FP64 ended in the same two
 steps. What the engine has written until then has to be right.
 

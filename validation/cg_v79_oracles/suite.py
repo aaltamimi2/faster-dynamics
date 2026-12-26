@@ -463,7 +463,8 @@ STOPS = {("pull_prints", "later"): FAR, ("no_atom_reference", "later"): FAR, ("n
 def stopped(name, kit, folder, mode, codes):
     """A run that has to stop (STOPS): for that reason and no other, with exit code 1, and with its last good state on the disk. FP64 goes on from this state and has to end within 10 steps of the program and
     for the same reason. A fixed step won't do: after some hundred steps each card has a path of its own (no_atom_reference on 25 December 2026: step 571 on one card, 2599 on another, and FP64 ends in the
-    same two steps from their states). What the program wrote until then is judged as usual, and in none of these frames the pull groups may be too far apart already."""
+    same two steps from their states). The state may be the one of the very step that can't be made, but then the limit was not passed one step earlier (follow.late).
+    What the program wrote until then is judged as usual, and in none of these frames the pull groups may be too far apart already."""
     d, (why, allowed) = folder / mode, STOPS[name, mode]
     said = " ".join((d / "out.txt").read_text(errors="replace").split()) if (d / "out.txt").exists() else ""
     at, flags = re.search(r"The run can't go on: (.*?) in step (\d+)", said), re.search(r"GMX5X_V79 STOP step=\d+ failure_flags=0x([0-9a-f]+)", said)
@@ -473,12 +474,13 @@ def stopped(name, kit, folder, mode, codes):
     fr = [f for f in files.read_trr(d / "run.trr") if f["x"] is not None] if (d / "run.trr").exists() else []
     end = [f for f in files.read_trr(d / "run_stop.trr")] if (d / "run_stop.trr").exists() else []
     good = len(end) == 1 and all(end[0][k] is not None and np.isfinite(end[0][k]).all() for k in ("x", "v"))
-    checks.append(Check("last good state", f"step {end[0]['step']}" if end else "none written", yes(good)))
+    over = follow.late(judge.System(kit / "cases" / name / f"{MODES[mode]}.tpr"), end[0]) if good else ""
+    checks.append(Check("last good state", f"step {end[0]['step']}" + (f"; the run should have ended before: {over}" if over else "") if end else "none written", yes(good and not over)))
     if good and at:
         far = int(at[2]) - end[0]["step"]
         there, because = follow.end(judge.System(kit / "cases" / name / f"{MODES[mode]}.tpr"), end[0], far + 11) if 0 <= far <= 300 else (None, "")
         checks.append(Check("FP64 from that state ends there, too", f"in step {there}: {because}" if there is not None else f"no: it goes on for {far + 11} steps" if 0 <= far <= 300 else f"that state is {far} steps away",
-                            yes(there is not None and because == why and end[0]["step"] < there and abs(int(at[2]) - there) <= 10)))
+                            yes(there is not None and because == why and abs(int(at[2]) - there) <= 10)))
     if not fr:
         return Result(f"{name} {mode}", "stops", [*checks, Check("frames until then", "none", yes(False))])
     recs, reach = [], [0.0]
