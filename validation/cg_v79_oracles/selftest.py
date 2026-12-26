@@ -6,7 +6,10 @@
 perfect: a perfect engine in single precision on every system, also stopped and started again; must PASS. plants: plants.py; each run must FAIL. Both also with a run that has to stop (suite.STOPS) and with
 the plan in a real checkpoint (files.read_plan), and diagnose.py has to name the step and the bead of a wrong force.
 Takes about 10 s for each run; PART/PARTS (1/2, 2/2) splits the work. NAME: only systems, or planted errors with this text in their name. --json: planted errors for the release gate."""
+import contextlib
+import inspect
 import json
+import os
 import re
 import shutil
 import struct
@@ -18,13 +21,15 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-from beadjudge import files, follow, judge, plumed as pl  # noqa: E402
+from beadjudge import files, follow, judge, plumed as pl, tpr  # noqa: E402
 from beadjudge.fake import SEARCH, Engine  # noqa: E402
 from plants import ALLOWED, PLANTS, Plant  # noqa: E402
 import numpy as np  # noqa: E402
+from scipy.spatial import cKDTree  # noqa: E402
 import suite  # noqa: E402
 
 BIG = 5000                                                         # beads; larger systems get two steps
+BACK, FULL = 8, 22
 
 
 def idle(e, d, plant):
@@ -44,7 +49,8 @@ def trial(d, tag, plant=None, steps=12, stop=0, seed=1):
     -11: stops after step 11 and starts again, and only the second part is judged: its first step couples the temperature right after one that moved the box, and no frame tells what the thermostat has seen.
     -2, -3: like 0 and -1, but the engine has pair lists that end 0.1 nm behind the cutoff and are made every ten steps, and says so. More than 384 charges have lists of their own then, made every 20 steps.
     -12: like -2, but it stops after step 11, and the second part has a plan of its own: lists that end 0.08 nm behind the cutoff and are made every seven steps. V79 plans anew if the second part has another run input.
-    -22, -23: like -2 and -3, but the engine makes such a plan on the way, in step 13, and says so. With -23 its lists are new every five steps, because on a card each step that writes a frame has new ones."""
+    -22, -23: like -2 and -3, but the engine makes such a plan on the way, in step 13, and says so. With -23 its lists are new every five steps, because on a card each step that writes a frame has new ones.
+    -24: like -22, but the reason for the new plan is a full list in step FULL: the engine goes back to step BACK, and the frames between them, which are in the file already, stay as they are."""
     source = Path(d) / "run.tpr"
     if plant and plant.every:
         source = Path(d) / f"trial_{tag}.tpr"
@@ -57,14 +63,14 @@ def trial(d, tag, plant=None, steps=12, stop=0, seed=1):
 
 
 def run(d, source, tag, plant, steps, stop, seed):
-    lists, later, alone, anew, stop = None, None, stop == -11, {-22: 7, -23: 5}.get(stop), abs(stop) if stop == -11 else stop + 20 if stop < -20 else stop
+    lists, later, alone, anew, twice, stop = None, None, stop == -11, {-22: 7, -23: 5, -24: 7}.get(stop), stop == -24, abs(stop) if stop == -11 else -2 if stop == -24 else stop + 20 if stop < -20 else stop
     if stop < -1:
         s, other, stop = judge.System(source), stop == -12, 11 if stop == -12 else stop + 2
         own = (s.P["rq"] + 0.1, 20, s.P["rq"], s.P["beta"]) if len(s.S["charged"]) > 384 else None
         lists = judge.Lists(max(s.P["rc"], s.P["rq"] if s.P["kind"] == "field" and not own else 0.0) + 0.1, 10, own)
         later = lists._replace(radius=lists.radius - 0.02, every=7) if other else None
         if anew:
-            lists = judge.Plans(lists, None, [(13, lists._replace(radius=lists.radius - 0.02, every=anew, charges=own and (own[0] - 0.02, 2 * anew, *own[2:])), None, (0, 0))])
+            lists = judge.Plans(lists, SEARCH, [(BACK if twice else 13, lists._replace(radius=lists.radius - 0.02, every=anew, charges=own and (own[0] - 0.02, 2 * anew, *own[2:])), SEARCH, (0, 0), *[FULL] * twice)])
     demand = lambda s: s.axis.__setitem__(slice(None), [plant.way]) if plant and plant.way else None         # the way that this run has to go with its dihedrals
     if stop == -1:
         s = judge.System(source)
@@ -93,9 +99,16 @@ def run(d, source, tag, plant, steps, stop, seed):
             script = folders["engine"] / "engine.dat"
             changed = (d / "plumed.dat").read_text(), plant.do((d / "plumed.dat").read_text())
             script.write_text(changed[1])
-        make = (lambda S, again: pl.Plumed(S, script, folders["engine"], restart=again)) if biased else None
+        make = (lambda S, again: pl.Plumed(S, script, folders["engine"], restart=again, real=4)) if biased else None
         e = Engine(s, plant, seed, make, lists=lists)
-        cpt = e.go(stop or steps)
+        if twice:
+            for _ in range(BACK):
+                e.step()
+            keep = e.checkpoint()
+            for _ in range(BACK, FULL):
+                e.step()
+            e.go_back(keep)
+        cpt = e.go(stop or steps - BACK * twice)
         e.write(work / "a")
         parts = [work / "a"]
         if stop:
@@ -105,7 +118,7 @@ def run(d, source, tag, plant, steps, stop, seed):
             e.go(steps)
             e.write(work / "b")
             parts.append(work / "b")
-        lists = [lists, later] if later else e.lists if e.honest else judge.Plans(lists, shares=e.shares) if any(e.shares) else lists
+        lists = [lists, later] if later else e.says or (judge.Plans(lists, shares=e.shares) if any(e.shares) else lists)
         parts = parts[1:] if alone else parts
         s = judge.System(source, plumed=(lambda S: pl.Plumed(S, d / "plumed.dat", folders["judge"], shadow=judge.energy_limit(S["tpr"].ir), program=folders["engine"])) if biased else None)
         demand(s)
@@ -115,6 +128,8 @@ def run(d, source, tag, plant, steps, stop, seed):
         except judge.JudgeError as err:
             return judge.Result(d.name, "", [judge.Check("files", str(err), judge.yes(False))])
         extra.append(judge.length(s, recs, steps if alone else steps + stop))
+        if twice:
+            extra += suite.done_again(s, source, [f"{p}.trr" for p in parts], [judge.plans(lists)], recs)
         if biased:
             if plant and plant.stage in ("files", "card"):          # what PLUMED has written with other numbers from the engine; card: the engine says that it adds up on the card
                 look = lambda: [p.read_bytes() for p in sorted(folders["engine"].iterdir()) if p.is_file()]
@@ -232,18 +247,105 @@ def kept(work, perfect, plants):
 
 def gone_back(work):
     """After an overflow V79.1 goes back to an older step, so a line about a new plan can name an earlier step than the line before. It holds from there on: the plan of step 400 here has never made a step. Returns (right?, text).
-    The same lines say into how many rounded shares the force of a charge falls (judge.shares)."""
+    What stood in the files before the list was full stays there (judge.told_plans): frames 300 to 351 here are from the plan of step 150, frames 352 to 360 from the first pass with the plan of step 300.
+    The same lines say into how many rounded shares the force of a charge falls (judge.shares), and in which steps PLUMED sees the beads after they have been put into the box.
+    With GMX5X_SEARCH the lists don't get as old as planned (search=). Only the line GMX5X_PATH names the switch, and it holds for later plans as well, rounded up to whole lives of their inner lists (every=)."""
     line = "loop=universal pairs=table32 bricks=76(4x4),r={:.3f},every=10 search=50 charges=3000,ewald chargebricks=76(4x4),r=1.350,every=10 ewald={} rcoulomb=2.9 beta=1.2"
     waves, planes = "direct(columns=169,inside={}x4x2)", "mesh(96x100x100,planes{})"
+    lists = "bricks=76(4x4),r=1.270,every=10,slots=3920/2336,rows=32 search=50 charges=3200,ewald chargebricks=66(4x4),r=2.309,every=50,slots=3920/3920,rows=48,threads=512,excluded-with-terms"
     d, said = work / "trial_plan_back", ((0, 1.40, waves.format(55)), (150, 1.41, waves.format(60)), (400, 1.42, waves.format(70)), (300, 1.43, planes.format(",inside")), (350, 1.44, planes.format(",inside+join")))
+    full = "GMX5X_V79 step {0}: {1}the Lennard-Jones lists are full (rows of a group 33 of 32); {2}\n"
+    again = {n: full.format(n, "", "the same steps once more, to see whether it comes again") + full.format(n, f"it has come again in step {at}: ", "the same steps with all tables copied to the card anew")
+             + full.format(n, f"in step {at} ", "back to this step with new plans") for n, at in ((150, 150), (300, 352), (350, 361))}
     shutil.rmtree(d, ignore_errors=True)
     d.mkdir()
-    (d / "run.log").write_text("".join(f"GMX5X_{f'PLANS step={n}' if n else 'PATH'} {line.format(r, w)}\n" for n, r, w in said))
+    (d / "run.log").write_text("".join(again.get(n, "") + f"GMX5X_{f'PLANS step={n}' if n else 'PATH'} {line.format(r, w)}\n" for n, r, w in said))
     p = suite.pair_lists(d)
     shutil.rmtree(d)
-    got = [(round(p.at(n).radius + 5.1e-4, 6), p.shares(n)) for n in (0, 149, 150, 299, 300, 349, 350, 400, 1000)]
-    forms = [judge.shares(w) for w in ("ewald=direct(columns=169)", f"ewald={planes.format('')}", "charges=154,field chargebricks=none", "charges=154,field chargebricks=none,with-terms", "ewald=mesh(64x64x64,beams=4x4)")]
-    return got == [*2 * [(1.40, (55, 0))], *2 * [(1.41, (60, 0))], *2 * [(1.43, (6, 0))], *3 * [(1.44, (0, 0))]] and forms == [(0, 0), (0, 0), (0, 0), (31, 31), (0, 0)], str((got, forms))
+    got = [round(p.at(n).radius + 5.1e-4, 6) for n in (0, 149, 150, 299, 300, 349, 350, 400, 1000)], [(round(p.written(n)[1].radius + 5.1e-4, 6), p.shares(n)) for n in (0, 149, 150, 300, 351, 352, 360, 361, 1000)]
+    forms = [judge.shares(w) for w in ("ewald=direct(columns=169)", f"ewald={planes.format('')}", "charges=154,field chargebricks=none", "charges=154,field chargebricks=none,with-terms", "ewald=mesh(64x64x64,beams=4x4)",
+                                      f"charges=700,ewald chargebricks=none,split=4 ewald={waves.format(55)}", f"chargebricks=none split=8 ewald={planes.format(',inside+join')}", f"{lists} ewald={planes.format(',inside')} rcoulomb=2.200 beta=1.55455",
+                                      "chargebricks=none,split=4 ewald=direct(columns=335,inside=56x8x1,virial=74x6x2)", "ewald=direct(columns=335,inside=56x8x1,virial=old)")]
+    ends = judge.Lists.read(f"loop=universal {lists} ewald={planes.format(',inside')} rcoulomb=2.200 beta=1.55455")
+    want = [1.40, 1.40, 1.41, 1.41, 1.43, 1.43, 1.44, 1.44, 1.44], [*2 * [(1.40, (55, 0))], *3 * [(1.41, (60, 0))], *2 * [(1.43, (6, 0))], *2 * [(1.44, (0, 0))]]
+    first = line.format(1.40, waves.format(55))
+    often = [judge.Lists.read(w).search for w in (first, f"{first} GMX5X_SEARCH=20 epoch=100")]
+    often += [judge.Lists.read(judge.told_plans(f"GMX5X_PATH {first} GMX5X_SEARCH={n} epoch=100\nGMX5X_V79 GMX5X_PLANS step=100 {first.replace('every=10 search=50', w)}\n")[100]).search
+              for n, w in ((20, "every=10 search=50"), (20, "every=18 search=90"), (40, "every=15 search=30"))]
+    return (got == want and p.again() == 361 and forms == [(0, 0), (0, 0), (0, 0), (31, 31), (0, 0), (58, 3), (7, 7), (6, 0), (59, 77), (56, 0)] and ends.charges[:2] == (2.309 - 5.1e-4, 50) and often == [50, 20, 20, 36, 30],
+            str((got, forms, ends, often)))
+
+
+def crowds(d):
+    """What the program says about a full list (suite.crowded): the most partners within the old radius, now and when the old plans were made. Counted here in another way. Yields (what is wrong or None, right?, text)."""
+    work, s, r = d / "trial_crowds", judge.System(d / "run.tpr"), 2.309
+    shutil.rmtree(work, ignore_errors=True)
+    work.mkdir()
+    try:
+        e = Engine(s, None)
+        e.go(6)
+        e.write(work / "run")
+        most = {}
+        for f in e.frames:
+            L = np.diag(judge.rows(f["box"])).astype(float)
+            x = f["x"][s.S["charge"] != 0].astype(float) % L
+            tree = cKDTree(np.where(x >= L, 0.0, x), boxsize=L)
+            most[f["step"]] = int(tree.query_ball_point(tree.data, r, return_length=True).max()) - 1
+        line = "GMX5X_V79 GMX5X_PLANS step={0} pairs=table32\nGMX5X_V79 GMX5X_NEW_PLAN step={0} full=charge_rows used=57 old=48 radius_old={1:.3f} partners={2} partners_old={3}\n"
+        for wrong, text in ((None, line.format(2, r, most[2], most[0]) + line.format(5, r, most[5], most[2])), ("the partners of now are 2 % too many", line.format(2, r, round(1.02 * most[2]), most[0])),
+                            ("those of the old plans are from a list that is 0.03 nm shorter", line.format(2, r, most[2], round(most[0] * (1 - 0.03 / r) ** 3)))):
+            (work / "run.log").write_text("GMX5X_PATH loop=universal pairs=table32\n" + text)
+            c = suite.crowded(s, [work / "run.trr"])
+            if len(c) != (2 if wrong else 4):
+                raise ValueError(f"{len(c)} numbers were checked")
+            yield wrong, all(k.ok for k in c), "; ".join(k.text for k in c if not k.ok) or f"{len(c)} numbers"
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def asked(have, work):
+    """The random switches of suite.py: the same seed always gives the same line, every word is one assignment, each switch occurs somewhere; and run.sh sets them for all runs of their system and for no other.
+    Switches from outside don't count, and run.sh says so. A program that refuses to run is right if a switch asks for a way that this system can't go. Without such a switch it is an error."""
+    lines, word = {}, re.compile(r"(?:GMX5X|EMU|CUDA_ON_CPU)_[A-Z_]+=[A-Za-z0-9.]+$")
+    for name, d in have.items():
+        s = tpr.read(d / "run.tpr")
+        lines[name] = suite.switches(name, s, 1)
+        if lines[name] != suite.switches(name, s, 1):
+            return False, f"{name}: another line the second time"
+        words = lines[name].split()
+        if not all(word.match(w) for w in words) or len({w.split("=")[0] for w in words}) != len(words):
+            return False, f"{name}: {lines[name]}"
+    seen = {w.split("=")[0] for k in lines.values() for w in k.split()}
+    known = set(re.findall(r"((?:GMX5X|EMU|CUDA_ON_CPU)_[A-Z_]+)=", inspect.getsource(suite.switches) + " ".join(suite.CARDS)))
+    if len(have) > 60 and seen != known:
+        return False, f"never asked for in {len(have)} systems: {sorted(known - seen)}"
+    work = work / "trial_switches"
+    shutil.rmtree(work, ignore_errors=True)
+    for k in ("one", "two"):
+        (work / "in" / k).mkdir(parents=True)
+        shutil.copyfile(have["plain"] / "run.tpr", work / "in" / k / "run.tpr")
+    (work / "in/one/env").write_text("GMX5X_SEARCH=10 GMX5X_EWALD=mesh\n")
+    (work / "md").write_text('#!/bin/bash\necho "search ${GMX5X_SEARCH-none}, ${GMX5X_EWALD-none}"\n')
+    (work / "md").chmod(0o755)
+    try:
+        with contextlib.redirect_stdout(None):
+            suite.prepare(work / "kit", work / "in", ["one", "two"])
+        said = subprocess.run(["bash", str(work / "kit/run.sh"), str(work / "md"), "one", "two"], env={**os.environ, "O": str(work / "out"), "GMX5X_SEARCH": "77"}, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                              text=True, check=True).stderr
+        if said.count("GMX5X_SEARCH=77 from outside doesn't count") != 1:
+            return False, f"nothing about a switch from outside: {said}"
+        got = {k: sorted({p.read_text() for p in (work / "out" / k).glob("*/out.txt")}) for k in ("one", "two")}
+        if got != {"one": ["search 10, mesh\n"], "two": ["search none, none\n"]}:
+            return False, str(got)
+        (work / "md").write_text('#!/bin/bash\necho "GMX5X_START_REFUSED before any output: room: no plan for this box and card"\nexit 1\n')
+        run = {**os.environ, "O": str(work / "refused"), "RUNS": "energies steps"}
+        subprocess.run(["bash", str(work / "kit/run.sh"), str(work / "md"), "one", "two"], env=run, stdout=subprocess.DEVNULL, check=False)
+        said = subprocess.run([sys.executable, "-B", str(Path(suite.__file__).resolve()), "judge", str(work / "refused"), str(work / "kit"), "one", "two"], env=run, capture_output=True, text=True)
+        lines = [w for w in said.stdout.split("\n") if w[:4] in ("one ", "two ")]
+        return ([w.split(",")[0] for w in lines] == ["one energies: not possible", "one steps: not possible", "two energies: FAIL", "two steps: FAIL"] and said.returncode == 1,
+                f"{len(seen)} switches; a program that refuses: {lines}, exit code {said.returncode}")
+    finally:
+        shutil.rmtree(work)
 
 
 def looked_up(d):
@@ -287,6 +389,7 @@ def main():
         jobs += [(k, None, j) for k in ("plain", "salts", "sites_mesh", "prism", "pr_aniso", "types512", "held_charges", "melt_2") for j in (-2, -3) if k in have and (not names or k in names)]
         jobs += [(k, None, -12) for k in ("plain", "salts") if k in have and (not names or k in names)]
         jobs += [(k, None, j) for k in ("plain", "salts", "melt_2") for j in (-22, -23) if k in have and (not names or k in names)]
+        jobs += [(k, None, -24) for k in ("plain", "salts", "melt_2", "sites_mesh", "pr_aniso", "bias_metad", "bias_energy") if k in have and (not names or k in names)]
         jobs += [(p.system, p, p.stop) for p in ALLOWED if not names or p.system in names]
     if "plants" in what:
         jobs += [(p.system, p, p.stop) for p in PLANTS if not names or any(k in p.name or k == p.system for k in names)]
@@ -298,14 +401,15 @@ def main():
         t = time.time()
         title = p.name if p else "a perfect engine" + {-1: ", judged from frames 20 steps apart", -2: " with pair lists for ten steps", -11: ", only its second part", -12: ", stopped after 11 steps, with other pair lists after that",
                                                        -3: " with pair lists for ten steps, judged from frames 20 steps apart", -22: " that makes new plans for its lists on the way",
-                                                       -23: " that makes new plans for its lists on the way, judged from frames 20 steps apart"}.get(stop, f", stopped after {stop} steps" if stop else "")
+                                                       -23: " that makes new plans for its lists on the way, judged from frames 20 steps apart",
+                                                       -24: f" whose lists are full in step {FULL}, so that it goes back to step {BACK} with new plans"}.get(stop, f", stopped after {stop} steps" if stop else "")
         if name not in have:
             print(f"??   {name}: {title}: no such system", flush=True)
             bad += 1
             continue
         try:
             large = judge.tpr.read(have[name] / "run.tpr").natoms > BIG
-            res = trial(have[name], f"{'s' if p is None else 'v' if p in ALLOWED else 'p'}{k}", p, 2 if large else p.steps if p else 30 if stop in (-2, -22) else 12, stop)
+            res = trial(have[name], f"{'s' if p is None else 'v' if p in ALLOWED else 'p'}{k}", p, 2 if large else p.steps if p else 30 if stop in (-2, -22, -24) else 12, stop)
             ok, text = res.ok, res.text
         except Exception:                                          # noqa: BLE001
             ok, text = None, traceback.format_exc()
@@ -333,9 +437,20 @@ def main():
         good, bad = good + right, bad + (not right)
         print(f"{'ok  ' if right else 'BAD '} plans of a run that has gone back to an older step: " + ("PASS" if right else text), flush=True)
         if "plain" in have:
+            right, text = asked(have, Path(a[0]))
+            good, bad = good + right, bad + (not right)
+            print(f"{'ok  ' if right else 'BAD '} random switches for a system, and for no other: " + ("PASS" if right else text), flush=True)
             right, text = looked_up(have["plain"])
             good, bad = good + right, bad + (not right)
             print(f"{'ok  ' if right else 'BAD '} diagnose.py names the step and the bead of a wrong force: " + ("PASS" if right else text), flush=True)
+    if i == 1 and "gather_waves" in have and (not names or "gather_waves" in names):
+        for wrong, fine, text in crowds(have["gather_waves"]):
+            if (wrong is None and "perfect" in what) or (wrong and "plants" in what):
+                title, right = f"a full list, as the program tells it: {wrong or 'the right numbers'}", fine == (wrong is None)
+                good, bad = good + right, bad + (not right)
+                if wrong:
+                    found[title] = {"detected": not fine, "by": [text]}
+                print(f"{'ok  ' if right else 'BAD '} {title}: " + (f"PASS ({text})" if fine else f"found: {text}"), flush=True)
     if i == 1 and not names:
         for wrong, fine, text in kept(Path(a[0]), "perfect" in what, "plants" in what):
             title, right = f"the plan in a checkpoint: {wrong or 'as the engine has written it'}", fine == (wrong is None)

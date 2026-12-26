@@ -60,9 +60,8 @@ def main():
     s = judge.System(a.tpr)
     S, q = s.S, s.step
     text = Path(a.log).read_text(errors="replace") if a.log else ""
-    said = re.findall(r"^.*GMX5X_(?:PATH|PLANS) .*$", text, re.M)                       # the last start in the log, and the new plans that it made on the way
-    k = max((i for i, w in enumerate(said) if "GMX5X_PATH " in w), default=len(said))
-    plans = judge.Plans.read("".join(said[k : k + 1]), said[k + 1 :])
+    text = text[max(text.rfind("GMX5X_PATH "), 0) :]                                       # the last start in the log, and the new plans that it made on the way
+    plans = judge.Plans.read(text.split("\n")[0], judge.told_plans(text).values())
     fr, why = read(a.trr)
     if len(fr) < 2:
         raise SystemExit(f"{len(fr)} whole frames, then {why}")

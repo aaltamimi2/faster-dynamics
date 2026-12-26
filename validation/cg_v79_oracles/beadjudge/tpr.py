@@ -361,7 +361,8 @@ def read(path):
     b = _Body(data[at:at + body], t.double)
     t.at, t.where = at, b.where
     t.box = b.named("box", "r", 9).reshape(3, 3)
-    b.vecs(3), b.vecs(3)
+    b.vecs(3)
+    t.boxv = b.named("boxv", "r", 9).reshape(3, 3)                 # nm/ps, for Parrinello-Rahman: zero, unless somebody has given grompp an .edr file with -e
     b.reals(ngtc)
     # topology
     sym = [b.s() for _ in range(b.i())]

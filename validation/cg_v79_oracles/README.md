@@ -7,9 +7,11 @@ FP64 physics for everything the universal loop takes, written from the formulas 
 | `beadjudge/` | the judge: run inputs (`tpr`), pair forces and mesh (`forces`, `kernels.cpp`), bonded terms, sites, pulling, PLUMED, the step (`step`), checks and limits (`judge`), stretches without output (`follow`), an emulated engine (`fake`) |
 | `systems.py`, `catalog.py` | small systems of synthetic beads, one for each group of features; no file from anywhere is needed |
 | `mixtures.py` | random mixtures of molecules, settings, boxes and ensembles |
+| `scripts.py` | random PLUMED scripts for run inputs that exist: centres, gyration tensors and contacts of many beads, printed and biased at all kinds of steps |
 | `against_stock.py` | is the judge right? Against GROMACS 2021.7 in double and the 2026 line in single precision, at most two steps on the CPU, with and without energies |
 | `selftest.py`, `plants.py` | does it pass a perfect engine, and does it find planted errors? Also in a run that has to stop |
 | `suite.py`, `refused.py` | runs V79 on all systems and judges it; also inputs that V79 has to refuse |
+| `handover.py` | V79 goes on from a checkpoint of GROMACS, and GROMACS from one of V79: is what the thermostat, the barostat and the pulling remember read rightly in both directions? |
 | `diagnose.py` | a run that stopped: which step was the first wrong one, which bead, which force? For a trajectory with x, v and f of every step up to the stop |
 | `options.py` | 109 inputs, each with one setting or one line of the topology changed: V79 has to refuse it with the reason or to be right at every step. Nothing may be left out silently. Five of them need a file besides the run input (a table or a density map); it is written, too, otherwise mdrun itself stops before it asks V79 |
 | `STOCK_FACTS.md` | what GROMACS really does where its manual is silent or its code has a bug |
@@ -22,9 +24,11 @@ python3 -B systems.py SYSTEMS                       # about 1 minute each
 python3 -B against_stock.py SYSTEMS
 python3 -B selftest.py SYSTEMS                      # SYSTEMS plants --json FILE: the planted errors, for the gate
 python3 -B options.py SYSTEMS OPTIONS               # OPTIONS is a folder of systems, too
+python3 -B scripts.py SYSTEMS SCRIPTS 1-40          # and so is SCRIPTS
 python3 -B suite.py prepare KIT SYSTEMS
 O=OUT bash KIT/run.sh PROGRAM                       # on the machine with the card, needs no Python; PACK=1 packs the results
 python3 -B suite.py judge OUT KIT                   # V79.1: --dihedrals soft, V79.0: --dihedrals cut
+python3 -B handover.py OUT KIT PROGRAM              # needs GMX and PROGRAM on the same computer; EMULATOR=1 for a V79 on the CPU emulator
 ```
 
 NumPy, SciPy and g++ are needed. One thread and about 200 MB are enough for 3,500 beads. `BEAD_ROOM=4400` lets each run of `selftest.py` and `suite.py judge` wait until 4,400 MB of memory are free, and for boxes above about 700,000 beads accordingly more (the judge needs 1.4 kB for each bead).
@@ -41,9 +45,19 @@ SYSTEMS may also be a folder of plain `.tpr` files, such as those of `validation
 with a SIGTERM, and with the engine's rarer ways (`GMX5X_EWALD=mesh`, `GMX5X_EWALD=direct`, `GMX5X_CONSTRAINT_PATCH=8`, and lists of charges, which small systems don't need by themselves:
 `GMX5X_EWALD=mesh GMX5X_CHARGES=bricks`); the line `GMX5X_PATH` of the log must show that way.
 
+`suite.py prepare KIT SYSTEMS --switches SEED` gives each system random switches for all of its runs (file `env` in the kit; the same seed and name always give the same ones): mesh or direct sum, lists of the
+charges or all pairs, another cutoff of the Ewald sum, other intervals of the search, constraints in patches, launches joined or apart, each stretch twice (`GMX5X_TWICE=1`). Small systems take few of the
+engine's ways by themselves: of 100 random mixtures none used the mesh or lists of the charges. On the CPU emulator the switches also choose the card that it plays and the order of its threads; a card ignores
+these. A way that a system can't go may be refused, but only with a reason and before any output. Switches of the engine that somebody sets before `run.sh` don't reach its runs, and it says so: they would change
+all cases without a trace in the kit. They belong into a file `env`. A run that passes says nothing about a way that it hasn't gone, so look at the line `GMX5X_PATH` in its log.
+
 One more run (`takeover`, only for five inputs from the tests of V78) does 50 steps with V78's loop and goes on from its checkpoint with the universal loop, which V79 does by itself at a restart when a
 box has become too small for V78. The state has to be as close to FP64 as after any other 50 steps, the conserved energy has to go on where it was, and every step after the change is judged.
 `FIRST=universal` rehearses that with a program that has no V78 loop; the check "V78's loop did the first part" fails then, and only that one.
+
+Many equilibrate a system with GROMACS and go on with V79 and `-cpi`. `handover.py` does that with checkpoints that lie where the couplings need their past at once: two steps by GROMACS on the CPU that end at step 11 or
+12, then V79. In step 11 the thermostat asks for the kinetic energy and Parrinello-Rahman for the pressure of the step before, from step 12 on the box has a velocity. The other way round GROMACS goes on for two steps from
+a checkpoint of V79. Where one program takes over from another, beads may be in another image of the box, and virtual sites are put in place anew; nothing else of the state may change, not even in the last bit.
 
 A step that writes a frame normally gets new pair lists, so its forces say nothing about lists that have aged. Where every step is written, `GMX5X_OUTPUT_KEEPS_LISTS=1` leaves the lists alone, and the
 judge asks the log whether that has worked (`searches=`). Which pairs such a list may lack depends on its radius, and that comes from the log of the same part of the run: a second part with another
@@ -83,11 +97,27 @@ steps. What the engine has written until then has to be right.
 The engine works in stretches of 100 steps and makes new plans in between if the box has changed. Nine systems therefore run 130 steps. In `stretch` each edge grows by
 about 2 % at every coupling, in `squeeze` and `bias_squeeze` it shrinks by 2.6 % at the first one and by less later.
 
+**Lists that fill up on the way.** In `gather_beads`, `gather_waves` and `gather_bias` a thin gas flies together in the middle of the box, slower than its beads move anyway, so that each bead or ion soon has two to three
+times as many partners. The lists that were planned for the start overflow after some 150 steps. The engine then has to go back to the last search, plan anew and do the same steps again. No step may be missing,
+doubled or wrong, and the run without output has to do the same. With metadynamics (`gather_bias`) PLUMED has seen these steps already: no hill and no line may come twice. The log names the most partners within the
+old radius, now and when the old plans were made (`GMX5X_NEW_PLAN ... partners= partners_old=`); the judge counts them in the frames of these two steps. These systems run 330 steps. A file `env` in a system's folder
+holds switches for all of its runs, here `GMX5X_SEARCH=10`: nothing may crowd together faster than its lists allow for, and those of the charges would live for 50 steps.
+In production every step that is written is a search, so the engine never goes back behind a frame. With `GMX5X_OUTPUT_KEEPS_LISTS=1`, which only these tests set, it does. In `gather_beads` the list of step 95 is full in step
+152: frames 95 to 151 stay in the file as the first pass has written them, frame 152 is from the second pass, and nothing in the file shows that they don't follow from each other. The judge learns it from the
+log (`GMX5X_V79 step 95: in step 152 ... back to this step with new plans`, `judge.Plans`). It judges the frames of the first pass with the old lists, and the second pass from step 95 to frame 152 as a stretch
+without frames (`suite.done_again`), with the bias of the first pass, because PLUMED sees every step only once. The energies of these steps are from the second pass, so they aren't compared with the frames.
+
+**Neither few charges nor many.** Below some hundred charges the engine always takes the direct Ewald sum, with some thousands always a mesh. In between it chooses by speed, from the third state of V79.1 on by the
+kind of card (SOLIS): the direct sum up to about 900 charges on a card with 48 SMs, up to 1,900 with 108. None of my systems lay there, so `waves_640`, `waves_1300` (tilted box) and `waves_2100` were added: ions, charges
+in pairs on a constraint, on rigid rings and on virtual sites, 20 to 40 charges too many of one sign, and a barostat that asks for a virial in every tenth step.
+
 V79.1 draws the random numbers of 256 couplings at a time. `every_bath` (two thermostats) and `every_step` (C-rescale as well) couple in every step and run 330 steps, so every step on both sides of that border is
 judged. Their run without output (`silent`) makes its first 300 steps in graphs; without a barostat it has to end with the same bits as the run that writes every step.
 
 In `pull_turns` the references of two dihedrals turn by 94 and 62 degrees in each step. The force must depend on the angle between the two directions alone. GROMACS takes back one full turn at most and is wrong beyond
 720 degrees (`STOCK_FACTS.md`, 27), V79.0 as well. V79.1 takes back all of them.
+
+`pr_moving` starts with a box that is moving already, as after `grompp -t npt.cpt -e npt.edr`: with Parrinello-Rahman the run input then holds how fast the edges change. The first push comes on top of that.
 
 Four systems are far denser than any real one, because V79 once lost pairs there without a flag (25 December 2026: the number of partners that two beads share was kept in 8 bits). Beads of normal size have
 75 partners, in `dense` 200, in the grain of `grain_2` 430, where every bead has a site at its own place. `grain_3` (645) and `grain_4` (860) are more than the lists can hold. They may stop, but only with a
@@ -95,6 +125,14 @@ word about it, and everything they have written until then has to be right.
 
 `bias_contacts` counts contacts with PLUMED in all the ways that `COORDINATION` can keep a list of neighbours, for large groups in a tilted box that changes its size. The container has a faster way to make
 these lists; the judge asks PLUMED 2.9.0 as it was.
+
+`bias_card` has only what V79.1 may calculate on the card for PLUMED. The beads of two groups are spread over the whole box and stand in the script in any order, because PLUMED makes a group whole in the order of
+the script, and so this order decides where its centre lies. Two groups of contacts share beads: such a pair counts twice. `bias_units` calculates in Angstrom, kcal/mol and fs. PLUMED turns the positions and the
+box that a program in single precision gives it into its own unit in single precision, too, so with other units than nm all its numbers change in the eighth digit; the judge rounds in the same way
+(`plumed.length_unit`). In the self-test the engine's PLUMED gets real single precision through PLUMED's own interface, so that this rule is tested, too.
+
+`scripts.py` keeps every bias weak enough for the time step: no spring makes a bead swing faster than a tenth of 1/dt^2 allows. What jumps when a bead crosses the border of the box (`NOPBC`, `POSITION`,
+`DIPOLE`) or at 180 degrees gets soft springs and no `ABMD`. Not every script is sensible; if a run stops, look at its last frames first.
 
 At the end of a part V79 puts all beads back into the box, after PLUMED has seen the last step; in the step of a search it does so before. A variable without periodic images (`NOPBC`) notices that, so the
 judge shows its own PLUMED the last frame where the beads were (`as_seen`, with `search=` from the log). In both cases the images are allowed ones.
@@ -132,15 +170,17 @@ their lengths, a program may take the angle with the other sign; the judge allow
 times, and the product was never above 0.13 of that limit. A wrong sign just outside of it is found.
 
 **Forces in rounded shares (V79.1).** Each kernel rounds the force on a bead once to the grid of 2^-11 kJ/(mol nm). In V79.1 the waves of a direct Ewald sum are shared among up to 55 blocks of threads in steps with
-neither energies nor a virial, those of a mesh that works inside the launch of the bonded terms among 6, and a reaction field without lists among 32 in every step, each of them with a rounding of its own. The error stays harmless, at
-most 1e-3 kJ/(mol nm) (rms of a component). The log names these numbers (`ewald=direct(columns=169,inside=55x4x2)`, `chargebricks=none,with-terms`), and the judge counts them into the rounding that it expects
+neither energies nor a virial, those of a mesh that works inside the launch of the bonded terms among 6, and a reaction field without lists among 32 in every step, each of them with a rounding of its own. Without lists the
+direct part of an Ewald sum may also be shared among up to 8 blocks. The error stays harmless, at most 1e-3 kJ/(mol nm) (rms of a component). The log names these numbers
+(`ewald=direct(columns=169,inside=55x4x2)`, `virial=74x6x2` for the steps with energies or a virial, `chargebricks=none,with-terms`, `chargebricks=none split=4`), and the judge counts them into the rounding that it expects
 (`judge.shares`). The limits are still 3 and 10 times what it expects. A single share that is missing on one charge in one step is found.
 
 ## What the judge looks at
 
 - **Forces**, from the velocities and from the file, against the error that single precision and the engine's grid of 2^-11 kJ/(mol nm) have to make: rms, worst bead, the strength of every kind of force, pairs near the cutoff by age of the list, single lost pairs.
   The engine shares out the force on a virtual site in multiples of that grid, and the first bead gets the rest, so that nothing is lost. With 64 beads that is up to 0.015 kJ/(mol nm) in each direction, and it's allowed.
-- **Constraints, sites, frozen beads, positions, velocities, thermostat of each group, box**, against roundings in the last place. The box has to follow from the pressure
+- **Constraints, sites, frozen beads, positions, velocities, thermostat of each group, box**, against roundings in the last place. A virtual site has no motion of its own, but its velocity stands in the files, and
+  whoever reads them may use it: it has to be the derivative of the site's place along the velocities of its beads, to 1e-5 nm/ps. The box has to follow from the pressure
   that the run itself has written, to the last places; in runs without energies it may be off by what the limit of the pressure explains. Positions and velocities are compared in the box that the run really has.
 - **Energies, virial (nine components), pressure, temperatures, conserved energy**, on every step that has them.
 - **Pulling and PLUMED**: their files number by number; the judge runs PLUMED itself. The pull files with all they can hold: references, the parts of each vector, the centres of the groups, and means over
@@ -152,8 +192,11 @@ most 1e-3 kJ/(mol nm) (rms of a component). The log names these numbers (`ewald=
   of all missing pairs have to stay below the tolerances of the input (`verlet-buffer-tolerance`, `verlet-buffer-pressure-tolerance`).
   Above 384 charges the engine has lists of its own for them (`chargebricks=`), which it uses for up to 50 steps. The same rule holds there, with their radius and the engine's own Ewald splitting, and the
   engine plans them so that the missing pairs cost 2 % of the tolerance per charge (contract, section 8.5). It goes to that limit: on a card 1.02 of it was lost in an ionic liquid of 47,000 beads. So the
-  judge allows 1.25 of it and 4 standard errors, because in a small box only a dozen pairs are missing at a time. In `melt_2` it finds a radius that is 0.04 nm too small. A charge pair whose force is lost in
-  the rounding counts as missing.
+  judge allows 1.25 of it and 4 standard errors, because in a small box only a dozen pairs are missing at a time. In `melt_2` it finds a radius that is 0.04 nm too small.
+  Which of the pairs that were outside of a list are missing? 98 of 100 are, so the judge takes each of them as missing unless the forces show by three standard errors that it is there (`judge.left_out`).
+  Asking the forces alone went wrong where a bead at the edge of a dense spot had three such partners in nearly the same direction (`gather_beads`): then many combinations fit.
+  How old a list is follows from `every=` and `search=` in the log. With the switch `GMX5X_SEARCH` it is what the end of the line GMX5X_PATH says; lines with later plans don't repeat that. The number of searches
+  that the program counts has to fit to it.
 - **Restarts**: the step across the gap, and the same state as without a stop. The structure that mdrun writes at the end has to be the last frame.
 - **Frames that are far apart**: at most 3 times as far from FP64 as the farthest of up to ten runs in single precision, each with other roundings. Beads of a pair that passes the cutoff
   within 4e-6 nm get one step of that pair's force as extra room, because rounding decides there whether the force acts. If that isn't enough, two more FP64 paths, with the cutoff 4e-6 nm farther out and

@@ -394,6 +394,30 @@ def held_charges():
     return System("held_charges", np.array([8.2, 8.4, 8.6]), [(ring_1(T12, charged=True), 300), (ring_2(T12), 200)], types(12), fill=["T0", "T3"], ions=(210, 10), mdp={**MESH, "pcoupl": "C-rescale", **SEMI})
 
 
+def waves(name, box, salt, mdp, rings=(20, 40), **more):
+    """Between a few hundred charges, which all go to the direct Ewald sum, and thousands, which go to a mesh, the engine chooses by the card: from V79.1's third state on, the direct sum up to about 900 charges with
+    48 SMs and up to 1,900 with 108 (SOLIS). Here are charges alone, in pairs on a constraint, on rigid rings and on virtual sites. The barostat asks for a virial in every tenth step."""
+    return System(name, np.array(box), [(ring_1(T12, charged=True), rings[0]), (ring_2(T12), rings[1]), (sites_1(T12), 4), (chain_a(T12), 4)], types(12), fill=["T0", "T3"], ions=salt, mdp={**MESH, **mdp}, **more)
+
+
+@system
+def waves_640():
+    """The direct sum on every card."""
+    return waves("waves_640", [7.6, 7.2, 8.0], (240, 180), {"pcoupl": "C-rescale", **SEMI})
+
+
+@system
+def waves_1300():
+    """The same in a tilted box with Parrinello-Rahman and another split; a mesh with 48 SMs, the direct sum with 76 and more."""
+    return waves("waves_1300", BOXES["skew"] * 8.4, (440, 400), {"pcoupl": "Parrinello-Rahman", **SEMI, "ewald-rtol": 1e-6}, rings=(60, 80))
+
+
+@system
+def waves_2100():
+    """A mesh with 48 and 76 SMs, for the largest cards near the border. Surplus charge, and a low dielectric constant."""
+    return waves("waves_2100", [9.0, 9.4, 9.2], (800, 700), {"pcoupl": "C-rescale", **ISO, "epsilon-r": 8, "DispCorr": "EnerPres"}, rings=(80, 120))
+
+
 @system
 def small_box():
     """Edges of less than three cutoffs."""
@@ -428,6 +452,55 @@ def every_bath():
 def every_step():
     """Two thermostats and C-rescale in every step."""
     return every("every_step", {"pcoupl": "C-rescale", **ISO, "nstpcouple": 1})
+
+
+def gather(name, box, beads, ball, flow, mdp, kinds, fill, **more):
+    """Beads that crowd together during the run. Besides their thermal motion those in a ball around the middle of the box fly inwards, with flow nm/ps for each nm of distance; outside of it that fades away within
+    1.5 nm. So everything comes closer evenly, and slower than the beads move anyway, as the lists allow for. (A restraint that pulled them into a layer made them four times faster than that, and lists of 50 steps
+    missed pairs by the thousand.) Lists made for the start are full some time later: the engine has to go back, plan anew and do the same steps again, with and without output in between. Aggregates that grow do
+    the same in production, and V78 stops there. beads: (name, type, charge, number)."""
+    H = np.array(box)
+
+    def inwards(spans, x, v):
+        d = x - H / 2
+        d -= H * np.rint(d / H)                                    # a bead may be in any image of the box
+        far = np.linalg.norm(d, axis=1)
+        v -= flow * d * (np.minimum(1, ball / far) * np.clip(1 - (far - ball) / 1.5, 0, 1))[:, None]
+    return System(name, H, [], kinds, fill=fill, charges=[(renamed(one("I", kind, q, kinds[int(kind[1:])][2]), title), n) for title, kind, q, n in beads], shape=inwards, mdp={"tau-t": 5.0, **mdp},
+                  where=lambda f: np.ones(len(f), bool), **more)
+
+
+@system
+def gather_beads():
+    """A thin gas of beads of 0.3 nm that becomes a dense liquid."""
+    return gather("gather_beads", [8.0, 8.1, 8.2], [("BEAD_3", "T0", 0.0, 1800)], 3.2, 0.27, {"dt": 0.01}, [(0.27, 1.5, 36.0)] + types(2), "T0", density=8.0)
+
+
+def ions(name, **more):
+    """The lists of the charges would live for 50 steps; so long nothing may crowd together faster than 0.1 nm/ps, and twice as many partners would take 500 steps. So they are made anew every 10 steps here."""
+    return gather(name, [10.0, 10.1, 10.8], [("ION_1", "T0", 0.5, 1600), ("ION_2", "T1", -0.5, 1600)], 3.2, 0.14, {**MESH}, [(0.30, 1.0, 45.0), (0.31, 1.1, 50.0)] + types(2), ["T0", "T1"], density=3.1, env="GMX5X_SEARCH=10", **more)
+
+
+@system
+def gather_waves():
+    """A thin gas of 3,200 small ions with a mesh, whose own lists reach farther than those of the beads."""
+    return ions("gather_waves")
+
+
+@system
+def gather_bias():
+    """The same with metadynamics. The steps that the engine does again when a list is full have been seen by PLUMED already: no hill, no line and no average may come twice, and the bias of these steps stays the one
+    that it was."""
+    text = """UNITS LENGTH=nm ENERGY=kj/mol TIME=ps
+near: COORDINATION GROUPA={some} GROUPB={others} R_0=0.6 NN=6 MM=12 NLIST NL_CUTOFF=1.4 NL_STRIDE=7
+same: COORDINATION GROUPA={third} R_0=0.6 NN=6 MM=12 NLIST NL_CUTOFF=1.4 NL_STRIDE=10
+m: METAD ARG=near PACE=4 HEIGHT=0.5 SIGMA=2 TEMP=300 BIASFACTOR=8 FILE=HILLS
+r: RESTRAINT ARG=same AT=100 KAPPA=0.02
+sum: AVERAGE ARG=near STRIDE=1
+PRINT STRIDE=1 ARG=near,same,m.bias,r.bias,sum FILE=COLVAR FMT=%18.10f
+"""
+    some = lambda name, a, b: lambda sp: f"{sp[name][0] + a + 1}-{sp[name][0] + b}"                                       # noqa: E731
+    return ions("gather_bias", plumed=script(text, some=some("ION_1", 0, 150), others=some("ION_2", 0, 300), third=some("ION_1", 500, 700)))
 
 
 SQUEEZE = {"tau-p": 1.0, "ref-p": 500.0}
@@ -536,6 +609,12 @@ def pr_semi():
 @system
 def pr_aniso():
     return base("pr_aniso", {"pcoupl": "Parrinello-Rahman", **ANISO})
+
+
+@system
+def pr_moving():
+    """A run that goes on from another one by grompp -t and -e: its box is moving already, and how fast stands in the run input."""
+    return base("pr_moving", {"pcoupl": "Parrinello-Rahman", **ANISO}, late={"continuation": "yes"}, boxv=(4e-3, -5e-3, 3e-3))
 
 
 @system
@@ -872,6 +951,69 @@ pull: RESTRAINT ARG=one,two AT=0,0 KAPPA=0.02,0.02 SLOPE=1,-0.5
 m: METAD ARG=three,four PACE=2 HEIGHT=1.0 SIGMA=0.3,2 FILE=HILLS
 PRINT STRIDE=1 ARG=* FILE=COLVAR FMT=%14.8f
 """
+
+
+CARD = """UNITS LENGTH=nm ENERGY=kj/mol TIME=ps
+a: GROUP NDX_FILE=../index.ndx NDX_GROUP=Molecules
+b: GROUP NDX_FILE=../index.ndx NDX_GROUP=Fluid_1
+sorted: GROUP NDX_FILE=../index.ndx NDX_GROUP=Sorted_1
+c: GROUP NDX_FILE=../index.ndx NDX_GROUP=Fluid_2
+o: GROUP NDX_FILE=../index.ndx NDX_GROUP=Overlap
+shared: GROUP NDX_FILE=../index.ndx NDX_GROUP=Shared
+g: CENTER ATOMS=b
+m: COM ATOMS=a
+w: CENTER ATOMS={one} WEIGHTS={weights}
+h: COM ATOMS={head}
+t: COM ATOMS={tail}
+u: COM ATOMS={rod}
+wide: GYRATION TYPE=RADIUS ATOMS=c
+long: GYRATION TYPE=RADIUS ATOMS={two}
+flat: GYRATION TYPE=ASPHERICITY ATOMS={one} MASS_WEIGHTED
+far: DISTANCE ATOMS=m,g COMPONENTS
+d: DISTANCE ATOMS=w,u COMPONENTS
+k: ANGLE ATOMS=h,w,t
+one: COORDINATION GROUPA=a GROUPB=b R_0=0.55 NN=6 MM=12 NLIST NL_CUTOFF=0.9 NL_STRIDE=4
+two: COORDINATION GROUPA=c SWITCH={{RATIONAL R_0=0.5 D_0=0.1 NN=8 MM=16 D_MAX=1.2}}
+both: COORDINATION GROUPA=b GROUPB=o R_0=0.6 NN=6 MM=12 NLIST NL_CUTOFF=1.0 NL_STRIDE=3
+pull: RESTRAINT ARG=one,two,long AT=0,0,0.5 KAPPA=0.02,0.02,300 SLOPE=1,-0.5,0
+wall: UPPER_WALLS ARG=flat AT=0 KAPPA=200
+meta: METAD ARG=d.z,both PACE=2 HEIGHT=1.0 SIGMA=0.3,2 FILE=HILLS
+PRINT STRIDE=1 ARG=wide,long,flat,far.x,far.y,far.z,d.x,d.y,d.z,k,one,two,both,pull.bias,wall.bias,meta.bias FILE=COLVAR FMT=%18.10f
+"""
+
+
+@system
+def bias_card():
+    """Only what the engine may calculate on its card for PLUMED (from V79.1 on; contract, section 9): centres, gyration tensors and sums over contacts of large groups in a box that changes its size. The beads
+    of two groups are spread over the whole box and stand in the script in any order: PLUMED makes them whole in this order, so it decides where their centre lies. Two groups of contacts share beads."""
+    def some(name, n, skip=0, seed=5):
+        return lambda sp: np.random.default_rng(seed).permutation(np.arange(*sp[name][:2]))[skip : skip + n]
+    a = base("bias_card", {"pcoupl": "C-rescale", **SEMI}, plumed=script(CARD, **WHO, weights=lambda sp: ",".join(f"{1 + 0.13 * (7 * k % 11):.2f}" for k in range(16))))
+    a.groups.update({"Molecules": lambda sp: np.concatenate([np.arange(*sp[k][:2]) for k in ("CHAIN_A", "SITES_1", "RING_1", "ROD_1")]), "Fluid_1": some("BEAD_1", 400), "Fluid_2": some("BEAD_2", 300),
+                     "Sorted_1": lambda sp: np.sort(some("BEAD_1", 400)(sp)), "Overlap": some("BEAD_1", 300, 250), "Shared": some("BEAD_1", 150, 250)})
+    return a
+
+
+UNITS = """UNITS LENGTH=A ENERGY=kcal/mol TIME=fs
+a: COM ATOMS={one}
+b: COM ATOMS={two}
+c: COM ATOMS={rod}
+g: GYRATION TYPE=RADIUS ATOMS={one}
+d: DISTANCE ATOMS=a,b COMPONENTS
+e: DISTANCE ATOMS=b,c
+t: TORSION ATOMS={bend}
+n: COORDINATION GROUPA={one} GROUPB={two},{solvent} R_0=6.0 NN=6 MM=12 NLIST NL_CUTOFF=16 NL_STRIDE=5
+r: RESTRAINT ARG=g,n AT=5,0 KAPPA=0.5,0.01
+w: UPPER_WALLS ARG=e AT=2 KAPPA=0.05
+m: METAD ARG=d.z,t PACE=2 HEIGHT=0.2 SIGMA=2.5,0.35 GRID_MIN=-60,-pi GRID_MAX=60,pi FILE=HILLS
+PRINT STRIDE=1 ARG=* FILE=COLVAR FMT=%18.10f
+"""
+
+
+@system
+def bias_units():
+    """Other units: PLUMED turns the positions and the box that it gets into Angstrom in single precision, so all its numbers change in the eighth digit."""
+    return biased("bias_units", UNITS, {"pcoupl": "Parrinello-Rahman", **ISO}, bend=beads("CHAIN_A", 1, [1, 4, 8, 12]))
 
 
 @system

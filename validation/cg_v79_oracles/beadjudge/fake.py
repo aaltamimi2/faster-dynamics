@@ -23,7 +23,7 @@ class Engine:
     """plumed: a function (S, restart) -> plumed.Plumed. cpt: goes on from a checkpoint. lists: judge.Lists or judge.Plans; it then leaves out every pair that a list of that radius doesn't hold."""
 
     def __init__(self, sys_, plant=None, seed=1, plumed=None, cpt=None, lists=None):
-        self.lists, self.made, self.honest = lists, [None, None], False                                             # honest: what a plant makes of the lists is what the program says about them
+        self.lists, self.made, self.says = lists, [None, None], None                                                # says: what the program tells about its lists, if a plant changes that
         self.sys, self.S, self.P, self.plant, self.rng, self.make = sys_, dict(sys_.S), dict(sys_.P), plant, np.random.default_rng(seed), plumed
         self.told, self.deaf, self.hasty = self.S, False, False                                            # what PLUMED is told; deaf: ignores its stop flag; hasty: ends at once
         self.dice = np.random.default_rng((seed, 1))
@@ -35,6 +35,7 @@ class Engine:
         self.act("bias")
         S, self.ek, self.booked, self.s = self.S, None, 0.0, q.r.init_step
         self.frames, self.records, self.pulls, self.since, self.memo = [], [], ([], []), [[], []], None        # since: values and forces of the pulling, step by step since the last line in its file
+        self.second, self.heard = False, {}                                                                 # second: it has gone back; heard: the bias of the steps that it may have to make again
         if cpt is None:
             x, v, L = S["x"].astype(float), np.where(q.has[:, None], S["v"], 0.0).astype(float), np.asarray(S["box"], float)
             if not q.r.continuation:
@@ -42,12 +43,23 @@ class Engine:
             self.L, self.v = L.astype(f32), v.astype(f32)
             self.x = self.placed(x.astype(f32), self.L)
         else:
-            self.x, self.v, self.L, self.s, self.booked = cpt["x"], cpt["v"], cpt["L"], cpt["s"], cpt["booked"]
-            self.ek, q.bv, q.pprev, q.ratio = (None if cpt[k] is None else cpt[k].astype(float) for k in ("ek", "bv", "pprev", "ratio"))
-            for p, a in zip(q.extras, cpt["pull"]):
-                p.seen = a
-            self.since = copy.deepcopy(cpt.get("since", [[], []]))
+            self.resume(cpt)
         self.first, self.before, self.begin = (self.x.astype(float), self.L.astype(float)), None, self.s
+
+    def resume(self, cpt):
+        q = self.q
+        self.x, self.v, self.L, self.s, self.booked = cpt["x"], cpt["v"], cpt["L"], cpt["s"], cpt["booked"]
+        self.ek, q.bv, q.pprev, q.ratio = (None if cpt[k] is None else cpt[k].astype(float) for k in ("ek", "bv", "pprev", "ratio"))
+        for p, a in zip(q.extras, cpt["pull"]):
+            p.seen = a
+        self.since = copy.deepcopy(cpt.get("since", [[], []]))
+
+    def go_back(self, cpt):
+        """In the step that is due a list is full: the engine makes the steps since its last search (cpt: the state there) once more, with the lists of the new plan (judge.Plans). Frames that stand in the file stay
+        as they are, the energies are collected anew. PLUMED sees no step twice: its bias comes from the first time."""
+        self.act("restart", cpt)
+        self.resume(cpt)
+        self.second, self.records = True, [r for r in self.records if r["step"] < self.s]
 
     def act(self, stage, *more):
         if self.plant is not None and self.plant.stage == stage:
@@ -88,20 +100,25 @@ class Engine:
         bias, q.plumed = q.plumed, None
         r = q.forces(s, moved, L)
         lists = judge.plans(self.lists)
-        if lists.at(s) is not None:
+        plan = lists.now(s) if self.second else lists.written(s)                                             # they only differ in steps that are made twice
+        if plan[1] is not None:
             old = [[], []]
-            for k, due in enumerate(lists.due(s)):
+            for k, due in enumerate(lists.due(s, plan)):
                 if self.made[k] is None or due:
                     self.made[k] = r["x"], L
                 else:
                     old[k] = [self.made[k]]
-            gone, _ = fo.old_pairs(self.S, r["x"], L, self.P, lists.at(s), *old)
+            gone, _ = fo.old_pairs(self.S, r["x"], L, self.P, plan[1], *old)
             if len(gone):
                 fo.without(self.S, r, L, gone)
         self.act("force", s, x, L, r)
         q.plumed = bias
         if bias is not None:
+            if s in self.heard:
+                bias.last = self.heard[s]
             bias.finish(s, x, L, r, lambda: fo.gromacs_terms(r["E"])["Potential"])
+            if s < lists.again():
+                self.heard[s] = bias.last
         self.o = o = q.advance(s, x, v, L, self.ek, r)
         self.booked += o["work"] - o["heat"]
         rec = judge.energy_terms(q, o, r, L)
@@ -109,7 +126,8 @@ class Engine:
         rec.update(step=s, t=s * q.dt)
         self.act("record", s, rec)
         self.records.append(rec)
-        self.frames.append({"step": s, "t": s * q.dt, "box": self.L.copy(), "x": self.x.copy(), "v": self.v.copy(), "f": (r["near"] + r["mesh"]).astype(f32)})
+        if not self.frames or s > self.frames[-1]["step"]:
+            self.frames.append({"step": s, "t": s * q.dt, "box": self.L.copy(), "x": self.x.copy(), "v": self.v.copy(), "f": (r["near"] + r["mesh"]).astype(f32)})
         if q.extras:
             p = q.extras[0]
             for k, now in ((0, p.columns), (1, p.scalars)):
@@ -121,6 +139,8 @@ class Engine:
                     self.since[k] = []
         L1 = np.asarray(o["L"]).astype(f32)
         o.update(L=L1, v=o["v"].astype(f32), x=self.placed(o["x"].astype(f32), L1))
+        if self.S["sites"].any:
+            o["v"] = self.S["sites"].speeds(o["x"].astype(float), o["v"].astype(float), L1.astype(float)).astype(f32)
         self.act("after", s, x, v, L, o)
         self.before = (x, L, r)
         self.x, self.v, self.L, self.ek, self.s = o["x"].astype(f32), o["v"].astype(f32), o["L"].astype(f32), o["ek"], s + 1

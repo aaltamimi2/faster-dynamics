@@ -14,7 +14,8 @@ Limits. None of them comes from results of the program under test.
   velocity   beads in constraints: 5 units in the last place of a position / dt
   position   half a unit for every rounding, more than the velocity explains: moved by a box vector in either file, drift, barostat, and each pass of LINCS over each constraint of
              the bead; where the barostat acts, 6e-8 of the coordinate for its rounded factor
-  site       where its beads put it, with the rounding of their positions
+  site       where its beads put it, with the rounding of their positions; its velocity in the file 1e-5 nm/ps times (1 + the factor by which it magnifies the rounding of its beads)
+  two parts  the last frame of one part and the first one of the next hold the same state to the last bit, but for beads in another image of the box and the velocities of the sites (same_state)
   thermostat factor of each group good to 1e-6 + 6 standard errors     box: 2 units in the last place + the effect of the pressure limit
   energy     0.002 kT sqrt(Ndf / 2) for every term, 0.2 % of the natural fluctuation of the kinetic energy, and 2 units in the last place of the number in the file
   pressure   0.02 kT sqrt(2 Ndf) / 3V: 2 % of the natural fluctuation of the kinetic part, and one unit in the last place of the distances inside of what constraints hold; single
@@ -26,7 +27,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 import numpy as np
-from scipy.sparse import coo_matrix
+from scipy.sparse import coo_matrix, diags, vstack
 from scipy.sparse.csgraph import connected_components
 from scipy.sparse.linalg import lsmr
 
@@ -261,57 +262,96 @@ class Lists(NamedTuple):
 
 
 def searches(line):
-    """Every how many steps the program looks for the neighbours anew and puts all beads into the box for that, from its line GMX5X_PATH; None if it doesn't say."""
-    n = re.search(r"\bsearch=(\d+)", line)
+    """Every how many steps the program looks for the neighbours anew and puts all beads into the box for that, from its line GMX5X_PATH; None if it doesn't say. With the switch GMX5X_SEARCH it does so more often
+    than planned (search=), and the line names what it really does at its end."""
+    n = re.search(r"\bGMX5X_SEARCH=(\d+)", line) or re.search(r"\bsearch=(\d+)", line)
     return int(n[1]) if n else None
 
 
 def shares(line):
     """V79.1 lets several blocks of a launch add up the force on a charge, and each block rounds its share to the grid. Into how many more parts than one that force falls, in steps with neither energies nor a
-    virial and in all others, from the line GMX5X_PATH. Direct Ewald sum: one for each block of waves, the first number of inside=. A mesh inside of that launch: one for each of 6 planes, none if they are
-    joined (inside+join). So SOLIS, who has written these sums. Reaction field without lists: 32 ranges of partners in place of one sum (contract, section 6)."""
-    m = re.search(r"\bewald=direct\([^)]*\binside=(\d+)x", line)
-    if m:
-        return int(m[1]), 0
-    if re.search(r"\bewald=mesh\([^)]*,inside\)", line):
-        return 6, 0
-    return (31, 31) if "chargebricks=none,with-terms" in line else (0, 0)
+    virial and in all others, from the line GMX5X_PATH. Direct Ewald sum: one for each block of waves, the first number of inside=. In steps with energies or a virial it is the first number of virial=, from the
+    third state of V79.1 on; without that number, or with virial=old, one sum. A mesh inside of that launch: one for each of 6 planes, none if they are joined (inside+join). So SOLIS, who has written these sums.
+    Reaction field without lists: 32 ranges of partners in place of one sum (contract, section 6). Ewald without lists of charges: split=N means that N blocks share the partners of a charge, in all steps (ATLAS).
+    With lists nothing is added: ",excluded-with-terms" at their end only says which launch takes off the excluded pairs (ORION)."""
+    if "chargebricks=none,with-terms" in line:
+        return 31, 31
+    m, v = (re.search(rf"\bewald=direct\([^)]*\b{what}=(\d+)x", line) for what in ("inside", "virial"))
+    waves = int(m[1]) if m else 6 if re.search(r"\bewald=mesh\([^)]*,inside\)", line) else 0
+    m = re.search(r"\bchargebricks=none[ ,]split=(\d+)", line)
+    more = int(m[1]) - 1 if m else 0
+    return waves + more, (int(v[1]) if v else 0) + more
+
+
+def in_order(lines):
+    """(step, what) line by line -> step: what. Each line replaces those of its step and of all later ones."""
+    out = {}
+    for n, what in lines:
+        out = {**{k: v for k, v in out.items() if k < n}, n: what}
+    return out
+
+
+def told_plans(text):
+    """step -> line GMX5X_PLANS, from the log of one part of a run. After an overflow the run goes back to an older step, so a later line can name an earlier one. It holds from there on, and plans of later steps that
+    stand before it have never been used. Steps that were written before the list was full stay in the files as they are (Plans): behind the line of such a plan stands written=N, the first step whose frame comes from
+    it. That is the step in which the list was full, as the line in front says, or a later one if the run had been farther before. The switch GMX5X_SEARCH stands only in the line GMX5X_PATH, but it holds for all plans:
+    a new search every so many steps, or as soon after that as the inner lists end (every=), and never less often than planned."""
+    front, lines, more_often = 0, [], re.search(r"GMX5X_PATH .*\bGMX5X_SEARCH=(\d+)", text)
+    for w in text.split("\n"):
+        if m := re.search(r"GMX5X_V79 step (\d+):(?: in step (\d+))? .*back to this step with new plans", w):
+            front = max(front, int(m[2] or m[1]))
+        elif "GMX5X_PLANS " in w:
+            w = w[w.index("GMX5X_PLANS ") + 12 :].strip()
+            n = int(re.search(r"\bstep=(\d+)", w)[1])
+            if more_often and "GMX5X_SEARCH=" not in w and (own := Lists.read(w)) and own.search:
+                w += f" GMX5X_SEARCH={min(own.search, math.ceil(int(more_often[1]) / own.every) * own.every)}"
+            lines.append((n, f"{w} written={front}" if front > n else w))
+    return in_order(lines)
 
 
 class Plans:
     """The plans that one part of a run follows: the first one, and those that the program makes on the way when a list has no more room or the box has changed too much. V79.1 writes a line
-    GMX5X_PLANS step=N ... for each of these, in the form of GMX5X_PATH: from step N on the new lists hold, and they are made in that step. RC1 only counts them, so there the first plan stands for all."""
+    GMX5X_PLANS step=N ... for each of these, in the form of GMX5X_PATH: from step N on the new lists hold, and they are made in that step. RC1 only counts them, so there the first plan stands for all.
+    When a list is full, the program goes back to its last search and does the steps from there on once more, with the new plan. In production every step that is written is a search, so no frame is older than that.
+    With GMX5X_OUTPUT_KEEPS_LISTS=1 it isn't: frames that were written before the list was full stay in the file, and they come from the old plan. The first one from the new plan is that of the step in which
+    the list was full. So there are two questions: with which lists does the program calculate a step in the end (now, at, due), and from which plan is the frame that stands in the file (written)?"""
 
     def __init__(self, lists, search=None, later=(), shares=(0, 0)):
-        """later: (step, lists, search, shares) of each new plan, in the order in which the program made them: of two for the same step the second one holds. shares: see above."""
-        self.all = [(-math.inf, lists, search, shares), *sorted(later, key=lambda k: k[0])]
+        """later: (step, lists, search, shares) of each new plan, in the order in which the program made them: of two for the same step the second one holds. A fifth number: the first step whose frame comes from it,
+        if that isn't its own one. shares: see above."""
+        self.all = [(-math.inf, lists, search, shares, -math.inf), *sorted(((*k, k[0])[:5] for k in later), key=lambda k: k[0])]
 
     @classmethod
     def read(cls, path, later=()):
-        """path: the line GMX5X_PATH; later: the lines GMX5X_PLANS."""
-        return cls(Lists.read(path), searches(path), [(int(re.search(r"\bstep=(\d+)", w)[1]), Lists.read(w), searches(w), shares(w)) for w in later], shares(path))
+        """path: the line GMX5X_PATH; later: the lines GMX5X_PLANS, with written=N behind those whose first frame isn't that of their own step."""
+        return cls(Lists.read(path), searches(path), [(int(re.search(r"\bstep=(\d+)", w)[1]), Lists.read(w), searches(w), shares(w), *map(int, re.findall(r"\bwritten=(\d+)", w))) for w in later], shares(path))
 
     def at(self, step):
         """The lists that hold in this step (None: the program takes all pairs)."""
         return self.now(step)[1]
 
     def search(self, step):
-        return self.now(step)[2]
+        """For PLUMED, which sees every step only once."""
+        return self.written(step)[2]
 
     def shares(self, step):
-        return self.now(step)[3]
+        """For the forces in the file."""
+        return self.written(step)[3]
 
     def now(self, step):
         return [k for k in self.all if k[0] <= step][-1]
 
-    def begins(self, step):
-        """Is this the first step of a new plan?"""
-        return any(k[0] == step for k in self.all)
+    def written(self, step):
+        return [k for k in self.all if k[4] <= step][-1]
 
-    def due(self, step):
-        """Are new lists made in this step, for Lennard-Jones and for the charges?"""
-        k = self.at(step)
-        return (True, True) if k is None or self.begins(step) else k.due(step)
+    def again(self):
+        """Steps below this one may have been made twice. 0: none has."""
+        return max((k[4] for k in self.all if k[4] > k[0]), default=0)
+
+    def due(self, step, plan=None):
+        """Are new lists made in this step, for Lennard-Jones and for the charges? plan: one of self.all, if not the one that this step is calculated with."""
+        k = plan or self.now(step)
+        return (True, True) if k[1] is None or k[0] == step else k[1].due(step)
 
 
 def plans(k):
@@ -332,13 +372,24 @@ def as_seen(before, fr, begin, search):
 def steps(sys_, source, edr=None, first=None, last=None, edge_ulps=3.0, on_step=None, lists=None, search=None):
     """Yields a record for each step that can be judged. A step that comes twice in a row is taken as the end of one part of the run and the start of the next: PLUMED starts anew there, too.
     lists: the run has kept its lists over the steps it has written, so some pairs may be missing: judge.Lists, or judge.Plans if it has planned anew on the way; a list of them if the parts of the run have
-    plans of their own. search: see as_seen; if it isn't given, what the plans say."""
-    q, made = sys_.step, [None, None]
+    plans of their own. search: see as_seen; if it isn't given, what the plans say.
+    Where the program has gone back and frames of the pass before stand in the file (judge.Plans), the next frame doesn't follow from the last one of them. The record of that last one has a key "seam": the state
+    that would have followed. The forces of the frame are judged as always; whoever calls this has to judge the pass that began again, from its first step to the next frame. The energies of these steps in the .edr
+    are those of the new pass, which has other pairs missing in its lists: they aren't compared with frames of the pass before."""
+    q, made = sys_.step, {}
     now, *others = map(plans, lists if isinstance(lists, list) and lists else [lists])
     en = {}
     for e in ([edr] if isinstance(edr, (str, Path)) else edr or []):
         en.update({int(k["step"]): k for k in (files.read_edr(e) if isinstance(e, (str, Path)) else [e])})
-    before, old, begin, ek, ek_step, q.known, q.shares = None, None, None, None, None, False, now.shares
+    before, old, begin, ek, ek_step, behind, q.known, q.shares, sys_.biases = None, None, None, None, None, None, False, now.shares, {}
+
+    def lists_made(s, fr, new=False):
+        """For each plan that step s has been calculated with: the frames at which its lists for Lennard-Jones and those of the charges were made. new: nothing is known of the steps before."""
+        out = {}
+        for k in now.all:
+            if k[0] <= s and (k[4] > s or k is now.written(s)):
+                out[k[0]] = [fr if new or f is None or due else f for f, due in zip(made.get(k[0], (None, None)), now.due(s, k))]
+        return out
     for fr in frames_of(source, sys_.S["n"]):
         s = fr["step"]
         if last is not None and s > last + 1:
@@ -349,32 +400,82 @@ def steps(sys_, source, edr=None, first=None, last=None, edge_ulps=3.0, on_step=
             if fr[k] is not None and not np.isfinite(fr[k]).all():
                 raise JudgeError(f"step {s}: {k} in the file is not finite")
         if old is not None and s == old["step"]:                                         # the last frame of one part and the first of the next
-            if any(not np.array_equal(fr[k], old[k]) for k in ("x", "v", "box") if fr[k] is not None and old[k] is not None):
+            if not same_state(sys_, fr, old):
                 raise JudgeError(f"step {s} is in the files twice, with different numbers")
             if q.plumed is not None:                                                     # the end of the first part belongs to it, the start of the second one to the next
                 sys_.ends.append(s * q.dt)
                 q.forces(s, as_seen(before, old, begin, search or now.search(s)), fr["box"])
                 q.plumed = q.plumed.again(s * q.dt)
-            old, begin = {**old, "f": fr["f"]}, s
-            made = [old, old]                                                                # the next part has made lists of its own
+            old, begin = {**old, **{k: fr[k] for k in ("x", "v", "f") if fr[k] is not None or k == "f"}}, s
+            if ek_step == s and old["v"] is not None:                                        # who made the first part may have had other forces than this judge: the thermostat goes on from the velocities in its file
+                ek = q.kinetic(old["v"].astype(float)) + behind
             now = others.pop(0) if others else now
-            q.shares = now.shares
+            made, q.shares = lists_made(s, old, new=True), now.shares                         # the next part has made lists of its own
             continue
         if old is not None and s == old["step"] + 1 and all(f[k] is not None for f in (old, fr) for k in ("x", "v")):
-            u = old["step"]
-            rec, ek = one(sys_, u, old, fr, ek if ek_step == u else None, en.get(u), edge_ulps, (made, now.at(u)) if now.at(u) and any(k is not old for k in made) else None)
-            ek_step = u + 1
+            u, plan, after = old["step"], now.written(old["step"]), now.written(s)
+            seam = after is not plan and after[0] < s
+            energies = en.get(u) if plan is now.now(u) else None                             # those of a step that has been made twice are from the second time
+            rec, ek = one(sys_, u, old, None if seam else fr, ek if ek_step == u else None, energies, edge_ulps, (made[plan[0]], plan[1]) if plan[1] and any(k is not old for k in made[plan[0]]) else None)
+            ek_step, behind = u + 1, rec["behind"]
+            if seam:
+                ek_step, q.known = None, False
+            if q.plumed is not None and u < now.again():                                    # for whoever judges the pass that made these steps again
+                sys_.biases[u] = q.plumed.last                                         # (step, forces, virial, slope)
             if on_step:
                 on_step(rec)
             yield rec
         elif old is not None:
             q.known = False
-        made = [fr if old is None or s != old["step"] + 1 or due else k for k, due in zip(made, now.due(s))]
+        made = lists_made(s, fr, new=old is None or s != old["step"] + 1)
         before, old, begin = old, fr, s if begin is None else begin
     if q.plumed is not None and old is not None and last is None:                        # PLUMED sees the last step as well
         sys_.ends.append(old["step"] * q.dt)
         q.forces(old["step"], as_seen(before, old, begin, search or now.search(old["step"])), old["box"])
         q.plumed.close()
+
+
+def same_state(sys_, a, b):
+    """Do two frames of one step hold the same state? A program that goes on from a checkpoint of another one may put all beads into the box first: a bead may be in another image of it, rounded once more. And it may
+    put the virtual sites in place anew: they have no motion of their own, so their places and velocities may have other last digits. Nothing else may differ."""
+    def there(k):
+        return a[k] is not None and b[k] is not None
+    site = sys_.S["sites"].is_site if sys_.S["sites"].any else None
+    if there("box") and not np.array_equal(a["box"], b["box"]):
+        return False
+    if there("v"):
+        d = np.abs(a["v"].astype(float) - b["v"]).max(axis=1)
+        if (d if site is None else d[~site]).any() or (site is not None and d.max() > 1e-5):
+            return False
+    if there("x"):
+        x, y = a["x"].astype(float), b["x"].astype(float)
+        off, ux = (x != y).any(axis=1), float(ulp(max(0.999 * np.max(a["box"]), np.abs(x).max(), np.abs(y).max())))
+        H, x, y = rows(np.asarray(a["box"], float)), x[off], y[off]
+        n = np.rint((x - y) @ np.linalg.inv(H))
+        room, moved = 1.01 * ulp(np.maximum(np.abs(x), np.abs(y))), n.any(axis=1)
+        if site is not None:                                                             # twice what a site may be off by itself: see sites_of
+            room, moved = np.where(site[off, None], 2.0 * ux * (1.5 + 2.5 * sys_.reach[off, None]), room), moved | site[off]
+        return bool(moved.all() and (np.abs(x - y - n @ H) <= room).all())
+    return True
+
+
+def left_out(A, y, odds=9.0):
+    """Which columns of A add up to y? Each of them counts whole or not at all, and nearly all do. A: the pushes of the pairs that a list may lack, y: the error of the forces, both in units of the expected rounding.
+    First a fit with one factor for each column that holds it at 1 unless the forces show something else by three standard errors (odds: the square of that; 98 or 99 of 100 such pairs are missing). Then, as long as that
+    makes the error smaller, one column more or less: where the pushes on a bead have nearly the same direction, or lie in one plane, factors don't tell which of them it is."""
+    seen, k = np.asarray(A.multiply(A).sum(axis=0)).ravel(), math.sqrt(odds)
+    unit = 1.0 / np.sqrt(seen + odds)
+    c = unit * lsmr(vstack([A.multiply(unit), diags(k * unit)]).tocsr(), np.concatenate([y, np.full(len(seen), k)]), atol=1e-10, btol=1e-10, maxiter=2000)[0]
+    gone, B = c > 0.5, A.T.tocsr()
+    r = y - A @ gone.astype(float)
+    for _ in range(min(len(seen), 2000)):
+        less = np.where(gone, -1.0, 1.0) * (2.0 * (B @ r) + odds) - seen                   # how much smaller the sum of squares gets if this one alone changes sides
+        i = int(less.argmax())
+        if less[i] <= 1e-6 * odds:
+            break
+        r += (1.0 if gone[i] else -1.0) * A[:, [i]].toarray().ravel()
+        gone[i] = not gone[i]
+    return gone
 
 
 def grown_old(sys_, r, L, f, s, made, lists):
@@ -387,23 +488,13 @@ def grown_old(sys_, r, L, f, s, made, lists):
         for k in (0, 1):
             np.add.at(r["edge"], rows_[:, k].astype(int), size)
     elif len(rows_):
-        # one factor for each of them, all at once: 1 if it is missing, 0 if it is there. A pair that two lists may lack comes twice, and its forces have one direction: the stronger one is asked for first
+        # all at once: which of them are missing? A pair that two lists may lack comes twice
         w = r["noise"] ** 2 + r["edge"] ** 2
         w = np.repeat(np.where(w > 0, 3.0 / np.where(w > 0, w, 1.0), 0.0), 3)
         J = fo.pushes(S, r, L, rows_)
         on = np.flatnonzero(np.diff(J.indptr))                                           # only few beads have such pairs; a big box has very many pairs, so nothing here is a full matrix
         J, y = J[on].multiply(np.sqrt(w[on])[:, None]).tocsc(), np.sqrt(w[on]) * np.where(q.has[:, None], f - r["near"] - r["mesh"], 0.0).ravel()[on]
-        o, pair, strong = np.argsort(-size, kind="stable"), np.sort(rows_[:, :2].astype(np.int64), axis=1) @ np.array([S["n"], 1]), np.zeros(len(rows_), bool)
-        strong[o[np.unique(pair[o], return_index=True)[1]]] = True
-        for k in (np.flatnonzero(strong), np.flatnonzero(~strong)):
-            if len(k):
-                A = J[:, k]
-                seen = np.asarray(A.multiply(A).sum(axis=0)).ravel()
-                unit = 1.0 / np.sqrt(np.where(seen > 0, seen, 1.0))
-                c = unit * lsmr(A.multiply(unit).tocsr(), y, atol=1e-10, btol=1e-10, maxiter=2000)[0]
-                # of a force that is lost in the rounding nobody knows. For Lennard-Jones it doesn't matter; of the charges there are thousands of such pairs, and most of them are missing
-                gone[k] = np.where(seen > np.where(charge[k], 4.0, 25.0), c > 0.5, charge[k])
-                y = y - np.asarray(A[:, np.flatnonzero(gone[k])].sum(axis=1)).ravel()
+        gone = left_out(J, y)
     lost = rows_[gone]
     if len(lost):
         fo.without(S, r, L, lost)
@@ -480,11 +571,17 @@ def no_history(q, s, ek):
     return bool(ek is None and q.t_step(s) and s > q.r.init_step and ((q.p_step(s - 1) and q.epc == "c-rescale") or q.com_step(s - 1)))
 
 
-def sites_of(sys_, x, L, f, ux):
-    """A site is written, too: it has to sit where its beads put it, and no force may be left on it."""
-    k = sys_.S["sites"].is_site
-    d = np.linalg.norm(near(x - sys_.S["sites"].place(x, L), L)[k], axis=1)
-    return {"site": float(d.max()), "site_share": float((d / (ux * (1.5 + 2.5 * sys_.reach[k]))).max()), **({"site_force": float(np.abs(f[k]).max())} if f is not None else {})}
+def sites_of(sys_, x, L, f, ux, v=None):
+    """A site is written, too: it has to sit where its beads put it, with the velocity that theirs give it, and no force may be left on it. The velocities of the sites move nothing, they are only for those who read the
+    file. Their limit: 1e-5 nm/ps times 1 + the factor by which the sites magnify the rounding of their beads (what GROMACS writes is off by up to 3e-7)."""
+    st = sys_.S["sites"]
+    k = st.is_site
+    d = np.linalg.norm(near(x - st.place(x, L), L)[k], axis=1)
+    out = {"site": float(d.max()), "site_share": float((d / (ux * (1.5 + 2.5 * sys_.reach[k]))).max()), **({"site_force": float(np.abs(f[k]).max())} if f is not None else {})}
+    if v is not None:
+        d = np.linalg.norm((v - st.speeds(np.asarray(x, float), np.asarray(v, float), L))[k], axis=1)
+        out.update(site_speed=float(d.max()), site_speed_share=float((d / (1e-5 * (1.0 + sys_.reach[k]))).max()))
+    return out
 
 
 def relaxed(q, s, x, L, keep):
@@ -510,12 +607,16 @@ def lengths(c, x, L, o, keep=slice(None)):
 
 
 def one(sys_, s, a, b, ek, energies, edge_ulps, old=None):
-    """Judges step s: frame a (time s) and frame b (time s + 1). old: (frames at which the pair lists were made, Lists)."""
-    q, S = sys_.step, sys_.S
+    """Judges step s: frame a (time s) and frame b (time s + 1). old: (frames at which the pair lists were made, Lists). b: None if no frame follows from a. Then b is what FP64 makes of a: so everything that a frame
+    tells by itself is judged, its forces, its energies, and the rest agrees by itself. The record has b in "seam"."""
+    q, S, alone = sys_.step, sys_.S, b is None
+    b = a if alone else b
     x, v, L, m, dt = a["x"], a["v"], a["box"], q.m, q.dt
     ux = float(ulp(max(0.999 * np.max(L), np.abs(x).max(), np.abs(b["x"]).max())))        # beads may sit outside of the box
-    pr, new_run = q.epc == "parrinello-rahman", s == q.r.init_step and not q.r.continuation
+    pr, new_run = q.epc == "parrinello-rahman", s == q.r.init_step                       # the box velocity stands in the input then
     guess = pr and q.p_step(s) and not (q.known or new_run)
+    if guess and alone:
+        raise JudgeError(f"step {s}: the program has gone back, and nobody knows how fast the box was changing")
     if guess:                                                                           # history unknown: the box velocity is what the box did
         q.given = (np.array(rows(b["box"]), float) - rows(L)) / (q.r.nstpcouple * dt)
     r = by_their_rules(sys_, s, q.forces(s, x, L, edge=edge_ulps * ux, noise=True, parts=sys_.parts), a["f"])
@@ -524,6 +625,9 @@ def one(sys_, s, a, b, ek, energies, edge_ulps, old=None):
     q.heard = np.array([[energies[f"Pres-{a}{b}"] for b in "XYZ"] for a in "XYZ"], float) if energies is not None and all(f"Pres-{k}" in energies for k in NINE) else None
     before = q.given, q.bv, q.pprev                                                     # Parrinello-Rahman: a step moves the velocities of the box, so whoever repeats one starts from the same
     heard, o, fitted = q.heard is not None, q.advance(s, x, v, L, ek, r), 0.0
+    if alone:
+        box = np.asarray(o["L"], np.float32)
+        b = {"step": s + 1, "x": S["sites"].place(o["x"], box.astype(float)).astype(np.float32) if S["sites"].any else o["x"].astype(np.float32), "v": o["v"].astype(np.float32), "box": box}
     if no_history(q, s, ek):                                                            # nobody knows the kinetic energy that the thermostat has seen: its factors are those that fit the velocities best
         # the step before may have scaled the velocities by up to 1 % and taken away the common motion of a group, three of its degrees of freedom, with up to five times their usual energy
         k0, scaling = q.kinetic(v), 0.02 if q.p_step(s - 1) and q.epc == "c-rescale" else 0.0
@@ -548,7 +652,7 @@ def one(sys_, s, a, b, ek, energies, edge_ulps, old=None):
             q.half_known = True
         elif q.p_stored(s) and getattr(q, "half_known", False):
             q.known = True
-    has, rec = q.has, {"step": s, **(pull_record(q, s) if q.extras else {}), "missing_history": no_history(q, s, ek), "fitted": fitted}
+    has, rec = q.has, {"step": s, **(pull_record(q, s) if q.extras else {}), "missing_history": no_history(q, s, ek), "fitted": fitted, **({"seam": b} if alone else {})}
     if aged:
         rec["old"] = aged
     if "rules" in r:
@@ -574,7 +678,7 @@ def one(sys_, s, a, b, ek, energies, edge_ulps, old=None):
     lim = 0.5 * sys_.rounds[has, None] * ux + (1.2e-7 * np.abs(b["x"][has]) if q.p_step(s) else 0.0)     # rounding of the scaling factor and of the edges
     rec["x"], rec["x_share"], rec["x_rms"] = float(more.max()), float((more / lim).max()), float(np.sqrt((dx ** 2).mean()) / ux)
     if S["sites"].any:
-        rec.update(sites_of(sys_, b["x"], b["box"], a["f"], ux))
+        rec.update(sites_of(sys_, b["x"], b["box"], a["f"], ux, None if alone else b["v"]))
     if q.frozen:                                                                         # along a frozen axis: no velocity, and the position stays
         k = ~q.free & has[:, None]
         rec["frozen"] = (float(np.abs(b["v"][k]).max()), float(np.abs(near(b["x"] - x, L)[k]).max()) / ux)
@@ -612,6 +716,7 @@ def one(sys_, s, a, b, ek, energies, edge_ulps, old=None):
         rec["file_force"] = file_force(sys_, x, L, r, a["f"], parts)
     if energies is not None and not rec["missing_history"]:                                # half of the kinetic energy in the record of such a step is of the one before
         rec["energy"] = judge_energies(sys_, o, r, energies, L, tolE, tolP)
+    rec["behind"] = o["ek"] - q.kinetic(o["v"])                                            # what the barostat and the removal of common motion took from the velocities after the kinetic energy had been booked
     return rec, o["ek"]
 
 
@@ -884,9 +989,9 @@ def verdict(sys_, recs, cycle=10):
         ir, p = sys_.step.r, abs(np.sum([a["pressure"] for a in aged])) / len(recs)
         # The lists of the charges are planned for 2 % of the tolerance (contract, section 8.5), and the program goes to that limit. So its estimate may be off by a quarter, and by the statistical error of a few pairs
         for tag, what, n, each, part, room in (("", "lists", sys_.S["n"], "bead", 1.0, 0), ("_q", "lists of the charges", len(sys_.S["charged"]), "charge", 0.02, 1)):
-            if "age" + tag in aged[0]:
-                age, could, missing = max(a["age" + tag] for a in aged), *(sum(a[k + tag] for a in aged) for k in ("could", "missing"))
-                last = [a for a in aged if a["age" + tag] == age]
+            if some := [a for a in aged if "age" + tag in a]:                             # new plans on the way may be without lists of their own for the charges, or bring them in
+                age, could, missing = max(a["age" + tag] for a in some), *(sum(a[k + tag] for a in some) for k in ("could", "missing"))
+                last = [a for a in some if a["age" + tag] == age]
                 e, se = (v / (len(last) * n * (age + 1) * sys_.step.dt) for v in (sum(a["energy" + tag] for a in last), math.sqrt(sum(a["square" + tag] for a in last))))
                 tol = part * (ir.verletbuf_tol if ir.verletbuf_tol > 0 else 0.005)
                 add(what + " up to their full age", f"{age} steps; {missing} of {could} pairs are missing that were outside of the list when it was made; {e:.1e}({se:.0e}) kJ/mol per {each} and ps"
@@ -903,6 +1008,9 @@ def verdict(sys_, recs, cycle=10):
     if "site" in recs[0]:
         w = max(recs, key=lambda r: r["site_share"])
         add("virtual sites", f"largest error {max(r['site'] for r in recs):.2e} nm, {100 * w['site_share']:.0f} % of the limit (step {w['step']})", most(r["site_share"] for r in recs))
+        if fast := [r for r in recs if "site_speed" in r]:
+            w = max(fast, key=lambda r: r["site_speed_share"])
+            add("velocities of virtual sites", f"largest error {max(r['site_speed'] for r in fast):.2e} nm/ps, {100 * w['site_speed_share']:.0f} % of the limit (step {w['step']})", most(r["site_speed_share"] for r in fast))
         f = [r["site_force"] for r in recs if "site_force" in r]
         if f:
             add("no force left on a site", f"largest {max(f):.1e} kJ/mol/nm", most(f), 0, "kJ/mol/nm")

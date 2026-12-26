@@ -143,6 +143,12 @@ class Sites:
                 x[site] = x[at[:, 0]] + KINDS[kind][0]([p[:, c : c + 1] for c in range(p.shape[1])], r)
         return x
 
+    def speeds(self, x, v, L, h=1e-4):
+        """Velocities with those of all sites: the derivative of their places along the velocities of the beads that build them."""
+        site = self.is_site[:, None]
+        w = np.where(site, 0.0, v)
+        return np.where(site, (self.place(x + h * w, L) - self.place(x - h * w, L)) / (2.0 * h), v)
+
     lost = ()                                                                          # kinds whose forces vanish
     forward = False                                                                    # GROMACS: the sites of one type in the order of the file. What one of type N gets from another one of type N stays there
 

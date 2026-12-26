@@ -532,6 +532,18 @@ def _(e, s, x, v, L, o):
         o["x"][k] = (e.S["sites"].place(o["x"].astype(float) @ inv, rows(o["L"].astype(float)) @ inv) @ o["mu"])[k]
 
 
+@plant("sites are written with the velocities of their first beads", "sites_mesh", "after")
+def _(e, s, x, v, L, o):
+    site, at = next((k[1], k[2]) for k in e.S["sites"].rounds if k[0] != "VSITEN")
+    o["v"][site] = o["v"][at[:, 0]]
+
+
+@plant("sites are written with their velocities of the step before", "skew", "after")
+def _(e, s, x, v, L, o):
+    site = e.S["sites"].is_site
+    o["v"][site] = v[site]
+
+
 @plant("sites stay behind in one step", "groups", "after")
 def _(e, s, x, v, L, o):
     if s == ONCE:
@@ -787,6 +799,11 @@ def _(e):
     wrap(e.q, "pr_push", push)
 
 
+@plant("Parrinello-Rahman: the box velocity of the input is forgotten", "pr_moving", "step", 13)
+def _(e):
+    e.q.bv = 0.0 * e.q.bv
+
+
 @plant("Parrinello-Rahman without its friction on the velocities", "pr_iso", "step", 23)
 def _(e):
     wrap(e.q, "of_box", lambda f, H, A: f(H, A) * (0.0 if A is e.q.bv else 1.0))
@@ -1011,6 +1028,47 @@ plant("a network calculated on another kind of CPU, so with other last digits", 
 plant("the outputs of a network are off by a millionth", "bias_learned", "script")(network("model_wrong.ptc"))
 
 
+def instead(old, new):
+    """A script that says something else at one place."""
+    def do(text):
+        if text.count(old) != 1:
+            raise ValueError(f"{old!r} stands {text.count(old)} times in the script")
+        return text.replace(old, new)
+    return do
+
+
+for _what, _old, _new in (("a centre is made whole in the order of the input, not in that of the script", "g: CENTER ATOMS=b\n", "g: CENTER ATOMS=sorted\n"),
+                          ("a centre of mass with the same weight for each bead", "h: COM ", "h: CENTER "),
+                          ("a gyration tensor without the masses", " MASS_WEIGHTED", ""),
+                          ("contacts: the list is made one step too late", "NL_CUTOFF=0.9 NL_STRIDE=4", "NL_CUTOFF=0.9 NL_STRIDE=5"),
+                          ("contacts: a list for every step", "NL_CUTOFF=0.9 NL_STRIDE=4", "NL_CUTOFF=0.9 NL_STRIDE=1"),
+                          ("contacts: the list reaches a thousandth of a nanometre too far", "NL_CUTOFF=0.9 ", "NL_CUTOFF=0.901 "),
+                          ("contacts: the function isn't stretched to end at zero", " D_MAX=1.2}", " D_MAX=1.2 NOSTRETCH}"),
+                          ("contacts: two beads that are in both groups count only once", "both: COORDINATION GROUPA=b GROUPB=o R_0=0.6 NN=6 MM=12 NLIST NL_CUTOFF=1.0 NL_STRIDE=3\n",
+                           "twice: COORDINATION GROUPA=b GROUPB=o R_0=0.6 NN=6 MM=12 NLIST NL_CUTOFF=1.0 NL_STRIDE=3\nextra: COORDINATION GROUPA=shared R_0=0.6 NN=6 MM=12 NLIST NL_CUTOFF=1.0 NL_STRIDE=3\n"
+                           "both: COMBINE ARG=twice,extra COEFFICIENTS=1,-1 PERIODIC=NO\n")):
+    plant(f"PLUMED's sums on the card: {_what}", "bias_card", "script")(instead(_old, _new))
+
+
+@plant("PLUMED's sums on the card: the force on a centre of mass goes to its beads in equal shares", "bias_card", "bias", 3)
+def _(e):
+    t, first = e.S["tpr"], 0
+    for b in t.blocks:
+        if t.moltypes[b.type].name == "ROD_1":
+            break
+        first += b.n * t.moltypes[b.type].nr
+    k = first + np.arange(t.moltypes[b.type].nr)
+
+    def finish(f, s, x, L, r, energy):
+        old = r["near"]
+        f(s, x, L, r, energy)
+        g = r["biased"].copy()
+        g[k] = g[k].sum(0) / len(k)                                # nothing else in the script acts on these beads but their contacts, which stay small
+        r["near"] = old + g
+        return r
+    wrap(e.q.plumed, "finish", finish)
+
+
 def written(name, column, change):
     """Changes the numbers of one column in the last block of a file of PLUMED, the one of this run: change(value, line) -> value."""
     def do(folder):
@@ -1026,6 +1084,9 @@ def written(name, column, change):
 
 for _what, _stage, _where in (("sums from the card with other last digits", "card", ALLOWED), ("the same other last digits, though the engine leaves all sums to PLUMED", "files", PLANTS)):
     plant(f"PLUMED: {_what}", "bias_metad", _stage, where=_where)(written("HILLS_METAD", "ncn", lambda v, k: v + 5e-12 * (-1) ** k))
+plant("PLUMED's sums on the card: added up in single precision", "bias_card", "card")(written("COLVAR", "one", lambda v, k: float(np.float32(v))))
+
+
 @plant("PLUMED: a weight in the head of the last state of OPES is off by a billionth", "bias_opes", "card")
 def _(folder):
     a, b, c = (p := folder / "STATE").read_text().rpartition("#! SET sum_weights ")
@@ -1129,18 +1190,17 @@ for _what, _how in (("soft limit at 0.001 nm", (1e-6, bonded.HARD)), ("cut off a
 
 
 # ---------------------------------------------------------------------------------------------------------------- sums that blocks of a launch share
-def in_shares(n, always=False):
-    """The force that a charge gets from the others falls into n more parts than one, each rounded to the grid, in steps with neither energies nor a virial or in all of them, and the log says so (judge.shares)."""
+def in_shares(n, m=0):
+    """The force that a charge gets from the others falls into n more parts than one, each rounded to the grid, in steps with neither energies nor a virial, into m more in all others. The log says so (judge.shares)."""
     def do(e, s, x, L, r):
-        e.shares = n, n if always else 0
-        if always or e.q.plain(s):
-            k = np.flatnonzero((e.S["charge"] != 0) & e.q.has)
-            r["mesh"][k] += fo.GRID * e.rng.uniform(-0.5, 0.5, (n, len(k), 3)).sum(0)
+        e.shares, k = (n, m), np.flatnonzero((e.S["charge"] != 0) & e.q.has)
+        r["mesh"][k] += fo.GRID * e.rng.uniform(-0.5, 0.5, (n if e.q.plain(s) else m, len(k), 3)).sum(0)
     return do
 
 
 plant("the waves of a direct Ewald sum in 55 rounded shares, as by V79.1", "triangles", "force", where=ALLOWED, every=4)(in_shares(55))
-plant("a reaction field without lists in 32 rounded shares, as by V79.1", "chains", "force", where=ALLOWED)(in_shares(31, True))
+plant("the same in 56 rounded shares, and in 74 in steps with a virial, as by the third state of V79.1", "triangles", "force", where=ALLOWED, every=4)(in_shares(56, 74))
+plant("a reaction field without lists in 32 rounded shares, as by V79.1", "chains", "force", where=ALLOWED)(in_shares(31, 31))
 
 
 @plant("one of 55 shares of the waves is missing for one charge in one step", "triangles", "force", every=4)
@@ -1152,9 +1212,18 @@ def _(e, s, x, L, r):
         r["mesh"][e.memo] *= 1 - 1 / 55
 
 
+@plant("one of 74 shares of the waves is missing for one charge in one step with a virial", "triangles", "force", every=4)
+def _(e, s, x, L, r):
+    in_shares(56, 74)(e, s, x, L, r)
+    if s >= ONCE and e.memo is None and not e.q.plain(s):
+        k = np.flatnonzero((e.S["charge"] != 0) & e.q.has)
+        e.memo = k[np.argsort(np.linalg.norm(r["mesh"][k], axis=1))[len(k) // 4]]
+        r["mesh"][e.memo] *= 1 - 1 / 74
+
+
 @plant("one of 32 ranges of partners is missing for one charge in one step", "chains", "force")
 def _(e, s, x, L, r):
-    in_shares(31, True)(e, s, x, L, r)
+    in_shares(31, 31)(e, s, x, L, r)
     if s == ONCE:
         c, q = np.flatnonzero(e.S["charge"]), e.S["charge"]
         pr = pairs_between(e.S, r["x"], L, 0.0, e.P["rq"])
@@ -1215,6 +1284,26 @@ def _(e, cpt):
 @plant("restart begins the sum of the conserved energy anew", "sites_mesh", "restart", 6, stop=11)
 def _(e, cpt):
     cpt["booked"] = 0.0
+
+
+def other_image(off, speed=0.0):
+    """The second part begins with some beads in another image of the box, one of them off (nm) beside its place, and one bead that is speed (nm/ps) too fast."""
+    def do(e, cpt):
+        H, x = rows(np.asarray(cpt["L"], float)), np.array(cpt["x"])
+        k = np.arange(3, len(x), 7)
+        x[k] = (x[k] + np.random.default_rng(5).integers(-1, 2, (len(k), 3)) @ H).astype(x.dtype)
+        x[k[0], 1] += off
+        cpt["x"] = x
+        if speed:
+            cpt["v"] = np.array(cpt["v"])
+            cpt["v"][np.flatnonzero(e.q.has)[40], 2] += speed
+    return do
+
+
+for name_ in ("sites_mesh", "skew"):
+    plant("the second part puts beads into the box first, as V79 does with a checkpoint of GROMACS", name_, "restart", 6, stop=11, where=ALLOWED)(other_image(0.0))
+    plant("the second part puts beads into the box first, one of them 1e-5 nm beside its place", name_, "restart", 6, stop=11)(other_image(1e-5))
+    plant("the second part puts beads into the box first, and one of them gets 1e-6 nm/ps faster", name_, "restart", 6, stop=11)(other_image(0.0, 1e-6))
 
 
 # ---------------------------------------------------------------------------------------------------------------- a part of a run whose past no frame tells
@@ -1364,19 +1453,86 @@ def _(e):
 @plant("the lists of the charges are planned for 2.5 times the energy that they may lose, and the program says so", "melt_2", "input", 30, stop=-2)
 def _(e):
     charge_lists(e, 0.04)
-    e.honest = True
+    e.says = e.lists
 
 
 @plant("the lists of the charges end 0.02 nm behind the cutoff, and the program says so", "melt_2", "input", 30, stop=-2)
 def _(e):
     charge_lists(e, 0.08)
-    e.honest = True
+    e.says = e.lists
 
 
 @plant("the pair lists end 0.05 nm behind the cutoff, and the program says so", "plain", "input", 30, stop=-2)
 def _(e):
     shorter(e, 0.05)
-    e.honest = True
+    e.says = e.lists
+
+
+# ---------------------------------------------------------------------------------------------------------------- a list is full: the steps since the last search once more, with new plans (selftest: -24)
+def told_wrong(change):
+    def do(e):
+        first, (n, later, search, shares, front) = e.lists.all
+        e.says = judge.Plans(first[1], first[2], [(n, later, search, shares, *change(n, front))])
+    return do
+
+
+plant("a list was full, and the program doesn't say in which step", "plain", "input", 30, stop=-24)(told_wrong(lambda n, front: ()))
+plant("a list was full, and the program names a step that is 3 too early", "plain", "input", 30, stop=-24)(told_wrong(lambda n, front: (front - 3,)))
+plant("a list was full, and the program names a step that is 3 too late", "plain", "input", 30, stop=-24)(told_wrong(lambda n, front: (front + 3,)))
+
+
+@plant("the last frame before a full list has a force that is off by 0.1 kJ/(mol nm)", "plain", "force", 30, stop=-24)
+def _(e, s, x, L, r):
+    if s == e.lists.again() - 1 and not e.second:
+        r["near"][100] += 0.1
+
+
+@plant("in the steps that are made again one force is off by 0.05 kJ/(mol nm)", "plain", "force", 30, stop=-24)
+def _(e, s, x, L, r):
+    if s < e.lists.again() and e.second:
+        r["near"][100] += 0.05
+
+
+@plant("in the steps that are made again one pair is missing that the list has", "sites_mesh", "force", 30, stop=-24)
+def _(e, s, x, L, r):
+    if e.memo is None:
+        rc = e.P["rc"]
+        pr = pairs_between(e.S, r["x"], L, 0.70 * rc, 0.85 * rc)
+        f = np.linalg.norm(pair_force(e.S, e.P, pr[:, 0], pr[:, 1], r["x"], L), axis=1)
+        e.memo = pr[np.argsort(f)[len(f) // 2]][None]
+    if s < e.lists.again() and e.second:
+        pairs(e, r, x, L, e.memo, -1.0)
+
+
+@plant("in the steps that are made again the lists end 0.03 nm earlier than the program says", "melt_2", "force", 30, stop=-24)
+def _(e, s, x, L, r):
+    if e.second and e.says is None:                                # the list of this very step is right
+        e.says = e.lists
+        first, (n, later, *more) = e.lists.all
+        e.lists = judge.Plans(first[1], first[2], [(n, later._replace(radius=later.radius - 0.03), *more)])
+    elif e.second and s == e.lists.again() - 1:
+        e.lists = e.says
+
+
+@plant("the program goes back with velocities that are one step younger", "salts", "restart", 30, stop=-24)
+def _(e, cpt):
+    if not e.second:
+        cpt["v"] = e.frames[cpt["s"] + 1]["v"]
+
+
+@plant("the program goes back, and the box keeps the velocity that it had when the list was full", "pr_aniso", "restart", 30, stop=-24)
+def _(e, cpt):
+    if not e.second:
+        cpt["bv"] = np.asarray(e.q.bv).astype(np.float32)
+
+
+plant("the program goes back, and the random numbers of its thermostat go on", "salts", "step", 30, stop=-24)(
+    lambda e: wrap(e.q, "lambdas", lambda f, s, ek: f(s + 20 * e.second, ek)))
+
+
+@plant("PLUMED sees the steps twice that are made again", "bias_metad", "restart", 30, stop=-24)
+def _(e, cpt):
+    e.heard.clear()
 
 
 # ---------------------------------------------------------------------------------------------------------------- frames judged by themselves, 20 steps apart

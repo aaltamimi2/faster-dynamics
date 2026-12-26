@@ -174,7 +174,7 @@ class Stepper:
         self.ngc = len(S["tpr"].groupnames["com"])                                     # beads with a higher number belong to no group: nothing corrects their motion
         self.gm = np.bincount(S["com"], weights=self.m, minlength=self.ngc + 1)[: self.ngc]
         self.beta, self.pref = np.asarray(r.compress, float), np.asarray(r.ref_p, float)
-        self.bv, self.pprev, self.ratio = np.zeros((3, 3)), np.zeros((3, 3)), None     # Parrinello-Rahman: box velocities, stored pressure; shape of the box
+        self.bv, self.pprev, self.ratio = np.array(S["tpr"].boxv, float), np.zeros((3, 3)), None     # Parrinello-Rahman: box velocities as in the input, stored pressure; shape of the box
         self.given = None                                                              # box velocities of the next step, if somebody knows them better than the stored pressure
         self.factor = None                                                              # factors of the thermostat in the next step, if somebody knows them better than the velocities tell
         self.slip = 0.0                                                                 # bar, added to the pressure that the barostat gets: for the question what an error of that size does
@@ -357,10 +357,9 @@ class Stepper:
             lam, self.factor = np.asarray(self.factor, float), None
         F = r["near"] + r["mesh"]
         push, move, change, long = 0.0, self.p_step(s), None, self.r.nstpcouple * dt
-        if self.old and self.epc == "parrinello-rahman" and s == self.r.init_step:
-            move = False
         if move and self.epc == "parrinello-rahman":
-            self.bv, self.given = self.pr_push(H, self.bv, self.pprev) if self.given is None else self.given, None
+            if not (self.old and s == self.r.init_step):                                # GROMACS 2021 pushes for the first time one coupling later
+                self.bv, self.given = self.pr_push(H, self.bv, self.pprev) if self.given is None else self.given, None
             new = self.keep_shape(H + long * self.bv)
             M, change = self.of_box(H, self.bv), self.of_box(H, new)
             push = -long * v @ M.T * self.has[:, None] * self.free

@@ -68,10 +68,10 @@ def late(sys_, state):
 
 class Stretch:
     """The FP64 path and its twins from one frame to a later step. lists: judge.Lists, or judge.Plans if the program has planned anew on the way. way: what the program does with dihedrals that have an end on
-    their axis (judge.AXIS)."""
+    their axis (judge.AXIS). made: the frames at which the lists were made that it uses at the start, for Lennard-Jones and for the charges, if they aren't new there."""
 
-    def __init__(self, sys_, start, end, lists=None, way=None):
-        q, S = sys_.step, sys_.S
+    def __init__(self, sys_, start, end, lists=None, way=None, made=None):
+        q, S, self.aged = sys_.step, sys_.S, made
         self.way = way or sys_.axis[0]
         self.soft = lambda s: sys_.soft(s, self.way)
         self.sys, self.start, self.end, self.twins, self.plans, self.lost, self.first, self.widened = sys_, start["step"], end, 0, plans(lists), 0, start, False
@@ -153,10 +153,12 @@ class Stretch:
             lists, due = self.plans.at(s), self.plans.due(s)
             if lists is not None:
                 for k in (0, 1):                                                        # those for Lennard-Jones and those of the charges
-                    if s <= self.start + 1 or due[k]:                                   # new lists for a frame, and perhaps again for the graphs that follow it: both are possible then
+                    if s == self.start and self.aged and not due[k]:
+                        new[k], made[k] = [(self.aged[k]["x"], self.aged[k]["box"])], self.aged[k]
+                    elif s <= self.start + (not self.aged) or due[k]:                   # new lists for a frame, and perhaps again for the graphs that follow it: both are possible then
                         new[k] = [(r["x"], L)] if s != self.start + 1 or due[k] else [*new[k], (r["x"], L)]
                         made[k] = {"step": s, "x": r["x"], "box": L}
-                k, _ = fo.old_pairs(S, r["x"], L, self.sys.P, lists, *([] if s == self.start or d else w for w, d in zip(new, due)))
+                k, _ = fo.old_pairs(S, r["x"], L, self.sys.P, lists, *([] if d or (s == self.start and not self.aged) else w for w, d in zip(new, due)))
                 if len(k) and without:
                     fo.without(S, r, L, k)
                 elif len(k) and count:
@@ -173,7 +175,7 @@ class Stretch:
     def another(self):
         """One more twin."""
         self.twins += 1
-        e = Engine(self.sys, seed=self.twins, cpt=self.cpt)
+        e = Engine(self.sys, seed=self.twins, cpt=self.cpt, plumed=(lambda *_: self.sys.step.plumed) if self.sys.step.plumed else None)       # only a plumed.Heard comes here
         e.q.soft = self.soft
         for _ in range(self.start, self.end):
             e.step()
@@ -218,7 +220,7 @@ class Stretch:
                 q.bv, q.pprev, q.ratio = (self.cpt[k] for k in ("bv", "pprev", "ratio"))
                 for p, a in zip(q.extras, self.cpt["pull"]):
                     p.seen = dict(a)
-                found[way] = look(Stretch(self.sys, self.first, self.end, self.plans, way))
+                found[way] = look(Stretch(self.sys, self.first, self.end, self.plans, way, self.aged))
                 q.bv, q.pprev, q.ratio = later[:3]
                 for p, a in zip(q.extras, later[3]):
                     p.seen = a

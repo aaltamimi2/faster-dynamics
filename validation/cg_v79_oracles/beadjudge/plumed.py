@@ -58,23 +58,25 @@ def _worker():
         out.flush()
 
     try:
-        n, api, one = a["n"], I(0), D(1.0)
-        cmd("setRealPrecision", ref(I(8)))
+        n, api, kind = a["n"], I(0), np.dtype(np.float32 if a["real"] == 4 else float)
+        R = ctypes.c_float if a["real"] == 4 else D
+        one = R(1.0)
+        cmd("setRealPrecision", ref(I(a["real"])))
         for k in ("setMDEnergyUnits", "setMDLengthUnits", "setMDTimeUnits"):
             cmd(k, ref(one))
         cmd("setPlumedDat", ctypes.c_char_p(a["dat"].encode()))
         cmd("getApiVersion", ref(api))
         if api.value > 1 and a["kbt"]:
-            cmd("setKbT", ref(D(a["kbt"])))
+            cmd("setKbT", ref(R(a["kbt"])))
         if api.value > 2 and a["restart"]:
             cmd("setRestart", ref(I(1)))
         cmd("setNatoms", ref(I(n)))
         cmd("setMDEngine", ctypes.c_char_p(b"gromacs"))
         cmd("setLogFile", ctypes.c_char_p(b"PLUMED.OUT"))
-        cmd("setTimestep", ref(D(a["dt"])))
+        cmd("setTimestep", ref(R(a["dt"])))
         cmd("init")
         answer(api=api.value)
-        read = lambda k: np.frombuffer(sys.stdin.buffer.read(8 * k), float).copy()     # noqa: E731
+        read = lambda k: np.frombuffer(sys.stdin.buffer.read(8 * k), float).astype(kind)     # noqa: E731
         m, q = read(n), read(n)
         while True:
             line = sys.stdin.buffer.readline()
@@ -88,7 +90,7 @@ def _worker():
                 continue
             if c["do"] == "end":
                 break
-            x, box, need, stop, bias = read(3 * n), read(9), I(0), I(0), D(0.0)
+            x, box, need, stop, bias = read(3 * n), read(9), I(0), I(0), R(0.0)
             cmd("setStepLong", ref(ctypes.c_long(c["step"])))
             cmd("setPositions", arr(x))
             cmd("setMasses", arr(m))
@@ -104,13 +106,13 @@ def _worker():
                 f, w = read(3 * n), read(9)
                 cmd("setEnergy", arr(e))
             else:
-                f, w = np.zeros(3 * n), np.zeros(9)
+                f, w = np.zeros(3 * n, kind), np.zeros(9, kind)
             cmd("setForces", arr(f))
             cmd("setVirial", arr(w))
             cmd("performCalc")
             cmd("getBias", ref(bias))
             answer(stop=stop.value, bias=bias.value)
-            out.write(f.tobytes() + w.tobytes())
+            out.write(f.astype(float).tobytes() + w.astype(float).tobytes())
             out.flush()
         lib.plumed_finalize(main)
         answer(ok=1)
@@ -120,6 +122,12 @@ def _worker():
 
 
 # ---------------------------------------------------------------- the judge's side
+def length_unit(dat):
+    """The unit of length of a script, in nm. PLUMED multiplies the positions and the box of a program in single precision by its reciprocal, in single precision, too: with LENGTH=A all numbers change in the eighth digit."""
+    w = re.search(r"^\s*UNITS\b.*?\bLENGTH=(\S+)", Path(dat).read_text(), re.M)
+    return 1.0 if w is None else {"nm": 1.0, "A": 0.1, "um": 1000.0, "Bohr": 0.052917721067}.get(w[1]) or float(w[1])
+
+
 class PlumedError(RuntimeError):
     pass
 
@@ -201,14 +209,40 @@ def rounded_network(dat, folder):
     return text if text != Path(dat).read_text() else None
 
 
+def add_bias(r, L, sites, f, w, k):
+    """Adds a bias to r, the result of forces.evaluate. f, w: PLUMED's forces and virial. k: how much it makes of the other forces (slope)."""
+    f, w = f.copy(), 0.5 * w
+    if sites.any:
+        w = w + sites.spread(f, r["x"], L, virial=True)
+    r["near"] = r["near"] + f
+    r["vir"]["plumed"], r["biased"], r["scale"] = w, f, 1.0 + k
+    if "parts" in r:
+        r["parts"]["plumed"] = f
+    if "noise" in r:
+        r["noise"] = np.sqrt(r["noise"] ** 2 + (2e-6 ** 2) * (f ** 2).sum(1))
+    return r
+
+
+class Heard:
+    """The bias of steps that PLUMED has seen before: a program that goes back and makes some steps again takes it from the first time. book: step -> Plumed.last; scaled: see Plumed."""
+    stop = 0
+
+    def __init__(self, sites, book, scaled=False):
+        self.sites, self.book, self.scaled = sites, book, scaled
+
+    def finish(self, s, x, L, r, energy):
+        return add_bias(r, L, self.sites, *self.book[s][1:])
+
+
 class Plumed:
     """One run of PLUMED in a folder. restart: as after mdrun -cpi. Used by step.Stepper(plumed=...).
     shadow: if the script asks for the potential energy, a second PLUMED runs in FOLDER_shadow with an energy that is off by one to two times this much, now up, now down. What it writes
     shows how far each number may be off for an error of the energy that the judge allows (compare_files). The same for a script with a network, whose twin has other last digits (rounded_network).
-    program: the folder of the program under test, whose files the next part of a run starts from (again, take_over)."""
+    program: the folder of the program under test, whose files the next part of a run starts from (again, take_over).
+    real: 4 = PLUMED itself gets and gives single precision, as from a program (selftest.py); 8 = it gets the rounded numbers in double precision and gives its forces as it has calculated them."""
 
-    def __init__(self, S, dat, folder, restart=False, single=True, shadow=0.0, program=None, kept=None):
-        self.made, self.more, self.shadow, self.kept = (S, dat, folder, single, shadow, program), shadow, None, kept or {}
+    def __init__(self, S, dat, folder, restart=False, single=True, shadow=0.0, program=None, kept=None, real=8):
+        self.made, self.more, self.shadow, self.kept = (S, dat, folder, single, shadow, program, real), shadow, None, kept or {}
         network = rounded_network(dat, folder) if shadow else None
         if shadow and (network or re.search(r"^\s*(\S+:\s*)?ENERGY\b(?!=)", Path(dat).read_text(), re.M)):
             twin, script = Path(f"{folder}_shadow"), dat
@@ -221,11 +255,13 @@ class Plumed:
             self.shadow = Plumed(S, script, twin, restart, single)
         r, self.n, self.sites, self.folder = S["tpr"].ir, S["n"], S["sites"], Path(folder)
         self.real = (lambda v: np.asarray(np.asarray(v, np.float32), float)) if single else (lambda v: np.asarray(v, float))      # what the program under test rounds before PLUMED sees it
+        u = np.float32(1.0 / length_unit(dat)) if single else 1.0
+        self.seen = self.real if u == 1 or real == 4 else (lambda v: (np.asarray(v, np.float32) * u).astype(float) / float(u))      # positions and box
         kbt = float(self.real(float(self.real(r.ensemble_t)) * BOLTZ)) if r.ensemble_t is not None else 0.0     # GROMACS gives no kT if the groups have different temperatures
         env = {**os.environ, "OMP_NUM_THREADS": "1", "PLUMED_NUM_THREADS": "1"}
         self.err = open(self.folder / "judge_plumed.err", "ab")
         self.p = subprocess.Popen([sys.executable, "-B", "-I", str(Path(__file__).resolve()), "worker"], cwd=self.folder, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.err, env=env)
-        self._send({"lib": library(), "n": self.n, "dat": str(dat), "kbt": kbt, "restart": int(restart), "dt": float(self.real(r.dt))})
+        self._send({"lib": library(), "real": real, "n": self.n, "dat": str(dat), "kbt": kbt, "restart": int(restart), "dt": float(self.real(r.dt))})
         self._answer()
         self._array(self.real(S["mass"]))
         self._array(self.real(S["charge"]))
@@ -260,14 +296,12 @@ class Plumed:
     def finish(self, s, x, L, r, energy):
         """Adds the bias to r, the result of forces.evaluate. energy(): the potential energy, asked for only if the script needs it. A step seen before isn't shown to PLUMED again."""
         from .bonded import rows
-        if self.last is not None and self.last[0] == s:
-            f, w, k = self.last[1:]
-        else:
+        if self.last is None or self.last[0] != s:
             if self.shadow is not None:
                 self.shadow.finish(s, x, L, {"near": r["near"], "mesh": r["mesh"], "vir": dict(r["vir"]), "x": r["x"]}, lambda: energy() + self.more * (-1) ** s * (1 + 0.618034 * s % 1))
             self._send({"do": "step", "step": int(s)})
-            self._array(self.real(x))
-            self._array(self.real(rows(np.asarray(L, float))))
+            self._array(self.seen(x))
+            self._array(self.seen(rows(np.asarray(L, float))))
             self.scaled = bool(self._answer()["need"])
             old = r["near"] + r["mesh"]
             xi = 2.0 * sum(v for k, v in r["vir"].items() if k != "tail")
@@ -284,24 +318,15 @@ class Plumed:
                 f, w = f - old, w - xi
                 k = slope(old, f)
             self.last = (s, f, w, k)
-        f, w = f.copy(), 0.5 * w
-        if self.sites.any:
-            w = w + self.sites.spread(f, r["x"], L, virial=True)
-        r["near"] = r["near"] + f
-        r["vir"]["plumed"], r["biased"], r["scale"] = w, f, 1.0 + k
-        if "parts" in r:
-            r["parts"]["plumed"] = f
-        if "noise" in r:
-            r["noise"] = np.sqrt(r["noise"] ** 2 + (2e-6 ** 2) * (f ** 2).sum(1))
-        return r
+        return add_bias(r, L, self.sites, *self.last[1:])
 
     def again(self, end=None):
         """Another PLUMED in the same folder, as after a restart of the run at the time end (ps)."""
         self.close(last=False)
-        S, dat, folder, single, shadow, program = self.made
+        S, dat, folder, single, shadow, program, real = self.made
         if program is not None and end is not None:
             self.kept.update(take_over(folder, program, end))
-        return Plumed(S, dat, folder, restart=True, single=single, shadow=shadow, program=program, kept=self.kept)
+        return Plumed(S, dat, folder, restart=True, single=single, shadow=shadow, program=program, kept=self.kept, real=real)
 
     def checkpoint(self):
         if self.shadow is not None:

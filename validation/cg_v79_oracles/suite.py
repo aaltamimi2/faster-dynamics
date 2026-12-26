@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Runs CG-V79 on the systems of catalog.py and judges what it wrote with FP64 physics that shares no code with it.
 
-    python3 -B suite.py prepare KIT SYSTEMS [NAME ...]          one folder: run inputs, PLUMED's scripts and run.sh. SYSTEMS: what systems.py wrote
+    python3 -B suite.py prepare KIT SYSTEMS [NAME ...] [--switches SEED]     one folder: run inputs, PLUMED's scripts and run.sh. SYSTEMS: what systems.py wrote
+                                                                SEED: each system gets random switches, so that small systems go the ways of large ones, too (see the function switches)
     O=OUT bash KIT/run.sh PROGRAM [NAME ...]                    on the machine with the card, no Python needed. PROGRAM: a gmx with V79, or tests/v79/orion_v79_md
     python3 -B suite.py judge OUT KIT [NAME ...] [--part K/N] [-v] [--like OTHER] [--dihedrals soft|cut]
                                                                 OTHER: results of another card, judged before. The same files have the same verdict
@@ -67,6 +68,8 @@ OFF = 1000000
 # ways that a small system doesn't go by itself: switches, and how the program's GMX5X_PATH line shows it
 WAYS = {"mesh": ("GMX5X_EWALD=mesh", "ewald=mesh"), "direct": ("GMX5X_EWALD=direct", "ewald=direct"), "patches": ("GMX5X_CONSTRAINT_PATCH=8", "patch"),
         "bricks": ("GMX5X_EWALD=mesh GMX5X_CHARGES=bricks", "chargebricks=(?!none)")}
+CARDS = ("EMU_ARCH=70 EMU_SM=80", "EMU_ARCH=80 EMU_SM=108", "EMU_ARCH=86 EMU_SM=56", "EMU_ARCH=89 EMU_SM=76", "EMU_ARCH=89 EMU_SM=48", "EMU_ARCH=90 EMU_SM=132")       # V100, A100, A4500, RTX 4080, SFF Ada, H100
+FORCED = re.compile(r"\bGMX5X_(?:EWALD|EWALD_RC|CHARGES|PAIRS|CONSTRAINT_PATCH|WAVES)=")                  # in the file env of a system: it asks for a way that may be closed for this system, as WAYS do
 PATCHED = ("chains", "cables", "long_cable", "network", "sites_mesh", "triangles", "octahedron", "pr_semi", "frozen")
 
 RUN = r'''#!/bin/bash
@@ -74,6 +77,9 @@ RUN = r'''#!/bin/bash
 # J: so many systems at a time on the card. RUNS="energies steps": only these, and no signal
 # IMAGE=SHA256 of the container (or IMAGE_SHA256), for the receipts. LAUNCHER=.../gmx5x_hpc_run.sh: the runs that get a SIGTERM are started by it
 K=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd); P=$(realpath "$1"); shift; mkdir -p "${O:?}"; O=$(realpath "$O"); IMAGE=${IMAGE:-$IMAGE_SHA256}; export GMX_MAXBACKUP=-1
+for w in EWALD EWALD_RC CHARGES PAIRS TABLE CONSTRAINT_PATCH SEARCH TERMS TWICE WAVES SITES PLAN_LIFE MESH_JOINT MESH_SMALL MESH_ADDS MESH_VIRIAL FIELD_JOINT NUMBERS RESTRAINTS PLUMED_CARD PLUMED_BACK PLUMED_MODEL OUTPUT_KEEPS_LISTS; do
+  w=GMX5X_$w; [ -z "${!w+x}" ] || echo "run.sh: $w=${!w} from outside doesn't count; the switches of a system stand in cases/NAME/env" >&2; unset "$w"
+done
 if [ -z "$PART" ]; then
   L=$(ldd "$P" 2> /dev/null | awk '/libgromacs/ {print $3}')
   { echo "program $(sha256sum < "$P" | cut -d' ' -f1)"; [ -n "$L" ] && echo "libgromacs $(sha256sum < "$L" | cut -d' ' -f1)"; [ -n "$IMAGE" ] && echo "image $IMAGE"
@@ -84,7 +90,7 @@ if [ "${J:-1}" -gt 1 ]; then
   for k in $(seq "$j"); do i=0; part=(); for c in "$@"; do i=$((i + 1)); [ $((i % j + 1)) = "$k" ] && part+=("$c"); done; [ ${#part[@]} -gt 0 ] && bash "$K/run.sh" "$P" "${part[@]}" & done; wait
   [ "$all" -gt 0 ] || REFUSED=only bash "$K/run.sh" "$P"; exit
 fi
-unset GMX5X_NATIVE GMX5X_LOOP GMX5X_EWALD GMX5X_EWALD_RC GMX5X_CONSTRAINT_PATCH GMX5X_CHARGES GMX5X_PAIRS GMX5X_TABLE   # these runs set them themselves; LOOP=... for GMX5X_LOOP
+unset GMX5X_NATIVE GMX5X_LOOP                                       # these runs set them themselves; LOOP=... for GMX5X_LOOP
 case "$(basename "$P")" in
   gmx*) G=1; X=("$P" mdrun -ntmpi 1 -ntomp "${T:-1}" -pin off -bonded cpu -update cpu -pme cpu -notunepme); "$P" --version 2> /dev/null | grep -q "^GPU support: *disabled" || X+=(-nb gpu)
     export CUDA_DISABLE_PTX_JIT=1 GMX5X_NATIVE=graph GMX5X_LOOP=${LOOP:-auto} GMX5X_FULL=1 GMX_DD_SINGLE_RANK=0 OMP_NUM_THREADS=${T:-1};;
@@ -98,7 +104,7 @@ same() { # case, run, trajectory, run to compare with: the same bits up to its e
     echo "$1 $2 same bits" | tee -a "$O/runs.txt"; rm "$3"; case $2 in restart) rm "$b";; silent) ;; *) rm -f "${3%trr}gro" "${3%trr}cpt";; esac
   else echo "$1 $2 other bits" | tee -a "$O/runs.txt"; fi; }
 for c in $(if [ $# -gt 0 ]; then echo "$@"; elif [ -z "$REFUSED" ]; then ls "$K/cases"; fi); do
-  C=$K/cases/$c; read -r half < "$C/half"; [ -e "$C/index.ndx" ] && mkdir -p "$O/$c" && cp "$C/index.ndx" "$C/model.ptc" "$O/$c/"
+  C=$K/cases/$c; read -r half < "$C/half"; V=$(cat "$C/env" 2> /dev/null); for w in $V; do export "${w?}"; done; [ -e "$C/index.ndx" ] && mkdir -p "$O/$c" && cp "$C/index.ndx" "$C/model.ptc" "$O/$c/"
   for m in ${RUNS:-energies steps repeat restart silent room quiet single aged later}; do
     s=$m; case $m in repeat|restart) s=steps;; silent) [ $G = 1 ] || continue;; room) s=steps; [ $G = 0 ] || continue;; single) s=quiet;; esac; [ -e "$C/$s.tpr" ] || continue
     unset GMX5X_OUTPUT_KEEPS_LISTS; [ $s = quiet ] || [ $s = later ] || export GMX5X_OUTPUT_KEEPS_LISTS=1
@@ -135,6 +141,7 @@ for c in $(if [ $# -gt 0 ]; then echo "$@"; elif [ -z "$REFUSED" ]; then ls "$K/
     mkdir "$d/at_stop"; for f in "$d"/*; do case "$f" in *.trr|*.edr|*.log|*.cpt|*.gro|*.xtc|*.meta|*/out.txt|*/again|*/at_stop) ;; *) cp -r "$f" "$d/at_stop/";; esac; done
     go "$d" "$c signal-2" -s "$C/after.tpr" -cpi run.cpt -noappend -nsteps 24 "${B[@]}"
   fi
+  for w in $V; do unset "${w%%=*}"; done                                # switches of this system alone
   [ -n "$PACK" ] && tar -C "$O" -czf "$O/$c.tar.gz" "$c" && rm -r "${O:?}/$c"
 done
 if [ $# -eq 0 ]; then
@@ -147,7 +154,37 @@ echo done | tee -a "$O/runs.txt"
 '''
 
 
-def prepare(kit, source, names):
+def switches(name, t, seed):
+    """Random switches for all runs of a system, one line: ways of the engine that a system of this size doesn't take by itself, and ways that only tests ask for. The same seed and name always give the same line.
+    What the engine has made of it stands in its log, and the judge goes by that. EMU_ and CUDA_ON_CPU_ choose a card and the order of blocks and threads on the CPU emulator; on a card they do nothing."""
+    g, line = np.random.default_rng([int(seed), *name.encode()]), []
+    charges = sum(int(np.count_nonzero(t.moltypes[k.type].charge)) * k.n for k in t.blocks)
+    height = 1 / np.linalg.norm(np.linalg.inv(np.asarray(t.box, float).reshape(3, 3) if np.size(t.box) == 9 else np.diag(t.box)), axis=0).max()
+
+    def some(odds, *a):
+        k, i = g.random(), g.integers(len(a))                      # both numbers in any case: then a new switch at the end changes nothing for the others
+        if k < odds:
+            line.append(a[i])
+    radius, order = g.uniform(0.25, 0.42) * height, g.integers(1, 1000)
+    ewald = charges > 0 and t.ir.coulombtype in (3, 4)
+    some(0.75 * ewald, "GMX5X_EWALD=mesh", "GMX5X_EWALD=mesh", "GMX5X_EWALD=direct" if charges < 1000 else "GMX5X_EWALD=mesh")
+    some(0.25 * ewald, f"GMX5X_EWALD_RC={radius:.3f}")
+    some(0.75 * (charges > 0), "GMX5X_CHARGES=bricks", "GMX5X_CHARGES=bricks", "GMX5X_CHARGES=all")
+    some(0.2, "GMX5X_PAIRS=all" if t.natoms < 4000 else "GMX5X_PAIRS=bricks", "GMX5X_PAIRS=bricks")
+    some(0.4, "GMX5X_SEARCH=10", "GMX5X_SEARCH=20", "GMX5X_SEARCH=30")
+    some(0.3, "GMX5X_CONSTRAINT_PATCH=8", "GMX5X_CONSTRAINT_PATCH=16", "GMX5X_CONSTRAINT_PATCH=64", "GMX5X_CONSTRAINT_PATCH=512")
+    some(0.4, "GMX5X_TERMS=ride", "GMX5X_TERMS=apart")
+    for k in ("GMX5X_TABLE=wide", "GMX5X_MESH_JOINT=0", "GMX5X_MESH_SMALL=0", "GMX5X_MESH_ADDS=0", "GMX5X_FIELD_JOINT=0", "GMX5X_NUMBERS=now", "GMX5X_RESTRAINTS=apart", "GMX5X_PLUMED_CARD=0",
+              "GMX5X_PLUMED_BACK=apart"):
+        some(0.15, k)
+    some(0.2, "GMX5X_TWICE=1")                                     # every stretch twice, compared bit by bit
+    some(0.5, f"CUDA_ON_CPU_SCATTER={order}")
+    some(0.8, *CARDS)
+    some(0.2, "GMX5X_MESH_VIRIAL=0")
+    return " ".join(line)
+
+
+def prepare(kit, source, names, seed=None):
     kit, have = Path(kit), {p.parent.name: p for p in sorted(Path(source).glob("*/run.tpr"))} | {p.stem: p for p in sorted(Path(source).glob("*.tpr"))}
     for name in names or [k for k in have if k not in REFUSED_BY_V79]:
         run, c = have[name], kit / "cases" / name
@@ -167,10 +204,16 @@ def prepare(kit, source, names):
             print(name, flush=True)
             continue
         t, biased = tpr.read(run), run.name == "run.tpr" and (d / "plumed.dat").exists()
+        env = [(d / "env").read_text().strip()] if run.name == "run.tpr" and (d / "env").exists() else []
+        env += [switches(name, t, seed)] if seed is not None else []
+        if any(env):
+            (c / "env").write_text(" ".join(env) + "\n")
         size, ewald = t.natoms, t.ir.coulombtype in (3, 4) and any((m.charge != 0).any() for m in t.moltypes)
-        ways = [m for m in WAYS if run.name == "run.tpr" and (name in PATCHED if m == "patches" else ewald and size < HUGE)]     # a plain .tpr goes the way that the program chooses
+        edge = min(np.diag(np.reshape(t.box, (3, 3))) if np.size(t.box) == 9 else t.box)
+        ways = [m for m in WAYS if seed is None and run.name == "run.tpr" and (name in PATCHED if m == "patches" else ewald and size < HUGE) and (m != "bricks" or edge > 4)]     # a plain .tpr goes the way that the program chooses
         (c / "ways").write_text("".join(f"{m} {WAYS[m][0]}\n" for m in ways))
-        e, n, q = (2, 0, 9) if size > HUGE else (4, 24, 10) if size > LARGE else (4, 60, 10) if size > MEDIUM else (24, 330 if name in BORDER else 130 if name in ACROSS else 60, 20)
+        long = name in BORDER or name[:7] == "gather_"
+        e, n, q = (2, 0, 9) if size > HUGE else (4, 24, 10) if size > LARGE else (4, 60, 10) if size > MEDIUM and not long else (24, 330 if long else 130 if name in ACROSS else 60, 20)
         every = {"nstxout": 1, "nstvout": 1, "nstfout": 1, "nstxout-compressed": 0, "nstlog": 0}
         tpr.edit(run, c / "energies.tpr", {**every, "nsteps": e, "nstenergy": 1, "nstcalcenergy": 1})
         if n:
@@ -190,17 +233,17 @@ def prepare(kit, source, names):
         if name in TAKEOVER:
             shutil.copyfile(run, c / "first.tpr")
             tpr.edit(run, c / "second.tpr", {**every, "nsteps": 74, "nstenergy": 1, "nstcalcenergy": 1})
-            (c / "takeover").write_text("auto\n" if min(np.diag(np.reshape(t.box, (3, 3))) if np.size(t.box) == 9 else t.box) < 8.0 else "universal\n")      # auto: the box is below V78's floor on every card
+            (c / "takeover").write_text("auto\n" if edge < 8.0 else "universal\n")      # auto: the box is below V78's floor on every card
         if name in SIGNAL:
             # an output now and then: between two of them mdrun may take 100,000 steps before it looks for a signal. With Parrinello-Rahman the free shape of a fluid's box gathers speed and
             # blows up GROMACS itself after 30,000 steps (pr_semi, pr_aniso): ten times slower there
             slow = {"tau-p": 10 * t.ir.tau_p} if t.ir.epc == 2 and t.ir.epct in (1, 2) else {}
             tpr.edit(run, c / "long.tpr", {"nstxout": 500, "nstvout": 0, "nstfout": 0, "nstxout-compressed": 0, "nstlog": 0, "nsteps": 10 ** 8, "nstenergy": 0, "nstcalcenergy": 100, **slow})
             tpr.edit(run, c / "after.tpr", {**every, "nsteps": 10 ** 8, "nstenergy": 1, "nstcalcenergy": 1, **slow})
-        (c / "half").write_text(f"{4 if name == 'bias_stop' else 300 if name in BORDER else 50 if n >= 60 else n // 2 - 7}\n")            # at 50 the lists are made anew anyway: then all bits can be the same
+        (c / "half").write_text(f"{4 if name == 'bias_stop' else 300 if long else 50 if n >= 60 else n // 2 - 7}\n")            # at 50 the lists are made anew anyway: then all bits can be the same
         print(name, flush=True)
     (kit / "run.sh").write_text(RUN)
-    if not names and os.environ.get("GMX"):
+    if not names and seed is None and os.environ.get("GMX") and (Path(source) / "chains/conf.gro").exists():      # the inputs to refuse are made from the systems of catalog.py
         import refused
         with tempfile.TemporaryDirectory(dir=os.environ.get("BEAD_TMP")) as tmp:
             lost = refused.write(source, kit / "refused", tmp)
@@ -217,7 +260,11 @@ def frames_equal(a, b):
         count += 1
         for k in ("x", "v", "f", "box"):
             if f[k] is not None and g[k] is not None and not (f[k] == g[k]).all():
-                return f"{k} differs first at step {g['step']}, by up to {abs(f[k] - g[k]).max():.2g}"
+                d, more = np.asarray(f[k], float) - g[k], ""
+                if k == "x":                                               # a bead that only sits in another image of the box isn't somewhere else
+                    n = np.rint(d @ np.linalg.inv(rows(np.asarray(f["box"], float))))
+                    d, more = d - n @ rows(np.asarray(f["box"], float)), f" and {int(n.any(axis=1).sum())} beads in another image of the box" if n.any() else ""
+                return f"{k} differs first at step {g['step']}, by up to {abs(d).max():.2g}{more}"
     return None if count else "no common step"
 
 
@@ -353,11 +400,15 @@ def one_run(name, kit, folder, mode):
     except (judge.JudgeError, files.FileError) as err:
         return lost(name, mode, str(err))
     extra.append(judge.length(s, recs, want))
+    extra += crowded(s, parts) + done_again(s, c / f"{MODES.get(mode, 'energies')}.tpr", parts, plans, recs)
     said = path_line(d)
     if mdrun:                                                      # was it the engine at all?
         extra.append(Check("the engine did the run", said[:160] or "no line GMX5X_PATH in the log: GROMACS itself did it", yes("loop=" in said)))
-        n = re.search(r"searches=(\d+)", path_line(d, "GMX5X_PATH_END ", last=True))
-        extra.append(Check("lists as old as in production", f"{n[1]} searches in {len(recs)} steps" if n else "no line GMX5X_PATH_END", {"searches": (int(n[1]), len(recs) // 10 + 3)} if n else yes(False)))
+        end = path_line(d, "GMX5X_PATH_END ", last=True)
+        n, more = re.search(r"searches=(\d+)", end), sum(map(int, re.findall(r"new_(?:plans|boxes)=(\d+)", end)))      # new plans come with a search of their own
+        # as many searches as planned, and some more where a box shrinks fast (one in 20 steps at most); far more of them mean that the judge has misread the plan and takes the lists for older than they are
+        extra.append(Check("lists as old as in production", f"{n[1]} searches in {len(recs)} steps" + f", {more} new plans" * (more > 0) if n else "no line GMX5X_PATH_END",
+                           {"searches": (int(n[1]), len(recs) // (judge.searches(said) or 10) + len(recs) // 20 + 4 + more)} if n else yes(False)))
     if mode in WAYS:
         extra.append(Check("goes the way it was told to", said or "no line GMX5X_PATH", yes(re.search(WAYS[mode][1], said))))
     if s.split is not None and " beta=" in said:
@@ -432,21 +483,13 @@ def pair_lists(d, log=None):
     return judge.Plans.read(own[0] if own else path_line(d), new_plans(d, log if own else d / "out.txt")[0])
 
 
-def in_order(lines):
-    """(step, what) line by line -> step: what. Each line replaces those of its step and of all later ones."""
-    out = {}
-    for n, what in lines:
-        out = {**{k: v for k, v in out.items() if k < n}, n: what}
-    return out
-
-
 def new_plans(d, log):
     """The plans that the program made on the way in one part of a run: a line GMX5X_PLANS for each of them, and the steps of those that it doesn't name. V79.1 writes these lines into its log. RC1 says there only in
     which step it has made new plans and for which box, but the last ones stand in the checkpoint that the run leaves behind. For a plan that nothing names the judge goes on with the one before it.
-    After an overflow the run goes back to an older step, so a later line can name an earlier one. It holds from there on, and plans of later steps that stand before it have never been used."""
+    How a line can name an earlier step than the one before it: judge.told_plans."""
     text = log.read_text(errors="replace") if log.exists() else ""
-    named = in_order((int(re.search(r"\bstep=(\d+)", w)[1]), w) for w in lines_of(log, "GMX5X_PLANS "))
-    made = in_order((int(n), float(z)) for n, z in re.findall(r"GMX5X_V79 step (\d+): new plans for a box of [\d.]+ x [\d.]+ x ([\d.]+) nm", text))
+    named = judge.told_plans(text)
+    made = judge.in_order((int(n), float(z)) for n, z in re.findall(r"GMX5X_V79 step (\d+): new plans for a box of [\d.]+ x [\d.]+ x ([\d.]+) nm", text))
     if made.keys() - named.keys():
         for p in sorted(d.rglob("*.cpt")):
             k = files.read_plan(p)
@@ -460,8 +503,57 @@ def new_plans(d, log):
 def told(d, logs):
     """A line in the verdict about the plans that were made on the way."""
     both = [new_plans(d, p) for p in logs]
-    said, unknown = [w for a, _ in both for w in a], [n for _, b in both for n in b]
+    said, unknown = [re.sub(r" written=(\d+)$", r" (the first frame that comes from it: step \1)", w) for a, _ in both for w in a], [n for _, b in both for n in b]
     return [Check("new plans on the way", "; ".join(said + ([f"not named: those of step {', '.join(map(str, unknown))}"] if unknown else [])), yes(True))] if said or unknown else []
+
+
+def done_again(s, tpr_, parts, plans, recs):
+    """Where the program has gone back and done steps again that stood in the file already (judge.Plans), the last frame of the pass before and the first one of the new pass don't follow from each other. The new pass
+    is judged like any stretch without frames: from the last frame at or in front of its first step whose thermostat needs no history, to its first frame. The box velocity of Parrinello-Rahman and what the pulling
+    remembers stand in no frame, so there it begins with the first frame. A bias is the one of the pass before, since PLUMED sees every step only once."""
+    out = []
+    for r in (k for k in recs if "seam" in k):
+        end = r["step"] + 1
+        path, k = next((p, k) for p, k in zip(parts, plans) if k.written(end) is not k.written(end - 1) and k.written(end)[0] < end)
+        begin, t = k.written(end)[0], judge.System(tpr_)
+        t.axis = s.axis                                            # the same run
+        t.step.plumed = pl.Heard(t.S["sites"], s.biases, s.step.plumed.scaled) if s.step.plumed is not None else None
+        fr = {f["step"]: f for f in files.read_trr(path) if f["step"] <= end}
+        at = min(fr) if t.step.epc == "parrinello-rahman" or t.step.extras else max(n for n in fr if n <= begin and not judge.no_history(t.step, n, None))
+        made = [fr[max((n for n in fr if n <= at and k.due(n, k.written(at))[j]), default=min(fr))] for j in (0, 1)]
+        c = follow.Stretch(t, fr[at], end, k, made=made).check(fr[end])
+        out.append(c._replace(name="steps that were done again with new plans", text=f"the program went back from step {end} to {begin}; the new pass, from step {at} on: {c.text}. "
+                              f"The energies of steps {begin} to {end - 1} belong to it and aren't compared with the frames of the pass before"))
+    return out
+
+
+def crowded(s, parts):
+    """When a list has become full, the program says how many partners one bead or charge had at most within the old radius, then and when the old plans were made (line GMX5X_NEW_PLAN; contract, section 8).
+    Counted here once more, from the frames of these two steps, if the trajectory has them. parts: the trajectories."""
+    asked, out = [], []
+    for p in parts:
+        plans = [0]
+        for w in p.with_suffix(".log").read_text(errors="replace").split("\n") if p.with_suffix(".log").exists() else ():
+            k = dict(re.findall(r"(\w+)=(\S+)", w))
+            if "GMX5X_PLANS " in w:
+                plans.append(int(k["step"]))
+            elif "GMX5X_NEW_PLAN " in w and "radius_old" in k:
+                n = int(k["step"])
+                old = plans[-2] if plans[-1] == n and len(plans) > 1 else plans[-1]                 # the line about the new plans themselves stands in front of this one
+                asked += [(n if word == "partners" else old, k["full"], float(k["radius_old"]), int(k[word])) for word in ("partners", "partners_old") if word in k]
+    steps = {k[0] for k in asked}
+    frames = {f["step"]: f for p in parts for f in files.read_trr(p) if f["step"] in steps and f["x"] is not None} if asked else {}
+    for step, full, r, said in asked:
+        some = np.flatnonzero(s.S["charge"] != 0) if full.startswith("charge") else np.arange(s.S["n"])
+        if step not in frames or len(some) > 6000:
+            continue
+        y, L = frames[step]["x"][some].astype(float), frames[step]["box"]
+        most = [0, 0]
+        for i in range(0, len(y), 200):
+            d = (near(y[i : i + 200, None] - y[None], L) ** 2).sum(2)
+            most = [max(m, int((d < (r + e) ** 2).sum(1).max()) - 1) for m, e in zip(most, (-5.1e-4, 5.1e-4))]          # the radius is written with three digits
+        out.append(Check("a full list, as the program tells it", f"step {step}: {said} partners within {r:.3f} nm, counted {most[0]} to {most[1]}", yes(most[0] <= said <= most[1])))
+    return out
 
 
 def quiet(name, kit, folder, mode="quiet"):
@@ -717,6 +809,7 @@ def judge_all(out, kit, names, part, verbose, like=None):
                 folder = Path(tmp) / name
             folder = folder.resolve()
             ways, expect = [w.split()[0] for w in (kit / "cases" / name / "ways").read_text().split("\n") if w.strip()], None
+            forced = (kit / "cases" / name / "env").exists() and FORCED.search((kit / "cases" / name / "env").read_text())
             if (kit / "cases" / name / "expect").exists():
                 expect = (kit / "cases" / name / "expect").read_text().strip()
                 sha = sha256(kit / "cases" / name / "energies.tpr")
@@ -737,7 +830,7 @@ def judge_all(out, kit, names, part, verbose, like=None):
                         results.append((False, r.text, {"name": f"{name}-{m}", "ok": False, "tpr_sha256": sha256(kit / "cases" / name / f"{needs}.tpr"), "checks": r.receipt(), "text": r.text}))
                     continue
                 mine = [v for k, v in codes.items() if k.split("-")[0] == m]
-                said = refusals_in(folder / m) if m in WAYS else []
+                said = refusals_in(folder / m) if m in WAYS or forced else []
                 if said and any(mine) and not set(mine) & set(CRASH) and not written(folder / m):          # it may say that a way is closed for this system, not stay silent about it
                     print(f"{name} {m}: not possible, {said[-1][:300]}")
                     continue
@@ -812,7 +905,10 @@ def receipt(out, card, to):
 
 def main():
     a = [k for k in sys.argv[1:] if not k.startswith("-")]
-    part, like = (1, 1), None
+    part, like, seed = (1, 1), None, None
+    if "--switches" in sys.argv:
+        seed = sys.argv[sys.argv.index("--switches") + 1]
+        a.remove(seed)
     if "--like" in sys.argv:
         like = sys.argv[sys.argv.index("--like") + 1]
         a.remove(like)
@@ -827,7 +923,7 @@ def main():
         part = tuple(map(int, p.split("/")))
         a.remove(p)
     if len(a) >= 3 and a[0] == "prepare":
-        return prepare(a[1], a[2], a[3:])
+        return prepare(a[1], a[2], a[3:], seed)
     if len(a) >= 3 and a[0] == "judge":
         return judge_all(a[1], a[2], a[3:], part, "-v" in sys.argv, like)
     if len(a) == 4 and a[0] == "receipt":
