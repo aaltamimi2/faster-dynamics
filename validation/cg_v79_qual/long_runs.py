@@ -20,7 +20,7 @@ import sys
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import census  # noqa: E402
 from cg_v79_release_qual_gate import counted_searches, explained  # noqa: E402
-from plumed_kit import repeats  # noqa: E402
+from plumed_kit import repeats, uncounted  # noqa: E402
 
 
 def lines(files, word):
@@ -43,6 +43,8 @@ def main():
         logs = [f for f in (*stops, *sorted(d.glob("before*.log")), d / "md.log") if f.exists()]
         c = boxes[f"{d.name}/prod.tpr"] = census.census(tpr)
         end, complete = lines(logs, "GMX5X_PATH_END"), lines(logs, "GMX5X_NATIVE complete")
+        if end and (notes := sum(uncounted(f.read_text(errors="replace")) for f in logs)):
+            end[-1] += f" uncounted_repeats={notes}"                                          # as in plumed_kit.closing()
         full = sorted({q.split("; back to this step")[0] for q in lines(logs, "GMX5X_V79 step") if "; back to this step with new plans" in q})
         runs[d.name] = {"tpr_sha256": c["sha256"], "stops": len(stops), "path": lines(logs, "GMX5X_PATH"), "path_end": end, "complete": complete, "full_lists": full,
                         "new_plans": sorted({q[len("GMX5X_V79 "):] for q in lines(logs, "GMX5X_V79 GMX5X_NEW_PLAN")})}

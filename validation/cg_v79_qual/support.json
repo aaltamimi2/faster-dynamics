@@ -292,6 +292,7 @@
     "site_parents_over_64",
     "swap",
     "t_berendsen",
+    "t_group_few_dof",
     "t_groups_over_8",
     "t_nose-hoover",
     "types_over_2048",

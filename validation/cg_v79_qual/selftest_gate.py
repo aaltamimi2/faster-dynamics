@@ -28,7 +28,7 @@ I16 = CLASSIC.replace("bricks_max=48", "bricks_max=0").replace("fallbacks=0", "f
 AUTO, BY_HAND, V78S = "GMX5X_ROUTE asked=auto loop=universal code=charges many", "GMX5X_ROUTE asked=classic loop=classic", "GMX5X_ROUTE asked=auto loop=classic"
 HEIGHT = "8.34 nm now and 8.34 nm in the run input; the bricks of V78 need 10.00 nm on a card with 48 SMs, and 2 % more with pressure coupling"
 LOW, TOO_LOW = f"GMX5X_ROUTE asked=auto loop=classic code=low-box GMX5X_NB=i16, {HEIGHT}", f"GMX5X_ROUTE asked=auto loop=universal code=box-height {HEIGHT}"
-AGAIN, UNCOUNTED = END.replace("card_faults=0", "card_faults=1"), END.replace(" card_faults=0", "")
+AGAIN, UNCOUNTED, NOTED = END.replace("card_faults=0", "card_faults=1"), END.replace(" card_faults=0", ""), END + " uncounted_repeats=1"
 SPEC["workflow"]["archetypes"] = ["CHAIN_1", "SLAB_1"]
 PATH = "GMX5X_PATH loop=universal charges=1734,ewald chargebricks=36(4x3),r=5.501 ewald=mesh(48x48x48,planes) terms=none GMX5X_SEARCH=10"
 MANY = END.replace("searches=13", f"searches={SPEC['long_run']['searches'] // 4}")                                 # four starts are just enough
@@ -208,6 +208,8 @@ PLANTED = [      # what is wrong, file, place in it, new value (None = delete), 
     ("flag cured by new lists, and a new box", "long/a100.json", ("cases", "a", "path_end", 0), MANY.replace("new_plans=0 new_boxes=0", "new_plans=1 new_boxes=1"), "long/a100/a: lists"),
     ("excluded charges too far apart in a long run", "long/v100.json", ("cases", "a", "complete", 0), DONE.replace("warnings=0", "warnings=131072"), "long/v100/a: warnings"),
     ("long run doesn't say if there were warnings", "long/v100.json", ("cases", "a", "complete"), None, "long/v100/a: warnings"),
+    ("steps with large forces repeated in a long run, only noted in the log", "long/a100.json", ("cases", "b", "path_end", 0), MANY + " uncounted_repeats=1", "long/a100/b: path"),
+    ("the same in the second of two PLUMED starts", "plumed/v100.json", ("cases", "stop_and_resume", "path_end"), [END, NOTED], "plumed/v100/stop_and_resume: path"),
     ("steps repeated in a long run", "long/a100.json", ("cases", "b", "path_end", 0), MANY.replace("card_faults=0", "card_faults=1"), "long/a100/b: path"),
     ("only one ensemble", "drift/v100.json", ("rows", "bulk/a", "npt_minus_nvt"), None, "both ensembles"),
     ("workflow stage failed", "workflow/v100.json", ("cases", "SLAB_1", "stages", 0, "exit_code"), 1, "workflow/v100/SLAB_1/run"),
@@ -352,7 +354,7 @@ def main():
         code, text = noisy_box(**how)
         test(name, code == 1 and any(line.startswith("FAIL") and need in line for line in text.splitlines()), text)
     c = CARDS[-1]
-    for name, part, now in (("part of LYRA's kit from one card only", "d", None), ("first part of LYRA's kit from one card only", "a", None), ("part of LYRA's kit without a case", "b_2", (c, {})), ("part of LYRA's kit under a name that is no card", "c_2", (f"kit2_{c}", None)), ("part of LYRA's kit that is new in V79.1, from one card only", "f", None)):
+    for name, part, now in (("part of LYRA's kit from one card only", "d", None), ("first part of LYRA's kit from one card only", "a", None), ("part of LYRA's kit without a case", "b_2", (c, {})), ("part of LYRA's kit under a name that is no card", "c_2", (f"kit2_{c}", None)), ("part of LYRA's kit that is new in V79.1, from one card only", "f", None), ("part of LYRA's kit for the third state of V79.1, from one card only", "g", None)):
         r = release()
         old = r.pop(f"judge/{c}.{part}.lyra.json")
         if now:

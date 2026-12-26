@@ -335,6 +335,8 @@ class Census:
             f.add("t_groups_4_to_8" if ngtc <= 8 else "t_groups_over_8")
         if t not in ("No", "no") and any(float(a) < 0 for a in self.opts.get("tau-t", [])):
             f.add("t_group_uncoupled")
+        if t not in ("No", "no") and any(float(a) >= 0 and float(n) < 3 and abs(float(n) - round(float(n))) > 1e-4 for a, n in zip(self.opts.get("tau-t", []), self.opts.get("nrdf", []))):
+            f.add("t_group_few_dof")                       # below 3, V-rescale adds up single random numbers, and there are only whole numbers of them. Stock's mdrun stops, too
         if any(a not in ("No", "no") for a in self.opts.get("annealing", [])):
             f.add("annealing")
         p = g("pcoupl")

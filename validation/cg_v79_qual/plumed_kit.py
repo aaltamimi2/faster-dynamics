@@ -23,7 +23,7 @@ Numbers: colvar, bias, hills    largest deviation of a column, relative to its l
          pressure                pressure against 2 / 3V (kinetic energy - virial), in bar
          exit_code               0 if the launcher ends with 99 after SIGTERM and the same command then finishes the run, and if a run that PLUMED stops ends with 0, as a finished one
          overrun                 steps that a run still made after PLUMED's stop flag
-         card_faults             how often, in all starts, the universal loop repeated steps after a flag that then didn't come again: a short fault of the card, or a race between our own kernels
+         card_faults             how often, in all starts, the universal loop repeated steps after a flag that then didn't come again: a short fault of the card, or a race between our own kernels. Also those that the engine doesn't count, see uncounted()
          on_card                 starts in which PLUMED left something else to the card than ON_CARD says. All other numbers would be right, too, if everything had stayed in PLUMED
          network                 starts in which PLUMED calculated a PYTORCH_MODEL in another way than the case is for: by itself, after a comparison with LibTorch (PLUMED.OUT says so), or in LibTorch as V79.0 did
 
@@ -383,11 +383,17 @@ def last_start(log):
     return text[begin:] if begin else ""
 
 
+def uncounted(text):
+    """Repeats that V79.1 only notes in the log, with card_faults=0 at the end: a flag that is gone after the repeat while there are forces above 8,192 kJ/(mol nm), because such steps can't be repeated exactly;
+    and blocks of the mesh that waited in vain for others of the same launch, after which it goes on with separate launches. A test may have neither."""
+    return len(re.findall(r"^GMX5X_V79 step \d+: .*(?: didn't come again when the same steps were repeated, but |The same steps again, and the mesh gets separate launches)", text, re.M))
+
+
 def closing(output, log):
-    """The line with which the engine ends, and the one that names its loop. V78's loop ends in its output, the universal loop in the log."""
+    """The line with which the engine ends, and the one that names its loop. V78's loop ends in its output, the universal loop in the log. Flags that it didn't count stand behind it: uncounted_repeats."""
     now = last_start(log)
     path, route = re.findall(r"^GMX5X_PATH_END .*$", output.read_text(errors="replace") + "\n" + now, re.M), re.findall(r"^GMX5X_ROUTE .*$", now, re.M)
-    return path[-1].strip() if path else "", route[-1].strip() if route else ""
+    return path[-1].strip() + f" uncounted_repeats={uncounted(now)}" * (uncounted(now) > 0) if path else "", route[-1].strip() if route else ""
 
 
 def who_calculated(w):
@@ -403,9 +409,9 @@ def wanted_line(name):
 
 
 def repeats(line):
-    """card_faults of a closing line; infinite if it isn't there but should be. V78's loop repeats nothing and doesn't have the field."""
+    """How often steps were repeated, from a closing line: card_faults and uncounted_repeats. Infinite if card_faults isn't there but should be. V78's loop repeats nothing and doesn't have the field."""
     p = dict(re.findall(r"(\w+)=(\S+)", line))
-    return float(p.get("card_faults", 0 if p and p.get("loop") != "universal" else math.inf))
+    return float(p.get("card_faults", 0 if p and p.get("loop") != "universal" else math.inf)) + float(p.get("uncounted_repeats", 0))
 
 
 def begin_part(folder, i, walker):
@@ -833,6 +839,7 @@ def spoil(out):
             ("exit code 0 after SIGTERM", "stop_and_resume", codes(99, 0), "exit_code"),
             ("exit code 99 after PLUMED's stop", "stop_flag", codes(0, 99), "exit_code"),
             ("steps repeated in the first of two starts", "stop_and_resume", parts("card_faults=0", "card_faults=1", 1), "card_faults"),
+            ("steps with large forces repeated, not counted by the engine", "opes", parts(" card_faults=0", " card_faults=0 uncounted_repeats=1"), "card_faults"),
             ("repeated steps not counted by the engine", "wt_metad_walkers", parts(" card_faults=0", "", 1), "card_faults"),
             ("bias on the volume left out", "volume_bias", lambda f: tilt_energies(f, lambda e, s, b: add_virial(e, s, b, -1.0)), "virial"),
             ("PLUMED's stop flag ignored", "stop_flag", further, "overrun"),

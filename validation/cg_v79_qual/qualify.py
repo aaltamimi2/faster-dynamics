@@ -11,7 +11,7 @@ The launcher of the release gets the same command again and again, as from a que
     start     stock's run input; SIGTERM, FIRST seconds after the first frame, has to give a checkpoint and exit code 99
     resume    goes on from the checkpoint until the 10 ns (UNTIL: some boxes run longer) are complete: 99 after each further SIGTERM (every SLICE seconds), 0 at the end
     extend    200 ps more with gmx convert-tpr -extend: exit code 0
-    each      nothing_repeated: the universal loop had no flag that was gone when it repeated the steps (card_faults: a short fault of the card, or a race between our own kernels)
+    each      nothing_repeated: the universal loop had no flag that was gone when it repeated the steps (card_faults: a short fault of the card, or a race between our own kernels; also those that V79.1 only notes in the log, plumed_kit.uncounted())
     read      stock's gmx dump and gmx check read the files: no frame missing or twice, all numbers finite, no warnings, the same averages as stock
 
 Averages: a difference counts if it is larger than TOLERANCE and stands out from the noise with 20, 10 and 5 blocks per run (Welch's t-test, one false alarm in 100 receipts).
@@ -301,9 +301,15 @@ def selftest(folder, out):
         a.write_text(text), b.write_text(log)
         got, route = closing(a, b)
         tell((got.endswith("flags=" + want) if want else got == "") and ("loop=universal" in route) == ("ROUTE" in log), f"last line of the engine: {want or 'none'}")
-    for line, want in (("flags=0x0 fallbacks=0", 0), ("loop=universal flags=0x0 card_faults=0", 0), ("loop=universal flags=0x0 card_faults=2 card_MB=62", 2), ("loop=universal flags=0x0", math.inf)):
+    for line, want in (("flags=0x0 fallbacks=0", 0), ("loop=universal flags=0x0 card_faults=0", 0), ("loop=universal flags=0x0 card_faults=2 card_MB=62", 2), ("loop=universal flags=0x0", math.inf),
+                       ("loop=universal flags=0x0 card_faults=1 uncounted_repeats=2", 3)):
         tell(repeats("GMX5X_PATH_END " + line) == want, f"repeated steps in '{line}': {want}")
     tell(repeats("") == math.inf, "repeated steps without a last line: not known")
+    a.write_text("")
+    for note, want in (("\"a constraint isn't held\" didn't come again when the same steps were repeated, but there are forces of up to 9e+03 kJ/(mol nm)", 1), ("a constraint isn't held; the same steps once more, to see whether it comes again", 0),
+                       ("a block has waited in vain for others of the same launch. This card or driver may start them in another order than all others so far. The same steps again, and the mesh gets separate launches from here on", 1)):
+        b.write_text(f"x\n{begin}GMX5X_PATH loop=universal\nGMX5X_V79 step 40: {note}. The run goes on\nGMX5X_PATH_END loop=universal flags=0x0 card_faults=0\n")
+        tell(repeats(closing(a, b)[0]) == want, f"steps repeated, only noted in the log: {want}")
     say = "GMX5X_ROUTE asked=auto loop="
     for route, want in ((say + "universal code=box-height 5.35 nm now", True), (say + "universal code=checkpoint the run began on this loop", True), (say + "classic code=low-box GMX5X_NB=i16, 5.35 nm now", True),
                         (say + "classic", False), (say + "classic code=low-box GMX5X_NB=shd, 5.35 nm now", False), ("GMX5X_ROUTE asked=classic loop=classic", False), ("", False)):

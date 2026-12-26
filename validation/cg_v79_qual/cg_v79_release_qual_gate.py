@@ -35,7 +35,8 @@ Rules
   - All receipts have to name this image or its libgromacs.
   - A run without the engine's closing line fails: if mdrun quietly fell back to GROMACS's own loop, all numbers would be right.
   - After a flag the universal loop repeats the same steps. If the flag doesn't come again, the loop goes on and counts a fault of the card (card_faults); the flags stay 0x0. A race between our own kernels
-    looks the same, so a test with such a fault fails. If it comes again on another card, the program is wrong. V78's loop repeats nothing and doesn't have this field.
+    looks the same, so a test with such a fault fails. Two kinds of repeats V79.1 only notes in the log: with forces above 8,192 kJ/(mol nm), and before the mesh goes over to
+    separate launches. My kit counts these notes itself, as uncounted_repeats behind the closing line. If it comes again on another card, the program is wrong. V78's loop repeats nothing and doesn't have this field.
   - From V79.1 on PLUMED leaves centres, gyration tensors and contacts to the card, and it calculates simple networks without LibTorch. All numbers would be right, too, if it had done neither. So every PLUMED case
     says who calculated its variables (on_card, network), and those with something on the card are there a second time as NAME.cpu, run as V79.0 did.
   - Rare faults only show up in long runs. gate_spec.json says how many searches they need in boxes like those in which V77's charge lists failed (long_run). Only runs count in which the universal
@@ -202,11 +203,11 @@ class Gate:
                 self.tell(f"{name}: path", False, "no GMX5X_PATH_END line")
                 continue
             faults = p.get("card_faults", "not counted" if p.get("loop") == "universal" else "0")
-            chosen = older_lists(route) and p.get("bricks_max") == "0"
-            ok = p.get("flags") == "0x0" and (chosen or p.get("fallbacks", "0") == "0") and p.get("all_serial", "1") == "1" and faults == "0"
+            chosen, more = older_lists(route) and p.get("bricks_max") == "0", p.get("uncounted_repeats", "0")
+            ok = p.get("flags") == "0x0" and (chosen or p.get("fallbacks", "0") == "0") and p.get("all_serial", "1") == "1" and faults == more == "0"
             nodes, edges = int(p.get("graph_nodes", 0)), int(p.get("graph_edges", 0))
             self.tell(f"{name}: path", ok and (nodes == 0 or edges + 1 == nodes),
-                      f"flags {p.get('flags')}, fallbacks {p.get('fallbacks')}, card faults {faults}, serial {p.get('all_serial')}, {nodes} nodes and {edges} edges")
+                      f"flags {p.get('flags')}, fallbacks {p.get('fallbacks')}, card faults {faults}{f' and {more} more in the log' if more != '0' else ''}, serial {p.get('all_serial')}, {nodes} nodes and {edges} edges")
 
     # the parts
 

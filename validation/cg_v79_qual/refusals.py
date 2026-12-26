@@ -52,6 +52,12 @@ def with_groups(n_t, n_com):
     return f
 
 
+def one_bead(b):
+    """A temperature group of a single bead. It has a little less than 3 degrees of freedom, because each bead gives its share to the removal of the centre-of-mass motion."""
+    at = starts(b, "SOLV")[0].start
+    return b, {"tc-grps": "ONE REST", "tau-t": "1 1", "ref-t": "300 300"}, index({"ONE": [at], "REST": np.delete(np.arange(b.n), at)}), ""
+
+
 def pulling(*coordinates, beads=3, n=2, **more):
     """`n` groups of neighbouring beads and these pull coordinates."""
     def f(b):
@@ -177,6 +183,7 @@ ROWS = {
     "shells": shells,
     "swap": swap,
     "t_berendsen": mdp(tcoupl="berendsen"),
+    "t_group_few_dof": one_bead,
     "t_groups_over_8": with_groups(9, 1),
     "t_nose-hoover": mdp(tcoupl="nose-hoover"),
     "site_parents_over_64": large(66, [("virtual_sitesn", (65,), "1 " + " ".join(str(i) for i in range(1, 66)))], site=True),
@@ -194,7 +201,7 @@ CODES = {"acceleration": "acceleration", "annealing": "annealing", "awh": "awh",
          "imd": "imd", "module_colvars": "module", "p_parrinello-rahman_anisotropic+box_tilted": "tilted-box", "p_parrinello-rahman_surface-tension+box_tilted": "tilted-box",
          "pull_start_absolute_angle": "pull-start", "rotation": "rotation", "shells": "shells", "swap": "swap", "parameter_not_finite": "topology|free-energy", "periodic_molecules": "periodic-molecules", "pressure_off_diagonal": "pressure-tensor", "pull_constraint": "pull-constraint", "pull_coords_over_32": "pull",
          "pull_cosine": "pull-cosine", "pull_groups_over_64": "pull", "pull_transformation": "pull-transformation", "shake": "constraint-algorithm", "site_parents_over_64": "sites",
-         "t_berendsen": "tcoupl", "t_groups_over_8": "tc-grps", "t_nose-hoover": "tcoupl", "types_over_2048": "types", "vdwtype_pme": "vdwtype", "walls": "pbc"}
+         "t_berendsen": "tcoupl", "t_group_few_dof": "tc-grps", "t_groups_over_8": "tc-grps", "t_nose-hoover": "tcoupl", "types_over_2048": "types", "vdwtype_pme": "vdwtype", "walls": "pbc"}
 FORCE_FIELD = "interaction"                          # all others: an interaction of the topology that the engine doesn't have
 
 
