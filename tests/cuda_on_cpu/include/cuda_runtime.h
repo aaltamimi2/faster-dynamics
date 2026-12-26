@@ -311,9 +311,13 @@ struct Op
 struct Queue
 {
     std::vector<Op>  pending;
+    std::vector<Op>  late; // Latest: what the default stream still has to do
     std::vector<Op>* capture = nullptr;
     int              streams = 0;
-    enum { Submit, MainLast, SideLast, Random } order = Submit;
+    // Latest: everything runs as late as the calls of the host allow. cudaEventSynchronize only gets what stands in front of the event. The default stream has its own queue: cudaMemset and
+    // copies from pageable memory to the card return before they have arrived there, and a non-blocking stream doesn't wait for them (CUDA 12.2, "API synchronization behavior").
+    // Submit, the default, is the other end: the card is always faster than the host.
+    enum { Submit, MainLast, SideLast, Random, Latest } order = Submit;
     std::mt19937     rng;
     Queue()
     {
@@ -322,6 +326,7 @@ struct Queue
         if (o == "main-last") { order = MainLast; }
         else if (o == "side-last") { order = SideLast; }
         else if (o.rfind("random:", 0) == 0) { order = Random; rng.seed(std::stoul(o.substr(7))); }
+        else if (o == "latest") { order = Latest; }
         else if (!o.empty() && o != "submit") { die("unknown CUDA_ON_CPU_ORDER"); }
     }
 };
@@ -334,7 +339,7 @@ inline Queue& queue()
 inline void execute(const std::vector<Op>& ops)
 {
     auto& q = queue();
-    if (q.order == Queue::Submit)
+    if (q.order == Queue::Submit || q.order == Queue::Latest)
     {
         for (const Op& op : ops)
         {
@@ -381,6 +386,47 @@ inline void flush()
         if (op.kind == Op::Record) { ++op.event->executed; }
     }
 }
+inline void flushDefault() // the default stream catches up
+{
+    std::vector<Op> ops;
+    ops.swap(queue().late);
+    for (const Op& op : ops)
+    {
+        if (op.kind == Op::Run) { op.work(); }
+        if (op.kind == Op::Record) { ++op.event->executed; }
+    }
+}
+inline void waitFor(cudaEvent_t e) // of Latest: the last record of this event and what stands in front of it
+{
+    auto& q = queue();
+    if (q.capture) { die("blocking call during graph capture"); }
+    const auto here = [&](const Op& op) { return op.kind == Op::Record && op.event == e; };
+    if (std::any_of(q.late.begin(), q.late.end(), here)) { flushDefault(); }
+    std::size_t n = 0;
+    for (std::size_t i = 0; i < q.pending.size(); ++i)
+    {
+        if (here(q.pending[i])) { n = i + 1; }
+    }
+    const std::vector<Op> ops(q.pending.begin(), q.pending.begin() + long(n));
+    q.pending.erase(q.pending.begin(), q.pending.begin() + long(n));
+    execute(ops);
+    for (const Op& op : ops)
+    {
+        if (op.kind == Op::Record) { ++op.event->executed; }
+    }
+}
+inline bool forgets(const char* what) // EMU_FORGET=events or default: these waits do nothing, as if the program had forgotten them (a planted mistake for tests of Latest)
+{
+    static const std::string all = std::getenv("EMU_FORGET") ? std::getenv("EMU_FORGET") : "";
+    return all == what;
+}
+inline bool isLate() { return queue().order == Queue::Latest && !queue().capture; }
+inline bool isOurs(const void* p) // pinned memory or memory of the card, not ordinary memory of the host
+{
+    const auto& live = machine().live;
+    auto        next = live.upper_bound(const_cast<void*>(p));
+    return next != live.begin() && (--next, static_cast<const char*>(p) < static_cast<const char*>(next->first) + next->second);
+}
 inline void submit(Op op)
 {
     auto& q = queue();
@@ -391,6 +437,11 @@ inline void submit(Op op)
         return;
     }
     if (op.kind == Op::Record) { ++op.event->recorded; }
+    if (!op.stream && q.order == Queue::Latest)
+    {
+        q.late.push_back(std::move(op));
+        return;
+    }
     if (!op.stream || q.order == Queue::Submit) // the default stream does not wait for non-blocking streams
     {
         if (op.kind == Op::Run) { op.work(); }
@@ -426,6 +477,13 @@ inline void tripwire(const char* name)
 
 inline bool (*&blockFilter())(const char*, long) { static bool (*f)(const char*, long) = nullptr; return f; }
 inline std::size_t& sharedBytes() { static std::size_t n = 0; return n; } //!< dynamic shared memory of the running launch
+//! What cudaGetLastError() is going to say: the last error of any call, also of one whose error somebody has dealt with, until it is read. A call that succeeds doesn't clear it
+inline int& lastError() { static thread_local int e = 0; return e; }
+inline bool& errorRead() { static thread_local bool once = false; return once; } // EMU_ERRORS=twice: somebody has read this error once
+inline void failed(int e) { lastError() = e, errorRead() = false; }
+//! The most dynamic shared memory that a launch of this kernel may ask for. The last cudaFuncSetAttribute counts, whoever has made it. A launch that asks for more doesn't run
+template<typename F> const void* addressOf(F* kernel) { return reinterpret_cast<const void*>(kernel); }
+inline std::size_t& sharedLimit(const void* kernel) { static std::map<const void*, std::size_t> all; return all.emplace(kernel, 47360).first->second; }
 template<typename Body>
 struct Bound
 {
@@ -440,6 +498,7 @@ struct Bound
     {
         const long blocks = long(grid.x) * grid.y * grid.z, threads = long(block.x) * block.y * block.z;
         if (blocks <= 0 || blocks > (1L << 31) || threads <= 0 || threads > c_maxThreads) { die("invalid launch configuration"); }
+        if (shared > sharedLimit(kernel)) { std::fprintf(stderr, "EMU: %s asks for %zu bytes of shared memory, %zu are allowed: not launched\n", name, shared, sharedLimit(kernel)); failed(1); return; }
         submit(stream, [=, run = body, g = grid, t = block, id = kernel, label = name, bytes = shared] {
             sharedBytes() = bytes;
             auto& m = machine();
@@ -611,25 +670,54 @@ using cudaGraphExec_t = CUgraphExec_st*;
 
 inline const char* cudaGetErrorString(cudaError_t e) { return e == cudaSuccess ? "success" : "error"; }
 template<typename Kernel>
-inline cudaError_t cudaFuncGetAttributes(cudaFuncAttributes* a, Kernel) { *a = {}; return cudaSuccess; }
-inline cudaError_t cudaPeekAtLastError() { return cudaSuccess; }
+inline cudaError_t cudaFuncGetAttributes(cudaFuncAttributes* a, Kernel k) { *a = {}; a->maxDynamicSharedSizeBytes = int(cuda_on_cpu::sharedLimit(reinterpret_cast<const void*>(k))); return cudaSuccess; }
+inline cudaError_t cudaEmuFailed(cudaError_t e) { cuda_on_cpu::failed(int(e)); return e; }
+inline cudaError_t cudaPeekAtLastError() { return cudaError_t(cuda_on_cpu::lastError()); }
 inline cudaError_t cudaGetDevice(int* d) { *d = 0; return cudaSuccess; }
 inline cudaError_t cudaDriverGetVersion(int* v) { *v = 12020; return cudaSuccess; } // not a 580 driver (13000)
-inline cudaError_t cudaGetLastError() { return cudaSuccess; }
+inline cudaError_t cudaGetLastError() // EMU_ERRORS=twice: only the second call clears an error, as if somebody who has dealt with it had forgotten to read it (for tests)
+{
+    const bool        twice = std::getenv("EMU_ERRORS") && std::string(std::getenv("EMU_ERRORS")) == "twice";
+    const cudaError_t e     = cudaPeekAtLastError();
+    if (twice && e != cudaSuccess && !cuda_on_cpu::errorRead()) { cuda_on_cpu::errorRead() = true; }
+    else { cuda_on_cpu::failed(0); }
+    return e;
+}
 inline cudaError_t cudaDeviceGetAttribute(int* v, cudaDeviceAttr a, int)
 {
     *v = a == cudaDevAttrComputeCapabilityMajor ? 8 : a == cudaDevAttrComputeCapabilityMinor ? 9 : a == cudaDevAttrMaxSharedMemoryPerBlockOptin ? cudaEmuShared() : (std::getenv("EMU_SM") ? std::atoi(std::getenv("EMU_SM")) : 66);
     return cudaSuccess;
 }
 template<typename Kernel>
-inline cudaError_t cudaFuncSetAttribute(Kernel, cudaFuncAttribute, int bytes) { return bytes >= 0 && bytes <= cudaEmuShared() ? cudaSuccess : cudaErrorInvalidValue; }
+inline cudaError_t cudaFuncSetAttribute(Kernel k, cudaFuncAttribute, int bytes)
+{
+    if (bytes < 0 || bytes > cudaEmuShared()) { return cudaEmuFailed(cudaErrorInvalidValue); }
+    cuda_on_cpu::sharedLimit(reinterpret_cast<const void*>(k)) = std::size_t(bytes);
+    return cudaSuccess;
+}
 inline cudaError_t cudaDeviceGetStreamPriorityRange(int* least, int* greatest) { *least = 0; *greatest = -5; return cudaSuccess; }
 
 inline cudaError_t cudaMallocBytes(void** p, std::size_t n)
 {
     if (cuda_on_cpu::queue().capture) { cuda_on_cpu::die("allocation during graph capture"); }
     auto& m = cuda_on_cpu::machine();
-    *p      = std::aligned_alloc(256, (n + 255) / 256 * 256);
+    static const std::size_t card = std::getenv("EMU_MEMORY") ? std::size_t(std::atoll(std::getenv("EMU_MEMORY"))) << 20 : ~std::size_t(0); // MB of the card that are free
+    std::size_t used = n;
+    for (const auto& a : m.live) used += a.second;
+    if (used > card)
+    {
+        std::fprintf(stderr, "EMU: an array of %zu MB doesn't fit, %zu MB are in use\n", n >> 20, (used - n) >> 20);
+        return cudaEmuFailed(cudaErrorMemoryAllocation);
+    }
+    static std::size_t most = 0;
+    if (used > most + (std::size_t(64) << 20) && std::getenv("EMU_MEMORY")) most = used, std::fprintf(stderr, "EMU: %zu MB in use\n", used >> 20);
+    void* const own = std::aligned_alloc(256, (n + 255) / 256 * 256);
+    if (!own && n) // like a card without room, and *p stays as it was
+    {
+        std::fprintf(stderr, "EMU: the host has no room for an array of %zu MB, %zu MB are in use\n", n >> 20, (used - n) >> 20);
+        return cudaEmuFailed(cudaErrorMemoryAllocation);
+    }
+    *p = own;
     std::memset(*p, 0xFF, n); // NaN in every floating-point type, -1 in every integer
     m.live[*p] = n;
     ++m.allocations;
@@ -642,7 +730,7 @@ inline cudaError_t cudaMallocHost(T** p, std::size_t n) { return cudaMallocBytes
 inline cudaError_t cudaFree(void* p)
 {
     if (!p) { return cudaSuccess; }
-    cuda_on_cpu::flush(); // cudaFree waits for the device
+    cuda_on_cpu::flush(), cuda_on_cpu::flushDefault(); // cudaFree waits for the device
     if (!cuda_on_cpu::machine().live.erase(p)) { cuda_on_cpu::die("cudaFree of a pointer that is not live"); }
     std::free(p);
     return cudaSuccess;
@@ -659,7 +747,18 @@ inline cudaError_t cudaMemcpyAsync(void* d, const void* s, std::size_t n, cudaMe
     return cudaSuccess;
 }
 inline cudaError_t cudaMemset(void* p, int v, std::size_t n) { return cudaMemsetAsync(p, v, n); }
-inline cudaError_t cudaMemcpy(void* d, const void* s, std::size_t n, cudaMemcpyKind k) { return cudaMemcpyAsync(d, s, n, k); }
+inline cudaError_t cudaMemcpy(void* d, const void* s, std::size_t n, cudaMemcpyKind k)
+{
+    if (cuda_on_cpu::isLate() && k == cudaMemcpyHostToDevice && !cuda_on_cpu::isOurs(s)) // returns as soon as the driver has its own copy
+    {
+        const auto own = std::make_shared<std::vector<char>>(static_cast<const char*>(s), static_cast<const char*>(s) + n);
+        cuda_on_cpu::submit(nullptr, [=] { std::memcpy(d, own->data(), n); });
+        return cudaSuccess;
+    }
+    const cudaError_t e = cudaMemcpyAsync(d, s, n, k);
+    if (k != cudaMemcpyDeviceToDevice) { cuda_on_cpu::flushDefault(); }
+    return e;
+}
 
 inline cudaError_t cudaStreamCreateWithFlags(cudaStream_t* s, unsigned)
 {
@@ -674,6 +773,7 @@ inline cudaError_t cudaStreamSynchronize(cudaStream_t s)
 {
     if (s) { cuda_on_cpu::flush(); }
     else if (cuda_on_cpu::queue().capture) { cuda_on_cpu::die("blocking call during graph capture"); }
+    else if (!cuda_on_cpu::forgets("default")) { cuda_on_cpu::flushDefault(); }
     return cudaSuccess;
 }
 inline cudaError_t cudaStreamDestroy(cudaStream_t s) { cuda_on_cpu::flush(); delete s; return cudaSuccess; }
@@ -682,7 +782,11 @@ inline cudaError_t cudaEventDestroy(cudaEvent_t e) { cuda_on_cpu::flush(); delet
 inline cudaError_t cudaEventRecord(cudaEvent_t e, cudaStream_t s) { cuda_on_cpu::submit({ cuda_on_cpu::Op::Record, s, {}, e }); return cudaSuccess; }
 inline cudaError_t cudaStreamWaitEvent(cudaStream_t s, cudaEvent_t e, unsigned = 0) { cuda_on_cpu::submit({ cuda_on_cpu::Op::Wait, s, {}, e }); return cudaSuccess; }
 inline cudaError_t cudaEventQuery(cudaEvent_t e) { return e->executed == e->recorded ? cudaSuccess : cudaErrorNotReady; }
-inline cudaError_t cudaEventSynchronize(cudaEvent_t e) { if (e->executed != e->recorded) { cuda_on_cpu::flush(); } return cudaSuccess; }
+inline cudaError_t cudaEventSynchronize(cudaEvent_t e)
+{
+    if (e->executed != e->recorded && !cuda_on_cpu::forgets("events")) { cuda_on_cpu::queue().order == cuda_on_cpu::Queue::Latest ? cuda_on_cpu::waitFor(e) : cuda_on_cpu::flush(); }
+    return cudaSuccess;
+}
 
 inline cudaError_t cudaStreamIsCapturing(cudaStream_t, cudaStreamCaptureStatus* s)
 {

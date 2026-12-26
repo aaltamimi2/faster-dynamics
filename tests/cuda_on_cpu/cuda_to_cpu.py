@@ -42,10 +42,24 @@ def assembly(match):
     raise SystemExit("unknown assembly: " + match.group(0))
 
 
+def sharedBytes(configuration):
+    """Third part of <<<grid, block, shared, stream>>>, '0' if there is none"""
+    parts, depth = [""], 0
+    for c in configuration:
+        depth += (c in "([{") - (c in ")]}")
+        if c == "," and depth == 0:
+            parts.append("")
+        else:
+            parts[-1] += c
+    return parts[2].strip() if len(parts) > 2 else "0"
+
+
 def launch(match):
     kernel, configuration = match.groups()
     name = " ".join(kernel.split())
-    return (f'::cuda_on_cpu::Launch({configuration}).call("{name}", static_cast<const char*>(nullptr), '
+    # Which kernel it is matters only for the most shared memory it may ask for. A template whose arguments come from the call has no address, so all others don't say
+    which = "static_cast<const char*>(nullptr)" if sharedBytes(configuration) == "0" else f"::cuda_on_cpu::addressOf({kernel})"
+    return (f'::cuda_on_cpu::Launch({configuration}).call("{name}", {which}, '
             f"[=](auto... kernelArgument) {{ {kernel}(kernelArgument...); }})(")
 
 

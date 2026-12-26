@@ -1,7 +1,7 @@
 // what the AA sources need beyond cuda_runtime.h of the emulation
 #pragma once
 inline int __float2int_rz(float v) { return cudaSaturate<int>(std::trunc(v)); }
-inline cudaError_t cudaDeviceSynchronize() { return cudaStreamSynchronize(nullptr); }
+inline cudaError_t cudaDeviceSynchronize() { cuda_on_cpu::flush(); return cudaStreamSynchronize(nullptr); }
 // shuffles inside groups of `width` lanes; a lane without a partner keeps its value
 template<typename T> inline T __shfl_xor_sync(unsigned m, T v, int o, int width) { const int l = cuda_on_cpu::machine().current & 31, s = l ^ o; return cuda_on_cpu::shuffle(m, v, s / width == l / width ? s : -1); }
 template<typename T> inline T __shfl_down_sync(unsigned m, T v, int o, int width) { const int l = cuda_on_cpu::machine().current & 31, s = l + o; return cuda_on_cpu::shuffle(m, v, s / width == l / width ? s : -1); }
@@ -52,6 +52,8 @@ inline cudaError_t cudaGetDeviceProperties(cudaDeviceProp* p, int)
 {
     *p                        = cudaDeviceProp{};
     p->sharedMemPerBlockOptin = std::size_t(cudaEmuShared());
+    if (const char* a = std::getenv("EMU_ARCH")) p->major = std::atoi(a) / 10, p->minor = std::atoi(a) % 10; // 70: a V100 with EMU_SM=80 EMU_SHARED=98304
+    if (const char* m = std::getenv("EMU_SM")) p->multiProcessorCount = std::atoi(m);
     return cudaSuccess;
 }
 inline cudaError_t cudaMemGetInfo(std::size_t* unused, std::size_t* total) { return *unused = *total = cudaDeviceProp{}.totalGlobalMem, cudaSuccess; }
