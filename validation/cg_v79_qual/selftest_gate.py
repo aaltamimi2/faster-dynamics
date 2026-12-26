@@ -23,8 +23,11 @@ V79, CARDS, ARCHES = SUPPORT["engines"]["v79"], list(SPEC["cards"]), SPEC["compi
 REFUSE = [*V79["refuse"], *map("+".join, V79["not_together"])]
 IMAGE, OTHER = "1" * 64, "2" * 64
 END = "GMX5X_PATH_END loop=universal flags=0x0 searches=13 new_plans=0 new_boxes=0 graphs=2 graph_nodes=133 graph_edges=132 all_serial=1 fallbacks=0 card_faults=0 card_MB=62 constraint_warnings=0"
-CLASSIC = "GMX5X_PATH_END renewals=5 flags=0x0 graph_nodes=133 graph_edges=132 all_serial=1 fallbacks=0"             # V78's loop
-AUTO, BY_HAND = "GMX5X_ROUTE asked=auto loop=universal code=charges many", "GMX5X_ROUTE asked=classic loop=classic"
+CLASSIC = "GMX5X_PATH_END renewals=5 bricks_max=48 flags=0x0 graph_nodes=133 graph_edges=132 all_serial=1 reimports=0 fallbacks=0"             # V78's loop
+I16 = CLASSIC.replace("bricks_max=48", "bricks_max=0").replace("fallbacks=0", "fallbacks=1")                        # with its older lists, as a real run writes it
+AUTO, BY_HAND, V78S = "GMX5X_ROUTE asked=auto loop=universal code=charges many", "GMX5X_ROUTE asked=classic loop=classic", "GMX5X_ROUTE asked=auto loop=classic"
+HEIGHT = "8.34 nm now and 8.34 nm in the run input; the bricks of V78 need 10.00 nm on a card with 48 SMs, and 2 % more with pressure coupling"
+LOW, TOO_LOW = f"GMX5X_ROUTE asked=auto loop=classic code=low-box GMX5X_NB=i16, {HEIGHT}", f"GMX5X_ROUTE asked=auto loop=universal code=box-height {HEIGHT}"
 AGAIN, UNCOUNTED = END.replace("card_faults=0", "card_faults=1"), END.replace(" card_faults=0", "")
 SPEC["workflow"]["archetypes"] = ["CHAIN_1", "SLAB_1"]
 PATH = "GMX5X_PATH loop=universal charges=1734,ewald chargebricks=36(4x3),r=5.501 ewald=mesh(48x48x48,planes) terms=none GMX5X_SEARCH=10"
@@ -294,6 +297,36 @@ def main():
         code, text = own_loop_box(**how)
         lines = [line for line in text.splitlines() if line.startswith("FAIL")]
         test(name, any(need in line for line in lines) and code == 1 if need else code == 0 and not lines and f"{box} {20 / how['us']:.3f}" in text, text)
+    def low_box(us, new=I16, route=LOW, old=I16, others=20.0):
+        """A box that is too low for V78's bricks: what V79.1 and V78 used there, V78 needs 20 us per step."""
+        q, before = release(), last_release()
+        for c in CARDS:
+            for row in q[f"speed/{c}.json"]["rows"]:
+                row["variants"] = {"v79": timing(others, CLASSIC, V78S), "v78": timing(20.0, CLASSIC)}
+            q[f"speed/{c}.json"]["rows"][3] = {"id": box, "variants": {"v79": timing(us, new, route), "v78": timing(20.0, old)}}
+            before[f"speed/{c}.json"]["rows"][3]["id"] = box
+        return gate(q, previous=before)
+    here = f"speed/a100/{box}"
+    for name, need, how in (("both with V78's older lists, 1.5 % slower", None, {"us": 20.3}), ("both with V78's older lists, 3 % faster: that is noise", f"{here}: noise", {"us": 19.4}), ("both with V78's older lists, 2.4 % slower", f"{here}: 0.976 times", {"us": 20.5}),
+                            ("V79.1 with V78's older lists, V78 with bricks, 1.5 % slower", None, {"us": 20.3, "old": CLASSIC}), ("the same, 5 % slower", f"{here}: 0.952 times", {"us": 21.0, "old": CLASSIC}),
+                            ("the same, 5 % faster: no noise, other code", None, {"us": 19.0, "old": CLASSIC}), ("the same hides that all other boxes are 0.8 % slower", "speed/a100: mean: 0.993", {"us": 15.4, "old": CLASSIC, "others": 20.16}),
+                            ("V78 slowed down by its older lists, V79.1 with bricks", f"{here}: lists of v78", {"us": 20.0, "new": CLASSIC, "route": V78S}), ("V79's own loop against V78's older lists in a low box", None, {"us": 20.0, "new": END, "route": TOO_LOW}),
+                            ("V79's own loop, chosen for another reason, against V78's older lists", f"{here}: lists of v78", {"us": 20.0, "new": END, "route": AUTO}),
+                            ("older lists without a word about it: a silent fallback", f"{here}/0-long: path", {"us": 20.0, "route": V78S}), ("older lists set by hand", f"{here}: GMX5X_LOOP", {"us": 20.0, "route": BY_HAND}),
+                            ("says that it chose the older lists, and had bricks and a fallback", f"{here}/0-long: path", {"us": 20.0, "new": CLASSIC.replace("fallbacks=0", "fallbacks=1")}),
+                            ("older lists, chosen, and a flag", f"{here}/0-long: path", {"us": 20.0, "new": I16.replace("0x0", "0x400000")})):
+        code, text = low_box(**how)
+        lines = [line for line in text.splitlines() if line.startswith("FAIL")]
+        test(name, any(need in line for line in lines) and code == 1 if need else code == 0 and not lines, text)
+        apart = f"other code than v78, at most 1 in the mean: {box}" in text
+        used = [("loop=universal" in line, "bricks_max=0" in line) for line in (how.get("new", I16), how.get("old", I16))]
+        test(f"{name}: {'other' if apart else 'same'} code", apart == (used[0] != used[1]), text)
+    for name, end, route, need in (("small box with V78's older lists, chosen by auto", I16, LOW, None), ("small box that falls back without a word", I16, V78S, "workflow/v100/SLAB_1/run: path"), ("small box in V79's own loop", END, TOO_LOW, None)):
+        r = release()
+        r["workflow/v100.json"]["cases"]["SLAB_1"]["stages"][0].update(path_end=end, route=route)
+        code, text = gate(r)
+        lines = [line for line in text.splitlines() if line.startswith("FAIL") and "GATE" not in line]
+        test(name, (code == 1 and len(lines) == 1 and need in lines[0]) if need else (code == 0 and not lines), text)
     for name, faster, rows, end, need in (("one box 3 % faster in the loop of V78: that is noise", 1.03, 1, CLASSIC, "speed/a100/R00: noise"), ("one box 1.9 % faster in the loop of V78", 1.019, 1, CLASSIC, None),
                                           ("one box 3 % faster in V79's own loop", 1.03, 1, END, None), ("all boxes 0.8 % faster in the loop of V78: noise", 1.008, 12, CLASSIC, "speed/a100: mean, noise"),
                                           ("all boxes 0.4 % faster in the loop of V78", 1.004, 12, CLASSIC, None), ("eleven boxes 0.8 % faster in the loop of V78, one runs in V79's own", 1.008, 11, CLASSIC, "speed/a100: mean, noise")):
@@ -319,7 +352,7 @@ def main():
         code, text = noisy_box(**how)
         test(name, code == 1 and any(line.startswith("FAIL") and need in line for line in text.splitlines()), text)
     c = CARDS[-1]
-    for name, part, now in (("part of LYRA's kit from one card only", "d", None), ("first part of LYRA's kit from one card only", "a", None), ("part of LYRA's kit without a case", "b_2", (c, {})), ("part of LYRA's kit under a name that is no card", "c_2", (f"kit2_{c}", None))):
+    for name, part, now in (("part of LYRA's kit from one card only", "d", None), ("first part of LYRA's kit from one card only", "a", None), ("part of LYRA's kit without a case", "b_2", (c, {})), ("part of LYRA's kit under a name that is no card", "c_2", (f"kit2_{c}", None)), ("part of LYRA's kit that is new in V79.1, from one card only", "f", None)):
         r = release()
         old = r.pop(f"judge/{c}.{part}.lyra.json")
         if now:

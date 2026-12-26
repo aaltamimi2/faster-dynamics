@@ -37,11 +37,12 @@ import numpy as np
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import census  # noqa: E402
+from cg_v79_release_qual_gate import older_lists  # noqa: E402
 from plumed_kit import closing, repeats, step_of  # noqa: E402
 
 EXTRA = 200                                            # ps of the extension
 UNTIL = {"TINY_1": 200000, "TINY_2": 200000}           # ps instead of stock's 10 ns: in a box this small V78 stopped at one list in about 80,000, which a short run rarely shows
-SMALL = ("TINY_2",)                              # V78 takes this input, but its lists can overflow in a box of 5.4 nm: the program has to choose the universal loop by itself
+SMALL = ("TINY_2",)                              # V78 takes this input, but its bricks can overflow in a box of 5.4 nm: the program has to avoid them by itself, with V79's own loop or with V78's older lists
 TOLERANCE = {"Temperature": 0.3, "Pressure": 1.0}      # K, bar
 SHARE = 0.002                                          # of stock's value, for energies, density and box
 NAMES = ["Bond", "Angle", "LJ (SR)", "Coulomb", "Potential", "Temperature", "Pressure", "Density", "Box-X", "Box-Y", "Box-Z"]
@@ -81,6 +82,10 @@ def start(w, tpr, seconds, first):
     return p.returncode, stopped, *closing(w / f"out.{n:02d}", w / "run.log")
 
 
+def no_bricks(route):
+    return " loop=universal" in route or older_lists(route)
+
+
 def run(stock, out, name):
     w = out / name
     if (w / "stages.json").exists():
@@ -104,7 +109,7 @@ def run(stock, out, name):
             code, stopped, path, route = start(w, file, first if stage == "start" else slice_, stage == "start")
             step = step_of(w / "run.cpt") if (w / "run.cpt").exists() else 0
             stages.append({"name": stage, "exit_code": code, "expected_exit_code": 99 if stopped or stage == "start" else 0, "steps": step - done, "path_end": path, "route": route,
-                           "facts": {"nothing_repeated": repeats(path) == 0, **({"universal_loop": " loop=universal" in route} if name in SMALL else {})}})
+                           "facts": {"nothing_repeated": repeats(path) == 0, **({"no_bricks": no_bricks(route)} if name in SMALL else {})}})
             print(f"{name:9s}{stage:7s} exit code {code}, step {done:,d} to {step:,d}", flush=True)
             done = step
             if stage == "start" or code != 99 or len(stages) > 60:
@@ -299,6 +304,10 @@ def selftest(folder, out):
     for line, want in (("flags=0x0 fallbacks=0", 0), ("loop=universal flags=0x0 card_faults=0", 0), ("loop=universal flags=0x0 card_faults=2 card_MB=62", 2), ("loop=universal flags=0x0", math.inf)):
         tell(repeats("GMX5X_PATH_END " + line) == want, f"repeated steps in '{line}': {want}")
     tell(repeats("") == math.inf, "repeated steps without a last line: not known")
+    say = "GMX5X_ROUTE asked=auto loop="
+    for route, want in ((say + "universal code=box-height 5.35 nm now", True), (say + "universal code=checkpoint the run began on this loop", True), (say + "classic code=low-box GMX5X_NB=i16, 5.35 nm now", True),
+                        (say + "classic", False), (say + "classic code=low-box GMX5X_NB=shd, 5.35 nm now", False), ("GMX5X_ROUTE asked=classic loop=classic", False), ("", False)):
+        tell(no_bricks(route) == want, f"{'without' if want else 'maybe with'} V78's bricks: {route[12:70] or 'no line'}")
     fake.write_text(f"""#!/bin/bash
 n=$(ls out.* | wc -l); f={shlex.quote(str(folder.resolve()))}
 [ "$n" = 1 ] && {{ echo > run.xtc; trap 'cp "$f/eq.cpt" run.cpt; echo GMX5X_PATH_END flags=0x0; exit 99' TERM; for i in $(seq 100); do sleep 0.1; done; }}

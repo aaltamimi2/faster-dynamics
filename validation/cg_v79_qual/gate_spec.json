@@ -19,7 +19,7 @@
   ]
  },
  "judge": {
-  "_about": "whole_program: receipts whose cases are all runs of mdrun (LYRA's judge for V79). Each of them needs the engine's closing line. parts: the parts of LYRA's card kit, judge/CARD.PART.lyra.json, each on at least so many cards. Part d has the very dense spots",
+  "_about": "whole_program: receipts whose cases are all runs of mdrun (LYRA's judge for V79). Each of them needs the engine's closing line. parts: the parts of LYRA's card kit, judge/CARD.PART.lyra.json, each on at least so many cards. Part d has the very dense spots, part f what V79.1 does in another way than V79.0",
   "ceilings": {
    "relF": 1e-05
   },
@@ -31,7 +31,8 @@
     "a",
     "b_2",
     "c_2",
-    "d"
+    "d",
+    "f"
    ],
    "cards": 2
   }
@@ -60,7 +61,7 @@
   "searches": 5000000
  },
  "speed": {
-  "_about": "systems that the last release can run, too: speed new/old. Repeats differ by 1 to 2 %. Limits by NEON on 2026-12-25, before any timing of V79's RC1, for the 12 boxes of the V78 benchmark. Where this engine runs the loop of the last release, which is the same code, 1/limit is the highest value: a timing that shows more is noise, and noise can also hide a loss. card_mean: at 1.00 an equally fast engine would fail on every second card. A box in this engine's own loop counts as 1.00 at most in this mean (since V79.1): a gain there must not hide a loss in the others. names_loop: engines whose receipts have to show the GMX5X_ROUTE line",
+  "_about": "systems that the last release can run, too: speed new/old. Repeats differ by 1 to 2 %. Limits by NEON on 2026-12-25, before any timing of V79's RC1, for the 12 boxes of the V78 benchmark. Where this engine runs the same code as the last release (V78's loop with the same lists), 1/limit is the highest value: a timing that shows more is noise, and noise can also hide a loss. card_mean: at 1.00 an equally fast engine would fail on every second card. A box that ran other code (this engine's own loop, or V78's loop with other lists) counts as 1.00 at most in this mean (since V79.1): a gain there must not hide a loss in the others. V78 may be timed with its older lists, GMX5X_NB=i16, only where this engine says that the box is too low for V78's bricks. names_loop: engines whose receipts have to show the GMX5X_ROUTE line",
   "names_loop": [
    "v79"
   ],
