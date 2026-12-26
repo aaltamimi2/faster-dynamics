@@ -337,6 +337,7 @@ def one_run(name, kit, folder, mode):
             want -= first["step"] - s.t.ir.init_step
             extra += handed_over(s, c, folder, first)
         plans = [pair_lists(d, k.with_suffix(".log")) for k in parts]                                       # with another run input a second part makes new plans: judge each part by its own
+        extra += told(d, [k.with_suffix(".log") for k in parts])
         recs = list(judge.steps(s, parts, [k.with_suffix(".edr") for k in parts] if mode not in ("steps", "restart", "silent") else None, lists=plans))
         if mode == "signal" and recs:
             extra.append(Check("stopped by the signal", f"at step {recs[0]['step']}", yes(recs[0]["step"] > 0)))
@@ -408,15 +409,38 @@ def card_faults(d):
 
 
 def pair_lists(d, log=None):
-    """The lists that the program names in the log of one part of a run (the first one): in its line GMX5X_PATH, and in a line GMX5X_PLANS for each new plan on the way."""
+    """The lists that the program names for one part of a run (the first one): in the line GMX5X_PATH of its log, and in a line GMX5X_PLANS for each new plan on the way."""
     log = log or d / "run.log"
     own = lines_of(log)
-    return judge.Plans.read(own[0] if own else path_line(d), lines_of(log if own else d / "out.txt", "GMX5X_PLANS "))
+    return judge.Plans.read(own[0] if own else path_line(d), new_plans(d, log if own else d / "out.txt")[0])
+
+
+def new_plans(d, log):
+    """The plans that the program made on the way in one part of a run: a line GMX5X_PLANS for each of them, and the steps of those that it doesn't name. V79.1 writes these lines into its log. RC1 says there only in
+    which step it has made new plans and for which box, but the last ones stand in the checkpoint that the run leaves behind. For a plan that nothing names the judge goes on with the one before it."""
+    text = log.read_text(errors="replace") if log.exists() else ""
+    named = {int(re.search(r"\bstep=(\d+)", w)[1]): w for w in lines_of(log, "GMX5X_PLANS ")}
+    made = {int(n): float(z) for n, z in re.findall(r"GMX5X_V79 step (\d+): new plans for a box of [\d.]+ x [\d.]+ x ([\d.]+) nm", text)}
+    if made.keys() - named.keys():
+        for p in sorted(d.rglob("*.cpt")):
+            k = files.read_plan(p)
+            if k and k["step"] in made and k["step"] not in named:
+                if abs(k["height"] - made[k["step"]]) > 2e-6:
+                    raise files.FileError(f"{p.name}: the plan of step {k['step']} is for a box of {k['height']:.6f} nm along z, and the log says {made[k['step']]:.6f} nm")
+                named[k["step"]] = k["line"]
+    return [named[n] for n in sorted(named)], sorted(made.keys() - named.keys())
+
+
+def told(d, logs):
+    """A line in the verdict about the plans that were made on the way."""
+    both = [new_plans(d, p) for p in logs]
+    said, unknown = [w for a, _ in both for w in a], [n for _, b in both for n in b]
+    return [Check("new plans on the way", "; ".join(said + ([f"not named: those of step {', '.join(map(str, unknown))}"] if unknown else [])), yes(True))] if said or unknown else []
 
 
 def quiet(name, kit, folder, mode="quiet"):
     s, lists = judge.System(kit / "cases" / name / f"{mode}.tpr"), pair_lists(folder / mode)
-    fr, out = [f for f in files.read_trr(folder / mode / "run.trr") if f["x"] is not None], []
+    fr, out = [f for f in files.read_trr(folder / mode / "run.trr") if f["x"] is not None], told(folder / mode, [folder / mode / "run.log"])
     if not fr:
         return lost(name, mode, "the trajectory is empty")
     for a, b in zip(fr[:-1], fr[1:]):

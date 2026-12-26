@@ -46,13 +46,16 @@ box has become too small for V78. The state has to be as close to FP64 as after 
 `FIRST=universal` rehearses that with a program that has no V78 loop; the check "V78's loop did the first part" fails then, and only that one.
 
 A step that writes a frame normally gets new pair lists, so its forces say nothing about lists that have aged. Where every step is written, `GMX5X_OUTPUT_KEEPS_LISTS=1` leaves the lists alone, and the
-judge asks the log whether that has worked (`searches=`). Which pairs such a list may lack depends on its radius, and that comes from the log of the same part of the run: a second part with another run
-input makes a plan of its own (`no_nested_site` on 25 December: first 1.281 nm for ten steps, then 1.213 nm for seven). If the engine plans anew in the middle of a part, V79.1 writes a line
-`GMX5X_PLANS step=N ...` in the form of `GMX5X_PATH`, and from step N on the judge takes the radius and the intervals from there. RC1 only counts such plans (`new_plans=`); the judge then goes on with
-the old ones. One more run (`silent`) writes nothing at all in its first part and works in graphs, as production does. Where it stops, it has to have the same
-x, v and box as the run that was judged step by step, to the last bit; only beads that the end of a part puts back into the box are rounded once more. So what the judge says about each step holds for a
-run without output, too. The contract (section 6) promises these bits if all forces are on the engine's grid. If the bits differ, it is an error, except in the following cases, where the state has to be
-as close to FP64 as after any other stretch (with PLUMED: as close to the run that wrote every step). The first three were seen on a card on 25 December 2026:
+judge asks the log whether that has worked (`searches=`). Which pairs such a list may lack depends on its radius, and that comes from the log of the same part of the run: a second part with another
+run input makes a plan of its own (`no_nested_site` on 25 December: first 1.281 nm for ten steps, then 1.213 nm for seven). If the engine plans anew in the middle of a part, V79.1 writes a line
+`GMX5X_PLANS step=N ...` in the form of `GMX5X_PATH`, and from step N on the judge takes the radius and the intervals from there. RC1 says in its log only in which step it made new plans and for which
+box. But its checkpoint keeps the last ones, and the judge reads them from there if step and height of the box are the same (`files.read_plan`). Plans in between that nothing names count like the ones
+before them. Until version 10 all of them did, and two runs of `no_M_17156` on an RTX A4500 failed for that reason: in step 14 the box had become 1 % smaller, the new lists reached 1.229 nm for seven
+steps instead of 1.308 nm for ten, and all of the pairs that were missing in step 20 had been farther apart than that in step 14, all of the others nearer (to 0.001 nm). One more run (`silent`) writes
+nothing at all in its first part and works in graphs, as production does. Where it stops, it has to have the same x, v and box as the run that was judged step by step, to the last bit; only beads that
+the end of a part puts back into the box are rounded once more. So what the judge says about each step holds for a run without output, too. The contract (section 6) promises these bits if all forces
+are on the engine's grid. If the bits differ, it is an error, except in the following cases, where the state has to be as close to FP64 as after any other stretch (with PLUMED: as close to the run
+that wrote every step). The first three were seen on a card on 25 December 2026:
 
 - a mesh, pulling or PLUMED: forces off the grid, which a step without output may add in another order;
 - a tilted box: in a sum of two products the compiler may fuse either one, and in the two kernels for bonded terms it chose differently (KIRA). The suite prints a NOTE;

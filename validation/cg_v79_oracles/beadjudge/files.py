@@ -183,6 +183,33 @@ def write_xvg(path, names, rows):
         fh.write("".join(f'@ s{k} legend "{v}"\n' for k, v in enumerate(names)) + "".join(f"{r[0]:.4f}" + "".join(f"\t{v:g}" for v in r[1:]) + "\n" for r in rows))
 
 
+PLAN = b"gmx5x-v79-plans"
+
+
+def read_plan(path):
+    """The last plan of a run of V79, from the checkpoint that it leaves behind: step (in which the plan was made), height of the box, and the line that V79.1 writes into its log for a new plan. None if the checkpoint
+    holds no plan. V79 keeps its plans there as a list of 64-bit whole numbers, reals with their bits. The place of each number was found by comparing: in all of 162 checkpoints with the first plan of their run
+    the numbers are those of the line GMX5X_PATH in its log."""
+    b = Path(path).read_bytes()
+    at = b.rfind(PLAN)
+    if at < 0:
+        return None
+    k = at + (len(PLAN) + 3) // 4 * 4
+    kind, n = struct.unpack_from(">II", b, k) if len(b) >= k + 8 else (0, 0)
+    if kind != ord("A") or n < 30 or len(b) < k + 8 + 12 * n:
+        raise FileError(f"{path}: no whole list of numbers for the plan")
+    v = np.frombuffer(b, [("kind", ">u4"), ("number", ">i8")], n, k + 8)
+    if (v["kind"] != ord("l")).any():
+        raise FileError(f"{path}: the plan has something else than whole numbers")
+    whole, real = v["number"].tolist(), v["number"].astype(">i8").view(">f8").tolist()
+    step, height, rc, beta, every, search, own, r, r_own = whole[1], real[4], real[10], real[11], whole[16], whole[17], whole[18], real[22], real[23]
+    if not (step >= 0 and 0.5 < height < 1e4 and 1 <= every <= search <= 10000 and (r == 0 or 0.1 < r < 10) and (r_own == 0 or 0.1 < r_own < 10 and 1 <= own <= 10000) and 0 <= beta < 100 and 0 <= rc < 100):
+        raise FileError(f"{path}: the numbers of the plan make no sense; are they in other places now?")
+    line = f"step={step}" + (f" bricks={whole[24]}({whole[25]}x{whole[26]}),r={r:.3f},every={every}" if r else " bricks=none") + f" search={search}"
+    line += (f" chargebricks=(own),r={r_own:.3f},every={own}" if r_own else "") + (f" rcoulomb={rc:.3f} beta={beta:.5f}" if beta else "")
+    return {"step": step, "height": height, "line": line}
+
+
 def room(tpr=None):
     """For a machine that others use, too: waits until BEAD_ROOM megabytes of memory are free. Without this variable it doesn't wait.
     tpr: a run input. The judge needs about 56 times its size (1.4 kB for each bead); what is beyond 900 MB has to be free in addition."""

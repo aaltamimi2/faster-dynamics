@@ -3,11 +3,13 @@
 
     BEAD_PLUMED=.../libplumed.so python3 -B selftest.py FOLDER [perfect|plants] [PART/PARTS] [NAME ...] [--json FILE]        FOLDER as systems.py wrote it (with run.tpr)
 
-perfect: a perfect engine in single precision on every system, also stopped and started again; must PASS. plants: plants.py; each run must FAIL. Both also with a run that has to stop (suite.STOPS).
+perfect: a perfect engine in single precision on every system, also stopped and started again; must PASS. plants: plants.py; each run must FAIL. Both also with a run that has to stop (suite.STOPS) and with
+the plan in a real checkpoint (files.read_plan).
 Takes about 10 s for each run; PART/PARTS (1/2, 2/2) splits the work. NAME: only systems, or planted errors with this text in their name. --json: planted errors for the release gate."""
 import json
 import re
 import shutil
+import struct
 import sys
 import time
 import traceback
@@ -146,6 +148,39 @@ def stops(d, perfect, plants):
         shutil.rmtree(work)
 
 
+def numbers(at, new, tag=b"l"):
+    """Another number in the list of a plan (at: its place), as it stands in the file."""
+    def do(b):
+        k = 24 + 12 * at
+        return b[: k + 3] + tag + (struct.pack(">d", new) if isinstance(new, float) else struct.pack(">q", new)) + b[k + 12 :]
+    return do
+
+
+KEPT = (                                                           # what is wrong with the plan that a checkpoint holds
+    ("it is the one of another step", numbers(1, 13)), ("it is for a box that is 0.00002 nm higher", numbers(4, 21.733123)), ("the list of its numbers is cut off", lambda b: b[:300]),
+    ("one of its numbers has another type", numbers(30, 1, b"d")), ("all numbers behind the box stand one place farther", lambda b: b[:20] + struct.pack(">I", struct.unpack(">I", b[20:24])[0] + 1) + b[24:84] + b"\0\0\0l" + bytes(8) + b[84:]))
+
+
+def kept(work, perfect, plants):
+    """RC1 doesn't say in its log which lists a new plan has; the judge takes them from the checkpoint. data/plan_rc1.dat: this part of the checkpoint of a real run (no_M_17156 on an RTX A4500, 25 December 2026), whose
+    box had become 1 % smaller in step 14. Yields (what, right?, text)."""
+    real, path = (suite.HERE / "data/plan_rc1.dat").read_bytes(), "GMX5X_PATH loop=universal pairs=table32 bricks=168(6x6),r=1.308,every=10 search=50 charges=17156,field chargebricks=56(4x4),r=1.269,every=10 mesh=none"
+    want = judge.Lists(1.229 - 5.1e-4, 7, (1.2 - 5.1e-4, 7, 0.0, 0.0), 49)
+    for what, do in ([(None, None)] if perfect else []) + (list(KEPT) if plants else []):
+        d = work / "trial_plan"
+        shutil.rmtree(d, ignore_errors=True)
+        d.mkdir()
+        (d / "run.log").write_text(f"{path}\nGMX5X_V79 step 14: new plans for a box of 21.733103 x 21.733103 x 21.733103 nm\n")
+        (d / "run.cpt").write_bytes(bytes(1000) + (do(real) if do else real) + bytes(100))
+        try:
+            p = suite.pair_lists(d)
+            good = p.at(13).radius == 1.308 - 5.1e-4 and p.at(14) == want and p.due(14) == p.due(21) == (True, True) and p.due(20) == (False, False) and p.search(14) == 49
+            yield what, good, "" if good else f"the judge goes on with the plan before it: {suite.told(d, [d / 'run.log'])[0].text}"
+        except files.FileError as err:
+            yield what, False, str(err)
+        shutil.rmtree(d)
+
+
 def main():
     a, book, found = sys.argv[1:], None, {}
     if "--json" in a:
@@ -207,6 +242,13 @@ def main():
                 found[f"pull_prints: {title}"] = {"detected": not res.ok, "by": [c.name for c in fails]}
             print(f"{'ok  ' if right else 'BAD '} pull_prints: {title}: " + ("PASS" if res.ok else f"found by {len(fails)} checks: " + " | ".join(f"{c.name}: {c.text}"[:110] for c in fails[:3])) + f" ({time.time() - t:.0f} s)", flush=True)
             t = time.time()
+    if i == 1 and not names:
+        for wrong, fine, text in kept(Path(a[0]), "perfect" in what, "plants" in what):
+            title, right = f"the plan in a checkpoint: {wrong or 'as the engine has written it'}", fine == (wrong is None)
+            good, bad = good + right, bad + (not right)
+            if wrong:
+                found[title] = {"detected": not fine, "by": [text]}
+            print(f"{'ok  ' if right else 'BAD '} {title}: " + ("PASS" if fine else f"found: {text}"), flush=True)
     print(f"{good} of {good + bad} right", flush=True)
     if book:
         book.write_text(json.dumps(found, indent=1))
