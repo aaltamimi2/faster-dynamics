@@ -22,7 +22,8 @@ V79 has V78's loop ("classic") and a new one ("universal"). Every log says which
   middle of the run: the box is too small for its lists, more than a third of it is empty along one axis, more than 3,700 charges sit in one aggregate, or constraints join two charges that are
   excluded from each other, as in a ring that carries its charge on two beads (three such runs stopped under V77, for a reason that isn't known yet).
 - `GMX5X_LOOP=classic` or `GMX5X_LOOP=universal` forces one of them.
-- A run that began on universal stays there, its checkpoints remember it. A V78 run can go on with universal: set `GMX5X_LOOP=universal` at a restart. The way back is refused.
+- A run that began on universal stays there, its checkpoints remember it. A run that began on classic can go on with universal: set `GMX5X_LOOP=universal` at a restart. The way back is refused.
+- A run that an older image began (V78, V77) also finishes with that image: the launcher refuses such checkpoints (exit 84).
 
 ## What universal takes
 
@@ -47,8 +48,18 @@ Energy minimization (`steep`, `cg`, `l-bfgs`) and `-rerun` run with stock's code
 
 - PLUMED computes on the CPU while the GPU computes the forces, and only the beads that it asks for are copied. Steps without work for PLUMED cost nothing extra, so a `STRIDE` for biases helps where the method allows one.
 - PLUMED takes as many threads as `-ntomp` says. The launcher's default is 1; `OMP_NUM_THREADS=4` in front of it gives four.
-  `-ntomp 4` alone ends with an error, because the launcher has set `OMP_NUM_THREADS` to 1 by then. With one thread in a rectangular box, a restarted run has the same bits as one that never stopped, except with `METAD` or `OPES` because PLUMED reads its hills back from files with rounded digits; in tilted boxes (dodecahedron, octahedron, ...) a restarted run can also differ in the last bits (both are equally right; CG-V79.1 cures the tilted-box case).
+  `-ntomp 4` alone ends with an error, because the launcher has set `OMP_NUM_THREADS` to 1 by then. With one thread a restarted run has the same bits as one that never stopped, also in tilted boxes (new in V79.1). This is about runs that were interrupted. If a run has reached its last step and gets more steps, the last bits can differ from a run that was long from the start, unless that step is a multiple of `search=` in the log's line `GMX5X_PATH`. With hills (METAD, OPES) the last bits can differ, because PLUMED reads its hills back from files with rounded digits; both runs are equally right.
   With more threads the last digits differ, which is harmless.
+- **Sums over many beads run on the GPU** (V79.1): `COM`, `CENTER`, `GYRATION`, and `COORDINATION` with a rational switching function. Nothing has to be changed in the script. PLUMED's log names them:
+  `The engine calculates on its card: ...`. In the first step PLUMED calculates each of them itself, too, and compares; if they differ by more than 1e-6, the run ends with a message.
+  `GMX5X_PLUMED_CARD=0` leaves everything to PLUMED.
+  - These stay with PLUMED and cost time if their groups are large: `NOPBC`, `PAIR`, other switching functions, `COORDINATION` with neither `NLIST` nor `D_MAX`, groups with a `COM` or `CENTER` in them, tilted boxes.
+    So does a `COM` or `CENTER` that a variable with `NOPBC` or a `POSITION` uses, because its periodic image counts there.
+  - One action that may need single beads in a way we don't know, for example `RMSD`, leaves the whole script to PLUMED; its log says which action it was.
+  - Variables that are only printed cost time in the steps with `PRINT` alone. `ZDISTANCES` over a large group needs the positions of all its beads there, so a larger `STRIDE` helps.
+- **Networks** (`PYTORCH_MODEL`, V79.1): a model of simple operations, such as layers with the usual activation functions, is calculated without LibTorch in every step. PLUMED's log says
+  `N operations, calculated without LibTorch`, and `the same as LibTorch at N points` after a comparison before the first use. LibTorch goes on calculating all other models, and the log says why.
+  `GMX5X_PLUMED_MODEL=0` leaves all of them to LibTorch.
 - `HILLS`, `COLVAR`, grids and `WALKERS_DIR` go on at a restart. The script stays the same, `RESTART` isn't needed.
 - If a script wants to end the run (`COMMITTOR`), the next step is the last one: last frame, checkpoint, `confout.gro`, exit code 0. If PLUMED fails, for example because a variable leaves its grid,
   the run ends with exit code 1 and PLUMED's own message, and all files are good up to that step.
@@ -61,7 +72,6 @@ Energy minimization (`steep`, `cg`, `l-bfgs`) and `-rerun` run with stock's code
 - With pulling and `-deffnm`, stock's own rule applies: name the files with `-px md_pullx.xvg -pf md_pullf.xvg`, otherwise a restart can't append to them.
 - A checkpoint can be continued on another kind of card, with the launcher's option `--allow-arch-mismatch`. The run is then as good, but not the same bit for bit.
 - Checkpoints hold the plan of the lists, so large boxes lose no time with them. `GMX5X_PLAN_LIFE=0` makes a new plan at every checkpoint, which only helps if the structure changes quickly.
-- If a run stops at a checkpoint because no new plan for its lists fits, restart it from the last checkpoint with `GMX5X_PLAN_LIFE=1000000000`. If it stops at the start, restart it with `GMX5X_CHARGES=all`.
 
 ## Compared with stock GROMACS
 
@@ -69,7 +79,7 @@ Energy minimization (`steep`, `cg`, `l-bfgs`) and `-rerun` run with stock's code
 - The pressure can differ by some tenths of a bar, and then stock is the one that is off: without `verlet-buffer-pressure-tolerance` in the run input its short inner list misses pairs at the cutoff. Its own log
   says so ("The average pressure is off by at most 3.66 bar due to missing LJ interactions"). V79 makes its lists for 0.1 bar. Example with 117,495 beads after 2 steps: stock -78.02 bar, V79 -78.27 bar, stock
   without the inner list (`GMX_DISABLE_DYNAMICPRUNING=1`) -78.27 bar.
-- With the geometry `dihedral` a moving reference must stay within 720 degrees of zero. Beyond that GROMACS folds it back one turn too few, and the force gets a wrong size and sign. V79 does the same.
+- With the geometry `dihedral` a moving reference may turn as often as you like. GROMACS itself takes back only one turn, so beyond 720 degrees its force has a wrong size and sign; the first release of V79 has the same error.
 
 ## When a run stops
 
@@ -90,17 +100,30 @@ The last frames show which molecule goes wrong. If the short run doesn't stop, t
 | `0x4` | a pull distance is longer than 0.49 of the box, a virtual site has no defined place, or a FENE bond is longer than it can be | A pull group that spans the box, like a membrane, has no defined centre in its plane. Leave these directions out (`pull-coord1-dim = N N Y`) or use the geometry `cylinder`. Stock stops at the same distance |
 | `0x8` | the pressure coupling would change the box by more than 10 % in one step | Equilibrate first, or use a longer `tau-p` |
 | `0x10` | the card has made errors three times in this run, or PLUMED had already used a wrong position | Go on from the last checkpoint on another card, and report the node. If it happens there, too, please send us the log |
-| `0x20` | the order of the beads or charges in the card's memory is wrong, also after the steps were repeated twice, or constraints have let go of a pair of charges | Alone: as for `0x10`. Together with `0x1` or `0x2` it only means that the system has blown up |
-| only `0x100` to `0x800` | the lists don't fit, even with more room | Please send us the log and the run input. Together with one of the flags above it only means that the system has blown up: then the lists overflow, too |
+| `0x20` | the order of the beads or charges in the card's memory is wrong, also after the steps were repeated twice, constraints have let go of a pair of charges, or the random numbers of the coupling belong to another step | Alone: as for `0x10`. Together with `0x1` or `0x2` it only means that the system has blown up |
+| only `0x100` to `0x800` | the lists don't fit, even with more room | Together with one of the flags above it only means that the system has blown up: then the lists overflow, too. Alone: look for a spot where beads have collapsed onto each other. A bead has about 50 others within 1.1 nm in a normal liquid; tests with up to 500 passed, and a denser spot can stop the run. A normal system shouldn't get there, so please send us the log and the run input |
 
 What makes a system blow up although it ran fine at first:
 
 - **Torsions over angles that can become straight.** The force of a proper dihedral has no limit when one of its two angles reaches 180 degrees, and at 20 fs one such moment can tear a chain apart. This hits stock
-  and all versions of this engine. In the universal loop of V79.0 it can happen up to 10 times as often as in V78: a model near its longest time step needs a shorter one there, or `GMX5X_LOOP=classic` if V78 can take the box. `python3 src/screen_dihedrals.py molecule.itp` estimates how often it happens. Restricted bending (angle type 10) prevents it, and a time step of 10 fs makes it much rarer.
+  and all versions of this engine alike. `python3 src/screen_dihedrals.py molecule.itp` estimates how often it happens. Restricted bending (angle type 10) prevents it, and a time step of 10 fs makes it much rarer.
 - **Improper dihedrals over a soft angle.** An improper turns a bead around the axis through two others. If the angle between this bead and the axis can become straight, the same happens as with torsions.
   Put the improper around another edge, one that the bead stands at right angles to.
 - **Position restraints with fixed reference positions** (`refcoord-scaling = no`) together with pressure coupling and a short `tau-p`: they amplify each other. Use `refcoord-scaling = com` or a much longer `tau-p`.
 - **A start structure with overlaps**, or a jump from minimization straight to the full time step.
+
+## Is this card all right?
+
+A card without error correction can calculate something wrong without any sign of it. The new loop can find that, because it gives the same bits whenever it does the same steps again:
+
+```bash
+GMX5X_TWICE=1   gmx5x_hpc_run.sh mdrun -s run.tpr -deffnm md     # every step twice, at half the speed: a test for a card that you don't trust
+GMX5X_TWICE=100 gmx5x_hpc_run.sh mdrun -s run.tpr -deffnm md     # one of 100 stretches of up to 20,000 steps, the first one included: costs 1 %, but also sees only one of 100 errors
+```
+
+If the two times end differently, a third time decides which one was right, the run goes on with that, and the log says `CARD FAULT`. After the third fault in one run it stops with `0x10`.
+`twice=N` in the last line of the log counts the steps that gave the same bits both times. It works for all inputs of the new loop except those with PLUMED. The `classic` loop
+doesn't have it: `GMX5X_LOOP=universal` tests a card with any input.
 
 ## Messages
 
@@ -108,11 +131,15 @@ What makes a system blow up although it ran fine at first:
 |---|---|
 | `GMX5X_ROUTE ... loop=` | which loop does the run, and why |
 | `GMX5X_PATH loop=universal pairs=... ewald=...` | what the planner chose. With PME or Ewald it picks the cutoff and the mesh itself, for example `ewald=mesh(48x48x48,planes) rcoulomb=3.500` or `ewald=direct(...)`, so `rcoulomb` here differs from the run input. The energies are booked as in stock, and the forces are more accurate than with the usual PME settings |
+| `GMX5X_PLANS step=N pairs=... ewald=...` | new lists or another mesh from step N on, in the same words as `GMX5X_PATH`; normal if the box changes a lot |
 | `GMX5X_V79 step N: ... the same steps once more, to see whether it comes again` | something went wrong after step N: a full list, or numbers that can't be right. The run repeats up to 100 steps, one by one, and the next line says in which step it was and why. This line can name more reasons, because one error leads to others |
 | `GMX5X_V79 CARD FAULT n of at most 2 in one run ...` | the error didn't come again, so most likely the card has made it. The run goes on with correct numbers. Once is harmless; if a node does it often, report it. If you see it on several cards, please send us the log |
+| `GMX5X_V79 CARD FAULT ... steps N to M have run twice, with different numbers at the end ...` | only with `GMX5X_TWICE`: the card has made an error that nothing else has noticed. The run goes on with the correct numbers. Don't trust other runs of this card |
 | `GMX5X_V79 step N: it has come again in step M: ...; the same steps with all tables ...` | a second repeat, now with everything copied to the card anew. The next line says what comes of it |
 | `GMX5X_V79 CARD FAULT ... one of them was damaged, at an unknown time after step N ...` | the error was gone with new tables, so the card's memory had been damaged. **The steps that the line names may be wrong**: don't use them without a check, better go on from a checkpoint before step N on another card |
-| `GMX5X_V79 step N: ... back to this step with new plans` | a list was full; the run repeated a few steps with more room. No action needed |
+| `GMX5X_V79 step N: ... back to this step with new plans` | a list was full; the run repeated a few steps with new ones. No action needed |
+| `GMX5X_NEW_PLAN step=N full=charge_rows used=41 old=40 new=48 asks=64 ... partners=347 partners_old=183` | what was full, and how much beads (`lj_...`) or charges (`charge_...`) have crowded together since the lists were laid out: here one charge has 347 others within the radius of the lists instead of 183, and lists like the old ones would now need 64 rows instead of 40. Normal in systems whose aggregates grow |
+| `GMX5X_V79 step N: the plans of step M stay, because there are no new ones: ...` | the lists should have been laid out anew because of their age, but the card has no room for others. No action needed, the old ones are as good as before |
 | `... and from here on a look at the box every 20 steps` | the box changes by more than 5 % in 100 steps, as in a start far from the right density. The run is slower until the box has been quiet for 1,000 steps |
 | `GMX5X_V79 step N: new plans for a box of ...` | the box has changed. No action needed |
 | `GMX5X_V79 PLUMED wants to stop: step N is the last one` | a regular end |

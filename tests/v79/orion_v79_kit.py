@@ -3,7 +3,7 @@
 
   orion_v79_kit.py OUT.tar.zst PATCH      PATCH: from src/v79/make_patch.sh
 
-In the package: src/v79, tests/v79, the patch, GROMACS 05a553da8a, stock's programs for comparisons (2021.7 in double precision; our line without V79, for the
+In the package: src/v79, tests/v79 (without its folders), the patch, GROMACS 05a553da8a, stock's programs for comparisons (2021.7 in double precision; our line without V79, for the
 CPU), PLUMED 2.9 with libtorch, the run inputs of VERA's suite and of the stress suite, also those with 10 fs (orion_v79_stress_dt10.py), T24 with 12 seeds and the boxes of
 orion_v79_held.py. Unpack it and run kit/run.sh.
 """
@@ -15,7 +15,12 @@ HOME = pathlib.Path.home()
 SOURCE = pathlib.Path(os.environ.get("SOURCE", HOME / "gmx5x-lab/.work/sif_build/ctx_v78/gromacs-05a553da8a.tar.zst"))
 DOUBLE = pathlib.Path(os.environ.get("DOUBLE", HOME / "gromacs-2021.7-double-local"))
 NEW = pathlib.Path(os.environ.get("NEW", "/tmp/gmx5x-v73-cpu-7Xcp3nM6/v140/build"))
-PLUMED = pathlib.Path(os.environ.get("PLUMED", HOME / "plumed/lib"))
+PLUMED = pathlib.Path(os.environ.get("PLUMED", HOME / "plumed/lib"))  # for the steps cards and bias: 2.9.0 with the patches of orion/plumed_fast_list and orion/pl8, compiled with -O3
+PATCHES = pathlib.Path(os.environ.get("PATCHES", "/mnt/r/gmx5x-lab/cg_v79_scratch/orion/plumed_patches"))  # for the step plumedlib
+SMALL = pathlib.Path(os.environ.get("SMALL", "/mnt/r/gmx5x-lab/cg_v79_scratch/orion/small_boxes"))  # for the step small
+RIDERS = pathlib.Path(os.environ.get("RIDERS", "/mnt/r/gmx5x-lab/cg_v79_scratch/orion/riders"))  # for the step cards: NAME/md.tpr, made by biased_systems.py
+FIELD = pathlib.Path(os.environ.get("FIELD", "/mnt/r/gmx5x-lab/cg_v79_scratch/kira/field/systems"))  # for the step field: NAME/md.tpr
+LAB = os.environ.get("LAB")  # for the step bias: a folder NAME/{run.tpr,plumed.dat,...} per system. Lab files go to rented cards only with NEON's OK for each system
 TORCH = pathlib.Path(os.environ.get("TORCH", HOME / "software/libtorch/lib"))
 SUITE = pathlib.Path(os.environ.get("SUITE", "/mnt/r/gmx5x-lab/cg_v79_scratch/vera/suite"))
 STRESS = pathlib.Path(os.environ.get("STRESS", "/mnt/r/gmx5x-lab/cg_v79_scratch/stress_suite_cases"))
@@ -45,7 +50,21 @@ def members(patch):
     yield PLUMED / "libplumedKernel.so", "plumed/lib/libplumedKernel.so"
     for name in ("libtorch_cpu.so", "libc10.so", "libgomp-52f2fd74.so.1"):
         yield TORCH / name, f"plumed/lib/{name}"
-    yield pathlib.Path("/lib/x86_64-linux-gnu/libmpich.so.12"), "plumed/lib/libmpich.so.12"
+    if b"libmpich" in (PLUMED / "libplumedKernel.so").read_bytes():
+        yield pathlib.Path("/lib/x86_64-linux-gnu/libmpich.so.12"), "plumed/lib/libmpich.so.12"
+    for f in sorted(PATCHES.rglob("*")):  # NN_name.patch, applied in this order, and NAME/run.sh with its files, a test each
+        if f.is_file():
+            yield f, f"plumed_patches/{f.relative_to(PATCHES)}"
+    for f in sorted(SMALL.rglob("*")):
+        if f.is_file():
+            yield f, f"small/{f.relative_to(SMALL)}"
+    for f in sorted(RIDERS.glob("*/md.tpr")):
+        yield f, f"riders/{f.relative_to(RIDERS)}"
+    for f in sorted(FIELD.glob("*/md.tpr")):
+        yield f, f"field/{f.relative_to(FIELD)}"
+    for f in sorted(pathlib.Path(LAB).rglob("*")) if LAB else ():
+        if f.is_file():
+            yield f, f"lab/{f.relative_to(LAB)}"
     for f in sorted(SUITE.iterdir()):
         if f.suffix in (".tpr", ".json"):
             yield f, f"suite/{f.name}"

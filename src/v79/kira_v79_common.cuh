@@ -31,7 +31,11 @@ public:
     {
         if (n == 0) return nullptr;
         void* p = nullptr;
-        if (cudaMalloc(&p, indexable(n) * sizeof(T)) != cudaSuccess) throw NoRoom("no memory left on the card for bonded terms, virtual sites, pulling and the update");
+        if (cudaMalloc(&p, indexable(n) * sizeof(T)) != cudaSuccess)
+        {
+            (void)cudaGetLastError(); // the loop may go on with another plan, and the next check of a launch would find this error again
+            throw NoRoom("no memory left on the card for bonded terms, virtual sites, pulling and the update");
+        }
         owned_.push_back(p), bytes_ += n * sizeof(T);
         return static_cast<T*>(p);
     }
@@ -99,7 +103,41 @@ __device__ __forceinline__ Vec<float> xyz(const float4& a) { return { a.x, a.y, 
 __device__ __forceinline__ Vec<float> xyz(const float3& a) { return { a.x, a.y, a.z }; }
 __device__ __forceinline__ Cell<float> cellOf(const State& st)
 {
-    return { { float(st.box[0]), float(st.box[1]), float(st.box[2]) }, st.tilt.xy, st.tilt.xz, st.tilt.yz };
+    const float3 len = edges(st.box);
+    return { { len.x, len.y, len.z }, st.tilt.xy, st.tilt.xz, st.tilt.yz };
+}
+// Nothing about the rounding of the next two is left to the compiler, see fused(): the same difference has the same bits in every kernel.
+struct Around // finds the image of d nearest to the origin, if that is nearer than half of the smallest height of the box
+{
+    Cell<float> cell;
+    Vec<float>  inv;
+    __device__ __forceinline__ Vec<float> nearest(Vec<float> d, Vec<float>& k) const // k: box vectors that it took away
+    {
+        k.z = rintf(d.z * inv.z);
+        d   = { fused(-k.z, cell.xz * cell.edge.x, d.x), fused(-k.z, cell.yz * cell.edge.y, d.y), fused(-k.z, cell.edge.z, d.z) };
+        k.y = rintf(d.y * inv.y);
+        d.x = fused(-k.y, cell.xy * cell.edge.x, d.x), d.y = fused(-k.y, cell.edge.y, d.y);
+        k.x = rintf(d.x * inv.x);
+        d.x = fused(-k.x, cell.edge.x, d.x);
+        return d;
+    }
+    __device__ __forceinline__ Vec<float> nearest(Vec<float> d) const
+    {
+        Vec<float> k;
+        return nearest(d, k);
+    }
+};
+__device__ __forceinline__ Around aroundOf(const State& st)
+{
+    const Cell<float> cell = cellOf(st);
+    return { cell, { 1.0f / cell.edge.x, 1.0f / cell.edge.y, 1.0f / cell.edge.z } };
+}
+template<bool Tilted>
+__device__ __forceinline__ Vec<float> unpacked(uint4 a, uint4 b, float3 step, const Tilt& t) // nearest image of a - b; step: edges of the box / 2^32
+{
+    Vec<float> d{ float(int32_t(a.x - b.x)), float(int32_t(a.y - b.y)), float(int32_t(a.z - b.z)) };
+    if (Tilted) d.x = fused(t.xz, d.z, fused(t.xy, d.y, d.x)), d.y = fused(t.yz, d.z, d.y);
+    return { times(d.x, step.x), times(d.y, step.y), times(d.z, step.z) };
 }
 // Many threads add to the same bead. Forces on the grid have the same sum in any order, see onGrid() in orion_v79_state.cuh.
 __device__ __forceinline__ Vec<float> onGrid(Vec<float> f) { return { v79::onGrid(f.x), v79::onGrid(f.y), v79::onGrid(f.z) }; }

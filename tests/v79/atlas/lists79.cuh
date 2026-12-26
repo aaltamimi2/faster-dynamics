@@ -10,6 +10,36 @@
 
 #include <fstream>
 
+// Everything that the force kernel reads of the lists, as one number (HASH=1): two versions of the list kernel can be compared with it.
+static unsigned long long hashOf(const lists::Builder& b, cudaStream_t stream)
+{
+    unsigned long long h   = 1469598103934665603ull;
+    const auto         add = [&h](const void* p, size_t bytes) { for (size_t i = 0; i < bytes; ++i) h = (h ^ static_cast<const unsigned char*>(p)[i]) * 1099511628211ull; };
+    const size_t       nB = size_t(b.g.nBrick), hs = size_t(b.k.haloStride), perBrick = size_t(64) * size_t(b.k.groupRows) * 64;
+    const auto         desc = down(b.k.desc, nB, stream);
+    const auto         cen = down(b.k.center, nB, stream);
+    const auto         halo = down(b.k.haloIdx, nB * hs, stream);
+    const auto         meta = down(b.k.meta, nB * 32, stream);
+    for (const auto& d : desc) add(&d, offsetof(lists::BrickDesc, groupCount) + 4);
+    add(cen.data(), cen.size() * 16), add(halo.data(), halo.size() * 4), add(meta.data(), meta.size() * 16);
+    for (size_t i = 0; i < nB; ++i)
+    {
+        const auto words = down(b.k.words + i * perBrick, perBrick, stream);
+        for (size_t w = 0; w < 32; ++w)
+        {
+            const int4 g   = meta[i * 32 + w];
+            size_t     row = size_t(g.x) - i * perBrick;
+            for (const int code : { g.y, g.y ? g.z : 0 })
+                if (code)
+                {
+                    const size_t rows = size_t(1 + (code & 255) + ((code >> 8) & 255));
+                    add(words.data() + row, rows * 64 * 4), row += rows * 64;
+                }
+        }
+    }
+    return h;
+}
+
 static int runLists(const std::string& line, cudaStream_t stream)
 {
     const Options o(line);
@@ -64,6 +94,7 @@ static int runLists(const std::string& line, cudaStream_t stream)
             std::printf("  move %.2f nm, shift %.3f: status 0x%x %s (%.0f s)\n", move, part, status, ok ? "as expected" : "FAIL", sec), fails += !ok;
             continue;
         }
+        if (std::getenv("HASH")) std::printf("  hash %016llx\n", hashOf(b, stream));
         const Verdict r = decode(m, b, at, rin, stream);
         const PairSet s = pairsWithin(m, at, rin);
         int           wrong = 0, first = -1;

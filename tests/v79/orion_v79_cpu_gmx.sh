@@ -52,7 +52,7 @@ if [ "$ONLY" = all ] || [ "$ONLY" = gromacs ]; then
 fi
 if [ "$ONLY" = all ] || [ "$ONLY" = engine ]; then
   echo "$(date +%T) engine"
-  V79_SRC=${V79_SRC:-$here/src/v79} bash "$here/tests/cuda_on_cpu/build.sh" "$here/src/v79/orion_v79_engine.cu" "$out/lib/libgmx5x_v79.so" -shared -fPIC "$@"
+  V79_SRC=${V79_SRC:-$here/src/v79} bash "$here/tests/cuda_on_cpu/build.sh" "$here/src/v79/orion_v79_engine.cu" "$out/lib/libgmx5x_v79.so" -shared -fPIC -Wl,-soname,libgmx5x_v79.so "$@"
 fi
 if [ "$ONLY" = all ] || [ "$ONLY" = link ]; then
   echo "$(date +%T) link"
@@ -80,5 +80,12 @@ PY
   cd "$BUILD/src/programs"
   line=$(sed -e "s,-o ../../bin/gmx,-o $out/bin/gmx," -e "s,../../lib/libgromacs[^ ]*,$out/lib/libgromacs.so.13," CMakeFiles/gmx.dir/link.txt)
   bash "$compile" bash -c "$line"
+fi
+# Which engine runs? Without a name of its own (soname) the linker keeps the engine's full path, and a copy of OUT with a new engine in it would go on with the old one (found by KIRA).
+if [ -e "$out/bin/gmx" ]; then
+  runs=$(ldd "$out/bin/gmx" | grep -o '/[^ ]*libgmx5x_v79.so' || true)
+  if readelf -d "$out/lib/libgromacs.so.13" | grep -q 'NEEDED.*/libgmx5x_v79.so' || [ "$(realpath -m "${runs:-none}")" != "$(realpath "$out/lib/libgmx5x_v79.so")" ]; then
+    echo "$out/bin/gmx would load ${runs:-no engine} by its path instead of the one beside it. Cure: patchelf --replace-needed PATH libgmx5x_v79.so $out/lib/libgromacs.so.13"; exit 1
+  fi
 fi
 echo "$(date +%T) done"

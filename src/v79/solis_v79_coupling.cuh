@@ -17,6 +17,9 @@
 // Start of a run, from a checkpoint or not: startCoupling() on the host, then couplingKernel once with offset -1 and only `thermostat` and `boxSpeed`
 // of couplingStep(first step - 1): point 6 with the same machine code as in a run that goes on. Stock's checkpoint has floats, so box, box velocity,
 // pressure and kinetic energies are rounded to floats whenever they are written here, and a restart has the same bits.
+//
+// Random numbers depend on nothing but the settings and the step. So a rare launch makes them for the next 256 coupling steps (CouplingNumbers), with the
+// same functions that couplingKernel uses without it: their logarithms and roots in FP64 were more than half of its time.
 #ifndef GMX5X_SOLIS_V79_COUPLING_CUH
 #define GMX5X_SOLIS_V79_COUPLING_CUH
 
@@ -24,10 +27,14 @@
 
 #include <math.h>
 
+#include <algorithm>
 #include <cfloat>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
+#include <cstring>
+#include <stdexcept>
 #include <string>
 
 namespace gmx5x
@@ -51,6 +58,7 @@ struct CouplingState
 namespace coupling // only for this file
 {
 constexpr int    kThreads     = 64;
+constexpr int    kAhead       = 256; // coupling steps whose random numbers one launch makes
 constexpr double kMostScaling = 0.1; // a box edge that changes by more than this in one coupling step belongs to a run that has blown up
 constexpr double kBoltz   = 1.380649e-23 * 6.02214076e23 / 1e3;                          // kJ/(mol K), stock's units.h
 constexpr double kPresfac = 1.0 / (1e5 * 1e-9 * 1e-12 * 1e-12 / 1.66053906660e-27);      // bar per kJ/(mol nm^3)
@@ -134,12 +142,16 @@ private:
 };
 
 // ------------------------------------------------------------------------------------------------------------------------- formulas
-// V-rescale for the update of `step`: factor of the velocities of group g whose kinetic energy is `kinetic` (vrescale_resamplekin). All groups
-// use the same random numbers, as in stock.
-V79_HD float thermostatFactor(const CouplingSettings& p, int g, double kinetic, int64_t step, double& work)
+V79_HD bool coupled(const CouplingSettings& p, int g) { return p.tauT[g] >= 0.0 && p.nrdf[g] > 0.0; }
+// V-rescale for the update of `step`, first part: what doesn't depend on the state of the run. All groups use the same random numbers, as in stock.
+struct ThermostatDraw
 {
-    if (!(p.tauT[g] >= 0.0 && p.nrdf[g] > 0.0 && kinetic > 0.0)) return 1.0f;
-    const float    now = float(kinetic), freedom = float(p.nrdf[g]), target = float(double(float(0.5 * p.refT[g] * kBoltz)) * p.nrdf[g]);
+    int64_t step;
+    double  target, gain, each, factor, first; // kinetic energy that the numbers lead to, 1 - factor, energy per degree of freedom, exp(-1 / tau), first number
+};
+V79_HD ThermostatDraw thermostatDraw(const CouplingSettings& p, int g, int64_t step)
+{
+    const float    freedom = float(p.nrdf[g]), target = float(double(float(0.5 * p.refT[g] * kBoltz)) * p.nrdf[g]);
     const float    tau    = float(p.tauT[g] / (double(p.nsttcouple) * p.dt));
     const float    factor = tau > 0.1f ? float(exp(-1.0 / double(tau))) : 0.0f, others = freedom - 1.0f;
     Random         random(p.seed, Random::Thermostat, step);
@@ -153,9 +165,13 @@ V79_HD float thermostatFactor(const CouplingSettings& p, int g, double kinetic, 
             sum += a * a;
         }
     else sum = float(2.0 * double(random.gamma(float(0.5 * double(others)))));
-    const float  noise = sum + first * first;
-    const double gain = 1.0 - double(factor), each = double(target) / double(freedom);
-    const float  next = float(double(now) + gain * (double(target) * double(noise) / double(freedom) - double(now)) + 2.0 * double(first) * sqrt(double(now) * each * gain * double(factor)));
+    const float noise = sum + first * first;
+    return { step, double(target) * double(noise) / double(freedom), 1.0 - double(factor), double(target) / double(freedom), double(factor), double(first) };
+}
+// Second part: factor of the velocities of a group whose kinetic energy is `kinetic` (vrescale_resamplekin)
+V79_HD float thermostatFactor(const ThermostatDraw& r, double kinetic, double& work)
+{
+    const float now = float(kinetic), next = float(double(now) + r.gain * (r.target - double(now)) + 2.0 * r.first * sqrt(double(now) * r.each * r.gain * r.factor));
     work -= double(next - now);
     return next <= 0.0f ? 0.0f : float(sqrt(double(next) / double(now)));
 }
@@ -165,26 +181,38 @@ V79_HD int symmetricPlace(int c) { return c / 3 == c % 3 ? c / 3 : c / 3 + c % 3
 // Stock adds the tail correction to the virial of the forces, so pressure and work of the barostat both see it.
 V79_HD double tailVirial(const CouplingSettings& p, double volume) { return -0.5 * p.tailPressure / (volume * kPresfac); }
 
-// Berendsen and C-rescale: factor of edge d in a coupling step (calculateScalingMatrixImplDetail)
-V79_HD double edgeScaling(const CouplingSettings& p, const double* pres, const double* box, int d, int64_t step)
+// C-rescale for edge d in a coupling step, first part: what doesn't depend on the state of the run
+struct BarostatDraw
 {
-    const double period = double(p.nstpcouple) * p.dt, factor = p.compress[d] * period / p.tauP;
+    int64_t step;
+    double  rate, heat, random; // compressibility times period over tau-p, 2 kT of it in bar nm^3, random number
+};
+V79_HD double couplingRate(const CouplingSettings& p, int d) { return p.compress[d] * (double(p.nstpcouple) * p.dt) / p.tauP; }
+V79_HD BarostatDraw barostatDraw(const CouplingSettings& p, int d, int64_t step)
+{
+    Random         random(p.seed, Random::Barostat, step);
+    Random::Second pair;
+    const double   rate = couplingRate(p, d), first = double(random.normal(pair)), second = double(random.normal(pair));
+    const bool     alone = p.boxCoupling != BoxCoupling::Isotropic && (d == 2 || p.boxCoupling == BoxCoupling::Anisotropic);
+    return { step, rate, 2.0 * fmax(p.ensembleT * kBoltz, 0.0) * rate * kPresfac, alone ? second : first };
+}
+// Berendsen and C-rescale: factor of edge d in a coupling step (calculateScalingMatrixImplDetail). Berendsen doesn't need `r`.
+V79_HD double edgeScaling(const CouplingSettings& p, const BarostatDraw& r, const double* pres, const double* box, int d)
+{
     const bool   iso = p.boxCoupling == BoxCoupling::Isotropic, tension = p.boxCoupling == BoxCoupling::SurfaceTension;
     const bool   plane = d < 2 && !iso && p.boxCoupling != BoxCoupling::Anisotropic; // x and y together
     const double now = iso ? (pres[0] + pres[4] + pres[8]) / 3.0 : plane ? 0.5 * (pres[0] + pres[4]) : pres[4 * d];
     if (p.barostat == Barostat::Berendsen)
     {
+        const double period = double(p.nstpcouple) * p.dt, factor = couplingRate(p, d);
         if (!tension) return 1.0 - factor * (p.refP[d] - now) / 3.0;
         const double alongZ = p.compress[2] != 0.0 ? period / p.tauP * (p.refP[2] - pres[8]) : 0.0, muZ = 1.0 - p.compress[2] * alongZ;
         return d == 2 ? muZ : 1.0 + factor * (p.refP[d] / (muZ * box[2]) - (pres[8] + alongZ - now)) / 2.0;
     }
-    Random         random(p.seed, Random::Barostat, step);
-    Random::Second pair;
-    const double   first = double(random.normal(pair)), second = double(random.normal(pair));
-    const double   heat   = 2.0 * fmax(p.ensembleT * kBoltz, 0.0) * factor * kPresfac / (box[0] * box[1] * box[2]);
-    const double   noise  = iso ? sqrt(heat) * first / 3.0 : plane ? sqrt(2.0 * heat / 3.0) / 2.0 * first : sqrt(heat / 3.0) * second;
-    const double   target = tension && plane ? p.refP[2] - p.refP[d] / box[2] : p.refP[d];
-    return exp(-factor * (target - now) / 3.0 + noise);
+    const double heat   = r.heat / (box[0] * box[1] * box[2]);
+    const double noise  = iso ? sqrt(heat) * r.random / 3.0 : plane ? sqrt(2.0 * heat / 3.0) / 2.0 * r.random : sqrt(heat / 3.0) * r.random;
+    const double target = tension && plane ? p.refP[2] - p.refP[d] / box[2] : p.refP[d];
+    return exp(-r.rate * (target - now) / 3.0 + noise);
 }
 
 // The box shape that stock restores after every change (do_box_rel), for a box or for its velocity
@@ -313,6 +341,76 @@ struct CouplingShared
     double mu[3], speed[3];
 };
 
+// First parts of the coupling steps to come. Entry i belongs to the end of step first + i periods; [0] thermostat, [1] barostat.
+struct CouplingAhead
+{
+    int64_t                  first[2];
+    coupling::ThermostatDraw thermostat[coupling::kAhead][kMaxTcGroups];
+    coupling::BarostatDraw   barostat[coupling::kAhead][3];
+};
+// One thread for each coupling step, one block for each group and edge
+template<class = void>
+__global__ void __launch_bounds__(coupling::kAhead) aheadKernel(const CouplingSettings* __restrict__ d_p, CouplingAhead* __restrict__ d_ahead, const int64_t thermostat, const int64_t barostat)
+{
+    using namespace coupling;
+    const CouplingSettings& p = *d_p;
+    const int               i = threadIdx.x, g = blockIdx.x, d = g - p.nTc;
+    if (d < 0 && coupled(p, g)) d_ahead->thermostat[i][g] = thermostatDraw(p, g, thermostat + int64_t(i) * p.nsttcouple + 1); // for the update after that step
+    if (d >= 0 && p.barostat == Barostat::CRescale) d_ahead->barostat[i][d] = barostatDraw(p, d, barostat + int64_t(i) * p.nstpcouple);
+    if (i == 0 && g == 0) d_ahead->first[0] = thermostat, d_ahead->first[1] = barostat;
+}
+
+// Keeps the table filled. The steps of a graph read it, but reach() itself never belongs into a graph.
+class CouplingNumbers
+{
+public:
+    static constexpr int kSteps = 128; // that one call of reach() is good for
+
+    CouplingNumbers(const CouplingSettings& p, cudaStream_t stream) : p_(p), barostat_(p.barostat == Barostat::CRescale)
+    {
+        const char* way = std::getenv("GMX5X_NUMBERS"); // for measurements. now: every coupling launch makes its own numbers
+        if (way && std::strcmp(way, "now") && std::strcmp(way, "ahead")) throw Refusal("GMX5X_NUMBERS", std::string("ahead or now, not ") + way);
+        if (way && !std::strcmp(way, "now")) return;
+        for (int g = 0; g < p.nTc; ++g) thermostat_ = thermostat_ || coupling::coupled(p, g);
+        if (!thermostat_ && !barostat_) return;
+        require(cudaMalloc(reinterpret_cast<void**>(&d_ahead_), sizeof(CouplingAhead)));
+        require(cudaMemsetAsync(d_ahead_, 0x80, sizeof(CouplingAhead), stream)); // steps that no run has, so an entry that nobody has written is seen
+    }
+    ~CouplingNumbers() { cudaFree(d_ahead_); }
+    CouplingNumbers(const CouplingNumbers&) = delete;
+    CouplingNumbers& operator=(const CouplingNumbers&) = delete;
+
+    // Before the launches of the steps from `step` on: launches aheadKernel if the numbers don't reach to the end of step + kSteps - 1, or if `anew`.
+    // The end of step - 1 is included, for the start of a run.
+    void reach(cudaStream_t stream, const CouplingSettings* d_p, int64_t step, bool anew = false)
+    {
+        if (!d_ahead_ || (!anew && step > from_ && step + kSteps <= to_)) return;
+        from_                    = step - 1;
+        const auto    multiple   = [&](int64_t n) { const int64_t r = from_ % n; return r > 0 ? from_ + n - r : from_ - r; }; // the first one from there on
+        const int64_t thermostat = thermostat_ ? multiple(p_.nsttcouple) : 0, barostat = barostat_ ? multiple(p_.nstpcouple) : 0;
+        to_ = INT64_MAX; // the first step without numbers
+        if (thermostat_) to_ = thermostat + int64_t(coupling::kAhead) * p_.nsttcouple;
+        if (barostat_) to_ = std::min(to_, barostat + int64_t(coupling::kAhead) * p_.nstpcouple);
+        aheadKernel<><<<p_.nTc + 3, coupling::kAhead, 0, stream>>>(d_p, d_ahead_, thermostat, barostat);
+        require(cudaGetLastError());
+    }
+    const CouplingAhead* table() const { return d_ahead_; } // for couplingKernel; nullptr: it makes the numbers itself
+
+private:
+    static_assert(coupling::kAhead > kSteps, "with a period of 1 the table has to hold the steps of one graph and the one before");
+    static void require(cudaError_t e)
+    {
+        if (e == cudaErrorMemoryAllocation) (void)cudaGetLastError(); // the loop may go on with other plans, and the next check of a launch would find this error again
+        if (e == cudaErrorMemoryAllocation) throw NoRoom("the card has no memory left for the random numbers of the coupling");
+        if (e != cudaSuccess) throw std::runtime_error(std::string("random numbers of the coupling: ") + cudaGetErrorString(e));
+    }
+
+    const CouplingSettings p_;
+    bool                   thermostat_ = false, barostat_ = false;
+    int64_t                from_ = INT64_MAX, to_ = INT64_MIN;
+    CouplingAhead*         d_ahead_ = nullptr;
+};
+
 // Writer is code of the step loop: a small struct with  __device__ void operator()(int lane, const CouplingShared& now) const,  called by the 32
 // threads of warp 0 between points 4 and 6, only on steps with `record`. It may use __syncwarp() and read all of State::acc.
 struct NoRecord
@@ -322,7 +420,8 @@ struct NoRecord
 
 template<class Writer>
 __global__ void __launch_bounds__(coupling::kThreads, 1)
-        couplingKernel(const Step now, const CouplingSettings* __restrict__ d_p, const State st, CouplingState* __restrict__ d_state, Move* __restrict__ d_move, const Writer writer)
+        couplingKernel(const Step now, const CouplingSettings* __restrict__ d_p, const State st, CouplingState* __restrict__ d_state, Move* __restrict__ d_move, const CouplingAhead* __restrict__ d_ahead,
+                       const Writer writer)
 {
     using namespace coupling;
     __shared__ CouplingShared s;
@@ -334,6 +433,8 @@ __global__ void __launch_bounds__(coupling::kThreads, 1)
     const int64_t             step = *st.epochStart + now.offset;
     constexpr int             kinds = kMaxTcGroups * 6, words = int(offsetof(Accumulators, flags) / sizeof(double));
     static_assert(kMaxTcGroups * 8 <= kThreads && offsetof(Accumulators, flags) % sizeof(double) == 0, "too few threads");
+    // entry for the end of this step. If the table doesn't have it, any other one: its step tells
+    const auto entry = [&](int table, int period) { return min(uint32_t(step - d_ahead->first[table]) / uint32_t(period), uint32_t(kAhead - 1)); };
 
     // 1. half steps
     if (t < kinds)
@@ -359,10 +460,17 @@ __global__ void __launch_bounds__(coupling::kThreads, 1)
         // 6. V-rescale
         if (lane < kMaxTcGroups)
         {
-            const double  before = s.thermostatWork[lane];
-            double        work   = before;
             const double* h      = s.half + 6 * lane;
-            cs.lambda[lane]               = k.thermostat && lane < p.nTc ? thermostatFactor(p, lane, h[0] + h[1] + h[2], step + 1, work) : 1.0f;
+            const double  before = s.thermostatWork[lane], kinetic = h[0] + h[1] + h[2];
+            double        work   = before;
+            float         lambda = 1.0f;
+            if (k.thermostat && lane < p.nTc && coupled(p, lane) && kinetic > 0.0)
+            {
+                const ThermostatDraw r = d_ahead ? d_ahead->thermostat[entry(0, p.nsttcouple)][lane] : thermostatDraw(p, lane, step + 1);
+                if (r.step == step + 1) lambda = thermostatFactor(r, kinetic, work);
+                else atomicOr(&st.acc->flags, uint32_t(kOrder));
+            }
+            cs.lambda[lane]               = lambda;
             cs.thermostatWorkBefore[lane] = before;
             cs.thermostatWork[lane]       = work;
         }
@@ -410,7 +518,10 @@ __global__ void __launch_bounds__(coupling::kThreads, 1)
             double       next = edge;
             if (k.scaleBox)
             {
-                s.speed[lane] = rahman ? edge + period * s.boxVelocity[lane] : edge * edgeScaling(p, s.pressure, s.box, lane, step);
+                BarostatDraw r{ step, 0.0, 0.0, 0.0 };
+                if (p.barostat == Barostat::CRescale) r = d_ahead ? d_ahead->barostat[entry(1, p.nstpcouple)][lane] : barostatDraw(p, lane, step);
+                if (r.step != step) atomicOr(&st.acc->flags, uint32_t(kOrder));
+                s.speed[lane] = rahman ? edge + period * s.boxVelocity[lane] : r.step == step ? edge * edgeScaling(p, r, s.pressure, s.box, lane) : edge;
                 __syncwarp(7u);
                 // stock scales the positions with the plain factor of a barostat and restores the shape of the box afterwards; for Parrinello-Rahman before
                 const double kept   = keepShape(p, s.speed[0], s.speed[lane], lane);

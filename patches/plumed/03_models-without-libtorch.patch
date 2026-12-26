@@ -1,0 +1,721 @@
+--- a/src/pytorch/PlainModel.h
++++ b/src/pytorch/PlainModel.h
+@@ -0,0 +1,579 @@
++/* +++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
++A TorchScript model with a few numbers in and out, without LibTorch in every step (gmx5x, CG-V79, 2026).
++
++The pytorch module is free software: you can redistribute it and/or modify
++it under the terms of the GNU Lesser General Public License as published by
++the Free Software Foundation, either version 3 of the License, or
++(at your option) any later version.
++
++The pytorch module is distributed in the hope that it will be useful,
++but WITHOUT ANY WARRANTY; without even the implied warranty of
++MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++GNU Lesser General Public License for more details.
+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++ */
++#ifndef __PLUMED_pytorch_PlainModel_h
++#define __PLUMED_pytorch_PlainModel_h
++
++// LibTorch needs 80 to 300 us for a model of a few dozen operations, because it interprets the graph, allocates a tensor for each result and records everything for the
++// derivatives. PlainModel reads the graph once and writes it down as a list of operations on single numbers. Going through the list forwards gives the outputs, going
++// through it backwards the derivatives, with LibTorch's own formulas, also at the kinks (clamp, relu, minimum), and in 32 or 64 bits, whatever the model has at that place.
++//
++// Everything that doesn't depend on the inputs is known while the graph is read: parameters, shapes, flags, branches. LibTorch calculates it then. Operations that only
++// move numbers are carried out by LibTorch, too, on a tensor with the places of the numbers. So the only things done here are those in elementwise() and dense().
++// The constructor throws std::runtime_error with the reason if the model has anything else; then LibTorch has to do the work.
++
++#include <torch/script.h>
++#include <torch/csrc/jit/ir/constants.h>
++#include <torch/csrc/jit/ir/ir.h>
++#include <torch/csrc/jit/passes/inliner.h>
++
++#include <algorithm>
++#include <cmath>
++#include <cstdint>
++#include <cstdio>
++#include <limits>
++#include <set>
++#include <stdexcept>
++#include <string>
++#include <unordered_map>
++#include <utility>
++#include <vector>
++
++namespace PLMD {
++namespace function {
++namespace pytorch {
++
++class PlainModel {
++public:
++  PlainModel(const torch::jit::Module& model, int64_t nIn);
++  unsigned outputs() const {
++    return out_.size();
++  }
++  std::size_t operations() const { // a layer counts as one for each weight
++    std::size_t n = 0;
++    for (const Op& o : list_) n += o.what == Do::Dense ? layers_[o.b].weight.size() : 1;
++    return n;
++  }
++  // y[outputs], d[outputs][inputs]. For the comparison with LibTorch: Fine calculates everything in 64 bits. With Sizes, y and d don't become the results but the scale of their
++  // rounding errors, which are a few last digits of that: the size of all that is added up for a derivative, and of all numbers on the way to an output times their effect on it
++  template<bool Fine = false, bool Sizes = false>
++  void calculate(const float* x, double* y, double* d) const;
++
++private:
++  enum class Do : uint8_t { Copy, Add, Mul, Div, Min, Max, Abs, Relu, LeakyRelu, Elu, Sigmoid, Tanh, Exp, Log, Sqrt, Pow, Softplus, Clamp, Dense };
++  struct Op {
++    Do     what;
++    bool   single;    // in 32 bits
++    int    a, b, out; // places of the numbers. Dense: first number of the row that comes in, number of the layer, first number that goes out
++    double p, q, r;
++  };
++  struct Layer {
++    int                 rows, columns;
++    std::vector<double> weight, turned, shift; // row by row, column by column
++  };
++  // What the reader knows about a value of the graph: the value itself, or where its numbers are in the list, or a list of such things
++  struct Known {
++    enum { Value, Numbers, List } what = Value;
++    torch::jit::IValue value;
++    torch::Tensor      at;            // Numbers: int64, in the shape of the tensor
++    bool               single = true; // Numbers: in 32 bits
++    bool               fresh = false; // nobody else can see this tensor: an operation in place on it is an ordinary one
++    std::vector<Known> list;
++  };
++  using Env = std::unordered_map<const torch::jit::Value*, Known>;
++
++  [[noreturn]] static void no(const std::string& why) {
++    throw std::runtime_error(why);
++  }
++  static Known value(torch::jit::IValue v) {
++    Known k;
++    k.value = std::move(v);
++    return k;
++  }
++  static Known numbers(torch::Tensor at, bool single, bool fresh) {
++    Known k;
++    k.what = Known::Numbers, k.at = at.contiguous(), k.single = single, k.fresh = fresh;
++    return k;
++  }
++  static torch::ScalarType typeOf(const Known& k) {
++    return k.what == Known::Value ? k.value.toTensor().scalar_type() : k.single ? torch::kFloat : torch::kDouble;
++  }
++  static bool depends(const Known& k) { // on the inputs
++    return k.what == Known::Numbers || (k.what == Known::List && std::any_of(k.list.begin(), k.list.end(), depends));
++  }
++  static double scalar(const Known& k) {
++    if (k.what != Known::Value || !k.value.isScalar()) no("a parameter that isn't a plain number");
++    return k.value.toScalar().toDouble();
++  }
++  static double scalarOr(const Known& k, double otherwise) {
++    return k.what == Known::Value && k.value.isNone() ? otherwise : scalar(k);
++  }
++
++  int place() {
++    return nPlaces_++;
++  }
++  int constant(double v) {
++    constants_.emplace_back(place(), v);
++    return constants_.back().first;
++  }
++  int add(bool single, Do what, int a, int b = -1, double p = 0, double q = 0, double r = 0) {
++    list_.push_back({ what, single, a, b, place(), p, q, r });
++    return list_.back().out;
++  }
++  torch::Tensor             placesOf(const Known& k); // of a value that is known, too: its numbers become constants
++  Known                     inType(const Known& k, bool single);
++  Known                     one(Do what, const Known& a, double p = 0, double q = 0, double r = 0);
++  Known                     two(Do what, const Known& a, const Known& b, double p = 0);
++  Known                     dense(const Known& x, torch::Tensor weight, const Known& shift); // x weight^T + shift
++  Known                     sum(const torch::jit::Node& n, const std::vector<Known>& in, bool mean);
++  Known                     elementwise(const std::string& name, const torch::jit::Node& n, const std::vector<Known>& in);
++  static std::vector<Known> carryOut(const torch::jit::Node& n, std::vector<torch::jit::IValue> in); // by LibTorch
++  void                      read(const torch::jit::Block& b, Env& env);
++  void                      shorten();
++  template<class T, bool Fine>
++  void forward(const Op& o, double* v) const;
++  template<class T, bool Sizes>
++  void backward(const Op& o, const double* v, double* g) const;
++
++  int                                 nIn_, nPlaces_ = 0;
++  std::vector<Op>                     list_;
++  std::vector<Layer>                  layers_;
++  std::vector<std::pair<int, double>> constants_;
++  std::vector<int>                    out_;
++};
++
++// ------------------------------------------------------------------------------------------------------------------- the calculation
++template<class T>
++inline T power(T a, double p) { // with the short ways that LibTorch takes
++  return p == 0 ? T(1) : p == 1 ? a : p == 2 ? a * a : p == 3 ? a * a * a : p == 0.5 ? std::sqrt(a) : p == -1 ? T(1) / a : p == -2 ? T(1) / (a * a) : std::pow(a, T(p));
++}
++template<class T, bool Fine>
++void PlainModel::forward(const Op& o, double* v) const {
++  if (o.what == Do::Dense) { // the sums in 64 bits
++    const Layer&  l = layers_[o.b];
++    double* const row = v + o.out;
++    const double* w = l.turned.data();
++    for (int i = 0; i < l.rows; ++i) row[i] = l.shift[i];
++    for (int k = 0; k < l.columns; ++k, w += l.rows) {
++      const double in = v[o.a + k];
++      for (int i = 0; i < l.rows; ++i) row[i] += w[i] * in;
++    }
++    for (int i = 0; i < l.rows; ++i) row[i] = T(row[i]);
++    return;
++  }
++  const T a = T(v[o.a]), b = o.b < 0 ? T(0) : T(v[o.b]), p = T(o.p), q = T(o.q), r = T(o.r);
++  T       to = 0;
++  switch (o.what) {
++  case Do::Copy: v[o.out] = o.p != 0 && !Fine ? double(float(a)) : double(a); return; // p: into 32 bits
++  case Do::Add: to = a + p * b; break;
++  case Do::Mul: to = a * b; break;
++  case Do::Div: to = a / b; break;
++  case Do::Min: to = a != a || b != b ? a + b : std::min(a, b); break;
++  case Do::Max: to = a != a || b != b ? a + b : std::max(a, b); break;
++  case Do::Abs: to = std::abs(a); break;
++  case Do::Relu: to = a <= 0 ? T(0) : a; break;
++  case Do::LeakyRelu: to = a > 0 ? a : a * p; break;
++  case Do::Elu: to = a <= 0 ? std::expm1(a * r) * (p * q) : a * q; break; // p, q, r: alpha, scale, scale of the input
++  case Do::Sigmoid: to = T(1) / (T(1) + std::exp(-a)); break;
++  case Do::Tanh: to = std::tanh(a); break;
++  case Do::Exp: to = std::exp(a); break;
++  case Do::Log: to = std::log(a); break;
++  case Do::Sqrt: to = std::sqrt(a); break;
++  case Do::Pow: to = power(a, o.p); break;
++  case Do::Softplus: to = a * p > q ? a : std::log1p(std::exp(a * p)) / p; break; // p, q: beta, threshold
++  case Do::Clamp: to = std::min(std::max(a, p), q); break;
++  case Do::Dense: break;
++  }
++  v[o.out] = to;
++}
++template<class T, bool Sizes>
++void PlainModel::backward(const Op& o, const double* v, double* g) const {
++  if (o.what == Do::Dense) {
++    const Layer&  l = layers_[o.b];
++    double* const to = g + o.a;
++    const double* w = l.weight.data();
++    for (int i = 0; i < l.rows; ++i, w += l.columns) {
++      const double e = g[o.out + i];
++      for (int k = 0; k < l.columns; ++k) to[k] += Sizes ? std::abs(e * w[k]) : e * w[k];
++    }
++    for (int k = 0; k < l.columns; ++k) to[k] = T(to[k]);
++    return;
++  }
++  const auto minus = [](T x, T y) { return Sizes ? std::abs(x) + std::abs(y) : x - y; };
++  const T    e = T(g[o.out]), a = T(v[o.a]), b = o.b < 0 ? T(0) : T(v[o.b]), s = T(v[o.out]), p = T(o.p), q = T(o.q), r = T(o.r);
++  T          toA = 0, toB = 0;
++  switch (o.what) { // LibTorch's formulas, in its order
++  case Do::Copy: toA = e; break;
++  case Do::Add: toA = e, toB = e * p; break;
++  case Do::Mul: toA = e * b, toB = e * a; break;
++  case Do::Div: toA = e / b, toB = -e * ((a / b) / b); break;
++  case Do::Min: toA = a == b ? e / 2 : a < b ? e : T(0), toB = a == b ? e / 2 : a > b ? e : T(0); break;
++  case Do::Max: toA = a == b ? e / 2 : a > b ? e : T(0), toB = a == b ? e / 2 : a < b ? e : T(0); break;
++  case Do::Abs: toA = e * T((a > 0) - (a < 0)); break;
++  case Do::Relu: toA = s <= 0 ? T(0) : e; break;
++  case Do::LeakyRelu: toA = a > 0 ? e : e * p; break;
++  case Do::Elu: toA = a <= 0 ? e * r * (p * q) * std::exp(a * r) : e * q; break;
++  case Do::Sigmoid: toA = e * minus(T(1), s) * s; break;
++  case Do::Tanh: toA = e * minus(T(1), s * s); break;
++  case Do::Exp: toA = e * s; break;
++  case Do::Log: toA = e / a; break;
++  case Do::Sqrt: toA = e / (2 * s); break;
++  case Do::Pow: toA = o.p == 0 ? T(0) : e * (p * power(a, o.p - 1)); break;
++  case Do::Softplus: {
++    const T z = std::exp(a * p);
++    toA = a * p > q ? e : e * z / (z + T(1));
++    break;
++  }
++  case Do::Clamp: toA = a >= p && a <= q ? e : T(0); break;
++  case Do::Dense: break;
++  }
++  g[o.a] = T(T(g[o.a]) + (Sizes ? std::abs(toA) : toA));
++  if (o.b >= 0) g[o.b] = T(T(g[o.b]) + (Sizes ? std::abs(toB) : toB));
++}
++template<bool Fine, bool Sizes>
++void PlainModel::calculate(const float* x, double* y, double* d) const {
++  static thread_local std::vector<double> v, g; // the values, and the derivatives of one output by them
++  v.resize(nPlaces_), g.resize(nPlaces_);
++  for (int i = 0; i < nIn_; ++i) v[i] = x[i];
++  for (const auto& c : constants_) v[c.first] = c.second;
++  for (const Op& o : list_) {
++    if (o.single && !Fine) forward<float, Fine>(o, v.data());
++    else forward<double, Fine>(o, v.data());
++  }
++  for (std::size_t j = 0; j < out_.size(); ++j) y[j] = v[out_[j]];
++  for (std::size_t j = 0; j < out_.size(); ++j) {
++    std::fill(g.begin(), g.end(), 0.0);
++    g[out_[j]] = 1;
++    for (auto o = list_.rbegin(); o != list_.rend(); ++o) {
++      if (o->single && !Fine) backward<float, Sizes>(*o, v.data(), g.data());
++      else backward<double, Sizes>(*o, v.data(), g.data());
++    }
++    std::copy_n(g.begin(), nIn_, d + j * nIn_);
++    if (Sizes) {
++      y[j] = 0;
++      for (int i = 0; i < nPlaces_; ++i) y[j] += std::abs(g[i] * v[i]);
++    }
++  }
++}
++
++// ------------------------------------------------------------------------------------------------------------------- reading the graph
++inline torch::Tensor PlainModel::placesOf(const Known& k) {
++  if (k.what == Known::Numbers) return k.at;
++  if (k.what != Known::Value) no("a list instead of a tensor");
++  if (!k.value.isTensor() && !k.value.isScalar()) no("something that isn't a number");
++  const torch::Tensor t = k.value.isTensor() ? k.value.toTensor() : torch::scalar_tensor(k.value.toScalar(), torch::kDouble);
++  if (t.is_complex() || t.numel() == 0 || t.numel() > 1000000) no("a complex, empty or very large tensor");
++  const torch::Tensor v = t.to(torch::kDouble).contiguous(), at = torch::empty(t.sizes(), torch::kInt64);
++  for (int64_t i = 0; i < v.numel(); ++i) at.data_ptr<int64_t>()[i] = constant(v.data_ptr<double>()[i]);
++  return at;
++}
++inline PlainModel::Known PlainModel::inType(const Known& k, bool single) {
++  if (k.what != Known::Numbers || k.single == single) return k; // numbers that are known are rounded where they are used
++  const torch::Tensor to = torch::empty(k.at.sizes(), torch::kInt64);
++  for (int64_t i = 0; i < to.numel(); ++i) to.data_ptr<int64_t>()[i] = add(k.single, Do::Copy, int(k.at.data_ptr<int64_t>()[i]), -1, single);
++  return numbers(to, single, true);
++}
++inline PlainModel::Known PlainModel::one(Do what, const Known& a, double p, double q, double r) {
++  if (a.what != Known::Numbers) no("a list instead of a tensor");
++  const torch::Tensor to = torch::empty(a.at.sizes(), torch::kInt64);
++  for (int64_t i = 0; i < to.numel(); ++i) to.data_ptr<int64_t>()[i] = add(a.single, what, int(a.at.data_ptr<int64_t>()[i]), -1, p, q, r);
++  return numbers(to, a.single, true);
++}
++inline PlainModel::Known PlainModel::two(Do what, const Known& a, const Known& b, double p) {
++  // LibTorch's rule for the type of the result: a plain number of Python or a tensor without dimensions doesn't change it
++  const auto like = [](const Known& k) { return k.what == Known::Numbers ? torch::empty(k.at.sizes(), typeOf(k)) : k.value.toTensor(); };
++  const auto tensor = [](const Known& k) { return k.what == Known::Numbers || (k.what == Known::Value && k.value.isTensor()); };
++  const auto type = tensor(a) && tensor(b) ? at::result_type(like(a), like(b)) : typeOf(tensor(a) ? a : b);
++  if (type != torch::kFloat && type != torch::kDouble) no("numbers with neither 32 nor 64 bits");
++  const bool          single = type == torch::kFloat;
++  const auto          both = torch::broadcast_tensors({ placesOf(inType(a, single)), placesOf(inType(b, single)) });
++  const torch::Tensor x = both[0].contiguous(), y = both[1].contiguous(), to = torch::empty(x.sizes(), torch::kInt64);
++  for (int64_t i = 0; i < to.numel(); ++i) to.data_ptr<int64_t>()[i] = add(single, what, int(x.data_ptr<int64_t>()[i]), int(y.data_ptr<int64_t>()[i]), p);
++  return numbers(to, single, true);
++}
++inline PlainModel::Known PlainModel::dense(const Known& x, torch::Tensor weight, const Known& shift) {
++  if (x.what != Known::Numbers || x.at.dim() < 1 || weight.dim() != 2 || weight.size(1) != x.at.size(-1) || weight.scalar_type() != typeOf(x)) no("a layer of an unusual shape or type");
++  weight = weight.to(torch::kDouble).contiguous();
++  Layer l{ int(weight.size(0)), int(weight.size(1)), {}, {}, {} };
++  if (int64_t(l.rows) * l.columns > 100000) no("a layer with more than 100,000 weights"); // there LibTorch's libraries are the faster ones
++  const torch::Tensor turned = weight.t().contiguous();
++  l.weight.assign(weight.data_ptr<double>(), weight.data_ptr<double>() + weight.numel());
++  l.turned.assign(turned.data_ptr<double>(), turned.data_ptr<double>() + turned.numel());
++  l.shift.assign(l.rows, 0.0);
++  if (shift.what != Known::Value) no("a shift that depends on the inputs");
++  if (!shift.value.isNone()) {
++    if (shift.value.toTensor().numel() != l.rows || typeOf(shift) != typeOf(x)) no("a shift of an unusual shape or type");
++    const torch::Tensor s = shift.value.toTensor().to(torch::kDouble).contiguous();
++    l.shift.assign(s.data_ptr<double>(), s.data_ptr<double>() + l.rows);
++  }
++  layers_.push_back(l);
++  auto size  = x.at.sizes().vec();
++  size.back() = l.rows;
++  const torch::Tensor to = torch::empty(size, torch::kInt64);
++  const int64_t*      from = x.at.data_ptr<int64_t>();
++  for (int64_t row = 0; row < x.at.numel() / l.columns; ++row, from += l.columns) {
++    int first = int(from[0]);
++    for (int k = 1; k < l.columns; ++k)
++      if (from[k] != first + k) first = -1 - l.columns; // not one after the other
++    if (first < 0) {
++      first = nPlaces_;
++      for (int k = 0; k < l.columns; ++k) add(x.single, Do::Copy, int(from[k]));
++    }
++    list_.push_back({ Do::Dense, x.single, first, int(layers_.size()) - 1, nPlaces_, 0, 0, 0 });
++    for (int i = 0; i < l.rows; ++i) to.data_ptr<int64_t>()[row * l.rows + i] = place();
++  }
++  return numbers(to, x.single, true);
++}
++inline PlainModel::Known PlainModel::sum(const torch::jit::Node& n, const std::vector<Known>& in, bool mean) {
++  // all: (x, dtype). over dimensions: (x, dimensions, keep, dtype)
++  if (!in.back().value.isNone()) no("a sum in another type");
++  const torch::Tensor& at = in[0].at;
++  std::vector<int64_t> over;
++  if (in.size() == 4 && !in[1].value.isNone()) over = in[1].value.isInt() ? std::vector<int64_t> { in[1].value.toInt() } : in[1].value.toIntVector();
++  for (int64_t& d : over) d += d < 0 ? at.dim() : 0;
++  if (over.empty())
++    for (int64_t d = 0; d < at.dim(); ++d) over.push_back(d);
++  std::vector<int64_t> order;
++  for (int64_t d = 0; d < at.dim(); ++d)
++    if (std::find(over.begin(), over.end(), d) == over.end()) order.push_back(d);
++  order.insert(order.end(), over.begin(), over.end());
++  std::vector<torch::jit::IValue> args;
++  for (const Known& k : in) args.push_back(k.what == Known::Numbers ? torch::jit::IValue(torch::zeros(k.at.sizes(), typeOf(k))) : k.value);
++  const torch::Tensor to = torch::empty(carryOut(n, args)[0].value.toTensor().sizes(), torch::kInt64), from = at.permute(order).contiguous();
++  const int64_t       each = from.numel() / std::max<int64_t>(1, to.numel());
++  if (to.numel() == 0 || each == 0) no("an empty sum");
++  for (int64_t i = 0; i < to.numel(); ++i) {
++    const int64_t* f = from.data_ptr<int64_t>() + i * each;
++    int            s = add(in[0].single, Do::Copy, int(f[0]));
++    for (int64_t k = 1; k < each; ++k) s = add(in[0].single, Do::Add, s, int(f[k]), 1);
++    to.data_ptr<int64_t>()[i] = mean ? add(in[0].single, Do::Div, s, constant(double(each))) : s;
++  }
++  return numbers(to, in[0].single, true);
++}
++inline PlainModel::Known PlainModel::elementwise(const std::string& name, const torch::jit::Node& n, const std::vector<Known>& in) {
++  constexpr double kInf   = std::numeric_limits<double>::infinity();
++  const Known&     a      = in[0];
++  const std::size_t count = in.size();
++  if (name == "add" && count == 3) return two(Do::Add, a, in[1], scalar(in[2]));
++  if (name == "sub" && count == 3) return two(Do::Add, a, in[1], -scalar(in[2]));
++  if (name == "rsub" && count == 3) return two(Do::Add, in[1], a, -scalar(in[2]));
++  if (name == "mul" && count == 2) return two(Do::Mul, a, in[1]);
++  if (name == "div" && count == 2) return two(Do::Div, a, in[1]);
++  if ((name == "minimum" || name == "min") && count == 2 && !in[1].value.isScalar()) return two(Do::Min, a, in[1]);
++  if ((name == "maximum" || name == "max") && count == 2 && !in[1].value.isScalar()) return two(Do::Max, a, in[1]);
++  if (name == "neg" && count == 1) return two(Do::Mul, a, value(-1.0));
++  if (name == "reciprocal" && count == 1) return two(Do::Div, value(1.0), a);
++  if (name == "abs" && count == 1) return one(Do::Abs, a);
++  if (name == "relu" && count == 1) return one(Do::Relu, a);
++  if (name == "leaky_relu" && count == 2) return one(Do::LeakyRelu, a, scalar(in[1]));
++  if (name == "elu" && count == 4) return one(Do::Elu, a, scalar(in[1]), scalar(in[2]), scalar(in[3]));
++  if (name == "sigmoid" && count == 1) return one(Do::Sigmoid, a);
++  if (name == "tanh" && count == 1) return one(Do::Tanh, a);
++  if (name == "exp" && count == 1) return one(Do::Exp, a);
++  if (name == "log" && count == 1) return one(Do::Log, a);
++  if (name == "sqrt" && count == 1) return one(Do::Sqrt, a);
++  if (name == "square" && count == 1) return one(Do::Pow, a, 2);
++  if (name == "pow" && count == 2) return one(Do::Pow, a, scalar(in[1]));
++  if (name == "softplus" && count == 3) return one(Do::Softplus, a, scalar(in[1]), scalar(in[2]));
++  if (name == "clamp" && count == 3) return one(Do::Clamp, a, scalarOr(in[1], -kInf), scalarOr(in[2], kInf));
++  if (name == "clamp_min" && count == 2) return one(Do::Clamp, a, scalar(in[1]), kInf);
++  if (name == "clamp_max" && count == 2) return one(Do::Clamp, a, -kInf, scalar(in[1]));
++  if (name == "sum" && (count == 2 || count == 4)) return sum(n, in, false);
++  if (name == "mean" && (count == 2 || count == 4)) return sum(n, in, true);
++  if (name == "linear" && count == 3 && in[1].what == Known::Value) return dense(a, in[1].value.toTensor(), in[2]);
++  if ((name == "matmul" || name == "mm") && count == 2 && in[1].what == Known::Value && in[1].value.toTensor().dim() == 2) return dense(a, in[1].value.toTensor().t(), value({}));
++  if (name == "addmm" && count == 5 && in[1].what == Known::Numbers && in[2].what == Known::Value && scalar(in[3]) == 1 && scalar(in[4]) == 1) return dense(in[1], in[2].value.toTensor().t(), a);
++  if (name == "dropout" && count == 3 && in[2].value.isBool() && !in[2].value.toBool()) return numbers(a.at, a.single, false);
++  no("the operation " + name);
++}
++inline std::vector<PlainModel::Known> PlainModel::carryOut(const torch::jit::Node& n, std::vector<torch::jit::IValue> in) {
++  if (!n.maybeSchema() || n.hasSideEffects() || n.isNondeterministic()) no(std::string("the operation ") + n.kind().toDisplayString());
++  n.getOperation()(in); // takes its arguments from the stack and leaves its results there
++  std::vector<Known> out;
++  for (auto& v : in) out.push_back(value(std::move(v)));
++  if (out.size() != n.outputs().size()) no(std::string("the operation ") + n.kind().toDisplayString());
++  return out;
++}
++inline void PlainModel::read(const torch::jit::Block& block, Env& env) {
++  namespace prim = c10::prim;
++  // LibTorch does these on the places of the numbers: they only move numbers, or ask for a shape
++  static const std::set<std::string> moves { "select", "slice", "narrow", "unsqueeze", "squeeze", "view", "reshape", "flatten", "unflatten", "ravel", "t", "transpose", "swapaxes", "permute", "movedim",
++      "numpy_T", "expand", "expand_as", "view_as", "reshape_as", "repeat", "flip", "cat", "concat", "stack", "hstack", "vstack", "unbind", "split", "split_with_sizes", "chunk", "index_select", "contiguous",
++      "clone", "alias", "size", "dim", "len", "numel" };
++  for (const torch::jit::Node* n : block.nodes()) {
++    const auto         kind = n->kind();
++    std::vector<Known> in, out;
++    if (kind == prim::Constant && n->output()->uses().empty()) continue; // such as the names of functions that are inlined by now
++    for (const torch::jit::Value* v : n->inputs()) in.push_back(env.at(v));
++    const bool free = std::none_of(in.begin(), in.end(), depends);
++    if (kind == prim::Constant) {
++      auto v = torch::jit::toIValue(n->output());
++      if (!v) no("an unusual constant");
++      out.push_back(value(*v));
++    } else if (kind == prim::GetAttr) {
++      out.push_back(value(in[0].value.toObject()->getAttr(n->s(c10::attr::name))));
++    } else if (kind == prim::ListConstruct || kind == prim::TupleConstruct) {
++      if (free && kind == prim::ListConstruct && std::all_of(in.begin(), in.end(), [](const Known& k) { return k.what == Known::Value; })) {
++        c10::impl::GenericList l(n->output()->type()->expectRef<c10::ListType>().getElementType());
++        for (const Known& k : in) l.push_back(k.value);
++        out.push_back(value(l));
++      } else {
++        Known k;
++        k.what = Known::List, k.list = in;
++        for (Known& e : k.list) e.fresh = false;
++        out.push_back(k);
++      }
++    } else if (kind == prim::ListUnpack || kind == prim::TupleUnpack) {
++      if (in[0].what == Known::List) out = in[0].list;
++      else if (kind == prim::ListUnpack)
++        for (const auto& v : in[0].value.toListRef()) out.push_back(value(v));
++      else
++        for (const auto& v : in[0].value.toTupleRef().elements()) out.push_back(value(v));
++    } else if (kind == prim::If) {
++      if (!free) no("a branch that depends on the inputs");
++      const torch::jit::Block& way = *n->blocks()[in[0].value.toBool() ? 0 : 1];
++      read(way, env);
++      for (const torch::jit::Value* v : way.outputs()) out.push_back(env.at(v)), out.back().fresh = false;
++    } else if (free && std::none_of(in.begin(), in.end(), [](const Known& k) { return k.what == Known::List; })) {
++      if (n->maybeSchema() && n->maybeSchema()->is_mutable()) no("a change of its own parameters");
++      std::vector<torch::jit::IValue> args;
++      for (const Known& k : in) args.push_back(k.value);
++      out = carryOut(*n, args);
++    } else {
++      std::string name = kind.toUnqualString();
++      if (!kind.is_aten() || !n->maybeSchema()) no(std::string("the operation ") + kind.toDisplayString());
++      if (n->maybeSchema()->is_mutable()) { // in place: the same as an ordinary operation if nobody else looks at the tensor
++        if (in.empty() || !in[0].fresh || n->input(0)->uses().size() != 1 || name.back() != '_') no("an operation in place: " + name);
++        name.pop_back();
++        if (name == "requires_grad" || name == "detach" || name == "copy" || name == "fill" || name == "zero") no("an operation in place: " + name + "_");
++      }
++      if (moves.count(name)) {
++        if (!depends(in[0])) no("an operation that takes only a shape from the inputs: " + name);
++        std::vector<torch::jit::IValue> args;
++        const Known&                    first = in[0].what == Known::List ? *std::find_if(in[0].list.begin(), in[0].list.end(), depends) : in[0];
++        for (const Known& k : in) {
++          if (k.what != Known::List) {
++            args.push_back(k.what == Known::Numbers ? torch::jit::IValue(k.at) : k.value);
++            continue;
++          }
++          std::vector<torch::Tensor> all;
++          for (const Known& e : k.list) {
++            if (e.what == Known::List || (e.what == Known::Value && !e.value.isTensor()) || typeOf(e) != typeOf(first)) no("a list with different types");
++            all.push_back(placesOf(e));
++          }
++          args.push_back(all);
++        }
++        for (const Known& k : carryOut(*n, args)) {
++          if (k.value.isTensor()) out.push_back(numbers(k.value.toTensor(), first.single, false));
++          else if (k.value.isTensorList()) {
++            Known l;
++            l.what = Known::List;
++            for (const torch::Tensor& t : k.value.toTensorVector()) l.list.push_back(numbers(t, first.single, false));
++            out.push_back(l);
++          } else out.push_back(k);
++        }
++      } else if (name == "to" || name == "type_as") {
++        std::vector<torch::jit::IValue> args;
++        for (const Known& k : in) args.push_back(k.what == Known::Numbers ? torch::jit::IValue(torch::zeros(k.at.sizes(), typeOf(k))) : k.value);
++        const auto type = in[0].what == Known::Numbers ? carryOut(*n, args)[0].value.toTensor().scalar_type() : torch::kInt;
++        if (type != torch::kFloat && type != torch::kDouble) no("a change into a type with neither 32 nor 64 bits");
++        out.push_back(inType(in[0], type == torch::kFloat)), out.back().fresh = false;
++      } else {
++        out.push_back(elementwise(name, *n, in));
++      }
++    }
++    if (out.size() != n->outputs().size()) no(std::string("the operation ") + kind.toDisplayString());
++    for (std::size_t i = 0; i < out.size(); ++i) env[n->outputs()[i]] = out[i];
++  }
++}
++inline void PlainModel::shorten() { // without operations that no output needs
++  std::vector<char> needed(nPlaces_, 0);
++  for (int o : out_) needed[o] = 1;
++  std::vector<Op> kept;
++  for (auto o = list_.rbegin(); o != list_.rend(); ++o) {
++    const int n = o->what == Do::Dense ? layers_[o->b].rows : 1, m = o->what == Do::Dense ? layers_[o->b].columns : 1;
++    if (std::none_of(needed.begin() + o->out, needed.begin() + o->out + n, [](char c) { return c != 0; })) continue;
++    std::fill_n(needed.begin() + o->a, m, 1);
++    if (o->what != Do::Dense && o->b >= 0) needed[o->b] = 1;
++    kept.push_back(*o);
++  }
++  std::reverse(kept.begin(), kept.end());
++  list_ = kept;
++}
++inline PlainModel::PlainModel(const torch::jit::Module& model, int64_t nIn) : nIn_(int(nIn)) {
++  torch::NoGradGuard noDerivatives;
++  try {
++    const auto graph = model.get_method("forward").graph()->copy();
++    torch::jit::Inline(*graph);
++    if (graph->inputs().size() != 2) no("more than one input");
++    Env env;
++    env[graph->inputs()[0]] = value(model._ivalue());
++    env[graph->inputs()[1]] = numbers(torch::arange(nIn, torch::kInt64).view({ 1, nIn }), true, false);
++    nPlaces_ = nIn_;
++    read(*graph->block(), env);
++    if (graph->outputs().size() != 1) no("more than one result");
++    const Known& result = env.at(graph->outputs()[0]);
++    if (result.what != Known::Numbers || result.at.dim() != 2 || result.at.size(0) != 1 || !result.single) no("a result that isn't a tensor of 1 x N numbers with 32 bits");
++    out_.assign(result.at.data_ptr<int64_t>(), result.at.data_ptr<int64_t>() + result.at.numel());
++    shorten();
++  } catch (const c10::Error& e) {
++    no(std::string("LibTorch: ") + e.what_without_backtrace());
++  }
++}
++
++// ------------------------------------------------------------------------------------------------------------------- the comparison
++// LibTorch's outputs y and derivatives d at x: the same as those of m, apart from rounding? If not, what differs. The rounding errors depend on the model and on x: they are
++// a few last digits of all that is added up, and as large as the change of the results if the inputs change in their last digits or if 64 bits are used.
++inline std::string differs(const PlainModel& m, unsigned nIn, const float* x, const float* y, const float* d) {
++  const unsigned      n = m.outputs(), all = n * (nIn + 1);
++  std::vector<float>  at(x, x + nIn);
++  std::vector<double> own(all), near(all), fine(all), size(all), noise(all, 0.0);
++  m.calculate(x, own.data(), own.data() + n);
++  m.calculate<true, true>(x, size.data(), size.data() + n);
++  const auto look = [&] {
++    m.calculate(at.data(), near.data(), near.data() + n), m.calculate<true>(at.data(), fine.data(), fine.data() + n);
++    for (unsigned k = 0; k < all; ++k)
++      for (const double v : { near[k], fine[k] })
++        if (std::isfinite(v) && std::isfinite(own[k])) noise[k] = std::max(noise[k], std::abs(v - own[k]));
++  };
++  look();
++  for (unsigned way = 0; way < 8; ++way) {
++    for (unsigned i = 0; i < nIn; ++i) at[i] = x[i] + (((i + 1) * (way + 1) * 0x9E3779B1u >> 15 & 1) == way % 2 ? 2.5e-7f : -2.5e-7f) * std::max(std::abs(x[i]), 1e-30f);
++    look();
++  }
++  for (unsigned k = 0; k < all; ++k) {
++    const double a = own[k], b = k < n ? y[k] : d[k - n], rounding = 16 * noise[k] + (k < n ? 1e-6 : 4e-6) * size[k];
++    if (a == b || (a != a && b != b) || (std::isfinite(a) && std::isfinite(b) && !(std::abs(a - b) > rounding))) continue;
++    const auto digits = [](double v) {
++      char s[32];
++      std::snprintf(s, sizeof s, "%.9g", v);
++      return std::string(s);
++    };
++    std::string s = k < n ? "output " + std::to_string(k) : "derivative of output " + std::to_string((k - n) / nIn) + " by input " + std::to_string((k - n) % nIn);
++    s += ": " + digits(a) + " instead of LibTorch's " + digits(b) + ", inputs";
++    for (unsigned i = 0; i < nIn; ++i) s += " " + digits(x[i]);
++    return s;
++  }
++  return "";
++}
++// Where to compare before the first use: x, zeros, other signs, points around x and points with any size of numbers
++inline std::vector<std::vector<float>> pointsAround(const std::vector<float>& x, unsigned random = 200) {
++  std::vector<std::vector<float>> p { x, std::vector<float>(x.size(), 0.0f) };
++  for (std::size_t i = 0; i < x.size(); ++i) p.push_back(x), p.back()[i] = 0, p.push_back(x), p.back()[i] = -x[i];
++  uint64_t   r = 88172645463325252ULL;
++  const auto next = [&r] { return r ^= r << 13, r ^= r >> 7, r ^= r << 17, double(r >> 11) / 9007199254740992.0; };
++  for (unsigned k = 0; k < random; ++k) {
++    std::vector<float> q = x;
++    const double       width = std::pow(10.0, -4 + 5 * next());
++    for (float& v : q)
++      if (k % 2) v = float((next() < 0.5 ? -1 : 1) * std::pow(10.0, -3 + 7 * next()));
++      else v = float(v * (1 + width * (2 * next() - 1)));
++    p.push_back(q);
++  }
++  return p;
++}
++
++}
++}
++}
++#endif
+--- a/src/pytorch/PytorchModel.cpp
++++ b/src/pytorch/PytorchModel.cpp
+@@ -24,12 +24,16 @@
+ #include "core/PlumedMain.h"
+ #include "function/Function.h"
+ #include "function/ActionRegister.h"
++#include "PlainModel.h"
+ 
+ #include <torch/torch.h>
+ #include <torch/script.h>
++#include <torch/csrc/jit/runtime/graph_executor.h>
+ 
+ #include <fstream>
+ #include <cmath>
++#include <cstdlib>
++#include <memory>
+ 
+ using namespace std;
+ 
+@@ -68,6 +72,31 @@
+   unsigned _n_in;
+   unsigned _n_out;
+   torch::jit::script::Module _model;
++  // gmx5x: a model of simple operations doesn't need LibTorch in every step (PlainModel.h).
++  // Before the first use both ways are compared at some 200 points. If they differ, or if the
++  // model has another operation, LibTorch goes on. Every 10,000th step is compared, too.
++  // GMX5X_PLUMED_MODEL=0: LibTorch in every step; 1: default; 2: compared in every step (a test)
++  std::unique_ptr<PlainModel> _plain;
++  int  _wanted;
++  long _calls = 0;
++  template<class T> void withTorch(const std::vector<float>& x, std::vector<T>& y, std::vector<T>& d); // y[_n_out], d[_n_out][_n_in]
++  std::string compared(const std::vector<float>& x) { // what differs from LibTorch
++    // without its optimizer, which takes other formulas from the second call on: where the
++    // derivative of softplus is small, it then loses three digits
++    torch::jit::GraphOptimizerEnabledGuard ordinary(false);
++    std::vector<float> y, d(_n_out*_n_in);
++    std::string first;
++    // on a kink the last digit decides about the derivative; then there is no difference next to it
++    for(const float way : {0.0f,1e-4f,-1e-4f}) {
++      std::vector<float> at=x;
++      for(unsigned i=0; i<_n_in; i++) at[i]+=way*(1+0.37f*i)*x[i];
++      withTorch(at,y,d);
++      const std::string here=differs(*_plain,_n_in,at.data(),y.data(),d.data());
++      if(here.empty()) return "";
++      if(first.empty()) first=here;
++    }
++    return first;
++  }
+ 
+ public:
+   explicit PytorchModel(const ActionOptions&);
+@@ -152,14 +181,60 @@
+   log<<plumed.cite("Bonati, Rizzi and Parrinello, J. Phys. Chem. Lett. 11, 2998-3004 (2020)");
+   log.printf("\n");
+ 
++  const char* set=std::getenv("GMX5X_PLUMED_MODEL");
++  _wanted=set?std::atoi(set):1;
++  if(_wanted!=0) {
++    try {
++      _plain.reset(new PlainModel(_model,_n_in));
++      if(_plain->outputs()!=_n_out) throw std::runtime_error("another number of outputs");
++      log<<"  "<<_plain->operations()<<" operations, calculated without LibTorch\n";
++    } catch(const std::exception& e) {
++      _plain.reset();
++      log<<"  calculated by LibTorch in every step, because of "<<e.what()<<"\n";
++    }
++  }
+ }
+ 
+ void PytorchModel::calculate() {
+ 
+   //retrieve arguments
+   vector<float> current_S(_n_in);
++  vector<double> cvs(_n_out), der(_n_out*_n_in);
+   for(unsigned i=0; i<_n_in; i++)
+     current_S[i]=getArgument(i);
++  if(_plain && _calls==0) {
++    std::string other;
++    const auto points=pointsAround(current_S);
++    for(const auto& x : points) {
++      if(other.empty()) other=compared(x);
++    }
++    if(other.empty()) log<<"  "<<getLabel()<<": the same as LibTorch at "<<points.size()<<" points\n";
++    else {
++      log<<"WARNING: "<<getLabel()<<" is calculated by LibTorch in every step, because the other way gives "<<other<<"\n";
++      _plain.reset();
++    }
++    log.flush();
++  }
++  if(_plain) {
++    if(_calls>0 && (_wanted==2 || _calls%10000==0)) {
++      const std::string other=compared(current_S);
++      if(!other.empty()) plumed_merror(getLabel()+" gives "+other+". GMX5X_PLUMED_MODEL=0 leaves all to LibTorch");
++    }
++    _plain->calculate(current_S.data(),cvs.data(),der.data());
++  } else {
++    withTorch(current_S,cvs,der);
++  }
++  _calls++;
++  for(unsigned j=0; j<_n_out; j++) {
++    Value* v=getPntrToComponent(int(j));
++    v->set(cvs[j]);
++    for(unsigned i=0; i<_n_in; i++)
++      setDerivative(v,i,der[j*_n_in+i]);
++  }
++}
++
++template<class T>
++void PytorchModel::withTorch(const std::vector<float>& current_S, std::vector<T>& cvs, std::vector<T>& all) {
+   //convert to tensor
+   torch::Tensor input_S = torch::tensor(current_S).view({1,_n_in});
+   input_S.set_requires_grad(true);
+@@ -168,12 +243,8 @@
+   inputs.push_back( input_S );
+   //calculate output
+   torch::Tensor output = _model.forward( inputs ).toTensor();
+-  //set CV values
+-  vector<float> cvs = this->tensor_to_vector (output);
+-  for(unsigned j=0; j<_n_out; j++) {
+-    string name_comp = "node-"+std::to_string(j);
+-    getPntrToComponent(name_comp)->set(cvs[j]);
+-  }
++  const vector<float> values = this->tensor_to_vector (output);
++  cvs.assign(values.begin(),values.end());
+   //derivatives
+   for(unsigned j=0; j<_n_out; j++) {
+     // expand dim to have shape (1,_n_out)
+@@ -190,10 +261,7 @@
+     //convert to vector
+     vector<float> der = this->tensor_to_vector ( grad );
+ 
+-    string name_comp = "node-"+std::to_string(j);
+-    //set derivatives of component j
+-    for(unsigned i=0; i<_n_in; i++)
+-      setDerivative( getPntrToComponent(name_comp),i, der[i] );
++    std::copy(der.begin(),der.end(),all.begin()+j*_n_in);
+   }
+ }
+ }

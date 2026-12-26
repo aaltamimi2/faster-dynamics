@@ -5,9 +5,12 @@
 // A block has 256 threads and room for 512 beads with a mass and 256 sites. Constraints that share beads have to fit into one warp: up to 32 of them, and 32 beads.
 // If a whole molecule is too much, the parts that constraints and sites tie together are tried one by one, and its terms get a launch of their own; then the
 // constraints without their sites. What is left are networks of more than 32 coupled constraints. They are cut into patches for a launch in front of the update.
+// Restraints of positions ride with the beads that they hold. A bead that nothing else ties gets a place in a block for that.
+// Few terms don't ride if there is a launch for terms anyway, see the second planMotion().
 //
 // For tests: GMX5X_CONSTRAINT_PATCH=N (8 to 512) makes patches of N constraints, sends networks of more than N / 2 there, and gives no block more than 4 N beads;
-// GMX5X_SITES=apart lets no molecule with sites ride, GMX5X_TERMS=apart no bonded term.
+// GMX5X_SITES=apart lets no molecule with sites ride, GMX5X_TERMS=apart no bonded term, GMX5X_TERMS=ride all that can,
+// GMX5X_RESTRAINTS=apart no restraint.
 #ifndef GMX5X_KIRA_V79_MOTION_HPP
 #define GMX5X_KIRA_V79_MOTION_HPP
 
@@ -33,6 +36,7 @@ constexpr int kCouplingPlaces = 4;                                   // of a pat
 constexpr int kMaxBeadConstraints = 12;
 constexpr int kLaneCouplings = 6, kLaneEntries = 10;                 // in a warp: of a constraint with others, of a bead with constraints
 constexpr int kMostBundles = 64;                                     // bonded terms of a block, 32 of one kind each
+constexpr int kFewBundles = 256;                                     // of a system: so many have a warp each at the same time on every card
 constexpr float kBlockForce = 1048576.0f;                            // blocks add forces as integers of 2^-11 kJ/(mol nm), so a sum reaches to 2^20
 
 // ------------------------------------------------------------------------------------------------------- bonded terms
@@ -42,10 +46,12 @@ struct TermBundle // of the launch: rows of one kind for one warp
 };
 struct alignas(16) TermRow // of a term that rides
 {
-    uint16_t a[4];   // places of its beads in the block
-    int32_t  type;   // kind * 2^24 + number of its parameters, -1: no term
-    float    charge; // of pairs
+    uint16_t a[4]; // places of its beads in the block, the first one + 1024 * kind
+    float    p[6]; // its numbers; of a pair: c6, c12 and the product of the charges
 };
+constexpr int     kNoTerm = 63; // kind of a lane that has none
+constexpr TermRow kEmptyRow{ { uint16_t(kNoTerm << 10), 0, 0, 0 }, { 0, 0, 0, 0, 0, 0 } };
+static_assert(kKinds <= kNoTerm && kAllPlaces <= 1024, "6 and 10 bits");
 inline float pairCharge(const System& s, Kind k, const Term& t) // epsfac fudge qi qj of a pair, 0 for other terms
 {
     if (k != Kind::Pair14 && k != Kind::Pair14Charges) return 0.0f;
@@ -53,11 +59,27 @@ inline float pairCharge(const System& s, Kind k, const Term& t) // epsfac fudge 
     const auto  c = [&](int a) { return s.charge.empty() ? 0.0 : double(s.charge[std::size_t(t.a[std::size_t(a)])]); };
     return float(k == Kind::Pair14 ? s.el.epsfac * s.el.fudgeQQ * c(0) * c(1) : s.el.epsfac * double(q[0]) * double(q[1]) * double(q[2]));
 }
+inline TermRow termRow(const System& s, Kind k, const Term& t) // without the places of its beads
+{
+    const auto& q = s.types[std::size_t(t.type)].p;
+    const auto  c = std::size_t(k == Kind::Pair14Charges ? 3 : 0); // behind fqq, qi, qj
+    TermRow     r{ { uint16_t(int(k) << 10), 0, 0, 0 }, { q[c], q[c + 1], q[2], q[3], q[4], q[5] } };
+    if (k == Kind::Pair14 || k == Kind::Pair14Charges) r.p[2] = pairCharge(s, k, t);
+    return r;
+}
 inline void checkTerm(const System& s, Kind k, const Term& t)
 {
     demand(t.type >= 0 && t.type < int(s.types.size()) && s.types[std::size_t(t.type)].kind == k, "bonded", "a term with parameters of another kind");
     for (int a = 0; a < beadsOf(k); ++a) demand(t.a[std::size_t(a)] >= 0 && t.a[std::size_t(a)] < s.size(), "bonded", "a term with a bead number out of range");
 }
+
+struct alignas(16) Tether // restraint of the position of a bead. The reference is x0 + frac of the box vectors, see Kind, and all restraints that ride have one of the two in common
+{
+    float own[3]{};
+    int   kind = -1; // of Kind; -1: none
+    float p[3]{};    // the numbers between x0 and frac: force constants, or geometry, radius and force constant of a flat bottom
+    float none = 0.0f;
+};
 
 // -------------------------------------------------------------------------------------------------------------- sites
 struct SiteRow // of the launches
@@ -73,7 +95,7 @@ struct alignas(16) BlockSite // that rides
     int32_t  first;                      // more than four parents: all of them start here in MotionPlan::where and ::weights
     float    p[3];                       // SiteN with up to four parents: weights of the second to the fourth
 };
-static_assert(sizeof(BlockSite) == 32 && sizeof(TermRow) == 16, "read as a whole");
+static_assert(sizeof(BlockSite) == 32 && sizeof(TermRow) == 32 && sizeof(Tether) == 32, "read as a whole");
 struct Site
 {
     SiteRow            row;
@@ -196,13 +218,15 @@ struct alignas(16) BlockHead
     int firstRow, nRows, levels; // sites, and the highest of their levels
     int firstBundle, nBundles;   // bonded terms, 32 rows each; warp w does the bundles w, w + 8, ... of the block
     int curved;                  // its nonlinear sites
-    int unused;
+    int firstTether;             // restraints of positions, one row for each bead with a mass; -1: none
 };
 namespace lane // LaneRow::bits
 {
 constexpr int      kSecond = 5, kTriangle = 10, kEntries = 16;                   // from bit 0 and 5: lanes of the two beads; of each coupling: inside a triangle; entries in `list`
 constexpr int      kMostCouplings = 20, kMostEntries = 23;                       // these and the next two are the same in the whole warp
 constexpr uint32_t kTriangles = 1u << 27, kConstraints = 1u << 28;               // there are some
+constexpr uint32_t kRigid = 1u << 29;                                            // this constraint belongs to a triangle by itself: its couplings are the next side and the last one
+constexpr uint32_t kRigids = 1u << 30, kSweeps = 1u << 31;                       // the warp has such ones, and coupled ones that aren't
 } // namespace lane
 struct alignas(16) LaneRow // of a thread: its constraint, and the constraints of its first bead
 {
@@ -258,14 +282,17 @@ struct MotionPlan
     std::vector<uint16_t>  where;         // places and weights of the parents of sites with more than four
     std::vector<float>     weights;
     std::vector<TermRow>   terms;         // [32 * bundles]
+    std::vector<Tether>    tethers;       // [kPlaces * blocks with restraints]
+    std::array<float, 3>   common{};      // the half of the reference that is the same for all of them
+    bool                   scaled = false; // that is x0, so what they have of their own are fractions of the box vectors
     int                    pushes  = 0;   // the most forces that a bead gets from terms and sites of its block
-    int                    nRiding = 0;   // bonded terms
+    int                    nRiding = 0, nTethers = 0; // bonded terms, and how many of them are restraints of positions
     std::vector<char>      rides[kKinds]; // terms of each kind that ride; empty if none of this kind does
     SitePlan               sites;         // for launches
     NetworkPlan            networks;
     int                    held = 0;      // constraints
 };
-inline MotionPlan planMotion(const System& s)
+inline MotionPlan planMotion(const System& s, bool withTerms) // false: no bonded term rides, no restraint either
 {
     struct Held
     {
@@ -300,23 +327,39 @@ inline MotionPlan planMotion(const System& s)
     {
         int kind, n;
     };
-    std::vector<Which> bonded; // terms between beads, kind by kind; a restraint of a single bead needs its place, not a distance
+    std::vector<Which> bonded, restraints; // terms between beads, kind by kind; restraints of single beads
     const auto         apart = [](const char* name) { const char* v = std::getenv(name); return v && std::string(v) == "apart"; };
     int                bundles = 0;
-    if (!apart("GMX5X_TERMS") && s.types.size() < (std::size_t(1) << 24))
+    if (withTerms)
         for (int k = 0; k < kKinds; ++k)
         {
-            if (!isTerm(Kind(k)) || beadsOf(Kind(k)) == 1) continue;
-            for (std::size_t m = 0; m < s.of(Kind(k)).size(); ++m) checkTerm(s, Kind(k), s.of(Kind(k))[m]), bonded.push_back({ k, int(m) });
-            bundles += int((s.of(Kind(k)).size() + 31) / 32);
+            const bool single = beadsOf(Kind(k)) == 1;
+            if (!isTerm(Kind(k)) || (single && apart("GMX5X_RESTRAINTS"))) continue;
+            for (std::size_t m = 0; m < s.of(Kind(k)).size(); ++m) checkTerm(s, Kind(k), s.of(Kind(k))[m]), (single ? restraints : bonded).push_back({ k, int(m) });
+            if (!single) bundles += int((s.of(Kind(k)).size() + 31) / 32);
         }
-    const auto termOf = [&](int b) -> const Term& { return s.of(Kind(bonded[std::size_t(b)].kind))[std::size_t(bonded[std::size_t(b)].n)]; };
-    if (held.empty() && found.groups.empty() && bonded.empty()) return out;
+    const auto termAt = [&](Which w) -> const Term& { return s.of(Kind(w.kind))[std::size_t(w.n)]; };
+    const auto termOf = [&](int b) -> const Term& { return termAt(bonded[std::size_t(b)]); };
+    // Restraints that can ride: of beads with a mass, one for each, with the common half. With refcoord-scaling = no or all these are all of them, with com if there is one centre.
+    std::vector<int> tetherOf(n, -1);
+    const auto       half = [&](Which w, bool fractions) {
+        const auto&       p = s.types[std::size_t(termAt(w).type)].p;
+        const std::size_t c = fractions ? 6 : 0;
+        return std::array<float, 3>{ p[c], p[c + 1], p[c + 2] };
+    };
+    if (!restraints.empty())
+    {
+        const auto alike = [&](bool fractions) { return std::count_if(restraints.begin(), restraints.end(), [&](Which w) { return half(w, fractions) == half(restraints[0], fractions); }); };
+        out.scaled = alike(false) > alike(true), out.common = half(restraints[0], !out.scaled);
+        for (std::size_t m = 0; m < restraints.size(); ++m)
+            if (const std::size_t b = std::size_t(termAt(restraints[m]).a[0]); s.mass[b] > 0.0f && tetherOf[b] < 0 && half(restraints[m], !out.scaled) == out.common) tetherOf[b] = int(m);
+    }
+    if (held.empty() && found.groups.empty() && bonded.empty() && restraints.empty()) return out;
     demand(held.empty() || (order >= 1 && order <= 12 && iter >= 0 && iter <= 8), "lincs", "lincs-order has to be 1 to 12 and lincs-iter 0 to 8");
     const char*       test    = std::getenv("GMX5X_CONSTRAINT_PATCH");
     const std::size_t inPatch = std::size_t(test ? std::min(std::max(std::atoi(test), 8), kNetworkBlock) : kNetworkBlock), inWarp = std::min(inPatch / 2, std::size_t(32));
     const int         beadsInBlock = int(std::min(4 * inPatch, std::size_t(kPlaces)));
-    const int         together = std::min(std::max((bundles / 128 + 7) / 8 * 8, 16), kMostBundles); // of several molecules: large systems fill their blocks, small ones use more of the card
+    const int         together = std::min(std::max((bundles / 128 + 7) / 8 * 8, 8), kMostBundles); // of several molecules: large systems fill their blocks, small ones use more of the card
 
     // ---- constraints of every bead, and constraints that share a bead
     std::vector<int> start(n + 1, 0);
@@ -351,6 +394,7 @@ inline MotionPlan planMotion(const System& s)
     {
         std::vector<int> beads, cons;
         bool             fits;
+        bool             rigid = false, quick = false; // a triangle by itself; that or a single constraint
     };
     std::vector<Cluster> clusters;
     std::vector<int>     clusterOf(n, -1);
@@ -372,6 +416,12 @@ inline MotionPlan planMotion(const System& s)
         }
         c.fits = c.fits && c.cons.size() <= inWarp && c.beads.size() <= 32;
         std::sort(c.beads.begin(), c.beads.end()), std::sort(c.cons.begin(), c.cons.end());
+        c.rigid = c.beads.size() == 3 && c.cons.size() == 3;
+        for (int q : c.cons) c.rigid = c.rigid && coupled[std::size_t(q)].size() == 2 && coupled[std::size_t(q)][0].triangle && coupled[std::size_t(q)][1].triangle; // not the same constraint twice
+        c.quick = c.rigid || c.cons.size() == 1;
+        if (c.rigid)
+            for (int m = 0; m < 3; ++m) // the next side first
+                if (std::vector<Coupling>& q = coupled[std::size_t(c.cons[std::size_t(m)])]; q[0].c != c.cons[std::size_t((m + 1) % 3)]) std::swap(q[0], q[1]);
         clusters.push_back(std::move(c));
     }
 
@@ -401,11 +451,13 @@ inline MotionPlan planMotion(const System& s)
         for (int c : f.clusters)
         {
             const int   width = int(std::max(clusters[std::size_t(c)].beads.size(), clusters[std::size_t(c)].cons.size()));
-            std::size_t w     = 0;
-            while (w < to.lanes.size() && to.lanes[w] + width > 32) ++w;
-            if (w == to.lanes.size()) return false;
-            if (seats) seats->push_back({ c, int(w), to.lanes[w] });
-            to.lanes[w] += width;
+            const int   last  = int(to.lanes.size()) - 1;
+            int         k     = 0; // triangles and single constraints from behind, so that they don't wait in a warp for others that take longer
+            const auto  warp  = [&]() { return std::size_t(clusters[std::size_t(c)].quick ? last - k : k); };
+            while (k <= last && to.lanes[warp()] + width > 32) ++k;
+            if (k > last) return false;
+            if (seats) seats->push_back({ c, int(warp()), to.lanes[warp()] });
+            to.lanes[warp()] += width;
         }
         return true;
     };
@@ -424,7 +476,7 @@ inline MotionPlan planMotion(const System& s)
         }
     }
     // Families that hang together by constraints and sites, or by bonded terms as well. Beads that nothing ties to another one have none.
-    const auto gather = [&](bool withTerms, std::vector<Family>& families, std::vector<int>& familyOf) {
+    const auto gather = [&](bool byTerms, std::vector<Family>& families, std::vector<int>& familyOf) {
         std::vector<int>  root(n);
         std::vector<char> in(n, 0);
         std::iota(root.begin(), root.end(), 0);
@@ -434,7 +486,7 @@ inline MotionPlan planMotion(const System& s)
         for (const std::vector<int>& group : found.groups)
             for (int k : group)
                 for (int q : found.all[std::size_t(k)].parents) join(anchor[std::size_t(found.all[std::size_t(k)].bead)], anchor[std::size_t(q)]);
-        for (std::size_t b = 0; withTerms && b < bonded.size(); ++b)
+        for (std::size_t b = 0; byTerms && b < bonded.size(); ++b)
             for (int a = 1; a < beadsOf(Kind(bonded[b].kind)); ++a) join(anchor[std::size_t(termOf(int(b)).a[0])], anchor[std::size_t(termOf(int(b)).a[std::size_t(a)])]);
         const auto family = [&](int bead) -> Family& {
             int& f = familyOf[std::size_t(find(bead))]; // of the smallest bead, which is the first one below, too
@@ -449,7 +501,7 @@ inline MotionPlan planMotion(const System& s)
             Family& q = family(anchor[std::size_t(found.all[std::size_t(found.groups[g][0])].bead)]);
             q.groups.push_back(int(g)), q.sites += int(found.groups[g].size());
         }
-        for (std::size_t b = 0; withTerms && b < bonded.size(); ++b) family(anchor[std::size_t(termOf(int(b)).a[0])]).terms.push_back(int(b));
+        for (std::size_t b = 0; byTerms && b < bonded.size(); ++b) family(anchor[std::size_t(termOf(int(b)).a[0])]).terms.push_back(int(b));
         for (Family& q : families)
         {
             Load alone;
@@ -468,7 +520,7 @@ inline MotionPlan planMotion(const System& s)
     std::vector<Seat> seats;
     const auto        close = [&]() {
         if (block.beads.empty()) return;
-        BlockHead         h{ -1, int(out.rows.size()), 0, 0, int(out.terms.size() / 32), 0, 0, 0 };
+        BlockHead         h{ -1, int(out.rows.size()), 0, 0, int(out.terms.size() / 32), 0, 0, -1 };
         const std::size_t first = out.beadInput.size();
         out.beadInput.resize(first + std::size_t(kAllPlaces), -1);
         const auto sit = [&](int bead, int place) { out.beadInput[first + std::size_t(place)] = bead, placeOf[std::size_t(bead)] = place; };
@@ -493,6 +545,7 @@ inline MotionPlan planMotion(const System& s)
                     int e = 0;
                     for (const Coupling& o : coupled[std::size_t(q)]) r.mass[e] = o.mass, r.coupled |= uint32_t(laneOf[std::size_t(o.c)]) << 5 * e, r.bits |= uint32_t(o.triangle) << (lane::kTriangle + e), ++e;
                     for (; e < kLaneCouplings; ++e) r.coupled |= uint32_t(l) << 5 * e; // itself with weight 0, so that nothing comes from other molecules
+                    if (c.rigid) r.bits |= lane::kRigid;
                 }
                 for (int b : c.beads)
                 {
@@ -507,10 +560,12 @@ inline MotionPlan planMotion(const System& s)
                 uint32_t couplings = 0, entries = 0, some = 0;
                 for (int l = 32 * w; l < 32 * w + 32; ++l)
                 {
+                    const bool rigid = lanes[l].bits & lane::kRigid;
                     if (lanes[l].sqrtmu > 0.0f) some |= lane::kConstraints;
-                    for (uint32_t e = 0; e < uint32_t(kLaneCouplings); ++e)
-                        if (lanes[l].mass[e] != 0.0f) couplings = std::max(couplings, e + 1);
-                    if (lanes[l].bits >> lane::kTriangle & 63u) some |= lane::kTriangles;
+                    if (rigid) some |= lane::kRigids, couplings = std::max(couplings, 2u);
+                    for (uint32_t e = 0; !rigid && e < uint32_t(kLaneCouplings); ++e)
+                        if (lanes[l].mass[e] != 0.0f) some |= lane::kSweeps, couplings = std::max(couplings, e + 1);
+                    if (!rigid && lanes[l].bits >> lane::kTriangle & 63u) some |= lane::kTriangles;
                     entries = std::max(entries, lanes[l].bits >> lane::kEntries & 15u);
                 }
                 for (int l = 32 * w; l < 32 * w + 32; ++l) lanes[l].bits |= couplings << lane::kMostCouplings | entries << lane::kMostEntries | some;
@@ -551,25 +606,39 @@ inline MotionPlan planMotion(const System& s)
             out.rows.push_back(r), h.levels = std::max(h.levels, v.level), h.curved += isNonlinear(Kind(v.row.kind));
         }
         h.nRows = int(sites.size());
+        const auto rides = [&](int kind, int number) {
+            std::vector<char>& all = out.rides[kind];
+            if (all.empty()) all.resize(s.of(Kind(kind)).size(), 0);
+            all[std::size_t(number)] = 1, ++out.nRiding;
+        };
         std::sort(block.terms.begin(), block.terms.end());
         for (std::size_t k = 0; k < block.terms.size(); ++k)
         {
             const Which& w    = bonded[std::size_t(block.terms[k])];
             const Term&  t    = termOf(block.terms[k]);
-            if (k > 0 && bonded[std::size_t(block.terms[k - 1])].kind != w.kind) out.terms.resize((out.terms.size() + 31) / 32 * 32, TermRow{ { 0, 0, 0, 0 }, -1, 0.0f });
-            TermRow r{ { 0, 0, 0, 0 }, w.kind << 24 | t.type, pairCharge(s, Kind(w.kind), t) };
+            if (k > 0 && bonded[std::size_t(block.terms[k - 1])].kind != w.kind) out.terms.resize((out.terms.size() + 31) / 32 * 32, kEmptyRow);
+            TermRow r = termRow(s, Kind(w.kind), t);
             for (int a = 0; a < beadsOf(Kind(w.kind)); ++a)
             {
                 const int q = placeOf[std::size_t(t.a[std::size_t(a)])];
-                r.a[a] = uint16_t(q), ++pushes[std::size_t(q)];
+                r.a[a] = uint16_t(r.a[a] + q), ++pushes[std::size_t(q)];
             }
             out.terms.push_back(r);
-            std::vector<char>& rides = out.rides[w.kind];
-            if (rides.empty()) rides.resize(s.of(Kind(w.kind)).size(), 0);
-            rides[std::size_t(w.n)] = 1, ++out.nRiding;
+            rides(w.kind, w.n);
         }
-        out.terms.resize((out.terms.size() + 31) / 32 * 32, TermRow{ { 0, 0, 0, 0 }, -1, 0.0f });
+        out.terms.resize((out.terms.size() + 31) / 32 * 32, kEmptyRow);
         h.nBundles = int(out.terms.size() / 32) - h.firstBundle;
+        for (int b : block.beads)
+        {
+            const int m = tetherOf[std::size_t(b)], q = placeOf[std::size_t(b)];
+            if (m < 0) continue;
+            if (h.firstTether < 0) h.firstTether = int(out.tethers.size()), out.tethers.resize(out.tethers.size() + std::size_t(kPlaces), Tether{});
+            const Which w   = restraints[std::size_t(m)];
+            const auto& p   = s.types[std::size_t(termAt(w).type)].p;
+            const auto  own = half(w, out.scaled);
+            out.tethers[std::size_t(h.firstTether + q)] = { { own[0], own[1], own[2] }, w.kind, { p[3], p[4], p[5] }, 0.0f };
+            rides(w.kind, w.n), ++out.nTethers, ++pushes[std::size_t(q)];
+        }
         out.pushes = std::max(out.pushes, *std::max_element(pushes.begin(), pushes.end()));
         out.blocks.push_back(h);
         block = Family{}, load = Load{}, seats.clear();
@@ -608,6 +677,7 @@ inline MotionPlan planMotion(const System& s)
             walk(int(b), once, 1), walk(once.back(), piece, 2); // starts at an end, so neighbours in the list are neighbours in the network
             pieceStart.push_back(int(piece.size()));
         }
+        else if (tetherOf[b] >= 0) put({ { int(b) }, {}, {}, {}, 0, true });
     }
     close();
     const int         riding = int(ordered.size());
@@ -720,6 +790,19 @@ inline MotionPlan planMotion(const System& s)
         from = to;
     }
     return out;
+}
+// Terms of molecules that are too large, restraints that can't ride and the sums over pull groups need a launch in front of the update. Where there is one, few terms add nothing to
+// its time, because each bundle has a warp for itself, while the blocks of the update would work on them one after the other. So then all of them stay in that launch.
+inline MotionPlan planMotion(const System& s)
+{
+    const char*       test  = std::getenv("GMX5X_TERMS");
+    const std::string terms = test ? test : "";
+    MotionPlan        plan  = planMotion(s, terms != "apart");
+    std::size_t       all = 0, bundles = 0;
+    for (int k = 0; k < kKinds; ++k)
+        if (isTerm(Kind(k))) all += s.of(Kind(k)).size(), bundles += (s.of(Kind(k)).size() + 31) / 32;
+    const bool launch = s.pull || all > std::size_t(plan.nRiding);
+    return plan.nRiding > 0 && launch && bundles <= std::size_t(kFewBundles) && terms != "ride" ? planMotion(s, false) : plan;
 }
 
 } // namespace kira

@@ -17,8 +17,10 @@
 #endif
 #ifdef __CUDA_ARCH__ // the host's compiler doesn't know this hint and warns
 #    define KIRA_UNROLL _Pragma("unroll")
+#    define KIRA_ROLL _Pragma("unroll 1") // code that runs once per launch comes from memory: the less of it, the better
 #else
 #    define KIRA_UNROLL
+#    define KIRA_ROLL
 #endif
 
 namespace gmx5x
@@ -37,9 +39,21 @@ struct Vec
 template<class R> KIRA_HD Vec<R> operator+(Vec<R> a, Vec<R> b) { return { a.x + b.x, a.y + b.y, a.z + b.z }; }
 template<class R> KIRA_HD Vec<R> operator-(Vec<R> a, Vec<R> b) { return { a.x - b.x, a.y - b.y, a.z - b.z }; }
 template<class R> KIRA_HD Vec<R> operator-(Vec<R> a) { return { -a.x, -a.y, -a.z }; }
-template<class R> KIRA_HD Vec<R> operator*(R s, Vec<R> a) { return { s * a.x, s * a.y, s * a.z }; }
-template<class R> KIRA_HD R      dot(Vec<R> a, Vec<R> b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
-template<class R> KIRA_HD Vec<R> cross(Vec<R> a, Vec<R> b) { return { a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x }; }
+// Sums with products. In a b + c d a compiler may fuse either product with the sum, and nvcc chooses anew in every kernel. So they are written out: fused() rounds once, a product
+// from times() stays as it is. Then a term has the same bits wherever it is computed.
+KIRA_HD float  fused(float s, float a, float b) { return fmaf(s, a, b); } // s a + b
+KIRA_HD double fused(double s, double a, double b) { return fma(s, a, b); }
+#if defined(__CUDA_ARCH__) && !defined(CUDA_ON_CPU)
+KIRA_HD float  times(float a, float b) { return __fmul_rn(a, b); }
+KIRA_HD double times(double a, double b) { return __dmul_rn(a, b); }
+#else
+KIRA_HD float  times(float a, float b) { return a * b; }
+KIRA_HD double times(double a, double b) { return a * b; }
+#endif
+template<class R> KIRA_HD Vec<R> operator*(R s, Vec<R> a) { return { times(s, a.x), times(s, a.y), times(s, a.z) }; }
+template<class R> KIRA_HD Vec<R> fused(R s, Vec<R> a, Vec<R> b) { return { fused(s, a.x, b.x), fused(s, a.y, b.y), fused(s, a.z, b.z) }; }
+template<class R> KIRA_HD R      dot(Vec<R> a, Vec<R> b) { return fused(a.z, b.z, fused(a.y, b.y, times(a.x, b.x))); }
+template<class R> KIRA_HD Vec<R> cross(Vec<R> a, Vec<R> b) { return { fused(a.y, b.z, -times(a.z, b.y)), fused(a.z, b.x, -times(a.x, b.z)), fused(a.x, b.y, -times(a.y, b.x)) }; }
 template<class To, class R> KIRA_HD Vec<To> convert(Vec<R> a) { return { To(a.x), To(a.y), To(a.z) }; }
 
 KIRA_HD float  root(float a) { return sqrtf(a); }
@@ -65,8 +79,9 @@ KIRA_HD float  smaller(float a, float b) { return fminf(a, b); }
 KIRA_HD double smaller(double a, double b) { return fmin(a, b); }
 
 template<class R> KIRA_HD R twoPi() { return R(6.283185307179586476925); }
-template<class R> KIRA_HD R radians(float degrees) { return R(degrees) * R(0.017453292519943295769); }
-template<class R> KIRA_HD R periodic(R a) { return a - twoPi<R>() * nearestWhole(a / twoPi<R>()); } // into [-pi, pi]
+template<class R> KIRA_HD R radians(float degrees) { return times(R(degrees), R(0.017453292519943295769)); }
+template<class R> KIRA_HD R minusDegrees(R a, float degrees) { return fused(R(degrees), -R(0.017453292519943295769), a); } // a - radians(degrees)
+template<class R> KIRA_HD R periodic(R a) { return fused(-twoPi<R>(), nearestWhole(a / twoPi<R>()), a); } // into [-pi, pi]
 
 // ------------------------------------------------------------------------------------------------- box, tilted or not
 template<class R>
@@ -78,7 +93,7 @@ struct Cell
 template<class R>
 KIRA_HD Vec<R> fromFraction(Vec<R> s, const Cell<R>& c) // x = s.x a + s.y b + s.z c
 {
-    return { (s.x + c.xy * s.y + c.xz * s.z) * c.edge.x, (s.y + c.yz * s.z) * c.edge.y, s.z * c.edge.z };
+    return { times(fused(c.xz, s.z, fused(c.xy, s.y, s.x)), c.edge.x), times(fused(c.yz, s.z, s.y), c.edge.y), times(s.z, c.edge.z) };
 }
 // k: whole box vectors to take away from d, so that it lies in the brick |z| <= cz / 2, |y| <= by / 2, |x| <= ax / 2. That is the nearest image of everything
 // nearer than half of the smallest height of the box.
@@ -87,8 +102,8 @@ KIRA_HD Vec<R> imageOf(Vec<R> d, const Cell<R>& c)
 {
     Vec<R> k;
     k.z = nearestWhole(d.z / c.edge.z);
-    k.y = nearestWhole((d.y - k.z * c.yz * c.edge.y) / c.edge.y);
-    k.x = nearestWhole((d.x - (k.y * c.xy + k.z * c.xz) * c.edge.x) / c.edge.x);
+    k.y = nearestWhole(fused(-k.z * c.yz, c.edge.y, d.y) / c.edge.y);
+    k.x = nearestWhole(fused(-fused(k.y, c.xy, times(k.z, c.xz)), c.edge.x, d.x) / c.edge.x);
     return k;
 }
 template<class R>
@@ -226,9 +241,9 @@ template<class R>
 KIRA_HD void pair14(R c6, R c12, R qq, R r2, R& lj, R& coulomb, R& s)
 {
     const R i2 = R(1) / r2, i6 = i2 * i2 * i2;
-    lj      = (c12 * i6 - c6) * i6;
-    coulomb = qq * inverseRoot(r2);
-    s       = ((R(12) * c12 * i6 - R(6) * c6) * i6 + coulomb) * i2;
+    lj      = fused(c12, i6, -c6) * i6;
+    coulomb = times(qq, inverseRoot(r2));
+    s       = fused(fused(R(12) * c12, i6, -times(R(6), c6)), i6, coulomb) * i2;
 }
 
 // ------------------------------------------------------------------------------ angles at bead 1, a = x0 - x1, b = x2 - x1
@@ -244,65 +259,59 @@ KIRA_HD R angle(Kind kind, const float* p, Vec<R> a, Vec<R> b, Vec<R>& fa, Vec<R
         R       v, slope; // dV / dcos
         if (kind == Kind::G96Angle) // p[0] is the cosine
         {
-            const R d = c - R(p[0]);
+            const R d = fused(ab, len, -R(p[0]));
             v = R(0.5) * R(p[1]) * d * d, slope = R(p[1]) * d;
         }
         else // V = k / 2 (cos - cos0)^2 / sin^2
         {
-            const R c0 = cosine(radians<R>(p[0])), d = c - c0, s2 = nn * len * len;
-            v = R(0.5) * R(p[1]) * d * d / s2, slope = R(p[1]) * d * (R(1) - c * c0) / (s2 * s2);
+            const R c0 = cosine(radians<R>(p[0])), d = fused(ab, len, -c0), s2 = nn * len * len;
+            v = R(0.5) * R(p[1]) * d * d / s2, slope = R(p[1]) * d * fused(-c, c0, R(1)) / (s2 * s2);
         }
         // dcos/da is the part of b across a, over |a| |b|. Cross products lose nothing when the angle is nearly straight.
         fa = (-slope * len / aa) * cross(n, a), fb = (-slope * len / bb) * cross(b, n);
         return v;
     }
-    const R s = root(nn), t = arcTangent(s, ab) - radians<R>(p[0]);
-    R       v = R(0.5) * R(p[1]) * t * t;
+    const R s = root(nn), t = minusDegrees(arcTangent(s, ab), p[0]);
+    R       v = times(R(0.5) * R(p[1]) * t, t);
     const R g = nn > R(0) ? -R(p[1]) * t / s : R(0); // stock: no force on a straight angle
     fa = (g / aa) * cross(a, n), fb = (g / bb) * cross(n, b);
     if (kind == Kind::UreyBradley) // r13, k
     {
         const Vec<R> d = a - b;
         const R      r = root(dot(d, d)), e = r - R(p[2]), f = r > R(0) ? -R(p[3]) * e / r : R(0);
-        v += R(0.5) * R(p[3]) * e * e, fa = fa + f * d, fb = fb - f * d;
+        v = fused(R(0.5) * R(p[3]) * e, e, v), fa = fused(f, d, fa), fb = fused(-f, d, fb);
     }
     return v;
 }
 
 // ---------------------------------------------------------------- dihedrals, a = x0 - x1, b = x2 - x1, c = x2 - x3 (stock's r_ij, r_kj, r_kl)
 // Combined bending and torsion: V = k sin^3 sin^3 (a0 + a1 u + ... + a4 u^4), u = cos phi; p = k, a0 ... a4. Fades out by itself when three beads come into line.
-// FP64 only: fitted coefficients of hundreds of kJ/mol cancel near the minimum.
-KIRA_HD double bendingTorsion(const float* p, Vec<double> xij, Vec<double> xkj, Vec<double> xkl, Vec<double> (&f)[4])
+// FP32 is enough: from the same distances its forces are off by 3e-7 of their rms, also with coefficients of hundreds of kJ/mol that cancel near the minimum.
+template<class R>
+KIRA_HD R bendingTorsion(const float* p, Vec<R> xij, Vec<R> xkj, Vec<R> xkl, Vec<R> (&f)[4])
 {
-    const Vec<double> a = -xij, b = xkj, c = -xkl;
-    const Vec<double> m = cross(a, b), n = cross(b, c);
-    const double      mm = dot(m, m), nn = dot(n, n), s2 = mm * nn;
-    f[0] = f[1] = f[2] = f[3] = { 0.0, 0.0, 0.0 };
-    if (!(s2 > 0.0)) return 0.0;
-    const double invA = 1.0 / dot(a, a), bb = dot(b, b), invB = 1.0 / bb, invC = 1.0 / dot(c, c), ab = dot(a, b), bc = dot(b, c);
-    const double s = sqrt(s2), u = dot(m, n) / s;
-    double       value = p[5], slope = 0.0;
+    const Vec<R> a = -xij, b = xkj, c = -xkl;
+    const Vec<R> m = cross(a, b), n = cross(b, c);
+    const R      mm = dot(m, m), nn = dot(n, n), s2 = mm * nn;
+    f[0] = f[1] = f[2] = f[3] = { R(0), R(0), R(0) };
+    if (!(s2 > R(0))) return R(0);
+    const R invA = R(1) / dot(a, a), bb = dot(b, b), invB = R(1) / bb, invC = R(1) / dot(c, c), ab = dot(a, b), bc = dot(b, c);
+    const R s = root(s2), u = dot(m, n) / s;
+    R       value = R(p[5]), slope = R(0);
     KIRA_UNROLL
-    for (int j = 4; j >= 1; --j) slope = slope * u + value, value = value * u + double(p[j]);
-    const double r = invA * invB * invB * invC, w = double(p[0]) * r * sqrt(r);
-    const double g = w * dot(a, n) * slope, h = 3.0 * w * s * value;
-    const double gm = g * nn, gn = g * mm, hm = h * nn * ab, hn = h * mm * bc;
-    const Vec<double> da = (-gm * bb) * m + (hm * invA) * cross(a, m), dc = (-gn * bb) * n + (hn * invC) * cross(n, c);
-    const Vec<double> db = (gm * ab) * m + (gn * bc) * n + (hm * invB) * cross(m, b) + (hn * invB) * cross(b, n);
+    for (int j = 4; j >= 1; --j) slope = fused(slope, u, value), value = fused(value, u, R(p[j]));
+    const R r = invA * invB * invB * invC, w = R(p[0]) * r * root(r);
+    const R g = w * dot(a, n) * slope, h = R(3) * w * s * value;
+    const R gm = g * nn, gn = g * mm, hm = h * nn * ab, hn = h * mm * bc;
+    const Vec<R> da = fused(-gm * bb, m, (hm * invA) * cross(a, m)), dc = fused(-gn * bb, n, (hn * invC) * cross(n, c));
+    const Vec<R> db = fused(hn * invB, cross(b, n), fused(hm * invB, cross(m, b), fused(gm * ab, m, (gn * bc) * n)));
     f[0] = da, f[1] = db - da, f[2] = dc - db, f[3] = -dc;
     return w * s2 * s * value;
 }
 template<class R>
 KIRA_HD R dihedral(Kind kind, const float* p, Vec<R> a, Vec<R> b, Vec<R> c, Vec<R> (&f)[4])
 {
-    if (kind == Kind::CombinedBendingTorsion)
-    {
-        Vec<double>  g[4];
-        const double v = bendingTorsion(p, convert<double>(a), convert<double>(b), convert<double>(c), g);
-        KIRA_UNROLL
-        for (int i = 0; i < 4; ++i) f[i] = convert<R>(g[i]);
-        return R(v);
-    }
+    if (kind == Kind::CombinedBendingTorsion) return bendingTorsion(p, a, b, c, f);
     const Vec<R> m = cross(a, b), n = cross(b, c), mn = cross(m, n);
     const R      mm = dot(m, m), nn = dot(n, n), bb = dot(b, b), across = root(dot(mn, mn)), along = dot(m, n);
     const R      sign = dot(a, n) < R(0) ? R(-1) : R(1);
@@ -313,26 +322,26 @@ KIRA_HD R dihedral(Kind kind, const float* p, Vec<R> a, Vec<R> b, Vec<R> c, Vec<
         const R u = len2 > R(0) ? -along * len : R(-1), sinPhi = sign * across * len; // stock takes phi = 0 if there is no plane
         R       value = R(p[5]), rise = R(0);
         KIRA_UNROLL
-        for (int i = 4; i >= 0; --i) rise = rise * u + value, value = value * u + R(p[i]);
+        for (int i = 4; i >= 0; --i) rise = fused(rise, u, value), value = fused(value, u, R(p[i]));
         v = value, slope = sinPhi * rise;
     }
     else
     {
-        const R phi = sign * arcTangent(across, along);
+        const R phi = times(sign, arcTangent(across, along));
         if (kind == Kind::ImproperDihedral) // xi0, k
         {
-            const R d = periodic(phi - radians<R>(p[0]));
+            const R d = periodic(minusDegrees(phi, p[0]));
             v = R(0.5) * R(p[1]) * d * d, slope = R(p[1]) * d;
         }
         else if (kind == Kind::DihedralRestraint) // phi0, dphi, k
         {
-            const R d = periodic(phi - radians<R>(p[0])), free = radians<R>(p[1]), e = d > free ? d - free : d < -free ? d + free : R(0);
+            const R d = periodic(minusDegrees(phi, p[0])), free = radians<R>(p[1]), e = d > free ? minusDegrees(d, p[1]) : d < -free ? minusDegrees(d, -p[1]) : R(0);
             v = R(0.5) * R(p[2]) * e * e, slope = R(p[2]) * e;
         }
         else // proper and periodic improper: phi_s, k, multiplicity
         {
-            const R t = R(p[2]) * phi - radians<R>(p[0]);
-            v = R(p[1]) * (R(1) + cosine(t)), slope = -R(p[1]) * R(p[2]) * sine(t);
+            const R t = minusDegrees(times(R(p[2]), phi), p[0]);
+            v = times(R(p[1]), R(1) + cosine(t)), slope = -R(p[1]) * R(p[2]) * sine(t);
         }
     }
     const R limit = bb * R(1.1920929e-07); // stock's GMX_REAL_EPS: no force without a plane
@@ -343,7 +352,7 @@ KIRA_HD R dihedral(Kind kind, const float* p, Vec<R> a, Vec<R> b, Vec<R> c, Vec<
     }
     const R      lb = root(bb);
     const Vec<R> fi = (-slope * lb / mm) * m, fl = (slope * lb / nn) * n;
-    const Vec<R> t  = (dot(a, b) / bb) * fi - (dot(c, b) / bb) * fl;
+    const Vec<R> t  = fused(dot(a, b) / bb, fi, -((dot(c, b) / bb) * fl));
     f[0] = fi, f[1] = t - fi, f[2] = -(fl + t), f[3] = fl;
     return v;
 }
@@ -352,10 +361,14 @@ KIRA_HD R dihedral(Kind kind, const float* p, Vec<R> a, Vec<R> b, Vec<R> c, Vec<
 // The reference is x0 + frac of the box vectors (x0: what stays when the box changes, frac: what moves with it). d = x - reference, nearest image.
 // Virial: -1/2 (d + x0) f, the diagonal only, as stock books it.
 template<class R>
+KIRA_HD Vec<R> referenceOf(const float* x0, const float* frac, const Cell<R>& c)
+{
+    return Vec<R>{ R(x0[0]), R(x0[1]), R(x0[2]) } + fromFraction(Vec<R>{ R(frac[0]), R(frac[1]), R(frac[2]) }, c);
+}
+template<class R>
 KIRA_HD Vec<R> toReference(Vec<R> x, const float* x0, const float* frac, const Cell<R>& c)
 {
-    const Vec<R> r = Vec<R>{ R(x0[0]), R(x0[1]), R(x0[2]) } + fromFraction(Vec<R>{ R(frac[0]), R(frac[1]), R(frac[2]) }, c);
-    return nearest(x - r, c);
+    return nearest(x - referenceOf(x0, frac, c), c);
 }
 template<class R>
 KIRA_HD R positionRestraint(const float* k, Vec<R> d, Vec<R>& f)
@@ -396,8 +409,8 @@ KIRA_HD Vec<R> placeSite(Kind kind, const float* p, Vec<R> a, Vec<R> b, Vec<R> c
 {
     const R u = R(p[0]), w = R(p[1]);
     if (kind == Kind::Site2) return u * a;
-    if (kind == Kind::Site3) return u * a + w * b;
-    if (kind == Kind::Site3Out) return u * a + w * b + R(p[2]) * cross(a, b);
+    if (kind == Kind::Site3) return fused(u, a, w * b);
+    if (kind == Kind::Site3Out) return fused(R(p[2]), cross(a, b), fused(u, a, w * b));
     if (kind == Kind::Site2FD)
     {
         const R l = dot(a, a);
@@ -406,7 +419,7 @@ KIRA_HD Vec<R> placeSite(Kind kind, const float* p, Vec<R> a, Vec<R> b, Vec<R> c
     }
     if (kind == Kind::Site4FDN)
     {
-        const Vec<R> m = cross(u * b - a, w * c - a);
+        const Vec<R> m = cross(fused(u, b, -a), fused(w, c, -a));
         const R      l = dot(m, m);
         ok = ok && l > R(0);
         return (R(p[2]) * inverseRoot(l)) * m;
@@ -414,17 +427,17 @@ KIRA_HD Vec<R> placeSite(Kind kind, const float* p, Vec<R> a, Vec<R> b, Vec<R> c
     const Vec<R> jk = b - a;
     if (kind == Kind::Site3FD)
     {
-        const Vec<R> t = a + u * jk;
+        const Vec<R> t = fused(u, jk, a);
         const R      l = dot(t, t);
         ok = ok && l > R(0);
         return (w * inverseRoot(l)) * t;
     }
     // Site3FAD
     const R      l = dot(a, a);
-    const Vec<R> q = jk - (dot(a, jk) / l) * a;
+    const Vec<R> q = fused(-(dot(a, jk) / l), a, jk);
     const R      m = dot(q, q);
     ok = ok && l > R(0) && m > R(0);
-    return (u * inverseRoot(l)) * a + (w * inverseRoot(m)) * q;
+    return fused(u * inverseRoot(l), a, (w * inverseRoot(m)) * q);
 }
 // Force F on the site to forces on parents 1 to 4: the transposed derivative of placeSite. The sum of the four is F.
 template<class R>
@@ -435,34 +448,34 @@ KIRA_HD void spreadSite(Kind kind, const float* p, Vec<R> a, Vec<R> b, Vec<R> c,
     f[1] = f[2] = f[3] = none;
     if (kind == Kind::Site2) f[1] = u * F;
     else if (kind == Kind::Site3) f[1] = u * F, f[2] = w * F;
-    else if (kind == Kind::Site3Out) f[1] = u * F + R(p[2]) * cross(b, F), f[2] = w * F + R(p[2]) * cross(F, a);
+    else if (kind == Kind::Site3Out) f[1] = fused(u, F, R(p[2]) * cross(b, F)), f[2] = fused(w, F, R(p[2]) * cross(F, a));
     else if (kind == Kind::Site2FD)
     {
         const R l = dot(a, a);
-        f[1] = (u * inverseRoot(l)) * (F - (dot(F, a) / l) * a);
+        f[1] = (u * inverseRoot(l)) * fused(-(dot(F, a) / l), a, F);
     }
     else if (kind == Kind::Site4FDN)
     {
-        const Vec<R> ra = u * b - a, rb = w * c - a, m = cross(ra, rb);
+        const Vec<R> ra = fused(u, b, -a), rb = fused(w, c, -a), m = cross(ra, rb);
         const R      l = dot(m, m);
-        const Vec<R> h = (R(p[2]) * inverseRoot(l)) * (F - (dot(F, m) / l) * m), ga = cross(rb, h), gb = cross(h, ra);
+        const Vec<R> h = (R(p[2]) * inverseRoot(l)) * fused(-(dot(F, m) / l), m, F), ga = cross(rb, h), gb = cross(h, ra);
         f[2] = u * ga, f[3] = w * gb, f[1] = -(ga + gb);
     }
     else if (kind == Kind::Site3FD)
     {
-        const Vec<R> t = a + u * (b - a);
+        const Vec<R> t = fused(u, b - a, a);
         const R      l = dot(t, t);
-        const Vec<R> h = (w * inverseRoot(l)) * (F - (dot(F, t) / l) * t);
+        const Vec<R> h = (w * inverseRoot(l)) * fused(-(dot(F, t) / l), t, F);
         f[1] = (R(1) - u) * h, f[2] = u * h;
     }
     else // Site3FAD: s = u a / |a| + w q / |q|, q = jk - e a, e = a.jk / a.a
     {
         const Vec<R> jk = b - a;
         const R      l = dot(a, a), e = dot(a, jk) / l;
-        const Vec<R> q = jk - e * a;
+        const Vec<R> q = fused(-e, a, jk);
         const R      m = dot(q, q), along = dot(F, a) / l, g = w * inverseRoot(m);
-        const Vec<R> G  = F - (dot(F, q) / m) * q;
-        const Vec<R> dA = (u * inverseRoot(l)) * (F - along * a) - g * (e * G + along * (q - e * a)), dJk = g * (G - along * a);
+        const Vec<R> G  = fused(-(dot(F, q) / m), q, F);
+        const Vec<R> dA = fused(u * inverseRoot(l), fused(-along, a, F), -(g * fused(e, G, along * fused(-e, a, q)))), dJk = g * fused(-along, a, G);
         f[1] = dA - dJk, f[2] = dJk;
     }
     f[0] = F - f[1] - f[2] - f[3];
@@ -473,22 +486,22 @@ KIRA_HD Vec<R> siteVelocity(Kind kind, const float* p, Vec<R> a, Vec<R> b, Vec<R
 {
     const R u = R(p[0]), w = R(p[1]);
     if (kind == Kind::Site2) return u * va;
-    if (kind == Kind::Site3) return u * va + w * vb;
-    if (kind == Kind::Site3Out) return u * va + w * vb + R(p[2]) * (cross(va, b) + cross(a, vb));
+    if (kind == Kind::Site3) return fused(u, va, w * vb);
+    if (kind == Kind::Site3Out) return fused(R(p[2]), cross(va, b) + cross(a, vb), fused(u, va, w * vb));
     const auto turned = [](R length, Vec<R> t, Vec<R> vt) { // time derivative of length t / |t|
         const R l = dot(t, t);
-        return (length * inverseRoot(l)) * (vt - (dot(t, vt) / l) * t);
+        return (length * inverseRoot(l)) * fused(-(dot(t, vt) / l), t, vt);
     };
     if (kind == Kind::Site2FD) return turned(u, a, va);
-    if (kind == Kind::Site3FD) return turned(w, a + u * (b - a), va + u * (vb - va));
+    if (kind == Kind::Site3FD) return turned(w, fused(u, b - a, a), fused(u, vb - va, va));
     if (kind == Kind::Site4FDN)
     {
-        const Vec<R> ra = u * b - a, rb = w * c - a, vra = u * vb - va, vrb = w * vc - va;
+        const Vec<R> ra = fused(u, b, -a), rb = fused(w, c, -a), vra = fused(u, vb, -va), vrb = fused(w, vc, -va);
         return turned(R(p[2]), cross(ra, rb), cross(vra, rb) + cross(ra, vrb));
     }
     const Vec<R> jk = b - a, vjk = vb - va;
     const R      l = dot(a, a), e = dot(a, jk) / l, ve = (dot(va, jk) + dot(a, vjk)) / l - R(2) * e * dot(a, va) / l;
-    return turned(u, a, va) + turned(w, jk - e * a, vjk - e * va - ve * a);
+    return turned(u, a, va) + turned(w, fused(-e, a, jk), fused(-ve, a, fused(-e, va, vjk)));
 }
 
 } // namespace kira

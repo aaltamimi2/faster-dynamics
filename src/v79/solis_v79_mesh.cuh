@@ -7,6 +7,8 @@
 //   backward   spectrum -> potential -> partial sums for every charge: six with planes, one per beam that it reaches into with beams
 //   join       adds these up, in a fixed order, to the forces of the beads, and empties the lists
 //
+// On steps without virial and energies, forward, lines and backward run inside the launch of the forces between the charges, see MeshPhases.
+//
 // Planes are used while one fits into the shared memory of a block (up to 144 x 144 points with 100 KB), beams for all others; see solis_v79_mesh_fft.hpp.
 // The mesh follows the box vectors: a place on it is a fraction, State::p. So only two things know about the angles of a tilted box: the wave vectors
 // H^-T (n_a, n_b, n_c) in the influence function, and H^-T that turns the derivatives along the box vectors into a force. Both are exact.
@@ -135,6 +137,8 @@ struct MeshDevice // every address is fixed for the life of the object
     const int*    d_frequency = nullptr; // [3][kMostMesh]
     const double* d_modulus   = nullptr; // [3][kMostMesh]
     const float2 *d_turns = nullptr, *d_turnsX = nullptr, *d_turnsY = nullptr;
+    int*          d_done = nullptr; // [3 * kCounterStep] MeshPhases: blocks of each phase that have finished in this step
+    bool          adds = false;     // MeshPhases only: 'backward' adds the forces to those of the beads and empties the lists, and there is no 'join'. d_owner has slots then
     double        strength = 0.0; // f / pi, times the square of the unit of charge
     double        piBeta2  = 0.0; // pi^2 / beta^2
     float         largest[3] = {}, rc = 0.0f;
@@ -159,15 +163,16 @@ __device__ __forceinline__ int listOf(const MeshDevice& m, const uint4& e, int k
 }
 // One atomic operation per warp and list. A counter answers after about half a microsecond, so all of them are asked before the warp waits for the first one.
 template<bool Beams>
-__global__ void __launch_bounds__(kListBlock) locateKernel(const MeshDevice m, const State st)
+__device__ __forceinline__ void locatePart(const MeshDevice& m, const State& st, const int block) // kListBlock threads
 {
-    const int c = blockIdx.x * kListBlock + threadIdx.x, lane = threadIdx.x & 31;
+    const int c = block * kListBlock + threadIdx.x, lane = threadIdx.x & 31;
     if (c == 0)
     {
         bool same = true;
         for (int d = 0; d < 3; ++d) same = same && m.d_waveBox[d] == st.box[d];
         for (int d = 0; d < 3; ++d) m.d_waveBox[d] = st.box[d];
         m.d_waveBox[3] = same ? 0.0 : 1.0;
+        for (int k = 0; k < 3; ++k) m.d_done[k * kCounterStep] = 0;
         checkBox(st, m.rc, m.largest);
     }
     const bool    here = c < m.c.n;
@@ -198,8 +203,13 @@ __global__ void __launch_bounds__(kListBlock) locateKernel(const MeshDevice m, c
         }
         const size_t to = size_t(list[k]) * m.capacity + at[k];
         m.d_entry[to]   = e;
-        m.d_owner[to]   = Beams ? c * m.parts + k : c;
+        m.d_owner[to]   = Beams ? c * m.parts + k : m.adds ? m.c.d_slot[c] : c;
     }
+}
+template<bool Beams>
+__global__ void __launch_bounds__(kListBlock) locateKernel(const MeshDevice m, const State st)
+{
+    locatePart<Beams>(m, st, blockIdx.x);
 }
 
 // ------------------------------------------------------------------------------------------------------------------ forward
@@ -263,13 +273,12 @@ __device__ inline void waveTable(const MeshDevice& m, const State& st, int entry
     const double n = double(m.d_frequency[at]), k = n / box[a], c = a == 0 ? m.strength / (box[0] * box[1] * box[2]) : 1.0;
     m.d_wave[at] = m.tilted ? make_float2(float(n), float(c * m.d_modulus[at])) : make_float2(float(k), float(c * m.d_modulus[at] * exp(-m.piBeta2 * k * k)));
 }
-// Block for each plane or beam, with f.threads threads and fft::planeBytes(f) of shared memory
+// Plane or beam number `block`, with f.threads threads and fft::planeBytes(f) of shared memory
 template<bool Beams>
-__global__ void __launch_bounds__(fft::planeThreads, 2) forwardKernel(const MeshDevice m, const State st)
+__device__ __forceinline__ void forwardPart(const MeshDevice& m, const State& st, const int block)
 {
     extern __shared__ float2    s_mesh[];
     const fft::Plan&            f = m.f;
-    const int                   block = blockIdx.x;
     const fft::Work<Beams>      work{ f, int(threadIdx.x), s_mesh };
     [[maybe_unused]] Corner     beam{ 0, 0 };
     [[maybe_unused]] int        count[kOrder];
@@ -315,6 +324,11 @@ __global__ void __launch_bounds__(fft::planeThreads, 2) forwardKernel(const Mesh
     if constexpr (Beams) beam = beamCorner(f, fft::again(block));
     work.leave(m.d_spectrum + size_t(Beams ? beam.x : block) * f.stride + size_t(Beams ? beam.y : 0) * f.columns);
     waveTable(m, st, block + int(threadIdx.x) * m.lists);
+}
+template<bool Beams>
+__global__ void __launch_bounds__(fft::planeThreads, 2) forwardKernel(const MeshDevice m, const State st)
+{
+    forwardPart<Beams>(m, st, blockIdx.x);
 }
 
 // -------------------------------------------------------------------------------------------------------------------- lines
@@ -440,9 +454,9 @@ __device__ __forceinline__ void addTotals(Pair (&t)[8], const MeshDevice& m, con
         else if (energies) addExactly(&st.acc->energy[kEnCoulRecip], all);
     }
 }
-// f.lines lines along x per block, with fft::lineBytes(f, f.nx, 2) of shared memory
-template<bool Virial, bool Tilted>
-__global__ void __launch_bounds__(fft::lineThreads, 4) linesKernel(const MeshDevice m, const State st, const Step now)
+// Group number `block` of f.lines lines along x, with Threads threads and fft::lineBytes(f, f.nx, 2) of shared memory
+template<bool Virial, bool Tilted, int Threads>
+__device__ __forceinline__ void linesPart(const MeshDevice& m, const State& st, const Step& now, const unsigned block)
 {
     extern __shared__ float2 s_line[];
     const fft::Plan&         f = m.f;
@@ -451,7 +465,7 @@ __global__ void __launch_bounds__(fft::lineThreads, 4) linesKernel(const MeshDev
     WaveLine                 w{};
     const float              piBeta2 = float(m.piBeta2);
     const auto               modes = [&] {
-        const int line = blockIdx.x * f.lines + (threadIdx.x & (f.lines - 1)), y = fft::quotient(line, f.perColumns);
+        const int line = block * f.lines + (threadIdx.x & (f.lines - 1)), y = fft::quotient(line, f.perColumns);
         z    = line - y * f.columns;
         used = y < f.ny && z <= f.half;
         const float2 a = used ? m.d_wave[kMostMesh + y] : make_float2(0.0f, 0.0f), b = used ? m.d_wave[2 * kMostMesh + z] : a;
@@ -463,12 +477,13 @@ __global__ void __launch_bounds__(fft::lineThreads, 4) linesKernel(const MeshDev
         }
         else w.y0 = a.x, w.z0 = b.x, w.across = fmaf(a.x, a.x, b.x * b.x);
     };
-    if constexpr (!Virial) modes(); // on their way during the first passes, which have no register to spare in a step with the virial
+    constexpr bool late = Virial || (Tilted && Threads > fft::lineThreads);
+    if constexpr (!late) modes(); // on their way during the first passes, which have no register to spare in a step with the virial, or for six numbers in a larger block
     Modes      sum;
     const auto solve = [&](int, int, float2 u, float2& value) { value = used ? solveMode<Virial, Tilted>(value, u, w, piBeta2, sum) : make_float2(0.0f, 0.0f); };
-    const fft::Line<> lines{ f, f.x, f.stride, f.lines, int(threadIdx.x), s_line };
-    const int         inner = f.x.passes - (Virial ? 1 : 2);
-    float2* const     at = m.d_spectrum + size_t(blockIdx.x) * f.lines;
+    const fft::Line<Threads> lines{ f, f.x, f.stride, f.lines, int(threadIdx.x), s_line };
+    const int                inner = f.x.passes - (Virial ? 1 : 2);
+    float2* const            at = m.d_spectrum + size_t(block) * f.lines;
     lines.begin(at, m.d_turnsX, m.d_wave);
     for (int i = 1; i <= inner; ++i)
     {
@@ -476,13 +491,13 @@ __global__ void __launch_bounds__(fft::lineThreads, 4) linesKernel(const MeshDev
         lines.forward(i);
     }
     __syncthreads();
-    if constexpr (Virial) modes();
+    if constexpr (late) modes();
     lines.template middle<Virial>(solve);
     if constexpr (Virial) // before the way back, which needs the registers
     {
         Pair t[8];
         modeTotals<Tilted>(sum, w, z == 0 || z == f.half ? 0.5f : 1.0f, t);
-        addTotals<fft::lineThreads / 32>(t, m, st, now.energies);
+        addTotals<Threads / 32>(t, m, st, now.energies);
     }
     for (int i = inner; i > 0; --i)
     {
@@ -491,6 +506,11 @@ __global__ void __launch_bounds__(fft::lineThreads, 4) linesKernel(const MeshDev
     }
     __syncthreads();
     lines.end(at);
+}
+template<bool Virial, bool Tilted>
+__global__ void __launch_bounds__(fft::lineThreads, 4) linesKernel(const MeshDevice m, const State st, const Step now)
+{
+    linesPart<Virial, Tilted, fft::lineThreads>(m, st, now, blockIdx.x);
 }
 // Beams only: the lines along y, a block for f.lines neighbouring columns of a plane
 template<int Sign>
@@ -527,12 +547,12 @@ __global__ void __launch_bounds__(fft::lineThreads, 4) linesYKernel(const MeshDe
 }
 
 // ----------------------------------------------------------------------------------------------------------------- backward
-template<bool Beams>
-__global__ void __launch_bounds__(fft::planeThreads, 2) backwardKernel(const MeshDevice m)
+// Plane or beam number `block`, as in forwardPart
+template<bool Beams, class Take>
+__device__ __forceinline__ void backwardPart(const MeshDevice& m, const int block, const Take& take) // take(owner, number of the plane for the charge, entry, values there)
 {
     extern __shared__ float2 s_mesh[];
     const fft::Plan&         f = m.f;
-    const int                block = blockIdx.x;
     const fft::Work<Beams>   work{ f, int(threadIdx.x), s_mesh };
     [[maybe_unused]] Corner  beam{ 0, 0 };
     [[maybe_unused]] int     count[kOrder];
@@ -580,11 +600,20 @@ __global__ void __launch_bounds__(fft::planeThreads, 2) backwardKernel(const Mes
             spline<true>(restOfWay(e.y, f.ny), y, slopeY);
             spline<true>(restOfWay(e.z, 2 * f.half), z, slopeZ);
             const fft::PlaneReading r = fft::readOnPlane(f, firstPoint(e.y, f.ny), firstPoint(e.z, 2 * f.half), y, slopeY, z, slopeZ, get);
-            m.d_part[size_t(owner) * kOrder + at.back] = make_float4(r.value, r.alongY, r.alongZ, 0.0f);
+            take(owner, at.back, e, r);
         }
         k += f.threads;
         if (k < all) request();
     }
+}
+__device__ __forceinline__ void keepShare(const MeshDevice& m, int owner, int back, const fft::PlaneReading& r) // for joinKernel
+{
+    m.d_part[size_t(owner) * kOrder + back] = make_float4(r.value, r.alongY, r.alongZ, 0.0f);
+}
+template<bool Beams>
+__global__ void __launch_bounds__(fft::planeThreads, 2) backwardKernel(const MeshDevice m)
+{
+    backwardPart<Beams>(m, blockIdx.x, [&](int owner, int back, const uint4&, const fft::PlaneReading& r) { keepShare(m, owner, back, r); });
 }
 
 // --------------------------------------------------------------------------------------------------------------------- join
@@ -629,6 +658,130 @@ __global__ void __launch_bounds__(kListBlock) joinKernel(const MeshDevice m, con
     all.x += f.x, all.y += f.y, all.z += f.z;
     st.f[slot] = all;
 }
+// ------------------------------------------------------------------------------- the mesh inside the launch of the pair forces
+// Planes only, steps without virial and energies. The mesh mostly waits for memory and for its own phases; side by side with the forces between the charges,
+// which seldom fill the card, it costs little more than its longest chain. All blocks of the launch have kGuestThreads threads, more than those of the kernels
+// above: m.f.threads and m.f.lines are changed for that. The radices stay, so every number is the same as from those kernels.
+// Order of the blocks: forward, the first of the others, lines, the rest of the others, backward (tests can put some of the others behind it). A phase waits for the one before it. That is safe
+// because the blocks of a launch start in the order of their numbers, and a block only waits for blocks with smaller numbers. Should a card ever do it
+// differently, the wait ends after about a second, and the loop does these steps again (kLaunchOrder).
+__device__ __forceinline__ void phaseDone(int* d_done) // every thread, behind the last store of the block
+{
+    __syncthreads();
+    if (threadIdx.x == 0)
+    {
+        __threadfence();
+        atomicAdd(d_done, 1);
+    }
+}
+__device__ __forceinline__ void phaseAwait(const int* d_done, int blocks, Accumulators* acc) // every thread, before the first load that depends on those blocks
+{
+    if (threadIdx.x == 0)
+    {
+        const volatile int*      done  = d_done;
+        const volatile uint32_t* flags = &acc->flags;
+        for (int i = 0; *done < blocks; ++i)
+        {
+            // Hundreds of steps may be on their way when a flag comes up. They don't count, so they don't wait long. No good step waits half a millisecond.
+            if ((i & 1023) == 1023 && (*flags & (kFlagsStop | kFlagsRoom))) break;
+            if (i == 1 << 20)
+            {
+                atomicOr(&acc->flags, uint32_t(kLaunchOrder));
+                break;
+            }
+            __nanosleep(100);
+        }
+        __threadfence(); // the loads of all threads behind the barrier see what those blocks have written
+    }
+    __syncthreads();
+}
+// What joinKernel does, for the values on one plane. The other planes of this charge are in other blocks, and more blocks add forces at the same time: onGrid() and
+// atomics give the same sum in any order.
+template<bool Tilted>
+__device__ __forceinline__ void addShare(const MeshDevice& m, const State& st, int slot, int back, const uint4& e, const fft::PlaneReading& r)
+{
+    float x[kOrder] = {}, slope[kOrder] = {}, a = 0.0f, b = 0.0f;
+    spline<true>(restOfWay(e.x, m.f.nx), x, slope);
+#    pragma unroll
+    for (int k = 0; k < kOrder; ++k) a = k == back ? x[k] : a, b = k == back ? slope[k] : b; // an index from memory would put the arrays there, too
+    const float  q   = -__uint_as_float(e.w);
+    const float3 inv = make_float3(m.d_wave[kLattice].x, m.d_wave[kLattice + 1].x, m.d_wave[kLattice + 2].x);
+    const float3 s   = make_float3(q * float(m.f.nx) * b * r.value, q * float(m.f.ny) * a * r.alongY, q * float(2 * m.f.half) * a * r.alongZ);
+    const float3 f   = Tilted ? fromGradient(s, inv, st.tilt) : make_float3(s.x * inv.x, s.y * inv.y, s.z * inv.z);
+    if (!(fabsf(f.x) + fabsf(f.y) + fabsf(f.z) < 3.0e38f)) atomicOr(&st.acc->flags, uint32_t(kNonFinite));
+    float4* to = st.f + slot;
+    atomicAdd(&to->x, onGrid(f.x)), atomicAdd(&to->y, onGrid(f.y)), atomicAdd(&to->z, onGrid(f.z));
+}
+// The last block of 'backward' empties the lists for the next step.
+__device__ __forceinline__ void phasesEnd(const MeshDevice& m, const State& st, bool search)
+{
+    static_assert(kMostMesh <= kGuestThreads, "one list for each thread");
+    extern __shared__ float2 s_mesh[];
+    int* const               s_before = reinterpret_cast<int*>(s_mesh);
+    __syncthreads();
+    if (threadIdx.x == 0)
+    {
+        __threadfence();
+        *s_before = atomicAdd(m.d_done + 2 * kCounterStep, 1);
+    }
+    __syncthreads();
+    const int list = threadIdx.x;
+    if (*s_before + 1 < m.lists || list >= m.lists) return;
+    int* const count = m.d_count + size_t(list) * kCounterStep;
+    if (search) atomicMax(&st.acc->fill[kFillOther], *count);
+    *count = 0;
+}
+template<bool Tilted>
+struct MeshPhases
+{
+    MeshDevice m{};
+    State      st{};
+    Step       now{};
+    int        lines = 0;                     // blocks of the lines; forward and backward have m.lists each
+    int        firstLines = 0, firstBack = 0; // block
+    size_t     bytes = 0;                     // shared memory of a block
+
+    __host__ __device__ int blocks() const { return 2 * m.lists + lines; }
+    __host__ __device__ size_t shared() const { return bytes; }
+    // Every block of the launch starts with this. It does the block's part of the mesh and returns -1, or it returns the number of the block among the others.
+    __device__ __forceinline__ int place() const
+    {
+        const int n = blockIdx.x;
+        if (n < m.lists)
+        {
+            forwardPart<false>(m, st, n);
+            phaseDone(m.d_done);
+            return -1;
+        }
+        if (unsigned(n - firstLines) < unsigned(lines))
+        {
+            phaseAwait(m.d_done, m.lists, st.acc);
+            linesPart<false, Tilted, kGuestThreads>(m, st, now, n - firstLines);
+            phaseDone(m.d_done + kCounterStep);
+            return -1;
+        }
+        if (unsigned(n - firstBack) < unsigned(m.lists))
+        {
+            phaseAwait(m.d_done + kCounterStep, lines, st.acc);
+            backwardPart<false>(m, n - firstBack, [&](int owner, int back, const uint4& e, const fft::PlaneReading& r) __attribute__((always_inline)) {
+                if (m.adds) addShare<Tilted>(m, st, owner, back, e, r);
+                else keepShare(m, owner, back, r);
+            });
+            if (m.adds) phasesEnd(m, st, now.search);
+            return -1;
+        }
+        return n - m.lists - (n < firstLines ? 0 : lines) - (n < firstBack ? 0 : m.lists);
+    }
+};
+struct LocateWork // small work for the launch of the bonded terms, see moreKernel in orion_v79_loop.cuh
+{
+    MeshDevice m{};
+    State      st{};
+    int        n = 0;
+
+    __host__ __device__ int blocks() const { return n; }
+    __device__ __forceinline__ void run(int b) const { locatePart<false>(m, st, b); }
+};
 #endif // __CUDACC__
 } // namespace ewald
 
@@ -651,6 +804,7 @@ public:
             q.push_back(s.charge[i]);
             most = std::max(most, std::fabs(s.charge[i]));
         }
+        largestCharge_ = most;
         // A charge above 4 e would leave too little room in the sums on the mesh: the unit is then a larger power of two, and the forces keep their bits.
         double unit = 1.0;
         while (most > 4.0 * unit) unit *= 2.0;
@@ -729,12 +883,70 @@ public:
             else joinKernel<false, false><<<some, kListBlock, 0, stream>>>(mesh_, st, now);
         }
     }
+    // ------ The same with forward, lines and backward inside the launch of the forces between the charges: locate(), that launch with phases(), join().
+    bool inside(const Step& now) const { return inside_ && !now.couple.pressure && !now.energies; }
+    void apart() { inside_ = false; } // from now on every kernel by itself: the loop asks for it if a phase has waited in vain (kLaunchOrder)
+    bool tilted() const { return tilted_; }
+    bool byWaves() const { return plan_.direct; } // then the guest of that launch is waveGuest(), and there is nothing to locate or to join
+    ewald::WaveGuest waveGuest(const State& st, int others) const
+    {
+        ewald::WaveGuest g = guest_;
+        g.st = st, g.others = others;
+        return g;
+    }
+    void locate(cudaStream_t stream, const State& st) const
+    {
+        using namespace ewald;
+        if (plan_.direct) return;
+        const LocateWork w = locateWork(st);
+        locateKernel<false><<<w.n, kListBlock, 0, stream>>>(w.m, st);
+    }
+    ewald::LocateWork locateWork(const State& st) const
+    {
+        ewald::LocateWork w;
+        w.m = mesh_, w.m.adds = adds_, w.st = st, w.n = plan_.direct ? 0 : (charges_.n + ewald::kListBlock - 1) / ewald::kListBlock;
+        return w;
+    }
+    bool small() const { return small_; } // locateWork() goes into the launch of the bonded terms
+    // others: blocks of that launch without the mesh. slots: how many blocks the card runs at a time.
+    template<bool Tilted>
+    ewald::MeshPhases<Tilted> phases(const State& st, const Step& now, int others, int slots) const
+    {
+        using namespace ewald;
+        MeshPhases<Tilted> g;
+        g.m = mesh_, g.m.adds = adds_, g.st = st, g.now = now;
+        fft::Plan& f = g.m.f;
+        f.threads    = kGuestThreads;
+        for (int k = 0; k < 2 && (order_[0] == 0 || f.lines < order_[0] * mesh_.f.lines); ++k) // up to four times as many lines, for as many times the threads
+        {
+            fft::Plan more = f;
+            more.lines *= 2, ++more.shift;
+            if (fft::lineBytes(more, more.nx, 2) <= limit_ && more.stride % more.lines == 0) f = more;
+        }
+        g.lines = f.stride / f.lines;
+        // The lines come when the first round of the card is full: they start when forward ends, and hold no place that another block could use before. Backward comes
+        // last: its blocks are the shortest ones, and earlier they would wait in places where the others could run.
+        const int before = order_[0] && order_[1] >= 0 ? order_[1] : std::max(0, slots - g.m.lists), between = order_[0] ? order_[2] : others;
+        g.firstLines = g.m.lists + std::min(others, before);
+        g.firstBack  = g.m.lists + std::min(others, before + between) + g.lines;
+        g.bytes      = std::max(fft::planeBytes(f), fft::lineBytes(f, f.nx, 2));
+        return g;
+    }
+    void join(cudaStream_t stream, const State& st, const Step& now) const
+    {
+        using namespace ewald;
+        if (adds_ || plan_.direct) return;
+        const int some = (charges_.n + kListBlock - 1) / kListBlock;
+        if (tilted_) joinKernel<false, true><<<some, kListBlock, 0, stream>>>(mesh_, st, now);
+        else joinKernel<false, false><<<some, kListBlock, 0, stream>>>(mesh_, st, now);
+    }
+
     std::size_t bytes() const { return bytes_; }
     std::string path() const
     {
-        std::string s = plan_.direct ? "ewald=direct(columns=" + std::to_string(waves_.columns) + ")"
+        std::string s = plan_.direct ? "ewald=direct(columns=" + std::to_string(waves_.columns) + (inside_ ? ",inside=" + std::to_string(guest_.blocks()) + "x" + std::to_string(guest_.atOnce) + "x" + std::to_string(1 << guest_.shift) : "") + ")"
                                      : "ewald=mesh(" + std::to_string(plan_.mesh[0]) + "x" + std::to_string(plan_.mesh[1]) + "x" + std::to_string(plan_.mesh[2])
-                                               + (fft::beams(mesh_.f) ? ",beams=" + std::to_string(mesh_.f.beamX) + "x" + std::to_string(mesh_.f.beamY) + ")" : ",planes)");
+                                               + (fft::beams(mesh_.f) ? ",beams=" + std::to_string(mesh_.f.beamX) + "x" + std::to_string(mesh_.f.beamY) + ")" : !inside_ ? ",planes)" : adds_ ? ",planes,inside)" : ",planes,inside+join)");
         char more[96];
         std::snprintf(more, sizeof(more), " rcoulomb=%.3f beta=%.5f charges=%d", plan_.rc, plan_.beta, charges_.n);
         return s + more;
@@ -769,6 +981,15 @@ private:
         zeros(w.d_finished, 1);
         allow(wavesKernel<false>, w.shared());
         allow(wavesKernel<true>, w.shared());
+        // The same in shorter columns, for steps without virial and energies
+        const std::vector<WaveColumn> units = waveColumns(box, kWavesOfBeta * kGrowth * plan_.beta, w.axis, kUnitAlong);
+        WaveGuest&                    g     = guest_;
+        g.c = charges_, g.units = int(units.size()), g.axis = w.axis, g.strength = w.strength, g.piBeta2 = w.piBeta2, g.rc = w.rc;
+        for (size_t d = 0; d < 3; ++d) g.largest[d] = w.largest[d];
+        const char *e = std::getenv("GMX5X_MESH_JOINT"), *few = std::getenv("GMX5X_MESH_SMALL"); // 0: see mesh()
+        inside_ = charges_.n > 0 && !(e && std::strcmp(e, "0") == 0) && shareWaves(g, card.sms);
+        small_  = !(few && std::atoi(few) == 0);
+        if (inside_) upload(g.d_unit, units);
     }
     void mesh(const System& s, const Card& card, const Room& room, int way, double strength, double piBeta2, const ewald::Background& background)
     {
@@ -787,6 +1008,7 @@ private:
         zeros(m.d_spectrum, sizes.spectrum());
         zeros(m.d_wave, size_t(kLattice) + 3);
         zeros(m.d_waveBox, 4);
+        zeros(m.d_done, 3 * size_t(kCounterStep));
         std::vector<int>    frequency;
         std::vector<double> modulus;
         meshTables(f, frequency, modulus);
@@ -808,6 +1030,24 @@ private:
         {
             allow(forwardKernel<false>, block);
             allow(backwardKernel<false>, block);
+            limit_ = size_t(card.sharedBytes) - 1024;
+            inside_ = charges_.n > 0;
+            // For measurements: GMX5X_MESH_JOINT=0 launches of its own | L,B,C: L (1, 2 or 4) times as many lines per block, B blocks of the pairs in front of the
+            // lines (-1: as many as fit beside forward), C between lines and backward
+            if (const char* e = std::getenv("GMX5X_MESH_JOINT"))
+            {
+                const int read = std::sscanf(e, "%d,%d,%d", order_, order_ + 1, order_ + 2);
+                inside_        = inside_ && order_[0] != 0;
+                if (read != 3) order_[0] = 0;
+            }
+            // Six shares of a force instead of one sum: that costs 18 atomics per charge instead of a launch. The shares have to stay well below 2^13, where sums on
+            // the grid are exact: slope of a spline (at most 0.5) * potential of the charge itself * charge / spacing, and 16 times that for others nearby.
+            const double potential = 2.0 * plan_.beta / std::sqrt(ewald::kPi) * s.el.epsfac * double(largestCharge_) * double(largestCharge_);
+            double       points    = 0.0;
+            for (size_t d = 0; d < 3; ++d) points = std::max(points, double(plan_.mesh[d]) / s.box.edge[d]);
+            const char *e = std::getenv("GMX5X_MESH_ADDS"), *w = std::getenv("GMX5X_MESH_SMALL"); // for measurements. 0: with join; 0: locate and the excluded pairs in launches of their own
+            small_        = !(w && std::atoi(w) == 0);
+            adds_         = charges_.n <= 16384 && 0.5 * potential * points < 512.0 && !(e && std::atoi(e) == 0);
         }
         if (tilted_) allow(linesKernel<false, true>, x), allow(linesKernel<true, true>, x);
         else allow(linesKernel<false, false>, x), allow(linesKernel<true, false>, x);
@@ -815,6 +1055,7 @@ private:
 
     static void require(cudaError_t e, const char* what)
     {
+        if (e == cudaErrorMemoryAllocation) (void)cudaGetLastError(); // the loop may go on with another plan, and the next check of a launch would find this error again
         if (e == cudaErrorMemoryAllocation) throw NoRoom(std::string("not enough memory on the GPU for the Ewald mesh: ") + what);
         if (e != cudaSuccess) throw std::runtime_error(std::string("Ewald mesh, ") + what + ": " + cudaGetErrorString(e));
     }
@@ -857,6 +1098,13 @@ private:
     ewald::Charges     charges_{};
     ewald::MeshDevice  mesh_{};
     ewald::Waves       waves_{};
+    ewald::WaveGuest   guest_{};
+    bool               inside_ = false; // steps without virial and energies: see inside()
+    bool               adds_   = false; // see MeshDevice::adds
+    bool               small_  = false;
+    float              largestCharge_ = 0.0f;
+    int                order_[3] = {};
+    size_t             limit_ = 0;      // bytes of shared memory for a block
     std::vector<void*> memory_;
     std::size_t        bytes_ = 0;
 };

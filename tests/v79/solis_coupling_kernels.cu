@@ -25,10 +25,11 @@ struct WholeRecord // every field of a record, so at least as large as the loop'
     }
 };
 
-void launchCoupling(cudaStream_t stream, const Step& now, const CouplingSettings* p, const State& st, CouplingState* cs, Move* move, Record* record)
+void launchCoupling(cudaStream_t stream, const Step& now, const CouplingSettings* p, const State& st, CouplingState* cs, Move* move, Record* record, CouplingNumbers& numbers)
 {
-    couplingKernel<NoRecord><<<1, coupling::kThreads, 0, stream>>>(now, p, st, cs, move, NoRecord{});
-    couplingKernel<WholeRecord><<<1, coupling::kThreads, 0, stream>>>(now, p, st, cs, move, WholeRecord{ p, st.acc, cs, st.epochStart, now.offset, record });
+    numbers.reach(stream, p, 0);
+    couplingKernel<NoRecord><<<1, coupling::kThreads, 0, stream>>>(now, p, st, cs, move, numbers.table(), NoRecord{});
+    couplingKernel<WholeRecord><<<1, coupling::kThreads, 0, stream>>>(now, p, st, cs, move, numbers.table(), WholeRecord{ p, st.acc, cs, st.epochStart, now.offset, record });
     moveKernel<false><<<(st.n + 255) / 256, 256, 0, stream>>>(now, st, move);
     moveKernel<true><<<(st.n + 255) / 256, 256, 0, stream>>>(now, st, move);
 }

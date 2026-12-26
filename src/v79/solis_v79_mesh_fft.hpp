@@ -100,7 +100,7 @@ struct Plan
     int rows;             // of a block: ny of a plane, beamX*beamY of a beam
     int beamX,beamY;      // 0: planes
     int reachX,reachY;    // beams that a charge can reach into along x and y
-    int stride;           // distance of two x planes of the spectrum in memory: whole blocks of 2*lines lines
+    int stride;           // distance of two x planes of the spectrum in memory: whole blocks of 4*lines lines
     int lines,shift;      // lines along x (with beams also along y) in one block, 2^shift
     int edgeX,edgeY;      // positions of the highest frequencies nx/2 and ny/2
     unsigned perRows,perHalf,perColumns,perUsed,perBeamX,perBeamY; // reciprocals of rows, half, columns, half+1, beamX and beamY
@@ -205,7 +205,7 @@ inline bool plan(Plan& f,int nx,int ny,int nz,std::size_t limit,bool withBeams=f
     f.nx=nx; f.ny=ny; f.half=nz/2;
     f.columns=withBeams ? (f.half+4)/4*4 : f.half+1;
     f.row=(f.half+spill)|1;
-    f.stride=(ny*f.columns+31)/32*32;
+    f.stride=(ny*f.columns+63)/64*64;
     f.shift=std::max(nx,ny)<=256 ? 4 : 3;
     f.lines=1<<f.shift;
     f.rows=ny;
@@ -868,33 +868,34 @@ template<int Threads=lineThreads> struct Line
     int thread;
     float2* s;
     V79_HD int points() const { return a.n*f.lines; }
+    V79_HD int mine() const { return Threads>lineThreads ? again(thread) : thread; } // larger blocks have no register for what follows from the thread in several passes
     V79_HD Layout all() const { return {f.lines,1U<<(32-f.shift),1,f.lines,used}; }
     V79_HD float2* turn() const { return s+points(); }
     V79_HD void begin(const float2* spectrum,const float2* tables,const float2* axis) const
     {
-        pass<-1,memory,shared>(a.pass[0],all(),s,spectrum,nullptr,step,tables,thread,Threads);
-        fetch(tables,turn(),a.n,thread,Threads);
-        if(axis) fetch(axis,turn()+a.n,a.n,thread,Threads);
+        pass<-1,memory,shared>(a.pass[0],all(),s,spectrum,nullptr,step,tables,mine(),Threads);
+        fetch(tables,turn(),a.n,mine(),Threads);
+        if(axis) fetch(axis,turn()+a.n,a.n,mine(),Threads);
     }
-    V79_HD void leave(float2* spectrum) const { pass<-1,shared,memory>(a.pass[a.passes-1],all(),s,nullptr,spectrum,step,turn(),thread,Threads); }
+    V79_HD void leave(float2* spectrum) const { pass<-1,shared,memory>(a.pass[a.passes-1],all(),s,nullptr,spectrum,step,turn(),mine(),Threads); }
     V79_HD void enter(const float2* spectrum,const float2* tables) const
     {
-        pass<1,memory,shared>(a.pass[a.passes-1],all(),s,spectrum,nullptr,step,tables,thread,Threads);
-        fetch(tables,turn(),a.n,thread,Threads);
+        pass<1,memory,shared>(a.pass[a.passes-1],all(),s,spectrum,nullptr,step,tables,mine(),Threads);
+        fetch(tables,turn(),a.n,mine(),Threads);
     }
-    V79_HD void forward(int i) const { pass<-1,shared,shared,mostLast>(a.pass[i],all(),s,nullptr,nullptr,0,turn(),thread,Threads); }
+    V79_HD void forward(int i) const { pass<-1,shared,shared,mostLast>(a.pass[i],all(),s,nullptr,nullptr,0,turn(),mine(),Threads); }
     template<bool Apart,class Solve> V79_HD void middle(Solve&& solve) const
     {
         const float2* wave=turn()+a.n;
         const int line=thread&(f.lines-1);
         if constexpr(Apart)
         {
-            for(int i=thread;i<points();i+=Threads) solve(i>>f.shift,line,wave[i>>f.shift],s[i]);
+            for(int i=mine();i<points();i+=Threads) solve(i>>f.shift,line,wave[i>>f.shift],s[i]);
         }
         else withRadix<mostLast>(a.pass[a.passes-1].radix,[&](auto radix) {
             constexpr int R=decltype(radix)::value;
             const int total=f.lines*a.pass[a.passes-1].count;
-            for(int b=thread;b<total;b+=Threads)
+            for(int b=mine();b<total;b+=Threads)
             {
                 const int first=(b>>f.shift)*R;
                 float2* at=s+first*f.lines+line;
@@ -910,8 +911,8 @@ template<int Threads=lineThreads> struct Line
             }
         });
     }
-    V79_HD void backward(int i) const { pass<1,shared,shared,mostLast>(a.pass[i],all(),s,nullptr,nullptr,0,turn(),thread,Threads); }
-    V79_HD void end(float2* spectrum) const { pass<1,shared,memory>(a.pass[0],all(),s,nullptr,spectrum,step,turn(),thread,Threads); }
+    V79_HD void backward(int i) const { pass<1,shared,shared,mostLast>(a.pass[i],all(),s,nullptr,nullptr,0,turn(),mine(),Threads); }
+    V79_HD void end(float2* spectrum) const { pass<1,shared,memory>(a.pass[0],all(),s,nullptr,spectrum,step,turn(),mine(),Threads); }
 };
 } // namespace gmx5x::v79::fft
 #undef V79_FFT_UNROLL

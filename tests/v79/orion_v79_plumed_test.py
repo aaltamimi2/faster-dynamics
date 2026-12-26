@@ -179,7 +179,7 @@ def alone(program, root):
     yield code == 4 and "PLUMED had already used wrong positions" in text, "noticed 4 steps later: PLUMED can't take it back, the run stops", text.strip().splitlines()[-1][:60]
 
     ENV["GMX5X_OUTPUT_KEEPS_LISTS"] = "1"  # as LYRA's judge runs: every step is written with the lists as they are, so a flag goes back over many written steps
-    out, logs = go("written", RARE, LONG, ("us", ("-frames", "1")), ("full8", ("-frames", "1", "-fail", "40", "8")), ("fault", ("-frames", "1", "-fault", "45", "8", "1", "100", "0")))
+    out, logs = go("written", RARE, {**LONG, "tau-p": "100"}, ("us", ("-frames", "1")), ("full8", ("-frames", "1", "-fail", "40", "8")), ("fault", ("-frames", "1", "-fault", "45", "8", "1", "100", "0")))
     del ENV["GMX5X_OUTPUT_KEEPS_LISTS"]
     code, text = logs["full8"]
     yield (logs["us"][0] == code == 0 and same(out, "us", "full8") and text.count("the same steps once more") == text.count("back to this step") == 1 and "CARD FAULT" not in text,

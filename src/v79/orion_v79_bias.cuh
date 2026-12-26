@@ -2,7 +2,9 @@
 // positions of the beads that it asks for and nothing else, and its forces and virial go back before the forces of virtual sites are spread.
 //
 //   PlumedHost   what has to be said to PLUMED 2.9 for one step, through its C interface                       host
-//   BiasDevice   lists, positions and forces between host and card                                              nvcc
+//   CardBoard    centres and contacts that PLUMED leaves to the card, see orion_v79_cv.hpp                      host
+//   BiasDevice   lists, positions and forces between host and card. The kernels write and read them in the host's  nvcc
+//                pinned memory: a copy between two launches would take longer than the numbers of a few beads do
 //
 // PLUMED takes a shorter list of beads as if it were one of several ranks (setAtomsNlocal, setAtomsGatindex), so bias, forces and files are the same as with all
 // positions. It is asked once per step: after a step back the loop uses the bias that the step had.
@@ -10,6 +12,7 @@
 #ifndef GMX5X_ORION_V79_BIAS_CUH
 #define GMX5X_ORION_V79_BIAS_CUH
 
+#include "orion_v79_cv.hpp"
 #include "orion_v79_state.cuh"
 
 #include <algorithm>
@@ -30,10 +33,13 @@ struct Bias // of one step
     std::vector<float3> force;           // of the same beads
     float               virial[9] = {};  // half of PLUMED's: -1/2 sum x f, the row is the axis of the position
     float               scale     = 1.0f; // of all other forces and virials: 1 unless a bias acts on the potential energy
+    bool                energy    = false; // PLUMED has asked for the potential energy
     std::array<uint64_t, 2> seen{};       // of the positions and the box that it was calculated from, see seenOf()
+    std::vector<CardNeed>              needs; // what the card has calculated for it
+    std::vector<std::array<double, 9>> on;    // and the forces on these variables, see CardBoard::forces
 };
 // Two sums over the bits. If a step is repeated, they tell whether PLUMED has had the same numbers before.
-inline std::array<uint64_t, 2> seenOf(const float3* x, std::size_t n, const Box& box)
+inline std::array<uint64_t, 2> seenOf(const float3* x, std::size_t n, const Box& box, const std::vector<double>& fromCard)
 {
     std::array<uint64_t, 2> s{};
     const auto              add = [&s](float v) {
@@ -43,19 +49,30 @@ inline std::array<uint64_t, 2> seenOf(const float3* x, std::size_t n, const Box&
     };
     for (std::size_t k = 0; k < n; ++k) add(x[k].x), add(x[k].y), add(x[k].z);
     for (double e : box.edge) add(float(e)), add(float(e - double(float(e))));
+    for (double v : fromCard)
+    {
+        uint64_t bits;
+        std::memcpy(&bits, &v, sizeof bits);
+        s[0] += bits, s[1] += s[0];
+    }
     return s;
 }
 
 class PlumedHost
 {
 public:
-    PlumedHost(PlumedCommand cmd, const System& s) : cmd_(std::move(cmd)), s_(s)
+    PlumedHost(PlumedCommand cmd, const System& s) : cmd_(std::move(cmd)), s_(s), board_(s)
     {
         int api = 0;
         cmd_("getApiVersion", &api);
         demand(api >= 10, "plumed-version", "PLUMED 2.9 or later is needed, this library has interface version " + std::to_string(api));
         show(s.box);
+        // Can it leave sums over many beads to the card? An unknown command would be an error in its log file, the name of an unknown action isn't
+        cmd_("checkAction GMX5X_CARD", &knowsCard_);
+        if (knowsCard_ && CardBoard::wanted() && !s.box.tilted()) cmd_("setCardVariables", board_.table());
     }
+    CardBoard& board() { return board_; }
+    bool       knowsCard() const { return knowsCard_ != 0; }
 
     // The next step from `step` on, at most `last`, that PLUMED takes part in; -1 if there is none. Its needs are then in beads() and energy(). PLUMED may be
     // asked only once per step, so the answer is kept until calculate() has used it.
@@ -71,15 +88,19 @@ public:
     }
     int64_t                 asked() const { return asked_; }
     const std::vector<int>& beads() const { return beads_; }
+    const std::vector<CardNeed>& needs() const { return board_.needs; }
     bool                    energy() const { return energy_; }
 
-    // x: positions of beads(), in this order. The potential energy counts only with energy(). checkpoint: PLUMED writes its files out completely.
+    // x: positions of beads(), in this order; the values of needs() are on the board. The potential energy counts only with energy(). checkpoint: PLUMED writes
+    // its files out completely.
     Bias calculate(const float3* x, const Box& box, double potential, bool checkpoint)
     {
         Bias b;
         b.step              = asked_;
         b.beads             = beads_;
-        b.seen              = seenOf(x, beads_.size(), box);
+        b.needs             = board_.needs;
+        b.energy            = energy_;
+        b.seen              = seenOf(x, beads_.size(), box, board_.numbers(b.needs));
         std::vector<int>& index = b.beads;
         const bool        none  = index.empty(); // a bias on the potential energy alone; one entry is needed all the same to see its factor
         const float3      zero  = make_float3(0.0f, 0.0f, 0.0f);
@@ -105,12 +126,14 @@ public:
             b.scale = b.force[0].x / kHuge;
             std::fill(b.force.begin(), b.force.end(), zero), std::fill(virial, virial + 9, -0.0f);
         }
+        board_.noForces();
         cmd_("shareData", nullptr);
         cmd_("performCalc", nullptr);
         if (touched(virial)) tells_ = Tells::Yes;
         else if (seen_ && (!none || energy_)) tells_ = Tells::No; // at the very first step PLUMED takes all beads for their masses, also without work
         seen_ = true;
         if (none) b.beads.clear(), b.force.clear();
+        for (const CardNeed& k : b.needs) b.on.push_back(board_.forces[std::size_t(k.number)]);
         for (std::size_t k = 0; k < 9; ++k) b.virial[k] = 0.5f * virial[k];
         if (stop != 0 && stop_ < 0) stop_ = asked_;
         active_ = false;
@@ -136,8 +159,13 @@ private:
     }
     void give(const int* local, const int* index, const float3* x, const float* mass, const float* charge, int* stop, float3* force, float* virial)
     {
-        cmd_("setAtomsNlocal", local);
-        cmd_("setAtomsGatindex", index);
+        // PLUMED keeps a copy of the list, and with every new one it clears a table over all beads of the system: 50 us per 100,000 beads (found by SOLIS)
+        if (given_.size() != std::size_t(*local) || !std::equal(given_.begin(), given_.end(), index))
+        {
+            cmd_("setAtomsNlocal", local);
+            cmd_("setAtomsGatindex", index);
+            given_.assign(index, index + *local);
+        }
         cmd_("setPositions", x), cmd_("setMasses", mass), cmd_("setCharges", charge), cmd_("setBox", cell_);
         cmd_("setStopFlag", stop), cmd_("setForces", force), cmd_("setVirial", virial);
     }
@@ -164,6 +192,7 @@ private:
         const long now = long(step);
         int        n = 0, needed = 0;
         const int* list = nullptr;
+        board_.needs.clear();
         cmd_("setStepLong", &now);
         cmd_("prepareDependencies", nullptr);
         cmd_("createFullList", &n);
@@ -173,13 +202,15 @@ private:
         cmd_("isEnergyNeeded", &needed);
         if (!std::is_sorted(beads_.begin(), beads_.end())) std::sort(beads_.begin(), beads_.end());
         energy_ = needed != 0;
-        active_ = n > 0 || energy_ || hasWork(now);
+        active_ = n > 0 || energy_ || !board_.needs.empty() || hasWork(now);
         asked_  = step;
     }
 
     PlumedCommand      cmd_;
     const System&      s_;
-    std::vector<int>   beads_;
+    CardBoard          board_;
+    int                knowsCard_ = 0;
+    std::vector<int>   beads_, given_;
     std::vector<float> m_, q_;
     float              cell_[9];
     int64_t            asked_ = INT64_MIN, stop_ = -1;
@@ -191,16 +222,41 @@ private:
 
 constexpr int kBiasThreads = 256;
 
-// Positions for PLUMED, in front of launch 1 of a step. If this step makes a new order, the beads go into the box first, as stock does.
-template<int = 0>
-__global__ void __launch_bounds__(kBiasThreads) giveKernel(const State st, const int* __restrict__ list, const int n, const bool wrap, float3* __restrict__ out)
+struct BiasHead
 {
-    const int k = blockIdx.x * kBiasThreads + threadIdx.x;
-    if (k >= n) return;
-    const float4 x = st.x[st.slotOfInput[list[k]]];
-    float3       q = make_float3(x.x, x.y, x.z);
-    if (wrap) intoBox(q, edges(st.box), st.tilt); // a lost bead sets a flag when the step makes its order
-    out[k] = q;
+    double   box[3];
+    uint32_t flags; // of all steps before
+};
+// Positions for PLUMED, in front of launch 1 of a step, the box and the flags. If this step makes a new order, the beads go into the box first, as stock does.
+// Work for blocks of 128 threads: it rides in the launch for the sums, if the card calculates some, see orion_v79_cards.cuh
+struct GivePositions
+{
+    State      st;
+    const int* list;
+    int        n;
+    bool       wrap;
+    float3*    out; // both in the memory of the host
+    BiasHead*  head;
+    V79_HD int blocks() const { return n > 128 ? (n + 127) / 128 : 1; }
+    __device__ __forceinline__ void run(int block) const
+    {
+        const int k = block * 128 + threadIdx.x;
+        if (k == 0)
+        {
+            for (int d = 0; d < 3; ++d) head->box[d] = st.box[d];
+            head->flags = st.acc->flags;
+        }
+        if (k >= n) return;
+        const float4 x = st.x[st.slotOfInput[list[k]]];
+        float3       q = make_float3(x.x, x.y, x.z);
+        if (wrap) intoBox(q, edges(st.box), st.tilt); // a lost bead sets a flag when the step makes its order
+        out[k] = q;
+    }
+};
+template<int = 0>
+__global__ void __launch_bounds__(128) giveKernel(const GivePositions work)
+{
+    work.run(blockIdx.x);
 }
 template<int = 0>
 __global__ void __launch_bounds__(kBiasThreads) takeKernel(const State st, const int* __restrict__ list, const float3* __restrict__ force, const int n)
@@ -241,41 +297,39 @@ public:
             if (e != cudaSuccess) throw std::runtime_error(std::string("PLUMED bridge, ") + what + ": " + cudaGetErrorString(e));
         };
         check(cudaMalloc(&list_, n_ * sizeof(int)), "memory on the card");
-        check(cudaMalloc(&force_, n_ * sizeof(float3)), "memory on the card");
-        check(cudaMalloc(&position_, n_ * sizeof(float3)), "memory on the card");
         check(cudaHostAlloc(reinterpret_cast<void**>(&hostList_), n_ * sizeof(int), cudaHostAllocDefault), "pinned memory");
         check(cudaHostAlloc(reinterpret_cast<void**>(&hostForce_), n_ * sizeof(float3), cudaHostAllocDefault), "pinned memory");
         check(cudaHostAlloc(reinterpret_cast<void**>(&hostPosition_), n_ * sizeof(float3), cudaHostAllocDefault), "pinned memory");
-        check(cudaHostAlloc(reinterpret_cast<void**>(&head_), sizeof(Head), cudaHostAllocDefault), "pinned memory");
+        check(cudaHostAlloc(reinterpret_cast<void**>(&head_), sizeof(BiasHead), cudaHostAllocDefault), "pinned memory");
         check(cudaEventCreateWithFlags(&arrived_, cudaEventDisableTiming), "event");
-        check(cudaEventCreateWithFlags(&uploaded_, cudaEventDisableTiming), "event");
+        check(cudaEventCreateWithFlags(&read_, cudaEventDisableTiming), "event");
     }
     BiasDevice(const BiasDevice&) = delete;
     BiasDevice& operator=(const BiasDevice&) = delete;
     ~BiasDevice()
     {
-        for (void* p : { static_cast<void*>(list_), static_cast<void*>(force_), static_cast<void*>(position_) }) cudaFree(p);
+        cudaFree(list_);
         for (void* p : { static_cast<void*>(hostList_), static_cast<void*>(hostForce_), static_cast<void*>(hostPosition_), static_cast<void*>(head_) }) cudaFreeHost(p);
         if (arrived_) cudaEventDestroy(arrived_);
-        if (uploaded_) cudaEventDestroy(uploaded_);
+        if (read_) cudaEventDestroy(read_);
     }
-    std::size_t bytes() const { return n_ * (sizeof(int) + 2 * sizeof(float3)); }
+    std::size_t bytes() const { return n_ * sizeof(int); }
     void        renew() { shown_.clear(); } // the list goes to the card again
 
     // Queues: the positions of these beads (none if null), the box and the flags go to the host. wrap: the coming step makes a new order.
     void ask(const State& st, const std::vector<int>* beads, bool wrap)
     {
+        const GivePositions work = give(st, beads, wrap);
+        giveKernel<><<<work.blocks(), 128, 0, q_>>>(work);
+        asked();
+    }
+    GivePositions give(const State& st, const std::vector<int>* beads, bool wrap) // the same for a launch that somebody else makes; asked() behind it
+    {
         const std::size_t n = beads ? beads->size() : 0;
         if (n) show(*beads);
-        if (n)
-        {
-            giveKernel<><<<(int(n) + kBiasThreads - 1) / kBiasThreads, kBiasThreads, 0, q_>>>(st, list_, int(n), wrap, position_);
-            copy(hostPosition_, position_, n * sizeof(float3), cudaMemcpyDeviceToHost);
-        }
-        copy(head_->box, st.box, sizeof head_->box, cudaMemcpyDeviceToHost);
-        copy(&head_->flags, &st.acc->flags, sizeof head_->flags, cudaMemcpyDeviceToHost);
-        cudaEventRecord(arrived_, q_);
+        return { st, list_, int(n), wrap, hostPosition_, head_ };
     }
+    void asked() { cudaEventRecord(arrived_, q_); }
     // Waits for them. Returns the flags of all steps before.
     uint32_t wait()
     {
@@ -293,11 +347,10 @@ public:
         if (n)
         {
             show(b.beads);
-            cudaEventSynchronize(uploaded_); // the last upload from this pinned memory is through
+            cudaEventSynchronize(read_); // the card has read what this memory had for an earlier step
             std::copy(b.force.begin(), b.force.end(), hostForce_);
-            copy(force_, hostForce_, n * sizeof(float3), cudaMemcpyHostToDevice);
-            cudaEventRecord(uploaded_, q_);
-            takeKernel<><<<(int(n) + kBiasThreads - 1) / kBiasThreads, kBiasThreads, 0, q_>>>(st, list_, force_, int(n));
+            takeKernel<><<<(int(n) + kBiasThreads - 1) / kBiasThreads, kBiasThreads, 0, q_>>>(st, list_, hostForce_, int(n));
+            cudaEventRecord(read_, q_);
         }
         if (!pressure) return;
         BiasVirial v;
@@ -306,31 +359,22 @@ public:
     }
 
 private:
-    struct Head
-    {
-        double   box[3];
-        uint32_t flags;
-    };
     void show(const std::vector<int>& beads) // the list goes to the card, unless it is there already
     {
         if (beads == shown_) return;
-        cudaEventSynchronize(uploaded_);
+        cudaEventSynchronize(read_);
         std::copy(beads.begin(), beads.end(), hostList_);
-        copy(list_, hostList_, beads.size() * sizeof(int), cudaMemcpyHostToDevice);
-        cudaEventRecord(uploaded_, q_);
+        if (cudaMemcpyAsync(list_, hostList_, beads.size() * sizeof(int), cudaMemcpyHostToDevice, q_) != cudaSuccess) throw std::runtime_error("PLUMED bridge: a copy failed");
+        cudaEventRecord(read_, q_);
         shown_ = beads;
-    }
-    void copy(void* to, const void* from, std::size_t bytes, cudaMemcpyKind kind)
-    {
-        if (cudaMemcpyAsync(to, from, bytes, kind, q_) != cudaSuccess) throw std::runtime_error("PLUMED bridge: a copy failed");
     }
 
     std::size_t      n_;
     cudaStream_t     q_;
     int *            list_ = nullptr, *hostList_ = nullptr;
-    float3 *         force_ = nullptr, *position_ = nullptr, *hostForce_ = nullptr, *hostPosition_ = nullptr;
-    Head*            head_ = nullptr;
-    cudaEvent_t      arrived_ = nullptr, uploaded_ = nullptr;
+    float3 *         hostForce_ = nullptr, *hostPosition_ = nullptr;
+    BiasHead*        head_ = nullptr;
+    cudaEvent_t      arrived_ = nullptr, read_ = nullptr; // the card has written positions and head; it has read list and forces
     std::vector<int> shown_; // the list that is on the card
 };
 

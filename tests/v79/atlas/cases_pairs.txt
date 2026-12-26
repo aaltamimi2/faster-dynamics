@@ -22,6 +22,9 @@ ewaldlong n=9000 types=8 charged=0.08 ions=1 coulomb=ewald planrc=1.7
 ewaldfar  n=20000 types=20 charged=0.02 ions=1 coulomb=ewald planrc=2.6
 ewaldexcl n=9000 types=8 solute=0.8 chain=40 excl=9 charged=0.3 coulomb=ewald planrc=1.8
 rfexcl    n=9000 types=8 solute=0.8 chain=40 excl=9 charged=0.3
+rffew     n=9000 types=8 solute=0.8 chain=40 excl=9 charged=0.035
+rfscarce  n=9000 types=8 solute=0.8 chain=40 excl=9 charged=0.006
+rffewtilt n=6000 types=8 solute=0.6 chain=20 excl=3 charged=0.03 ions=1 shape=1,1,0.70710678 tilt=0,0.5,0.5
 dense     n=12000 apart=0.40 types=8 charged=1 ions=1
 denseew   n=12000 types=8 charged=1 ions=1 coulomb=ewald
 few       n=9000 types=8 charged=0.0012 ions=1 coulomb=ewald planrc=2.0
@@ -56,4 +59,4 @@ crowdball  n=9000 rho=9.17 types=8 cluster=2.4,520 solute=0.0577 chain=1 excl=0 
 # very dense spots, with sites that lie exactly on other beads: more than 255 partners shared by the two beads of a cluster
 core          n=14000 rho=8.3 cluster=2.0,1100 apart=0.24 size=0.55 types=16 solute=0.5 sites=0.1
 coretilt      n=14000 rho=8.3 cluster=2.0,1100 apart=0.24 size=0.55 types=16 solute=0.5 sites=0.1 tilt=0,0.5,0.5 shape=1,1,0.70710678
-corecharged   n=14000 rho=8.3 cluster=1.9,900 apart=0.24 size=0.55 types=16 solute=0.6 sites=0.1 charged=0.5 ions=1 coulomb=ewald planrc=1.5
+corecharged   n=14000 rho=8.3 cluster=1.9,900 apart=0.24 size=0.55 types=16 solute=0.6 sites=0.1 charged=0.5 ions=1 coulomb=ewald planrc=1.5 ask=bricks

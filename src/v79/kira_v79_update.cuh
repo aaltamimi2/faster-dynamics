@@ -7,7 +7,7 @@
 //
 // What belongs into a block: kira_v79_motion.hpp. There, on ordinary steps, 32 lanes do 32 bonded terms of one kind, then each lane one virtual site, and forces are added
 // in shared memory as whole numbers of the grid of onGrid(): the sum is the same in any order, and the same as in Terms, which does the bonded terms on steps with energies,
-// and all of it on steps with output. Constraints that are coupled share a warp, so LINCS needs neither shared memory nor barriers: lanes ask each other for places, directions and
+// and all of it on steps with output. Restraints of positions come behind the terms, each from the thread that moves the bead. Constraints that are coupled share a warp, so LINCS needs neither shared memory nor barriers: lanes ask each other for places, directions and
 // right-hand sides with shuffles.
 //
 // LINCS is stock's (lincs.cpp, do_lincs): expansion of any order, the second half of it inside triangles, any number of iterations, warnings beyond lincs-warnangle.
@@ -20,6 +20,7 @@
 
 #include "kira_v79_common.cuh"
 #include "kira_v79_motion.hpp"
+#include "kira_v79_restraints.cuh"
 #include "kira_v79_sites.cuh"
 #include "kira_v79_tie.cuh"
 
@@ -39,9 +40,9 @@ struct UpdateDev
     const LaneRow*   lanes   = nullptr;
     const BlockSite* rows    = nullptr;
     const TermRow*   terms   = nullptr;
+    const Tether*    tethers = nullptr;
     const uint16_t*  where   = nullptr;
     const float*     weights = nullptr;
-    const float4*    params  = nullptr; // [3 * types]
     // networks, NetworkPlan
     const PatchHead*     patches   = nullptr;
     const PatchCons*     cons      = nullptr;
@@ -55,21 +56,18 @@ struct UpdateDev
     bool                 triangles = false;                                            // in networks
     float                dt = 0.0f, invdt = 0.0f, warn = 0.75f;                        // warn: cos^2 of lincs-warnangle
     float                most = 0.0f;                                                  // the largest force that a block may add as a whole number
+    float                common[3] = {};                                               // MotionPlan::common and ::scaled
+    bool                 scaled    = false;
 
-    void upload(Arrays& a, const MotionPlan& p, const System& s)
+    void upload(Arrays& a, const MotionPlan& p)
     {
         nBlocks = int(p.blocks.size()), nPatches = int(p.networks.patches.size()), nNetwork = int(p.networks.network.size());
         most = kBlockForce / float(p.pushes + 1);
-        blocks = a.upload(p.blocks), lanes = a.upload(p.lanes), rows = a.upload(p.rows), terms = a.upload(p.terms), where = a.upload(p.where), weights = a.upload(p.weights);
-        if (p.nRiding)
-        {
-            std::vector<float> all;
-            for (const TermType& t : s.types) all.insert(all.end(), t.p.begin(), t.p.end());
-            static_assert(kMaxParams == 12, "three float4 per type");
-            params = reinterpret_cast<const float4*>(a.upload(all));
-        }
+        blocks = a.upload(p.blocks), lanes = a.upload(p.lanes), rows = a.upload(p.rows), terms = a.upload(p.terms), tethers = a.upload(p.tethers), where = a.upload(p.where), weights = a.upload(p.weights);
         patches = a.upload(p.networks.patches), cons = a.upload(p.networks.cons), couplings = a.upload(p.networks.couplings), beads = a.upload(p.networks.beads), lists = a.upload(p.networks.lists);
         for (const PatchHead& h : p.networks.patches) triangles = triangles || h.triangles > 0;
+        for (std::size_t d = 0; d < 3; ++d) common[d] = p.common[d];
+        scaled = p.scaled;
         newX = a.make<float4>(p.networks.network.size()), newV = a.make<float4>(p.networks.network.size());
     }
 };
@@ -91,21 +89,21 @@ __device__ __forceinline__ void take(Moved& m, int a, Vec<float> v, float invers
 template<bool Full>
 __device__ __forceinline__ void leap(Vec<float>& x, Vec<float>& v, Vec<float> f, float im, uint32_t word, const Step& k, float dt, const float* __restrict__ lambda, const float* __restrict__ friction)
 {
-    Vec<float> s{ 1.0f, 1.0f, 1.0f };
     if (Full)
     {
+        Vec<float> s{ 1.0f, 1.0f, 1.0f };
         if (k.scaleV) s.x = s.y = s.z = lambda[bead::tcGroup(word)];
         if (k.friction) s.x -= friction[0], s.y -= friction[1], s.z -= friction[2];
+        v = { times(s.x, v.x), times(s.y, v.y), times(s.z, v.z) };
     }
-    const float h = dt * im;
-    v = { fmaf(h, f.x, s.x * v.x), fmaf(h, f.y, s.y * v.y), fmaf(h, f.z, s.z * v.z) };
+    v = fused(dt * im, f, v);
     if (word & kFrozenAny)
     {
         if (word & bead::kFrozenX) v.x = 0.0f;
         if (word & (bead::kFrozenX << 1)) v.y = 0.0f;
         if (word & (bead::kFrozenX << 2)) v.z = 0.0f;
     }
-    x = { fmaf(dt, v.x, x.x), fmaf(dt, v.y, x.y), fmaf(dt, v.z, x.z) };
+    x = fused(dt, v, x);
 }
 __device__ __forceinline__ void keepFrozen(Vec<float>& x, Vec<float>& v, Vec<float> old, uint32_t word)
 {
@@ -133,15 +131,15 @@ struct Hold
     __device__ __forceinline__ Hold(Vec<float> d, float length, float mu) : rc(inverseRoot(dot(d, d)) * d), len(length), sqrtmu(mu), lagrange(0.0f), warned(false) {}
     __device__ __forceinline__ float start(Vec<float> d, int iteration, float warn) // right-hand side; d: from its second bead to the first
     {
-        if (iteration == 0) return sqrtmu * (dot(rc, d) - len);
+        if (iteration == 0) return times(sqrtmu, dot(rc, d) - len);
         // it has turned: what is left along its new direction
-        const float len2 = len * len, rest = 2.0f * len2 - dot(d, d);
+        const float len2 = len * len, rest = fused(2.0f, len2, -dot(d, d));
         warned = warned || rest < warn * len2;
-        return sqrtmu * (rest > 0.0f ? len - rest * inverseRoot(rest) : len);
+        return times(sqrtmu, rest > 0.0f ? fused(-rest, inverseRoot(rest), len) : len);
     }
     __device__ __forceinline__ Vec<float> pull(float solution) // times the inverse mass of a bead: how far that one goes, the first one backwards
     {
-        const float s = sqrtmu * solution;
+        const float s = times(sqrtmu, solution);
         lagrange += s;
         return s * rc;
     }
@@ -151,13 +149,12 @@ struct Hold
     {
         const float off = dot(d, d) * inverseRoot(dot(d, d)) / len - 1.0f;
         if (Full && k.couple.pressure) addVirial(vir, rc, (-len * lagrange * invdt * invdt) * rc); // 1/2 len lagrange rc rc / dt^2
-        if (Full && k.energies) deviation[0] += off * off, deviation[1] += 1.0f;
+        if (Full && k.energies) deviation[0] = fused(off, off, deviation[0]), deviation[1] += 1.0f;
         uint32_t flags = fabsf(off) < 0.5f ? 0u : uint32_t(kConstraint); // stock stops there, too
         if (warned) flags |= atomicAdd(&st.acc->constraintWarnings, 1) >= 999 ? uint32_t(kWarnConstraint) | uint32_t(kConstraint) : uint32_t(kWarnConstraint);
         if (flags) atomicOr(&st.acc->flags, flags);
     }
 };
-__device__ __forceinline__ Vec<float> along(Vec<float> x, float m, Vec<float> d) { return { fmaf(m, d.x, x.x), fmaf(m, d.y, x.y), fmaf(m, d.z, x.z) }; }
 template<int Threads>
 __device__ __forceinline__ void constraintSums(const State& st, const Step& k, const float (&vir)[6], const float (&deviation)[2])
 {
@@ -176,7 +173,7 @@ struct PatchShared
     uint16_t   list[2 * kNetworkBlock];                // constraints of the beads
 };
 template<bool Full>
-__global__ void __launch_bounds__(kNetworkBlock) networkKernel(const State st, const Step k, const UpdateDev U, const float* __restrict__ lambda, const float* __restrict__ friction)
+__global__ void __launch_bounds__(kNetworkBlock, 1) networkKernel(const State st, const Step k, const UpdateDev U, const float* __restrict__ lambda, const float* __restrict__ friction)
 {
     __shared__ PatchShared sm;
     const PatchHead h    = U.patches[blockIdx.x];
@@ -197,25 +194,42 @@ __global__ void __launch_bounds__(kNetworkBlock) networkKernel(const State st, c
         sm.x[place] = x[e];
         leap<Full>(x[e], v[e], xyz(st.f[s]), v4.w, __float_as_uint(x4.w), k, U.dt, lambda, friction);
     }
-    PatchCons c{};
+    PatchCons       c{};
+    constexpr int   kNear = 4;       // of the couplings stay in registers, most constraints have no more
+    float           near[kNear];     // their matrix elements
+    uint32_t        at[kNear];       // the other constraint, bit 15: in a triangle. Without a coupling itself, with weight 0
+    KIRA_UNROLL
+    for (int e = 0; e < kNear; ++e) near[e] = 0.0f, at[e] = uint32_t(t);
     if (mine)
     {
         c = U.cons[h.firstCons + t];
-        for (int n = c.first; n < c.first + c.n; ++n)
+        KIRA_UNROLL
+        for (int e = 0; e < kNear; ++e)
+            if (e < c.n)
+            {
+                const PatchCoupling q = U.couplings[h.firstCoupling + c.first + e];
+                near[e] = q.mass, at[e] = uint32_t(q.c | q.triangle << 15);
+            }
+        for (int n = c.first + kNear; n < c.first + c.n; ++n)
         {
             const PatchCoupling q = U.couplings[h.firstCoupling + n];
             sm.matrix[n] = q.mass, sm.other[n] = uint16_t(q.c | q.triangle << 15);
         }
         sm.list[2 * t] = U.lists[2 * (h.firstCons + t)], sm.list[2 * t + 1] = U.lists[2 * (h.firstCons + t) + 1];
     }
-    const float3 len = edges(st.box), inv = inverse(len);
-    const auto   between = [&]() { return xyz(nearestImage(make_float3(sm.x[c.i].x - sm.x[c.j].x, sm.x[c.i].y - sm.x[c.j].y, sm.x[c.i].z - sm.x[c.j].z), len, inv, st.tilt)); };
+    const Around box     = aroundOf(st);
+    const auto   between = [&]() { return box.nearest(sm.x[c.i] - sm.x[c.j]); };
     __syncthreads();
     Hold hold(mine ? between() : Vec<float>{ 1.0f, 0.0f, 0.0f }, c.len, c.sqrtmu);
     if (mine) sm.rc[t] = hold.rc;
     __syncthreads();
     if (mine)
-        for (int n = c.first; n < c.first + c.n; ++n) sm.matrix[n] *= dot(hold.rc, sm.rc[sm.other[n] & 0x7fff]);
+    {
+        KIRA_UNROLL
+        for (int e = 0; e < kNear; ++e)
+            if (e < c.n) near[e] *= dot(hold.rc, sm.rc[at[e] & 0x7fffu]);
+        for (int n = c.first + kNear; n < c.first + c.n; ++n) sm.matrix[n] *= dot(hold.rc, sm.rc[sm.other[n] & 0x7fff]);
+    }
     sm.x[t] = x[0], sm.x[t + kNetworkBlock] = x[1]; // from here on the new places, only there: that saves registers. A place without a bead has no constraints, and nobody reads it
     const int most = U.triangles ? 2 * U.order : U.order;
     for (int it = 0; it <= U.iter; ++it)
@@ -227,8 +241,12 @@ __global__ void __launch_bounds__(kNetworkBlock) networkKernel(const State st, c
         {
             __syncthreads();
             if (!mine) continue;
-            float next = 0.0f;
-            for (int n = c.first; n < c.first + c.n; ++n)
+            float o4[kNear], next = 0.0f;
+            KIRA_UNROLL
+            for (int e = 0; e < kNear; ++e) o4[e] = sm.rhs[r & 1][at[e] & 0x7fffu];
+            KIRA_UNROLL
+            for (int e = 0; e < kNear; ++e) next = r < U.order || (at[e] & 0x8000u) ? fmaf(near[e], o4[e], next) : next;
+            for (int n = c.first + kNear; n < c.first + c.n; ++n)
             {
                 const int o = sm.other[n];
                 if (r < U.order || (o & 0x8000)) next = fmaf(sm.matrix[n], sm.rhs[r & 1][o & 0x7fff], next);
@@ -242,7 +260,7 @@ __global__ void __launch_bounds__(kNetworkBlock) networkKernel(const State st, c
         for (int e = 0; e < 2; ++e)
         {
             Vec<float> to = sm.x[t + e * kNetworkBlock];
-            for (int n = b[e].first; n < b[e].first + b[e].n; ++n) to = along(to, sm.list[n] & 1 ? b[e].im : -b[e].im, sm.pull[sm.list[n] >> 1]);
+            for (int n = b[e].first; n < b[e].first + b[e].n; ++n) to = fused(sm.list[n] & 1 ? b[e].im : -b[e].im, sm.pull[sm.list[n] >> 1], to);
             sm.x[t + e * kNetworkBlock] = to;
         }
     }
@@ -259,7 +277,7 @@ __global__ void __launch_bounds__(kNetworkBlock) networkKernel(const State st, c
     {
         const int place = t + e * kNetworkBlock, out = place < h.nBeads ? U.beads[h.firstBead + place].out : -1; // read again, like word, mass and old place: that saves registers
         if (out < 0) continue;
-        for (int n = b[e].first; n < b[e].first + b[e].n; ++n) v[e] = along(v[e], sm.list[n] & 1 ? b[e].im : -b[e].im, sm.pull[sm.list[n] >> 1]);
+        for (int n = b[e].first; n < b[e].first + b[e].n; ++n) v[e] = fused(sm.list[n] & 1 ? b[e].im : -b[e].im, sm.pull[sm.list[n] >> 1], v[e]);
         const int      s    = U.patchSlots[h.firstBead + place];
         const float4   old  = st.x[s];
         const uint32_t word = __float_as_uint(old.w);
@@ -308,7 +326,7 @@ struct BeadsInBlock // of a term
     const TermRow&     row;
     const PushInBlock& give;
     __device__ __forceinline__ uint4 at(int m) const { return make_uint4(sm.p[0][row.a[m]], sm.p[1][row.a[m]], sm.p[2][row.a[m]], 0u); }
-    __device__ __forceinline__ Vec<float> apart(uint4 a, uint4 b) const { return xyz(unpackDifference<Tilted>(a, b, step, st.tilt)); }
+    __device__ __forceinline__ Vec<float> apart(uint4 a, uint4 b) const { return unpacked<Tilted>(a, b, step, st.tilt); }
     __device__ __forceinline__ void push(int m, Vec<float> f) const { give(row.a[m], f); }
 };
 struct SiteInBlock : BlockSite
@@ -324,56 +342,96 @@ struct SiteInBlock : BlockSite
 template<class T>
 __device__ __forceinline__ T ask(T v, int lane) { return __shfl_sync(0xffffffffU, v, lane); }
 __device__ __forceinline__ Vec<float> ask(Vec<float> v, int lane) { return { ask(v.x, lane), ask(v.y, lane), ask(v.z, lane) }; }
+// LINCS's expansion: rhs, the first `order` powers of the coupling matrix times it, and as many again with the couplings inside triangles only. C: room for the couplings of a constraint.
+// A lane with fewer of them asks itself and multiplies by 0. That way no shuffle waits for the one before, which costs less than finding out how many there are.
+template<int C>
+__device__ __forceinline__ float expand(const LaneRow& L, const float (&matrix)[kLaneCouplings], float rhs, int order)
+{
+    int   from[C];
+    bool  closed[C];
+    float sol = rhs;
+    KIRA_UNROLL
+    for (int e = 0; e < C; ++e) from[e] = int(L.coupled >> 5 * e & 31u), closed[e] = L.bits >> (lane::kTriangle + e) & 1u;
+    for (int r = 0; r < order; ++r)
+    {
+        float o[C], next = 0.0f;
+        KIRA_UNROLL
+        for (int e = 0; e < C; ++e) o[e] = ask(rhs, from[e]);
+        KIRA_UNROLL
+        for (int e = 0; e < C; ++e) next = fmaf(matrix[e], o[e], next);
+        rhs = next, sol += next;
+    }
+    if (L.bits & lane::kTriangles)
+        for (int r = 0; r < order; ++r)
+        {
+            float o[C], next = 0.0f;
+            KIRA_UNROLL
+            for (int e = 0; e < C; ++e) o[e] = ask(rhs, from[e]);
+            KIRA_UNROLL
+            for (int e = 0; e < C; ++e) next = closed[e] ? fmaf(matrix[e], o[e], next) : next;
+            rhs = next, sol += next;
+        }
+    return sol;
+}
+// The same for a triangle by itself. Its matrix M is symmetric with zeros on the diagonal, so M^3 = p M + q, and all powers up to n together are c0 + c1 M + c2 M^2.
+// The row of a side in that sum. next, last: its elements of M with the other two sides, far: the element between these two.
+struct TriangleRow
+{
+    float own, next, last;
+};
+__device__ __forceinline__ TriangleRow triangleRow(float next, float last, float far, int n)
+{
+    const float near = fused(next, next, times(last, last)), p = fused(far, far, near), q = 2.0f * next * last * far;
+    float       a0 = 1.0f, a1 = 0.0f, a2 = 0.0f, c0 = 1.0f, c1 = 0.0f, c2 = 0.0f; // one power, a0 + a1 M + a2 M^2, and the sum
+    for (int r = 0; r < n; ++r)
+    {
+        const float up = a1;
+        a1 = fused(p, a2, a0), a0 = times(q, a2), a2 = up;
+        c0 += a0, c1 += a1, c2 += a2;
+    }
+    return { fused(c2, near, c0), fused(c1, next, times(c2 * last, far)), fused(c1, last, times(c2 * next, far)) };
+}
 // LINCS in a warp, all 32 lanes. old, x, v: of the bead at the lane's first place
 template<bool Full>
-__device__ __forceinline__ void holdWarp(const LaneRow& L, const State& st, const Step& k, const UpdateDev& U, Vec<float> old, Vec<float>& x, Vec<float>& v, float im, float (&vir)[6], float (&deviation)[2])
+__device__ __forceinline__ void holdWarp(const LaneRow& L, const State& st, const Step& k, const UpdateDev& U, const Around& box, Vec<float> old, Vec<float>& x, Vec<float>& v, float im, float (&vir)[6], float (&deviation)[2])
 {
     const int    first = int(L.bits & 31u), second = int(L.bits >> lane::kSecond & 31u);
     const int    entries = int(L.bits >> lane::kEntries & 15u), couplings = int(L.bits >> lane::kMostCouplings & 7u), most = int(L.bits >> lane::kMostEntries & 15u);
-    const float3 len = edges(st.box), inv = inverse(len);
-    const auto   between = [&](Vec<float> q) {
-        const Vec<float> d = ask(q, first) - ask(q, second);
-        return xyz(nearestImage(make_float3(d.x, d.y, d.z), len, inv, st.tilt));
-    };
+    const auto   between = [&](Vec<float> q) { return box.nearest(ask(q, first) - ask(q, second)); };
     Hold  hold(between(old), L.len, L.sqrtmu);
     float matrix[kLaneCouplings];
     KIRA_UNROLL
-    for (int e = 0; e < kLaneCouplings; ++e)
+    for (int e = 0; e < kLaneCouplings; e += 2) // two at a time, both shuffles in front
     {
-        matrix[e] = 0.0f;
-        if (e < couplings) matrix[e] = L.mass[e] * dot(hold.rc, ask(hold.rc, int(L.coupled >> 5 * e & 31u)));
+        matrix[e] = matrix[e + 1] = 0.0f;
+        if (e >= couplings) continue;
+        const Vec<float> a = ask(hold.rc, int(L.coupled >> 5 * e & 31u)), b = ask(hold.rc, int(L.coupled >> 5 * (e + 1) & 31u));
+        matrix[e] = times(L.mass[e], dot(hold.rc, a)), matrix[e + 1] = times(L.mass[e + 1], dot(hold.rc, b));
     }
+    TriangleRow row{ 1.0f, 0.0f, 0.0f };
+    if (L.bits & lane::kRigids) row = triangleRow(matrix[0], matrix[1], ask(matrix[0], int(L.coupled & 31u)), 2 * U.order);
     // the bead moves along the constraints that it belongs to
     const auto move = [&](Vec<float> to, Vec<float> pull) {
         KIRA_UNROLL
-        for (int e = 0; e < kLaneEntries; ++e)
+        for (int e = 0; e < kLaneEntries; e += 2)
         {
             if (e >= most) break;
-            const uint32_t   code = (e < 5 ? L.list[0] : L.list[1]) >> 6 * (e % 5);
-            const Vec<float> d    = ask(pull, int(code & 31u));
-            if (e < entries) to = along(to, code & 32u ? im : -im, d);
+            const uint32_t   one = L.list[e / 5] >> 6 * (e % 5), two = L.list[(e + 1) / 5] >> 6 * ((e + 1) % 5);
+            const Vec<float> a = ask(pull, int(one & 31u)), b = ask(pull, int(two & 31u));
+            if (e < entries) to = fused(one & 32u ? im : -im, a, to);
+            if (e + 1 < entries) to = fused(two & 32u ? im : -im, b, to);
         }
         return to;
     };
-    const auto power = [&](float rhs, uint32_t which) { // the coupling matrix times rhs, with the couplings that `which` has a bit for
-        float next = 0.0f;
-        KIRA_UNROLL
-        for (int e = 0; e < kLaneCouplings; ++e)
-        {
-            if (e >= couplings) break;
-            const float o = ask(rhs, int(L.coupled >> 5 * e & 31u));
-            if (which >> e & 1u) next = fmaf(matrix[e], o, next);
-        }
-        return next;
-    };
     for (int it = 0; it <= U.iter; ++it)
     {
-        float rhs = hold.start(between(x), it, U.warn), sol = rhs;
-        if (couplings > 0)
+        const float rhs = hold.start(between(x), it, U.warn);
+        float       sol = rhs;
+        if (L.bits & lane::kSweeps) sol = couplings > 4 ? expand<kLaneCouplings>(L, matrix, rhs, U.order) : couplings > 2 ? expand<4>(L, matrix, rhs, U.order) : expand<2>(L, matrix, rhs, U.order);
+        if (L.bits & lane::kRigids)
         {
-            for (int r = 0; r < U.order; ++r) rhs = power(rhs, 63u), sol += rhs;
-            if (L.bits & lane::kTriangles)
-                for (int r = 0; r < U.order; ++r) rhs = power(rhs, L.bits >> lane::kTriangle), sol += rhs;
+            const float a = ask(rhs, int(L.coupled & 31u)), b = ask(rhs, int(L.coupled >> 5 & 31u));
+            if (L.bits & lane::kRigid) sol = fused(row.own, rhs, fused(row.next, a, times(row.last, b)));
         }
         x = move(x, hold.pull(sol));
     }
@@ -383,7 +441,7 @@ __device__ __forceinline__ void holdWarp(const LaneRow& L, const State& st, cons
 }
 // Everything that a step does for the molecules of a block; all its threads. A thread has a bead at its first place, which may have constraints, one without constraints at the
 // second and a site at the third. m: what the sums need of the first two. Returns false if a new place can't be right.
-// The order saves registers: bonded terms before anything else is loaded, the second bead from start to end before the constraints of the first one.
+// Full: with everything that some steps want on top. The order saves registers: bonded terms before anything else is loaded, and what the sites need is read again after the constraints.
 template<bool Full, bool Tilted, bool Ties>
 __device__ __forceinline__ bool moveBlock(const State& st, const Step& k, const UpdateDev& U, const float* __restrict__ lambda, const float* __restrict__ friction, Moved& m)
 {
@@ -391,8 +449,15 @@ __device__ __forceinline__ bool moveBlock(const State& st, const Step& k, const 
     const int         t = int(threadIdx.x);
     const PushInBlock push{ sm, st, U };
     float             vir[6] = {}; // of the forces here
+    constexpr uint32_t kNobody = ~0u;
+    uint32_t           slot[3];
+    const auto         find = [&]() {
+        KIRA_UNROLL
+        for (int e = 0; e < 3; ++e) slot[e] = uint32_t(slotsOfBlock(U)[t + e * kUpdateBlock]);
+    };
 
-    // ---- forces of bonded terms. Head and slots are read once for this and again afterwards, because the terms need the registers
+    // ---- forces of bonded terms
+    find(); // before anything that waits for the head
     KIRA_UNROLL
     for (int e = 0; e < 3; ++e) sm.force[0][t + e * kUpdateBlock] = sm.force[1][t + e * kUpdateBlock] = sm.force[2][t + e * kUpdateBlock] = 0;
     if (t == 0) sm.wide = 0;
@@ -401,25 +466,30 @@ __device__ __forceinline__ bool moveBlock(const State& st, const Step& k, const 
         {
             KIRA_UNROLL
             for (int e = 0; e < 3; ++e)
-                if (const int s = slotsOfBlock(U)[t + e * kUpdateBlock]; s >= 0)
+                if (slot[e] != kNobody)
                 {
-                    const uint4 p = st.p[s];
+                    const uint4 p = st.p[slot[e]];
                     sm.p[0][t + e * kUpdateBlock] = p.x, sm.p[1][t + e * kUpdateBlock] = p.y, sm.p[2][t + e * kUpdateBlock] = p.z;
                 }
-            __syncthreads();
             const float3 len = edges(st.box), step = make_float3(len.x * 0x1p-32f, len.y * 0x1p-32f, len.z * 0x1p-32f);
             TermSums     sums = {};
-            for (int n = 32 * (first + (t >> 5)) + (t & 31); n < 32 * (first + count); n += kUpdateBlock)
+            const int    end = 32 * (first + count);
+            int          n   = 32 * (first + (t >> 5)) + (t & 31);
+            TermRow      q   = kEmptyRow;
+            if (n < end) q = U.terms[n]; // together with the places
+            __syncthreads();
+            while (n < end)
             {
-                const TermRow q = U.terms[n];
-                if (q.type < 0) continue;
-                const Kind kind = Kind(q.type >> 24);
-                tie<Full, false>(kind, beadsOf(kind), U.params + 3 * (q.type & 0xffffff), q.charge, BeadsInBlock<Tilted>{ sm, st, step, q, push }, sums);
+                const int kind = q.a[0] >> 10;
+                q.a[0] &= 1023;
+                if (kind != kNoTerm) tie<Full, false>(Kind(kind), beadsOf(Kind(kind)), q.p, BeadsInBlock<Tilted>{ sm, st, step, q, push }, sums);
+                n += kUpdateBlock;
+                if (n < end) q = U.terms[n];
             }
             if (Full)
             {
                 KIRA_UNROLL
-                for (int n = 0; n < 6; ++n) vir[n] = sums.vir[n];
+                for (int e = 0; e < 6; ++e) vir[e] = sums.vir[e];
             }
             if (sums.flags) atomicOr(&st.acc->flags, uint32_t(kGeometry));
         }
@@ -427,32 +497,48 @@ __device__ __forceinline__ bool moveBlock(const State& st, const Step& k, const 
 
     // ---- the beads, and the forces of the sites on their parents
     const BlockHead h     = U.blocks[blockIdx.x];
-    const bool      spread = h.levels > 0 && forcesRide(k), held = h.firstLane >= 0, given = spread || (Ties && h.nBundles > 0); // given: there are forces in sm.force
-    const bool      booked = Full && k.couple.pressure && ((Ties && h.nBundles > 0) || (spread && h.curved));
-    const uint32_t  slot[3] = { uint32_t(slotsOfBlock(U)[t]), uint32_t(slotsOfBlock(U)[t + kUpdateBlock]), uint32_t(slotsOfBlock(U)[t + 2 * kUpdateBlock]) };
-    constexpr uint32_t kNobody = ~0u;
-    float4          x4[3], v4[2];
-    Vec<float>      f[3];
+    const bool      tied   = Ties && h.firstTether >= 0;
+    const bool      spread = h.levels > 0 && forcesRide(k), held = h.firstLane >= 0, given = spread || tied || (Ties && h.nBundles > 0); // given: there are forces in sm.force
+    const bool      booked = Full && k.couple.pressure && (tied || (Ties && h.nBundles > 0) || (spread && h.curved));
+    if (Ties) find(); // again, instead of keeping them in registers
+    float4     x4[3], v4[2];
+    Vec<float> f[3];
+    Tether     tether[2];
     KIRA_UNROLL
     for (int e = 0; e < 3; ++e)
     {
         x4[e] = make_float4(0.0f, 0.0f, 0.0f, 0.0f), f[e] = { 0.0f, 0.0f, 0.0f };
-        if (e < 2) v4[e] = x4[e];
+        if (e < 2) v4[e] = x4[e], tether[e] = Tether{};
         if (slot[e] == kNobody || (e == 2 && !spread)) continue;
         x4[e] = st.x[slot[e]], f[e] = xyz(st.f[slot[e]]);
         if (e < 2) v4[e] = st.v[slot[e]];
+        if (e < 2 && tied) tether[e] = U.tethers[h.firstTether + t + e * kUpdateBlock];
     }
     LaneRow   L{};
     BlockSite row{};
-    if (held) L = U.lanes[h.firstLane + t];
+    if (held && !Full) L = U.lanes[h.firstLane + t];
     if (spread && t < h.nRows) row = U.rows[h.firstRow + t];
     const Around box   = aroundOf(st);
     const auto   show  = [&](int e, Vec<float> x) { sm.x[t + e * kUpdateBlock] = x; };
     const auto   sumOf = [&](int e) { // from all sides
         const int        place = t + e * kUpdateBlock;
         const Vec<float> own   = sm.wide ? xyz(st.f[slot[e]]) : f[e];
-        return own + Vec<float>{ float(sm.force[0][place]) * 0x1p-11f, float(sm.force[1][place]) * 0x1p-11f, float(sm.force[2][place]) * 0x1p-11f };
+        return fused(0x1p-11f, Vec<float>{ float(sm.force[0][place]), float(sm.force[1][place]), float(sm.force[2][place]) }, own);
     };
+    if (tied)
+    {
+        KIRA_UNROLL
+        for (int e = 0; e < 2; ++e)
+        {
+            const Tether& q = tether[e];
+            if (q.kind < 0) continue;
+            const float(&own)[3] = q.own, (&one)[3] = U.common;
+            const float  p[9] = { U.scaled ? one[0] : own[0], U.scaled ? one[1] : own[1], U.scaled ? one[2] : own[2], q.p[0], q.p[1], q.p[2], U.scaled ? own[0] : one[0], U.scaled ? own[1] : one[1], U.scaled ? own[2] : one[2] };
+            Vec<float>   g;
+            restrain(Kind(q.kind), p, xyz(x4[e]), box, Full, g, vir);
+            push(t + e * kUpdateBlock, g);
+        }
+    }
     if (spread)
     {
         KIRA_UNROLL
@@ -469,6 +555,7 @@ __device__ __forceinline__ bool moveBlock(const State& st, const Step& k, const 
             __syncthreads();
         }
     }
+    if (held && Full) L = U.lanes[h.firstLane + t]; // later, because it would need registers all the way
     if (booked) blockSum<6, kUpdateBlock>(vir, [&](int n, float s) { addExactly(&st.acc->sums.virialForces[n], double(s)); });
 
     // ---- the step: first of the bead without constraints
@@ -493,19 +580,19 @@ __device__ __forceinline__ bool moveBlock(const State& st, const Step& k, const 
     if (L.bits & lane::kConstraints) // the same in the whole warp
     {
         if (word & kFrozenAny) show(0, xyz(x4[0]));
-        holdWarp<Full>(L, st, k, U, xyz(x4[0]), x, v, (word & kFrozenAny) == kFrozenAny ? 0.0f : im, held6, deviation);
+        holdWarp<Full>(L, st, k, U, box, xyz(x4[0]), x, v, (word & kFrozenAny) == kFrozenAny ? 0.0f : im, held6, deviation);
         if (word & kFrozenAny) keepFrozen(x, v, sm.x[t], word);
     }
     if (Full && held) constraintSums<kUpdateBlock>(st, k, held6, deviation);
 
-    // ---- new places of the sites. Their rows and old places are read again: the constraints needed the registers
+    // ---- new places of the sites
     const Packer packer = makePacker(st.box, st.tilt);
     if (h.levels > 0)
     {
         if (slot[0] != kNobody) show(0, x);
         __syncthreads();
-        float4 at = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
         row       = BlockSite{};
+        float4 at = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
         if (t < h.nRows) row = U.rows[h.firstRow + t], at = st.x[slot[2]];
         for (int level = 1;; ++level)
         {
@@ -609,7 +696,7 @@ public:
     Update(const System& s, const Card& card)
     {
         const kira::MotionPlan plan = kira::planMotion(s);
-        dev_.upload(arrays_, plan, s), sites_.upload(arrays_, plan.sites);
+        dev_.upload(arrays_, plan), sites_.upload(arrays_, plan.sites);
         const std::size_t beads = slots_.add(plan.beadInput), inPatches = slots_.add(plan.networks.beadInput), network = slots_.add(plan.networks.network), parents = slots_.add(plan.sites.beads);
         slots_.upload(arrays_);
         dev_.slots = slots_.at(beads), dev_.patchSlots = slots_.at(inPatches), dev_.network = slots_.at(network), sites_.slots = slots_.at(parents);
@@ -628,6 +715,7 @@ public:
         path_ = "update=" + std::to_string(plan.held) + " constraints, " + std::to_string(dev_.nBlocks) + " blocks of molecules and " + std::to_string(dev_.nPatches) + " patches";
         if (sites_.groups) path_ += ", " + std::to_string(plan.rows.size()) + " sites ride";
         if (ties_) path_ += ", " + std::to_string(plan.nRiding) + " bonded terms ride";
+        if (plan.nTethers) path_ += ", " + std::to_string(plan.nTethers) + " of them restraints";
         if (cudaDeviceSynchronize() != cudaSuccess) throw std::runtime_error("the constraints didn't get to the device");
         ++kira::updatesThatCarry; // last, because an Update that throws has no destructor
     }

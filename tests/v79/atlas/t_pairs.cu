@@ -2,7 +2,7 @@
 //   t_pairs CASES [name part]   or   t_pairs - "name key=value ..."   or   t_pairs lists ...: the lists alone, see lists79.cuh
 // Options beside those of bench79.cuh and forces79.cuh: sms shared arch (the card that is planned for, that of the test or 48 101376 89 on a CPU)
 //   trials (origins that a plan tries, 13, or 2 on a CPU)   plant=1 (damages one table after the other and wants the flag for it)   rods=1 (constraints along the chains of a mixture)
-//   tpr=FILE (a run input instead of a mixture)   room=1 (Room of everything)   move=0.06 (nm rms per axis between order and lists)   drift=0.9 (part of the buffer that beads use up after the lists)
+//   tpr=FILE (a run input instead of a mixture)   room=1 (Room of everything)   ask=bricks (GMX5X_CHARGES for the plan)   move=0.06 (nm rms per axis between order and lists)   drift=0.9 (part of the buffer that beads use up after the lists)
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -22,6 +22,7 @@
 #include <vector>
 #include "orion_v79_system.hpp"
 #include "orion_v79_state.cuh"
+#define ATLAS_PLANNED(...) (std::getenv("PLAN") ? (void)std::printf(__VA_ARGS__) : (void)0) // PLAN=1: what the planner tries
 #define private public // the planted errors are written into tables that belong to Pairs
 #include "atlas_v79_pairs.cuh"
 #undef private
@@ -38,6 +39,86 @@ struct Bench // the arrays that belong to the loop
     Dev<Accumulators> acc;
     State             st;
 };
+// Forces with the excluded pairs in a launch of their own, false if this version or this system always does it that way
+template<class P, class Clear>
+static auto launchedApart(P& pairs, cudaStream_t stream, const State& st, const Step& q, const Clear& clear, int) -> decltype(pairs.excludedGuest(st), true)
+{
+    const int n = pairs.x_.n;
+    if (n == 0 || pairs.nQ_ == 0 || pairs.kindQ_ != nb::Field) return false;
+    clear();
+    pairs.x_.n = 0, pairs.forces(stream, st, q), pairs.x_.n = n;
+    nb::excludedKernel<nb::Force, nb::Field><<<(n + nb::kExcludedBlock - 1) / nb::kExcludedBlock, nb::kExcludedBlock, 0, stream>>>(pairs.excluded(st));
+    return true;
+}
+template<class P, class Clear>
+static bool launchedApart(P&, cudaStream_t, const State&, const Step&, const Clear&, long)
+{
+    return false;
+}
+// Few charges of a reaction field and their excluded pairs as pieces of somebody else's launch: blocks of one piece, as in the launch of the terms, or of eight pieces.
+template<class Work>
+__global__ void __launch_bounds__(128) onePieceKernel(const Work w)
+{
+    w.run(blockIdx.x);
+}
+template<class Work>
+__global__ void __launch_bounds__(1024, 1) eightPiecesKernel(const Work w)
+{
+    const int piece = static_cast<int>(blockIdx.x) * 8 + static_cast<int>(threadIdx.x >> 7);
+    if (piece < w.blocks()) w.run(piece, threadIdx.x & 127);
+}
+// How many of the ways to share the work give other bits than `f`, or -1 if this version or this system has no pieces. ways: how many were tried
+template<class P>
+static auto inPieces(P& pairs, cudaStream_t stream, const State& st, const Step& q, const std::vector<float4>& f, const std::vector<float4>& dirt, Dev<float4>& own, Dev<float4>& other, int& ways, int) -> decltype(pairs.chargeWork(st), 0)
+{
+    if (!pairs.inPieces(q)) return -1;
+    int bad = 0;
+    for (const int perRow : { 0, 1, 2, 4, 8 }) // 0: as planned
+        for (const int kind : { 0, 1, 2 })     // 2: into an array of its own that is added to the forces of the beads afterwards
+        {
+            State to = st;
+            own.up(dirt, stream), to.f = own.d;
+            std::vector<float4> g(f.size(), make_float4(0, 0, 0, 0));
+            State               at = to;
+            if (kind == 2) other.up(g, stream), at.f = other.d;
+            auto w = pairs.chargeWork(at);
+            if (perRow) w.all = w.all / w.perRow * perRow, w.perRow = perRow;
+            pairs.forces(stream, to, q, nb::NoGuest{}, [&] {
+                if (kind) eightPiecesKernel<decltype(w)><<<(w.blocks() + 7) / 8, 1024, 0, stream>>>(w);
+                else onePieceKernel<decltype(w)><<<w.blocks(), 128, 0, stream>>>(w);
+            });
+            auto h = down(own.d, f.size(), stream);
+            if (kind == 2) g = down(other.d, f.size(), stream);
+            int differ = 0;
+            for (size_t i = 0; i < f.size(); ++i)
+            {
+                h[i].x += g[i].x, h[i].y += g[i].y, h[i].z += g[i].z;
+                differ += !(h[i].x == f[i].x && h[i].y == f[i].y && h[i].z == f[i].z);
+            }
+            bad += differ != 0, ++ways;
+        }
+    return bad;
+}
+// Small work where it would lose the excluded pairs or count them twice has to be refused before anything is launched. 0: refused, 1: not refused, -1: this step may have it
+template<class P>
+static auto refusedWhereWrong(P& pairs, cudaStream_t stream, const State& st, const Step& q, int mode, int) -> decltype(pairs.chargeWork(st), 0)
+{
+    if (mode == 0 && (pairs.kindQ_ != nb::Field || pairs.nQ_ == 0 || pairs.inPieces(q))) return -1;
+    bool ran = false;
+    try { pairs.forces(stream, st, q, nb::NoGuest{}, [&] { ran = true; }); }
+    catch (const std::runtime_error&) { return ran; }
+    return 1;
+}
+template<class P>
+static int refusedWhereWrong(P&, cudaStream_t, const State&, const Step&, int, long)
+{
+    return -1;
+}
+template<class P>
+static int inPieces(P&, cudaStream_t, const State&, const Step&, const std::vector<float4>&, const std::vector<float4>&, Dev<float4>&, Dev<float4>&, int&, long)
+{
+    return -1;
+}
 
 // Constraints along the chains of a mixture, each second bead left out if every = 2: so there are rods and longer ways.
 void addRods(System& s)
@@ -114,6 +195,9 @@ int run(const std::string& line)
     std::printf("%s\n  %d beads in %.2f x %.2f x %.2f nm%s, %d types, %zu exclusions, %d charges\n", line.c_str(), n, s.box.edge[0], s.box.edge[1], s.box.edge[2], s.box.tilted() ? " (tilted)" : "", s.lj.nTypes, s.exclBead.size(),
                 int(std::count_if(s.charge.begin(), s.charge.end(), [](float q) { return q != 0; })));
     PairPlan plan;
+    static const std::string outer = [] { const char* e = std::getenv("GMX5X_CHARGES"); return std::string(e ? e : ""); }(); // the caller's, for all cases that don't ask themselves
+    if (const std::string ask = o.text("ask", outer.c_str()); ask.empty()) unsetenv("GMX5X_CHARGES");
+    else setenv("GMX5X_CHARGES", ask.c_str(), 1);
     try
     {
         plan = planPairs(s, frame, charge, card, room);
@@ -200,6 +284,21 @@ int run(const std::string& line)
             if (!(share <= over)) over = share;
             if (!(d <= worst)) worst = d, who = order[size_t(i)];
         }
+        // The excluded pairs of a reaction field ride in the launch of the charges. With launches of their own the forces have to be the same, bit for bit.
+        int alone = -1;
+        if (mode == 0 && launchedApart(pairs, stream, b.st, q, [&] { b.f.up(dirt, stream); }, 0))
+        {
+            const auto h = down(b.f.d, size_t(n), stream);
+            alone        = 0;
+            for (int i = 0; i < n; ++i) alone += std::memcmp(&h[size_t(i)], &f[size_t(i)], 12) != 0;
+            fail += alone != 0;
+        }
+        int         ways = 0;
+        Dev<float4> own, other;
+        const int   pieces = mode == 0 ? inPieces(pairs, stream, b.st, q, f, dirt, own, other, ways, 0) : -1;
+        fail += pieces > 0;
+        const int wrong = refusedWhereWrong(pairs, stream, b.st, q, mode, 0);
+        fail += wrong > 0;
         const double relative = std::sqrt(e2) / rms, largest = worst / rms;
         double       vir      = 0;
         const auto*  w        = a.sums.virialForces;
@@ -213,6 +312,10 @@ int run(const std::string& line)
         std::printf("  %s %-6s force error %.1e rms, %.1e at most (bead %d, |f| rms %.0f, its pair forces %.0f, %.2f of the limit); virial %.4f bar", ok ? "PASS" : "FAIL", names[mode], relative, largest, who, rms,
                     who < 0 ? 0.0 : ref.parts[size_t(who)], over, bar);
         if (atEdge) std::printf("; %d beads with a pair at the cutoff", atEdge);
+        if (alone >= 0) std::printf("; %d excluded pairs in the launch of the charges, %s", pairs.x_.n, alone ? ("FAIL: " + std::to_string(alone) + " beads differ from separate launches").c_str() : "same bits as in one of their own");
+        if (pieces >= 0) std::printf("; %d charges in pieces, %s", pairs.nQ_, pieces ? ("FAIL: other bits in " + std::to_string(pieces) + " of " + std::to_string(ways) + " ways").c_str() : ("the same bits in " + std::to_string(ways) + " ways").c_str());
+        if (wrong > 0) std::printf("; FAIL: small work was taken in the wrong step");
+        if (wrong == 0) std::printf("; small work refused");
         if (mode == 3) std::printf("; sum of all |energies| %.0f, LJ %.3f (%.1e), Coulomb (SR) %.4f (%+.1e), rest %.4f (%+.1e)", ref.size, ref.lj, a.energy[kEnLjSr] - ref.lj, ref.coulSr, a.energy[kEnCoulSr] - ref.coulSr, ref.coulRecip, a.energy[kEnCoulRecip] - ref.coulRecip);
         std::printf("%s\n", a.flags ? (" flags " + std::to_string(a.flags)).c_str() : "");
         std::fflush(stdout);

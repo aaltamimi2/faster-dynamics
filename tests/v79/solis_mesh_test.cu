@@ -181,7 +181,8 @@ static void run(const Case& k, int number, int wrong, const Card& card)
     d.d_box = up(std::vector<double>(3)), d.d_epoch = up(std::vector<int64_t>(1, 0));
     d.st.box = d.d_box, d.st.epochStart = d.d_epoch, d.st.acc = up(std::vector<Accumulators>(1));
     cudaStream_t stream = nullptr;
-    NEED(cudaStreamCreate(&stream));
+    NEED(cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking)); // like the loop's: it doesn't wait for copies of the default stream
+    const auto arrived = [] { NEED(cudaStreamSynchronize(nullptr)); };
     Fence fence(mesh);
 
     std::vector<Vec>    fraction(nq);
@@ -215,6 +216,7 @@ static void run(const Case& k, int number, int wrong, const Card& card)
         for (size_t i = 0; i < n; ++i) before[i] = make_float4(float(i % 7), -3.0f, float(i % 3), 1.0f);
         NEED(cudaMemcpy(d.st.f, before.data(), n * sizeof(float4), cudaMemcpyHostToDevice));
         NEED(cudaMemset(d.st.acc, 0, sizeof(Accumulators)));
+        arrived();
         which.forces(stream, d.st, now);
         NEED(cudaStreamSynchronize(stream));
         const auto after = down(d.st.f, n);
@@ -244,6 +246,7 @@ static void run(const Case& k, int number, int wrong, const Card& card)
     };
 
     std::printf("%-32s %5d charges  %s\n", k.name, k.charges, mesh.path().c_str());
+    arrived();
     mesh.remap(stream, d.st);
     Step plain{}, whole{};
     whole.couple.pressure = true, whole.energies = true;
@@ -390,6 +393,7 @@ static void run(const Case& k, int number, int wrong, const Card& card)
         for (bool full = true; full; ++tries, room.charges *= 1.5f)
         {
             const Mesh other(told, plan, card, room, k.way);
+            arrived();
             other.remap(stream, d.st);
             launch(other, plain, got, acc, kRoomCharges);
             full = acc.flags;
@@ -409,9 +413,9 @@ static void run(const Case& k, int number, int wrong, const Card& card)
 // What the planner chooses must be possible on every card. Random boxes, rectangular and tilted, and numbers of charges, with a rough stand-in for chargesFit()
 static void plans()
 {
-    std::mt19937                           rng(79);
+    std::mt19937                           rng(79), crowds(97);
     std::uniform_real_distribution<double> u(0.0, 1.0);
-    int                                    wrong = 0, count[2][2] = {}, none = 0, moved = 0;
+    int                                    wrong = 0, count[2][2] = {}, none = 0, moved = 0, forced[3] = {}, wrongForced = 0;
     size_t                                 shared = 0;
     for (int i = 0; i < 4000; ++i)
     {
@@ -454,6 +458,25 @@ static void plans()
                     catch (const NoRoom& e) { std::printf("FAIL %s\n", e.what()), ok = false; }
                 }
             }
+            // GMX5X_CHARGES=bricks where the charges have crowded together: the same plan if its cutoff fits or the box is so small that nobody asks, otherwise one that fits, if there is any
+            {
+                ewald::Wish bricks;
+                bricks.charges = true, bricks.pairs = i % 2;
+                const bool   asks    = i % 2 || n > size_t(ewald::kAllPairsBeads);
+                const double crowd   = std::pow(20.0, u(crowds));
+                const auto   crowded = [&](double rc) { return crowd * ewald::partnersOf(double(m), rc + 0.25, volume) <= 300.0 && rc < 0.44 * ewald::smallestHeight(s.box); };
+                const auto   plan    = [&](const ewald::Wish& w) { try { return planCharges(s, frame, crowded, w); } catch (const NoRoom&) { return ChargePlan{}; } };
+                const ChargePlan r = plan(ewald::Wish{}), q = plan(bricks);
+                const bool       planned = r.form == Coulomb::Ewald;
+                const auto points = [&](double rc) { const auto g = ewald::meshFor(now, ewald::kBetaRc / rc); return g[0] && g[1] && g[2]; }; // else more than 512
+                bool             any     = false;
+                for (const Box& b : { s.box, now })
+                    for (const ewald::Way& w : ewald::ways(double(n), double(m), b, bricks)) any = any || (w.rc <= 0.45 * height && (w.direct || points(w.rc)) && crowded(w.rc));
+                const int kind = !planned || !asks || crowded(r.rc) ? 0 : any ? 1 : 2;
+                ++forced[kind];
+                const bool good = kind == 1 ? crowded(q.rc) && q.rc <= 0.4501 * height && !(q == r) : q == r;
+                if (!good && ++wrongForced < 5) std::printf("FAIL GMX5X_CHARGES=bricks, %zu charges in a box of %.2f nm: cutoff %.3f, without the switch %.3f, case %d\n", m, now.edge[0], q.rc, r.rc, kind);
+            }
             static ChargePlan first;
             if (size == 1.0) first = p, ++count[p.direct][s.box.tilted()];
             else moved += p.rc != first.rc || p.direct != first.direct;
@@ -462,10 +485,16 @@ static void plans()
     }
     std::printf("%s plans for 4000 boxes: mesh %d + %d tilted, direct sum %d + %d tilted, no plan %d times; another cutoff in a box 1 %% smaller or 3 %% larger %d times; most shared memory of the direct sum %zu\n",
                 verdict(!wrong && !none && shared + 1024 <= 65536) ? "ok  " : "FAIL", count[0][0], count[0][1], count[1][0], count[1][1], none, moved, shared);
+    std::printf("%s with GMX5X_CHARGES=bricks: the same plan %d times, another one whose cutoff fits %d times, no cutoff fits %d times\n", verdict(!wrongForced && forced[1] > 0 && forced[2] > 0) ? "ok  " : "FAIL", forced[0], forced[1], forced[2]);
 }
 
 int main(int argc, char** argv)
 {
+    setenv("GMX5X_CHARGES", "bricks", 1);
+    const ewald::Wish read = ewald::Wish::fromEnvironment();
+    setenv("GMX5X_CHARGES", "all", 1);
+    std::printf("%s the wish reads GMX5X_CHARGES\n", verdict(read.charges && !read.pairs && !ewald::Wish::fromEnvironment().charges) ? "ok  " : "FAIL");
+    unsetenv("GMX5X_CHARGES");
     const int from = argc > 1 ? std::atoi(argv[1]) : -1, to = argc > 2 ? std::atoi(argv[2]) : argc > 1 ? from : 1000; // -1: the plans
     const int wrong = std::getenv("WRONG") ? std::atoi(std::getenv("WRONG")) : 0;
     cudaDeviceProp prop{};

@@ -1,7 +1,7 @@
 // CG-V79: restraints of positions on the device (KIRA). Torsions with a restraint are rows like any dihedral, see kira_v79_terms.cuh. Formulas: kira_v79_physics.hpp.
 //
 // The importer has put the reference into two parts, x0 + frac of the box vectors: refcoord-scaling = no has everything in x0, `all` everything in frac, `com` the centre
-// in frac and the rest in x0. So one kernel does all three, with the box of the moment, tilted or not.
+// in frac and the rest in x0. So one function does all three, with the box of the moment, tilted or not, in the launch for terms and in the blocks of the update.
 #ifndef GMX5X_KIRA_V79_RESTRAINTS_CUH
 #define GMX5X_KIRA_V79_RESTRAINTS_CUH
 
@@ -15,10 +15,10 @@ namespace kira
 {
 #ifdef __CUDACC__
 // Energy and force on the bead at x. vir: the diagonal, -1/2 (distance from the reference + x0) f, as stock books it.
-__device__ __forceinline__ float restrain(Kind kind, const float* p, Vec<float> x, const Cell<float>& cell, bool virial, Vec<float>& f, float (&vir)[6])
+__device__ __forceinline__ float restrain(Kind kind, const float* p, Vec<float> x, const Around& box, bool virial, Vec<float>& f, float (&vir)[6])
 {
     const bool       flat = kind == Kind::FlatBottomRestraint;
-    const Vec<float> d    = toReference(x, p, p + 6, cell);
+    const Vec<float> d    = box.nearest(x - referenceOf(p, p + 6, box.cell));
     const float      e    = flat ? flatBottom(int(p[3]), p[4], p[5], d, f) : positionRestraint(p + 3, d, f);
     f = onGrid(f);
     if (virial)

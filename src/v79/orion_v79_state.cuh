@@ -20,49 +20,22 @@ namespace v79
 V79_HD float3 edges(const double* box) { return make_float3(float(box[0]), float(box[1]), float(box[2])); }
 V79_HD float3 inverse(float3 len) { return make_float3(1.0f / len.x, 1.0f / len.y, 1.0f / len.z); }
 
-// The image of d nearest to the origin, if that is nearer than half of the smallest height of the box; k: how many box vectors were taken away.
-V79_HD float3 nearestImage(float3 d, float3 len, float3 inv, const Tilt& t, float3& k)
-{
-    k.z = rintf(d.z * inv.z);
-    d.z -= k.z * len.z, d.y -= k.z * (t.yz * len.y), d.x -= k.z * (t.xz * len.x);
-    k.y = rintf(d.y * inv.y);
-    d.y -= k.y * len.y, d.x -= k.y * (t.xy * len.x);
-    k.x = rintf(d.x * inv.x);
-    d.x -= k.x * len.x;
-    return d;
-}
-V79_HD float3 nearestImage(float3 d, float3 len, float3 inv, const Tilt& t)
-{
-    float3 k;
-    return nearestImage(d, len, inv, t, k);
-}
-
 // Puts a position back into 0 <= z < cz, then y, then x, as stock does. False if it is lost (NaN, or 16 boxes away).
+// Host and card have to get the same bits: a state that the host has fetched is the one that the card would have had. So the products are written as fmaf, which nvcc
+// makes of them anyway; the host's compiler doesn't, and every sixth bead that crosses the edge of a tilted box got another last bit.
 V79_HD bool intoBox(float3& x, float3 len, const Tilt& t)
 {
     if (!(len.x > 0.0f && len.y > 0.0f && len.z > 0.0f && fabsf(x.x) < 16.0f * len.x && fabsf(x.y) < 16.0f * len.y && fabsf(x.z) < 16.0f * len.z)) return false;
-    while (x.z < 0.0f) x.z += len.z, x.y += t.yz * len.y, x.x += t.xz * len.x;
-    while (x.z >= len.z) x.z -= len.z, x.y -= t.yz * len.y, x.x -= t.xz * len.x;
-    while (x.y < 0.0f) x.y += len.y, x.x += t.xy * len.x;
-    while (x.y >= len.y) x.y -= len.y, x.x -= t.xy * len.x;
+    while (x.z < 0.0f) x.z += len.z, x.y = fmaf(t.yz, len.y, x.y), x.x = fmaf(t.xz, len.x, x.x);
+    while (x.z >= len.z) x.z -= len.z, x.y = fmaf(-t.yz, len.y, x.y), x.x = fmaf(-t.xz, len.x, x.x);
+    while (x.y < 0.0f) x.y += len.y, x.x = fmaf(t.xy, len.x, x.x);
+    while (x.y >= len.y) x.y -= len.y, x.x = fmaf(-t.xy, len.x, x.x);
     while (x.x < 0.0f) x.x += len.x;
     while (x.x >= len.x) x.x -= len.x;
     return true;
 }
 
-// s = H^-1 x, not wrapped: position as fractions of the box vectors a, b, c
-V79_HD float3 toFraction(float3 x, float3 inv, const Tilt& t)
-{
-    float3 s = make_float3(x.x * inv.x, x.y * inv.y, x.z * inv.z);
-    s.y -= t.yz * s.z;
-    s.x -= t.xy * s.y + t.xz * s.z;
-    return s;
-}
-// x = H s
-V79_HD float3 fromFraction(float3 s, float3 len, const Tilt& t)
-{
-    return make_float3((s.x + t.xy * s.y + t.xz * s.z) * len.x, (s.y + t.yz * s.z) * len.y, s.z * len.z);
-}
+// Nearest images, differences of two packed positions and x = H s: aroundOf(), unpacked() and fromFraction() in kira_v79_common.cuh and kira_v79_physics.hpp.
 // H^-T g: dE/dx from g = dE/ds. The same turns three whole numbers into the wave vector m that belongs to them.
 V79_HD float3 fromGradient(float3 g, float3 inv, const Tilt& t)
 {
@@ -116,14 +89,6 @@ V79_HD uint4 pack(float4 x, const Packer& k)
 #endif
     return p;
 }
-// The difference of two p in nm. step: edges times 2^-32.
-template<bool Tilted>
-V79_HD float3 unpackDifference(uint4 a, uint4 b, float3 step, const Tilt& t)
-{
-    const float3 d = make_float3(float(int32_t(a.x - b.x)), float(int32_t(a.y - b.y)), float(int32_t(a.z - b.z)));
-    if (!Tilted) return make_float3(d.x * step.x, d.y * step.y, d.z * step.z);
-    return make_float3((d.x + t.xy * d.y + t.xz * d.z) * step.x, (d.y + t.yz * d.z) * step.y, d.z * step.z);
-}
 
 // --------------------------------------------------------------------------------------------------------- a stopped run
 // Bits of Accumulators::flags. They stay set. As long as one of the first two rows is set, the results of the step are worthless, but no kernel may leave its
@@ -136,12 +101,13 @@ enum Flag : uint32_t
     kGeometry   = 1u << 2, // a site or a pull group has no defined position, or a FENE bond is longer than it can be
     kBoxJump    = 1u << 3, // a coupling step would change an edge by more than 10 %
     kFaultyCard = 1u << 4, // set by the loop: the card has made more short faults than it may, see kWarnFault
-    kOrder      = 1u << 5, // inputOfSlot and slotOfInput, or the tables of the charges, don't agree any more, or two excluded charges that constraints hold are beyond the cutoff
+    kOrder      = 1u << 5, // inputOfSlot and slotOfInput, or the tables of the charges, don't agree any more, two excluded charges that constraints hold are beyond the cutoff, or the random numbers of the coupling belong to another step
     // a buffer or a rule of the plan was not enough: the loop goes back to the last good search step and plans anew, with more Room
     kRoomLists   = 1u << 8,  // sorting, bricks, halos or rows of the Lennard-Jones lists
     kRoomCharges = 1u << 9,  // the same for the charges
     kRoomBox     = 1u << 10, // the box has become too small for bricks, cutoff or mesh of this plan
     kRoomOther   = 1u << 11,
+    kLaunchOrder = 1u << 12, // a block has waited in vain for others of the same launch: the loop goes back, too, but gives such work launches of its own instead of more room
     // printed once, the run goes on
     kWarnScaling  = 1u << 16, // a coupling step changed an edge by more than 1 %
     kWarnExcluded = 1u << 17, // an excluded pair of charges further apart than stock's cutoff
@@ -250,6 +216,7 @@ struct Step
     bool scaleV   = false; // the update multiplies the old velocities by lambda[T group]
     bool friction = false; // the update applies the friction of a Parrinello-Rahman barostat
     bool bias     = false; // PLUMED acts on this step
+    bool scaled   = false; // and launch 7 multiplies all forces so far: a bias on the potential energy
 };
 
 // What the end of a step has decided for moveKernel. The update of the next step reads two more small arrays of SOLIS's state on the device:

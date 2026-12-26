@@ -18,13 +18,10 @@ struct TermSums
     float energy, coulomb; // of the kind that the warp is at
     int   flags;
 };
-// g.at(m): place of bead m as fractions of the box. g.apart(a, b): the nearest image of a - b. g.push(m, f): a force on bead m, already on the grid
+// p: the numbers of the term as in TermRow. g.at(m): place of bead m as fractions of the box. g.apart(a, b): the nearest image of a - b. g.push(m, f): a force on bead m, already on the grid
 template<bool Virial, bool Energies, class Beads>
-__device__ __forceinline__ void tie(const Kind kind, const int beads, const float4* from, const float charge, const Beads& g, TermSums& sum)
+__device__ __forceinline__ void tie(const Kind kind, const int beads, const float (&p)[6], const Beads& g, TermSums& sum)
 {
-    float      p[8];
-    const auto take = [&](int n) { const float4 a = from[n]; p[4 * n] = a.x, p[4 * n + 1] = a.y, p[4 * n + 2] = a.z, p[4 * n + 3] = a.w; };
-    take(0);
     if (beads == 2)
     {
         const Vec<float> dx = g.apart(g.at(0), g.at(1));
@@ -32,9 +29,8 @@ __device__ __forceinline__ void tie(const Kind kind, const int beads, const floa
         float            v = 0.0f, s = 0.0f;
         if (kind == Kind::Pair14 || kind == Kind::Pair14Charges)
         {
-            float c6 = p[0], c12 = p[1], coulomb;
-            if (kind == Kind::Pair14Charges) c6 = p[3], c12 = from[1].x; // behind fqq, qi, qj
-            pair14(c6, c12, charge, r2, v, coulomb, s);
+            float coulomb;
+            pair14(p[0], p[1], p[2], r2, v, coulomb, s);
             if (Energies) sum.coulomb += coulomb;
         }
         else if (!bond(kind, p, r2, v, s)) sum.flags = 1;
@@ -56,7 +52,6 @@ __device__ __forceinline__ void tie(const Kind kind, const int beads, const floa
     }
     else
     {
-        if (isPowerSeries(kind) || kind == Kind::CombinedBendingTorsion) take(1); // six numbers
         const auto       p1 = g.at(1), p2 = g.at(2);
         const Vec<float> a = g.apart(g.at(0), p1), b = g.apart(p2, p1), c = g.apart(p2, g.at(3));
         Vec<float>       f[4];

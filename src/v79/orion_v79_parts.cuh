@@ -4,6 +4,7 @@
 
 #include "atlas_v79_pairs.cuh"
 #include "atlas_v79_tail.hpp"
+#include "orion_v79_asks.cuh"
 #include "kira_v79_input.hpp"
 #include "kira_v79_pull.cuh"
 #include "kira_v79_terms.cuh"
@@ -11,6 +12,7 @@
 #include "orion_v79_import.hpp"
 #include "orion_v79_keep.cuh"
 #include "orion_v79_loop.cuh"
+#include "orion_v79_partners.hpp"
 #include "solis_v79_mesh.cuh"
 #include "solis_v79_mesh_plan.hpp"
 
@@ -27,10 +29,14 @@ struct Parts
     using Terms    = v79::Terms;
     using Update   = v79::Update;
 
-    static ChargePlan planCharges(const System& s, const Frame& f)
+    // below: lists of the charges only with shorter cutoffs than this one
+    static ChargePlan planCharges(const System& s, const Frame& f, double below)
     {
-        return v79::planCharges(s, f, [&](double rc) { return chargesFit(s, f, rc); });
+        return v79::planCharges(s, f, [&](double rc) { return rc < below && chargesFit(s, f, rc); });
     }
+    static int                   partners(const System& s, const Frame& f, double radius, bool charges) { return partnersWithin(s, f, radius, charges); }
+    static std::array<double, 2> radii(const PairPlan& p) { return { double(p.radius), double(p.chargeRadius) }; } // of the lists of beads and charges
+    static std::vector<Limit>    asks(const System& s, const Frame& f, const PairPlan& old, bool charges) { return asksOf(s, f, old, charges); }
     static PairPlan planPairs(const System& s, const Frame& f, const ChargePlan& c, const Card& card, const Room& room) { return v79::planPairs(s, f, c, card, room); }
 
     // for the importer

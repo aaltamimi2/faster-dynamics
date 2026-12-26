@@ -6,6 +6,8 @@
 PROGRAM   tests/v79/orion_v79_md.cu, CPU or card. Other periods for lists are only checked with the plain stand-in for the pairs.
 Same bits: graphs or every launch by itself; a run that goes on after a checkpoint and one that restarts from it.
 Same results: a list that was full in between; other periods for lists; threads in random order (CPU only).
+GMX5X_TWICE=1 does every step twice and finds errors of the card that no flag shows.
+MDP="coulombtype=PME" in front of the command changes all run inputs, GMX5X_EWALD=mesh GMX5X_CHARGES=bricks then takes the mesh and lists for the charges in these small boxes, too.
 Also: a box that shrinks gets new plans, one that changes very fast is looked at more often, a flag of the physics stops the run with the reason. Short faults of the card are noticed and cured, at most two in one run.
 """
 import concurrent.futures as cf, os, pathlib, re, sys
@@ -18,7 +20,8 @@ AGAIN = REPEATED + ", to see whether it comes again"
 TABLES = "; the same steps with all tables copied to the card anew"
 FULL = {8: "the Lennard-Jones lists are full", 9: "the charge lists are full", 10: "the box has become too small or too large for the lists or the mesh", 11: "a buffer is full"}
 RUN = {"nsteps": str(STEPS), "nstlist": "10", "nsttcouple": "10", "nstpcouple": "10", "nstcomm": "10", "nstcalcenergy": "10", "nstenergy": "50", "nstlog": "100",
-       "nstxout": "70", "nstvout": "70", "nstfout": "140", "tc-grps": "NET_1 POLY_1 ION_1 ION_2", "tau-t": "0.5 0.2 1 2", "ref-t": "300 300 300 300"}
+       "nstxout": "70", "nstvout": "70", "nstfout": "140", "tc-grps": "NET_1 POLY_1 ION_1 ION_2", "tau-t": "0.5 0.2 1 2", "ref-t": "300 300 300 300",
+       **dict(line.split("=") for line in os.environ.get("MDP", "").split())}
 SYSTEMS = {
     "bulk": ("cube", {}),
     "tilted": ("dodecahedron", {"nstcalcenergy": "7", "nstenergy": "49", "nsttcouple": "5"}),
@@ -58,8 +61,8 @@ def system(program, root, name):
     def check(what, good, more=""):
         lines.append((bool(good), f"{name:8s} {what:62s} {more}"))
 
-    def same(other):
-        return all((out / f"ref.{e}").read_bytes() == (out / f"{other}.{e}").read_bytes() for e in ("trr", "edr"))
+    def same(other, to="ref"):
+        return all((out / f"{to}.{e}").read_bytes() == (out / f"{other}.{e}").read_bytes() for e in ("trr", "edr"))
 
     def close(other, to="ref", limit=5e-5):  # largest difference in x up to step 70, any image. A rounding error grows by a factor of 100 in 70 steps.
         d = 0.0
@@ -69,6 +72,16 @@ def system(program, root, name):
                 e -= np.rint(e[:, k] / g["box"][k, k])[:, None] * g["box"][k]
             d = max(d, float(abs(e).max()) if f["step"] <= 70 else 0.0)
         return d < limit, f"{d:.1e} nm"
+
+    def follows(other, to, at, exact):  # the same bits up to step `at`; behind it, too, or (not exact) nearly the same
+        if exact:
+            return all((out / f"{to}.{e}").read_bytes() == (out / f"{other}.{e}").read_bytes() for e in ("trr", "edr"))
+        both = list(zip(read_trr(out / f"{to}.trr"), read_trr(out / f"{other}.trr")))
+        later = next((f, g) for f, g in both if f["step"] > at)
+        e = later[0]["x"] - later[1]["x"]
+        for k in (2, 1, 0):
+            e -= np.rint(e[:, k] / later[1]["box"][k, k])[:, None] * later[1]["box"][k]
+        return all(np.array_equal(f[k], g[k]) for f, g in both if f["step"] <= at for k in ("x", "v") if k in f) and abs(e).max() < 2e-4
 
     graphs = int(re.search(r"(\d+) graphs", text).group(1))
     check("the reference used graphs", graphs > 0, f"{graphs} graphs, {len(ref)} numbers")
@@ -84,6 +97,19 @@ def system(program, root, name):
     code, text = go(program, out, "restart_room", "-restart", "77", "-fail", "60", "8", ok=False)
     check("restart with plans that got more room at step 60: same bits", code == 0 and "same bits" in text and re.search("goes on with the plans of step [1-9]", text) and text.count("back to this step") == 1,
           "" if code == 0 else text.strip().splitlines()[-1][:120])
+    if name == "bulk":  # the other boxes soon change by more than 1 %, and then new plans have to be found
+        stay = r"^step 77: the plans of step 0 stay, because there are no new ones: a test: no plan number (\d+)"
+        short = ("-nsteps", "120", "-restart", "77")  # this one needs some from step 140 on
+        go(program, out, "stay_ref", *short)
+        code, text = go(program, out, "stay", *short, "-noplans", "2", "9", env={"GMX5X_PLAN_LIFE": "0"}, ok=False)
+        check("no new plans at a checkpoint and at the restart from it: the old ones stay, same bits", code == 0 and "same bits" in text and same("stay", "stay_ref") and re.findall(stay, text, re.M) == ["2", "3"],
+              f"plans {re.findall(stay, text, re.M)}" if code == 0 else text.strip().splitlines()[0][:120])
+        code, text = go(program, out, "stay_once", "-restart", "77", "-noplans", "2", "2", env={"GMX5X_PLAN_LIFE": "0"}, ok=False)
+        last = text.strip().splitlines()[-1][:120]  # other plans may have another cutoff for the Ewald sum, and then the last bits differ
+        check("no new plans at a checkpoint, but at the restart: it runs", code in (0, 1) and last.startswith("restart at step 77: ") and re.findall(stay, text, re.M) == ["2"], "" if code == 0 else last)
+        code, text = go(program, out, "none", "-fail", "60", "8", "-noplans", "2", "9", ok=False)
+        check("a full list and no plan with more room: stops with the reason", code == 4 and re.search(r"stopped: the Lennard-Jones lists are full.* in step 60, and no plan with more room fits this card: a test", text),
+              text.strip().splitlines()[-1][:120])
     for bit, at in ((8, 0), (8, 160), (9, 160), (10, 90), (11, 170), (8, 300)):
         code, text = go(program, out, f"full{bit}_{at}", "-fail", str(at), str(bit), ok=False)
         good, size = close(f"full{bit}_{at}") if code == 0 else (False, text.strip().splitlines()[-1][:120])
@@ -99,10 +125,10 @@ def system(program, root, name):
           text.strip().splitlines()[-1][:110])
     kept = read_trr(out / "stop_stop.trr")
     go(program, out, "upto", "-nsteps", str(kept[0]["step"]))
-    there, old = read_trr(out / "upto.trr")[-1], kept[0]
-    apart = np.abs(old["x"] - there["x"])  # a bead that leaves a tilted box is put back with one rounding on the card, but two on the host, which has fetched the other state for new plans
-    check("  and leaves its last good state: same bits as a run that ends there", len(kept) == 1 and 60 <= old["step"] <= 160 and all(np.array_equal(old[k], there[k]) for k in ("step", "box", "v"))
-          and (apart.max() == 0.0 if shape == "cube" else apart.max() < 1e-6 and (apart > 0).mean() < 0.01), f"step {old['step']}, {(apart > 0).sum()} numbers with another last bit")
+    there, real = read_trr(out / "upto.trr")[-1], kept[0]["v"].any(axis=1)  # virtual sites have no velocities there
+    check("  and leaves its last good state: same bits as a run that ends there", len(kept) == 1 and 60 <= kept[0]["step"] <= 160 and all(np.array_equal(kept[0][k], there[k]) for k in ("step", "box", "x"))
+          and np.array_equal(kept[0]["v"][real], there["v"][real]) and real.mean() > 0.5,
+          f"step {kept[0]['step']}")
     after = next(f for f in read_trr(out / "ref.trr") if f["step"] > kept[0]["step"])
     code, text = go(program, out, "from", "-t", "stop_stop.trr", "-frames", "1", "-nsteps", str(after["step"] - kept[0]["step"]), ok=False)
     path = read_trr(out / "from.trr") if code == 0 else []
@@ -130,6 +156,28 @@ def system(program, root, name):
     code, text = go(program, out, "badcard", "-fault", "20", "8", "3", "100", "0", ok=False)
     check("three short faults: the run stops because of the card", code == 4 and re.search("stopped: this card makes errors: 3 times.*another card", text) and text.count("CARD FAULT") == 2,
           text.strip().splitlines()[-1][:110])
+    apart = "a block has waited in vain for others of the same launch"
+    alone = {"GMX5X_MESH_ADDS": "0"}  # with it the mesh has the same bits in launches of its own. The direct sum hasn't: its kernels round in two ways
+    go(program, out, "alone", env=alone)
+    code, text = go(program, out, "wait", "-fault", "140", "12", "1", "0", "0", env=alone, ok=False)
+    check("a block has waited in vain (flag 12): the same steps with separate launches, and no fault of the card", code == 0 and text.count(apart) == 1 and "separate launches from here on" in text
+          and not any(w in text for w in ("CARD FAULT", AGAIN, "back to this step")) and follows("wait", "alone", 140, "ewald=direct" not in text), "" if code == 0 else text.strip().splitlines()[-1][:110])
+    code, text = go(program, out, "waits", "-fault", "140", "12", "2", "60", "0", ok=False)
+    check("  once more, although no launch needs it any more: the run stops", code == 4 and re.search("stopped: .*" + apart + ".*separate launches already", text), text.strip().splitlines()[-1][:110])
+    twice, last = {"GMX5X_TWICE": "1"}, lambda c, t: "" if c == 0 else t.strip().splitlines()[-1][:110]
+    code, text = go(program, out, "twice", env=twice, ok=False)
+    check("every step twice (GMX5X_TWICE=1): the same bits both times, and as in the run that does it once", code == 0 and same("twice") and f"{STEPS - len(steps) + 1} steps twice with the same bits" in text
+          and "CARD" not in text, last(code, text))
+    silent = ("-fault", "60", "none", "2", "100", "0")
+    code, text = go(program, out, "silent", *silent, ok=False)
+    check("two errors of the card without a flag: nobody sees them, and the numbers are wrong", code == 0 and not same("silent") and "CARD" not in text, last(code, text))
+    code, text = go(program, out, "silent_twice", *silent, env=twice, ok=False)
+    check("  but with every step twice: found and cured, same bits", code == 0 and same("silent_twice") and len(re.findall("CARD FAULT .* have run twice, with different numbers .* same as the second", text)) == 2
+          and AGAIN not in text, last(code, text))
+    code, text = go(program, out, "silent_always", "-fault", "60", "none", "3", "0", "0", env=twice, ok=False)
+    check("  three times three results: the run stops because of the card", code == 4 and re.search("stopped: this card makes errors: steps .* yet another result", text), text.strip().splitlines()[-1][:110])
+    code, text = go(program, out, "loud_twice", "-fault", "60", "8", "1", "100", "0", env=twice, ok=False)
+    check("  a short fault with a flag, every step twice: same bits", code == 0 and same("loud_twice") and text.count(AGAIN) == text.count("CARD FAULT") == 1, last(code, text))
     code, text = go(program, out, "blown", "-fail", "160", "0+8", ok=False)
     check("flags 0 and 8 in every attempt: the physics is the reason", code == 4 and re.search(r"stopped: a position, force or energy is no number.*the lists were full then, too, also with more room", text)
           and text.count("back to this step with new plans") == 4, text.strip().splitlines()[-1][:110])

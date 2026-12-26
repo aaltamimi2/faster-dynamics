@@ -38,15 +38,17 @@ struct PullDev
     double*              rows      = nullptr; // [kPullRows][values]
     const int *          slots = nullptr, *targets = nullptr; // of PullPlan::beads and ::target, from the table of the owner
     int                  nCoords = 0, nGroups = 0, nChunks = 0, nCylinderChunks = 0, nTargets = 0, values = 0;
-    double               cylinderRadius = 0.0, startTime = 0.0, dt = 0.0;
-    bool                 previousCentre = false;
-    static_assert(kMaxPullChunks <= 256, "pullKernel has a thread for each chunk");
+    double               startTime = 0.0, dt = 0.0;
+    float                cylinderInverse2 = 0.0f; // 1 / radius^2, see CylinderShape
+    bool                 previousCentre = false, rare = false; // rare: see isRare()
+    static_assert(kMaxPullChunks <= 256 && 3 * kMaxPullGroups <= 256 && 8 * kMaxPullCoords <= 256, "pullKernel has a thread for each chunk, for each number of a centre and for each sum of a cylinder");
 
     void upload(Arrays& a, const PullPlan& p)
     {
         nCoords = int(p.coords.size()), nGroups = int(p.groups.size()), nChunks = int(p.chunks.size()), nCylinderChunks = int(p.cylinderChunks.size());
         nTargets = int(p.target.size()), values = p.values();
-        cylinderRadius = p.cylinderRadius, startTime = p.startTime, dt = p.dt, previousCentre = p.previousCentre;
+        cylinderInverse2 = p.cylinderRadius > 0.0 ? float(1.0 / (p.cylinderRadius * p.cylinderRadius)) : 0.0f, startTime = p.startTime, dt = p.dt, previousCentre = p.previousCentre;
+        for (const PullCoordPlan& c : p.coords) rare = rare || isRare(c.geometry);
         std::vector<int> start, cylinder;
         for (int g = 0, n = 0; g <= nGroups; ++g)
         {
@@ -74,74 +76,140 @@ __device__ __forceinline__ Cell<double> cellInDouble(const State& st)
 }
 __device__ __forceinline__ double* pullRow(const PullDev& d, int64_t step) { return d.rows + std::size_t((step % kPullRows + kPullRows) % kPullRows) * std::size_t(d.values); }
 
-// Where the images of a group are taken around
-__device__ __forceinline__ Vec<float> pullOrigin(const PullDev& d, const State& st, const Step& k, int g, const PullGroupPlan& q)
+// Four beads of a thread, `Threads` places apart in the plan, all on the way at once: one by one a thread would wait twice for each of them, for its slot and for its position.
+template<int Threads>
+struct FourBeads
 {
-    if (!d.previousCentre) return xyz(st.x[d.slots[q.reference]]);
-    const double* old = pullRow(d, *st.epochStart + k.offset - 1) + pullrow::centre(d.nCoords, g);
+    int        slot[4]; // -1: behind the last one
+    float      weight[4];
+    Vec<float> x[4];
+
+    __device__ __forceinline__ void slots(const PullDev& d, int n, int stop)
+    {
+        KIRA_UNROLL
+        for (int m = 0; m < 4; ++m) slot[m] = n + m * Threads < stop ? d.slots[n + m * Threads] : -1;
+        KIRA_UNROLL
+        for (int m = 0; m < 4; ++m) weight[m] = n + m * Threads < stop ? d.weights[n + m * Threads] : 0.0f;
+    }
+    __device__ __forceinline__ void places(const State& st)
+    {
+        KIRA_UNROLL
+        for (int m = 0; m < 4; ++m) x[m] = slot[m] >= 0 ? xyz(st.x[slot[m]]) : Vec<float>{ 0.0f, 0.0f, 0.0f };
+    }
+    template<class Use>
+    __device__ __forceinline__ void each(Use use) const // in the order of the plan
+    {
+        KIRA_UNROLL
+        for (int m = 0; m < 4; ++m)
+            if (slot[m] >= 0) use(x[m], weight[m]);
+    }
+};
+// nearestOfAll(), with the reciprocals from the start
+template<bool Tilted>
+struct NearestOfAll
+{
+    Cell<float> cell;
+    Vec<float>  inverse;
+    __device__ __forceinline__ explicit NearestOfAll(const State& st) : cell(cellOf(st)), inverse{ 1.0f / cell.edge.x, 1.0f / cell.edge.y, 1.0f / cell.edge.z } {}
+    __device__ __forceinline__ Vec<float> operator()(Vec<float> d) const
+    {
+        if (Tilted) return nearestOfAll(d, cell);
+        return { fused(-nearestWhole(d.x * inverse.x), cell.edge.x, d.x), fused(-nearestWhole(d.y * inverse.y), cell.edge.y, d.y), fused(-nearestWhole(d.z * inverse.z), cell.edge.z, d.z) };
+    }
+};
+// Where the images of a group are taken around: its bead of reference, or its centre in the last step
+__device__ __forceinline__ const double* centreBefore(const PullDev& d, int64_t step, int g) { return pullRow(d, step - 1) + pullrow::centre(d.nCoords, g); }
+__device__ __forceinline__ Vec<float> originOf(const PullDev& d, const State& st, int64_t step, int g, int at) // at: slot of the bead, -1 none
+{
+    if (at >= 0) return xyz(st.x[at]);
+    const double* old = centreBefore(d, step, g);
     return { float(old[0]), float(old[1]), float(old[2]) };
 }
-// Sum of weight * mass * distance from the origin, over one chunk. All threads of the block.
-template<int Threads>
+// Sum of weight * mass * distance from the origin, over one chunk (0 for a group of a single bead). All threads of the block.
+template<int Threads, bool Tilted>
 __device__ __forceinline__ void sumOfChunk(const PullDev& d, const State& st, const Step& k, const int chunk)
 {
-    const PullChunk     c = d.chunks[chunk];
-    const PullGroupPlan q = d.groups[c.owner];
-    float               sum[3] = {};
-    if (q.count > 1)
+    const PullChunk    c    = d.chunks[chunk];
+    const int64_t      step = *st.epochStart + k.offset;
+    const int          stop = c.first + c.count, at = c.origin >= 0 ? d.slots[c.origin] : -1;
+    int                n    = c.first + int(threadIdx.x);
+    float              sum[3] = {};
+    FourBeads<Threads> four;
+    four.slots(d, n, stop);
+    const Vec<float> o = originOf(d, st, step, c.group, at);
+    four.places(st);
+    const NearestOfAll<Tilted> near(st); // it begins with the numbers of the box, so it comes behind everything that is on the way by now
+    while (n < stop)
     {
-        const Cell<float> cell = cellOf(st);
-        const Vec<float>  o    = pullOrigin(d, st, k, c.owner, q);
-        for (int n = c.first + int(threadIdx.x); n < c.first + c.count; n += Threads)
-        {
-            const Vec<float> dx = d.weights[n] * nearestOfAll(xyz(st.x[d.slots[n]]) - o, cell);
-            sum[0] += dx.x, sum[1] += dx.y, sum[2] += dx.z;
-        }
+        four.each([&](Vec<float> x, float weight) {
+            const Vec<float> dx = near(x - o);
+            sum[0] = fused(weight, dx.x, sum[0]), sum[1] = fused(weight, dx.y, sum[1]), sum[2] = fused(weight, dx.z, sum[2]);
+        });
+        n += 4 * Threads;
+        if (n < stop) four.slots(d, n, stop), four.places(st);
     }
     double* to = d.sums + 4 * chunk;
     blockSum<3, Threads>(sum, [&](int n, float s) { to[n] = double(s); });
 }
-// Centre of group g, from the sums of its chunks: sumOf(n), n = 0 to the number of chunks of all groups
+// One number (x, y or z) of the centre of a group, from the sums of its chunks: sumOf(n), n = 0 to the number of chunks of all groups. origin: the same number of the bead of reference
 template<class Sums>
-__device__ __forceinline__ Vec<double> pullCentre(const PullDev& d, const State& st, const Step& k, int g, Sums sumOf)
+__device__ __forceinline__ double pullCentre(const PullGroupPlan& q, int from, int to, float origin, Sums sumOf)
 {
-    const PullGroupPlan q = d.groups[g];
-    if (!q.centre) return { 0.0, 0.0, 0.0 };
-    if (q.count == 1) return convert<double>(xyz(st.x[d.slots[q.first]]));
-    Vec<double> sum{ 0.0, 0.0, 0.0 };
-    for (int n = d.chunkStart[g], stop = d.chunkStart[g + 1]; n < stop; ++n) sum = sum + sumOf(n);
-    return q.scale * sum + convert<double>(pullOrigin(d, st, k, g, q));
+    if (!q.centre) return 0.0;
+    if (q.count == 1) return double(origin);
+    double sum = 0.0;
+    KIRA_ROLL
+    for (int n = from; n < to; ++n) sum = sum + sumOf(n);
+    return fused(q.scale, sum, double(origin));
 }
-__device__ __forceinline__ double pullTime(const PullDev& d, const State& st, const Step& k) { return d.startTime + double(*st.epochStart + k.offset) * d.dt; }
+__device__ __forceinline__ Vec<double> readSum(const PullDev& d, int chunk) { return { d.sums[4 * chunk], d.sums[4 * chunk + 1], d.sums[4 * chunk + 2] }; }
 
-template<int = 0>
+// Both kernels read everything that they need from memory first, all numbers of a kind together: a warp doesn't go on before the first number that it uses has arrived, and a launch as short
+// as these waits longer for memory than it works.
+template<bool Tilted>
 __global__ void __launch_bounds__(kPullBlock) cylinderKernel(const State st, const Step k, const PullDev d)
 {
     __shared__ CylinderShape<float> shape;
     __shared__ Vec<float>           place;
+    __shared__ Vec<double>          chunk[kMaxPullChunks];
+    const int                       t    = int(threadIdx.x);
     const PullChunk                 part = d.cylinderChunks[blockIdx.x];
-    if (threadIdx.x == 0)
+    const int64_t                   step = *st.epochStart + k.offset;
+    const int                       stop = part.first + part.count;
+    int                             n    = part.first + t;
+    FourBeads<kPullBlock>           four;
+    PullCoordPlan                   c{};
+    PullGroupPlan                   q{};
+    int                             from = 0, to = 0, at = -1;
+    Vec<float>                      origin{ 0.0f, 0.0f, 0.0f };
+    Vec<double>                     sum{ 0.0, 0.0, 0.0 };
+    four.slots(d, n, stop);
+    if (t < d.nChunks) sum = readSum(d, t);
+    if (t == 0) c = d.coords[part.owner], q = d.groups[part.group], from = d.chunkStart[part.group], to = d.chunkStart[part.group + 1], at = part.origin >= 0 ? d.slots[part.origin] : -1;
+    four.places(st);
+    if (t == 0) origin = originOf(d, st, step, part.group, at);
+    const NearestOfAll<Tilted> near(st);
+    if (t < d.nChunks) chunk[t] = sum;
+    __syncthreads();
+    if (t == 0)
     {
-        const PullCoordPlan c  = d.coords[part.owner];
-        bool                ok = true;
-        place = convert<float>(cylinderPlace(c, pullReference(c, pullTime(d, st, k), ok), pullCentre(d, st, k, c.group[1], [&](int n) { return Vec<double>{ d.sums[4 * n], d.sums[4 * n + 1], d.sums[4 * n + 2] }; })));
-        shape = cylinderShape<float>(c, d.cylinderRadius);
+        bool              ok = true;
+        const Vec<double> centre{ pullCentre(q, from, to, origin.x, [&](int m) { return chunk[m].x; }), pullCentre(q, from, to, origin.y, [&](int m) { return chunk[m].y; }),
+                                  pullCentre(q, from, to, origin.z, [&](int m) { return chunk[m].z; }) };
+        place = convert<float>(cylinderPlace(c, pullReference<false>(c, fused(double(step), d.dt, d.startTime), ok), centre));
+        shape = { convert<float>(c.vec), d.cylinderInverse2 };
     }
-    const Cell<float> cell = cellOf(st);
-    // the first bead of every thread is read while thread 0 is at work
-    int        n = part.first + int(threadIdx.x);
-    Vec<float> x = n < part.first + part.count ? xyz(st.x[d.slots[n]]) : Vec<float>{ 0, 0, 0 };
     __syncthreads();
     CylinderSums<float> s;
-    while (n < part.first + part.count)
+    while (n < stop)
     {
-        addToCylinder(shape, nearestOfAll(x - place, cell), d.weights[n], s);
-        n += kPullBlock;
-        if (n < part.first + part.count) x = xyz(st.x[d.slots[n]]);
+        four.each([&](Vec<float> x, float weight) { addToCylinder(shape, near(x - place), weight, s); });
+        n += 4 * kPullBlock;
+        if (n < stop) four.slots(d, n, stop), four.places(st);
     }
     const float all[8] = { s.mass, s.axial, s.slope.x, s.slope.y, s.slope.z, s.slopeAxial.x, s.slopeAxial.y, s.slopeAxial.z };
-    double*     to     = d.cylinderSums + 8 * int(blockIdx.x);
-    blockSum<8, kPullBlock>(all, [&](int m, float v) { to[m] = double(v); });
+    double*     out    = d.cylinderSums + 8 * int(blockIdx.x);
+    blockSum<8, kPullBlock>(all, [&](int m, float v) { out[m] = double(v); });
 }
 
 struct PullBead // that a thread is at
@@ -149,80 +217,108 @@ struct PullBead // that a thread is at
     float4     f;
     Vec<float> x;
     int        slot, share, shares;
+    PullShare  part; // the first one; most beads have no other
 };
 struct PullShared
 {
     union // one after the other
     {
-        Vec<double> chunk[kMaxPullChunks];
-        double      cylinderChunk[kMaxPullChunks][8];
-        PullResult  result[kMaxPullCoords];
+        struct
+        {
+            Vec<double> chunk[kMaxPullChunks];
+            double      cylinder[kMaxPullChunks][8];
+        } sum;
+        PullResult result[kMaxPullCoords];
     };
+    PullCoordPlan        coord[kMaxPullCoords];
     Vec<double>          centre[kMaxPullGroups];
     Vec<float>           force[kMaxPullGroups]; // of a group, divided by its mass
     Vec<float>           place[kMaxPullCoords]; // cylinders: where their distances start
     CylinderShape<float> shape[kMaxPullCoords];
     CylinderPush<float>  push[kMaxPullCoords];
-    double               sums[kMaxPullCoords][8]; // of a whole cylinder
+    double               cylinder[kMaxPullCoords][8]; // sums of a whole one
     PullBead             first[kPullBlock];       // of each thread: read early, but kept out of the registers
 };
-template<int = 0>
-__global__ void __launch_bounds__(kPullBlock) pullKernel(const State st, const Step k, const PullDev d)
+// FP64 is slow on most cards, and a warp needs the same time for one thread that works with it and for 32 of them. So each number (axis) of the centre of a group (g) and of the force
+// on it has a thread of its own, and so has each sum (moment) over the cylinder of a coordinate (owner).
+template<bool Tilted, bool Rare>
+__global__ void __launch_bounds__(kPullBlock, Rare ? 1 : 2) pullKernel(const State st, const Step k, const PullDev d)
 {
     __shared__ PullShared sm;
-    const int             t = int(threadIdx.x);
+    const int             t = int(threadIdx.x), g = t / 3, axis = t - 3 * g, owner = t >> 3, moment = t & 7;
     int                   i = int(blockIdx.x) * kPullBlock + t; // the bead of this thread, see the end
-    const auto            fetch = [&](int n) {
-        const int s = d.targets[n];
-        return PullBead{ st.f[s], xyz(st.x[s]), s, d.shareStart[n], d.shareStart[n + 1] };
-    };
-    if (i < d.nTargets) sm.first[t] = fetch(i);
-    if (t < d.nChunks) sm.chunk[t] = { d.sums[4 * t], d.sums[4 * t + 1], d.sums[4 * t + 2] };
-    __syncthreads();
-    if (t < d.nGroups) sm.centre[t] = pullCentre(d, st, k, t, [&](int n) { return sm.chunk[n]; });
-    __syncthreads();
-    if (t < d.nCylinderChunks)
-        for (int n = 0; n < 8; ++n) sm.cylinderChunk[t][n] = d.cylinderSums[8 * t + n];
-    if (d.nCylinderChunks)
+    // ---- the plan, the sums, the beads and the box
+    const int64_t step = *st.epochStart + k.offset;
+    PullGroupPlan q{};
+    int           first = 0, last = 0, from = 0, stop = 0; // chunks of the group and of the cylinder
+    float         origin = 0.0f;
     {
-        __syncthreads();
-        if (t < d.nCoords)
+        PullBead      bead{ {}, {}, -1, 0, 0, {} };
+        Vec<double>   chunk{ 0.0, 0.0, 0.0 };
+        double        cylinder[8] = {};
+        PullCoordPlan c{};
+        int           at = -1;
+        if (i < d.nTargets) bead.slot = d.targets[i], bead.share = d.shareStart[i], bead.shares = d.shareStart[i + 1];
+        if (t < d.nChunks) chunk = readSum(d, t);
+        if (g < d.nGroups) q = d.groups[g], first = d.chunkStart[g], last = d.chunkStart[g + 1];
+        if (owner < d.nCoords) from = d.cylinderStart[owner], stop = d.cylinderStart[owner + 1];
+        if (t < d.nCoords) c = d.coords[t];
+        if (t < d.nCylinderChunks)
         {
-            const int from = d.cylinderStart[t], stop = d.cylinderStart[t + 1];
             KIRA_UNROLL
-            for (int m = 0; m < 8; ++m)
-            {
-                double s = 0.0;
-                for (int n = from; n < stop; ++n) s += sm.cylinderChunk[n][m];
-                sm.sums[t][m] = s;
-            }
+            for (int n = 0; n < 8; ++n) cylinder[n] = d.cylinderSums[8 * t + n];
         }
-        __syncthreads();
+        if (bead.slot >= 0) bead.f = st.f[bead.slot], bead.x = xyz(st.x[bead.slot]), bead.part = d.shares[bead.share];
+        if (q.centre && !(q.count > 1 && d.previousCentre)) at = d.slots[q.count > 1 ? q.reference : q.first];
+        if (at >= 0) origin = (&st.x[at].x)[axis];
+        else if (q.centre) origin = float(centreBefore(d, step, g)[axis]);
+        if (t < d.nChunks) sm.sum.chunk[t] = chunk;
+        if (t < d.nCoords) sm.coord[t] = c;
+        if (t < d.nCylinderChunks)
+        {
+            KIRA_UNROLL
+            for (int n = 0; n < 8; ++n) sm.sum.cylinder[t][n] = cylinder[n];
+        }
+        if (bead.slot >= 0) sm.first[t] = bead;
     }
-    const double time = pullTime(d, st, k);
+    const Cell<double>         cell = cellInDouble(st);
+    const NearestOfAll<Tilted> near(st);
+    __syncthreads();
+    // ---- centres, and the sums of whole cylinders
+    if (g < d.nGroups) (&sm.centre[g].x)[axis] = pullCentre(q, first, last, origin, [&](int n) { return (&sm.sum.chunk[n].x)[axis]; });
+    if (from < stop)
+    {
+        double s = 0.0;
+        KIRA_ROLL
+        for (int n = from; n < stop; ++n) s += sm.sum.cylinder[n][moment];
+        sm.cylinder[owner][moment] = s;
+    }
+    __syncthreads();
+    // ---- coordinates
     if (t < d.nCoords)
     {
-        const PullCoordPlan c = d.coords[t];
+        const PullCoordPlan c = sm.coord[t];
         Vec<double>         of[6];
         KIRA_UNROLL
         for (int n = 0; n < 6; ++n) of[n] = n < c.groups ? sm.centre[c.group[n]] : Vec<double>{ 0.0, 0.0, 0.0 };
         CylinderSums<double> s;
+        const double         time     = fused(double(step), d.dt, d.startTime);
         const bool           cylinder = c.geometry == int(PullGeometry::Cylinder);
         if (cylinder)
         {
             bool ok     = true;
-            sm.place[t] = convert<float>(cylinderPlace(c, pullReference(c, time, ok), of[1])), sm.shape[t] = cylinderShape<float>(c, d.cylinderRadius);
-            const double* q = sm.sums[t];
+            sm.place[t] = convert<float>(cylinderPlace(c, pullReference<Rare>(c, time, ok), of[1])), sm.shape[t] = { convert<float>(c.vec), d.cylinderInverse2 };
+            const double* q = sm.cylinder[t];
             s = { q[0], q[1], { q[2], q[3], q[4] }, { q[5], q[6], q[7] } };
         }
         PullResult r;
-        const bool ok = pullCoordinate(c, cellInDouble(st), time, of, s, k.energies || k.couple.pressure, r);
+        const bool ok = pullCoordinate<Tilted, Rare>(c, cell, near.cell, time, of, s, k.energies || k.couple.pressure, r);
         sm.result[t]  = r;
         if (cylinder) sm.push[t] = cylinderPush<float>(r);
         if (blockIdx.x == 0)
         {
             if (!ok) atomicOr(&st.acc->flags, uint32_t(kGeometry));
-            double* row = pullRow(d, *st.epochStart + k.offset) + pullrow::coord(t);
+            double* row = pullRow(d, step) + pullrow::coord(t);
             row[pullrow::kValue] = r.value, row[pullrow::kReference] = r.reference, row[pullrow::kForce] = r.force;
             row[pullrow::kD01] = r.d01.x, row[pullrow::kD01 + 1] = r.d01.y, row[pullrow::kD01 + 2] = r.d01.z;
             row[pullrow::kD23] = r.d23.x, row[pullrow::kD23 + 1] = r.d23.y, row[pullrow::kD23 + 2] = r.d23.z;
@@ -231,45 +327,54 @@ __global__ void __launch_bounds__(kPullBlock) pullKernel(const State st, const S
         }
     }
     __syncthreads();
-    if (t < d.nGroups)
+    // ---- forces on the groups
+    if (g < d.nGroups)
     {
-        Vec<double> f{ 0.0, 0.0, 0.0 };
+        double f = 0.0;
+        KIRA_ROLL
         for (int c = 0; c < d.nCoords; ++c)
         {
-            const PullCoordPlan& q = d.coords[c];
-            for (int n = q.geometry == int(PullGeometry::Cylinder) ? 1 : 0; n < q.groups; ++n)
-                if (q.group[n] == t) f = f + sm.result[c].f[n];
+            const PullCoordPlan& p = sm.coord[c];
+            KIRA_ROLL
+            for (int n = p.geometry == int(PullGeometry::Cylinder) ? 1 : 0; n < p.groups; ++n)
+                if (p.group[n] == g) f += (&sm.result[c].f[n].x)[axis];
         }
-        sm.force[t] = convert<float>(d.groups[t].scale * f);
+        (&sm.force[g].x)[axis] = float(q.scale * f);
         if (blockIdx.x == 0)
         {
-            double* row = pullRow(d, *st.epochStart + k.offset);
-            double* to  = row + pullrow::centre(d.nCoords, t);
-            to[0] = sm.centre[t].x, to[1] = sm.centre[t].y, to[2] = sm.centre[t].z;
-            if (t == 0) row[pullrow::kStep] = double(*st.epochStart + k.offset);
+            double* row = pullRow(d, step);
+            row[pullrow::centre(d.nCoords, g) + axis] = (&sm.centre[g].x)[axis];
+            if (t == 0) row[pullrow::kStep] = double(step);
         }
     }
     if (blockIdx.x == 0 && t < 10 && (k.energies || k.couple.pressure)) // one thread per sum
     {
         double s = 0.0;
+        KIRA_ROLL
         for (int c = 0; c < d.nCoords; ++c) s += t < 9 ? sm.result[c].virial[t] : sm.result[c].energy;
         if (t < 9) addExactly(&st.acc->sums.virialPull[t], s);
         else if (k.energies) addExactly(&st.acc->energy[kEnPull], s);
     }
     __syncthreads();
-    const Cell<float> cell = cellOf(st);
+    // ---- forces on the beads
     for (bool first = true; i < d.nTargets; i += int(gridDim.x) * kPullBlock, first = false)
     {
-        const PullBead b = first ? sm.first[t] : fetch(i);
+        PullBead b;
+        if (first) b = sm.first[t];
+        else
+        {
+            b.slot = d.targets[i], b.share = d.shareStart[i], b.shares = d.shareStart[i + 1];
+            b.f = st.f[b.slot], b.x = xyz(st.x[b.slot]), b.part = d.shares[b.share];
+        }
         Vec<float>     f{ 0.0f, 0.0f, 0.0f };
         for (int n = b.share; n < b.shares; ++n)
         {
-            const PullShare a = d.shares[n];
-            if (a.group >= 0) f = f + a.weight * sm.force[a.group];
+            const PullShare a = n == b.share ? b.part : d.shares[n];
+            if (a.group >= 0) f = fused(a.weight, sm.force[a.group], f);
             else
             {
                 const int c = -1 - a.group;
-                f = f + cylinderForce(sm.shape[c], nearestOfAll(b.x - sm.place[c], cell), a.weight, sm.push[c]);
+                f = f + cylinderForce(sm.shape[c], near(b.x - sm.place[c]), a.weight, sm.push[c]);
             }
         }
         st.f[b.slot] = make_float4(b.f.x + f.x, b.f.y + f.y, b.f.z + f.z, b.f.w); // every bead is in the list once, so nobody else is here

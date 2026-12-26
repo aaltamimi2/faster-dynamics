@@ -1,5 +1,6 @@
-// Checks the shared functions of CG-V79 on the host: tilted boxes, the bead word, positions as 32-bit fractions (ORION).
-// Build: g++-11 -std=c++17 -O2 -ffp-contract=off -I tests/cuda_on_cpu/include -I src/v79 tests/v79/orion_v79_state_check.cpp -o state_check
+// Checks the shared functions of CG-V79 on the host: tilted boxes (with KIRA's functions for images and fractions), the bead word, positions as 32-bit fractions (ORION).
+// Build: bash tests/cuda_on_cpu/build.sh tests/v79/orion_v79_state_check.cpp state_check
+#include "kira_v79_common.cuh"
 #include "orion_v79_state.cuh"
 
 #include <algorithm>
@@ -8,6 +9,7 @@
 #include <random>
 
 using namespace gmx5x::v79;
+using Vec3 = kira::Vec<float>;
 
 static int  g_failed = 0;
 static void check(bool ok, const char* what, double value, double limit)
@@ -61,6 +63,8 @@ int main()
         const float3 len = edges(box.edge.data()), inv = inverse(len);
         const Packer pk  = makePacker(box.edge.data(), box.tilt);
         const float3 unit = make_float3(float(std::ldexp(double(len.x), -32)), float(std::ldexp(double(len.y), -32)), float(std::ldexp(double(len.z), -32)));
+        const kira::Cell<float> cell{ { len.x, len.y, len.z }, box.tilt.xy, box.tilt.xz, box.tilt.yz };
+        const kira::Around      around{ cell, { inv.x, inv.y, inv.z } };
         std::printf("%s, smallest height %.4f nm\n", s.name, hm);
 
         // heights: |volume| / |cross product of the other two vectors|
@@ -103,10 +107,10 @@ int main()
             const double e[3] = { double(fy.x) - double(fx.x), double(fy.y) - double(fx.y), double(fy.z) - double(fx.z) };
             double       want[3];
             for (int c = 0; c < 3; ++c) want[c] = e[c] - k[0] * H[0][c] - k[1] * H[1][c] - k[2] * H[2][c];
-            const auto off = [&](float3 g, const double (&w)[3]) { return std::max({ std::fabs(g.x - w[0]), std::fabs(g.y - w[1]), std::fabs(g.z - w[2]) }); };
+            const auto off = [&](Vec3 g, const double (&w)[3]) { return std::max({ std::fabs(g.x - w[0]), std::fabs(g.y - w[1]), std::fabs(g.z - w[2]) }); };
 
-            float3       turns;
-            const float3 image = nearestImage(make_float3(fy.x - fx.x, fy.y - fx.y, fy.z - fx.z), len, inv, box.tilt, turns);
+            Vec3       turns;
+            const Vec3 image = around.nearest(Vec3{ fy.x - fx.x, fy.y - fx.y, fy.z - fx.z }, turns);
             wrongImage += !(int(turns.x) == k[0] && int(turns.y) == k[1] && int(turns.z) == k[2]);
             (far > 3 ? worstFar : worstImage) = std::max(far > 3 ? worstFar : worstImage, off(image, want));
 
@@ -116,24 +120,28 @@ int main()
             const float4 qx = make_float4(fx.x, fx.y, fx.z, w), qy = make_float4(fy.x, fy.y, fy.z, w);
             const uint4  px = box.tilted() ? pack<true>(qx, pk) : pack<false>(qx, pk), py = box.tilted() ? pack<true>(qy, pk) : pack<false>(qy, pk);
             if (px.w != word || !std::isfinite(w)) ++g_failed;
-            const float3 diff = box.tilted() ? unpackDifference<true>(py, px, unit, box.tilt) : unpackDifference<false>(py, px, unit, box.tilt);
+            const Vec3 diff = box.tilted() ? kira::unpacked<true>(py, px, unit, box.tilt) : kira::unpacked<false>(py, px, unit, box.tilt);
             (near ? worstNear : worstPack) = std::max(near ? worstNear : worstPack, off(diff, want));
-            const float3 back = box.tilted() ? unpackDifference<true>(px, py, unit, box.tilt) : unpackDifference<false>(px, py, unit, box.tilt);
+            const Vec3 back = box.tilted() ? kira::unpacked<true>(px, py, unit, box.tilt) : kira::unpacked<false>(px, py, unit, box.tilt);
             if (back.x != -diff.x || back.y != -diff.y || back.z != -diff.z) ++worstTurn;
             if (!box.tilted()) bitsRc4 += !(px.x == packRc4(fx.x, s.a[0]) && px.y == packRc4(fx.y, s.a[1]) && px.z == packRc4(fx.z, s.a[2]));
 
-            const float3 f = toFraction(fx, inv, box.tilt), g = fromFraction(f, len, box.tilt);
-            worstFraction = std::max({ worstFraction, double(std::fabs(g.x - fx.x)), double(std::fabs(g.y - fx.y)), double(std::fabs(g.z - fx.z)) });
+            const float  s3[3] = { float(uni(gen)), float(uni(gen)), float(uni(gen)) };
+            const Vec3   g     = kira::fromFraction(Vec3{ s3[0], s3[1], s3[2] }, cell);
+            double       place[3];
+            for (int c = 0; c < 3; ++c) place[c] = s3[0] * H[0][c] + s3[1] * H[1][c] + s3[2] * H[2][c];
+            worstFraction = std::max(worstFraction, off(g, place));
 
             float3 in = fx;
             if (!intoBox(in, len, box.tilt) || in.x < 0 || in.x >= len.x || in.y < 0 || in.y >= len.y || in.z < 0 || in.z >= len.z) ++g_failed;
-            const float3 moved = nearestImage(make_float3(in.x - fx.x, in.y - fx.y, in.z - fx.z), len, inv, box.tilt);
+            const Vec3 moved = around.nearest(Vec3{ in.x - fx.x, in.y - fx.y, in.z - fx.z });
             worstInto = std::max({ worstInto, double(std::fabs(moved.x)), double(std::fabs(moved.y)), double(std::fabs(moved.z)) });
 
             // E = c . s has dE/dx . dx = c . ds
             const float3 c  = make_float3(float(uni(gen)), float(uni(gen)), float(uni(gen))), m = fromGradient(c, inv, box.tilt);
-            const float3 ds = toFraction(make_float3(float(d[0]), float(d[1]), float(d[2])), inv, box.tilt);
-            worstGrad = std::max(worstGrad, std::fabs(double(m.x) * d[0] + double(m.y) * d[1] + double(m.z) * d[2] - (double(c.x) * ds.x + double(c.y) * ds.y + double(c.z) * ds.z)));
+            double       ds[3]; // H^-1 d
+            ds[2] = d[2] / H[2][2], ds[1] = (d[1] - ds[2] * H[2][1]) / H[1][1], ds[0] = (d[0] - ds[1] * H[1][0] - ds[2] * H[2][0]) / H[0][0];
+            worstGrad = std::max(worstGrad, std::fabs(double(m.x) * d[0] + double(m.y) * d[1] + double(m.z) * d[2] - (double(c.x) * ds[0] + double(c.y) * ds[1] + double(c.z) * ds[2])));
         }
         const double ulp = std::ldexp(double(std::max({ len.x, len.y, len.z })), -23);
         check(wrongImage == 0, "nearest image: wrong images", double(wrongImage), 0);
@@ -146,7 +154,7 @@ int main()
         check(worstPack < 4.0 * unitMax + 4.0 * eps * 0.5 * hm, "the same up to half a box apart (nm)", worstPack, 4.0 * unitMax + 4.0 * eps * 0.5 * hm);
         check(worstTurn == 0, "packed differences that aren't opposite from both ends", worstTurn, 0);
         if (!box.tilted()) check(bitsRc4 == 0, "packed positions with other bits than RC4's", double(bitsRc4), 0);
-        check(worstFraction < 3.0 * ulp, "to fractions and back (nm)", worstFraction, 3.0 * ulp);
+        check(worstFraction < 3.0 * ulp, "from fractions to places, against FP64 (nm)", worstFraction, 3.0 * ulp);
         check(worstInto < 3.0 * ulp, "back into the box: another place than before (nm)", worstInto, 3.0 * ulp);
         check(worstGrad < 1.0e-6, "gradients", worstGrad, 1.0e-6);
     }

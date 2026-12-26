@@ -4,11 +4,12 @@
 //   Loop       plans, arrays, graphs, frames, records; goes back and plans anew by itself   nvcc
 //
 // Loop<Parts>: Parts names the classes of the other lanes, so tests can put a stand-in in the place of any of them:
-//   struct Parts { using PairPlan, Pairs, Mesh, Terms, Update;  static ChargePlan planCharges(...);  static PairPlan planPairs(...); };
+//   struct Parts { using PairPlan, Pairs, Mesh, Terms, Update;  static ChargePlan planCharges(...);  static PairPlan planPairs(...);  static int partners(...);  static std::vector<Limit> asks(...); };
 #ifndef GMX5X_ORION_V79_LOOP_CUH
 #define GMX5X_ORION_V79_LOOP_CUH
 
 #include "orion_v79_bias.cuh"
+#include "orion_v79_cards.cuh"
 #include "orion_v79_plans.hpp"
 #include "orion_v79_state.cuh"
 #include "solis_v79_coupling.cuh"
@@ -16,6 +17,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstddef>
 #include <cstdlib>
 #include <cstring>
 #include <deque>
@@ -25,6 +27,8 @@
 #include <numeric>
 #include <stdexcept>
 #include <string>
+#include <type_traits>
+#include <utility>
 #include <vector>
 
 namespace gmx5x
@@ -132,11 +136,12 @@ inline std::string flagText(uint32_t flags)
         { kGeometry, "a virtual site has no defined position, pull groups are further apart than 0.49 of the box, or a FENE bond is longer than it can be" },
         { kBoxJump, "the pressure coupling would change the box by more than 10 % in one step" },
         { kFaultyCard, "this card makes errors" },
-        { kOrder, "the order of the beads or charges on the card is damaged, or constraints have let go of a pair of charges" },
+        { kOrder, "the order of the beads or charges on the card is damaged, or constraints have let go of a pair of charges, or the random numbers of the coupling belong to another step" },
         { kRoomLists, "the Lennard-Jones lists are full" },
         { kRoomCharges, "the charge lists are full" },
         { kRoomBox, "the box has become too small or too large for the lists or the mesh" },
         { kRoomOther, "a buffer is full" },
+        { kLaunchOrder, "a block has waited in vain for others of the same launch" },
         { kWarnScaling, "a coupling step changed the box by more than 1 %" },
         { kWarnExcluded, "an excluded pair of charges is further apart than the cutoff" },
         { kWarnConstraint, "a constraint has turned by more than lincs-warnangle" },
@@ -315,6 +320,61 @@ struct WriteRecord
 };
 
 // ================================================================================================================= loop
+// True if a part can put work that shares a launch with other work into launches of its own: apart(), from then on, see kLaunchOrder
+template<class T, class = void>
+struct CanPart : std::false_type
+{
+};
+template<class T>
+struct CanPart<T, std::void_t<decltype(std::declval<T&>().apart())>> : std::true_type
+{
+};
+// True if most of the mesh can run inside the launch of the forces between the charges, see MeshPhases. The stand-ins of the tests can't do that.
+template<class P, class M, class = void>
+struct CanJoin : std::false_type
+{
+};
+// True if the forces between few charges without a mesh can be small work in the launch of the bonded terms, see Pairs::inPieces()
+template<class P, class = void>
+struct HasPieces : std::false_type
+{
+};
+template<class P>
+struct HasPieces<P, std::void_t<decltype(std::declval<const P&>().chargeWork(std::declval<const State&>()))>> : std::true_type
+{
+};
+template<class P, class M>
+struct CanJoin<P, M, std::void_t<decltype(std::declval<const P&>().chargeBlocks()), decltype(std::declval<const M&>().inside(std::declval<const Step&>()))>> : std::true_type
+{
+};
+// Small work of several parts in one launch: blocks of kMoreBlock threads that only read positions and add forces with atomics. A part gives an object with blocks() and
+// run(block). It runs in the last blocks of the launch of the bonded terms, or, without any, in a launch for it alone.
+constexpr int kMoreBlock = 128;
+template<class A, class B>
+struct Both
+{
+    A a;
+    B b;
+    __host__ __device__ int blocks() const { return a.blocks() + b.blocks(); }
+    __device__ __forceinline__ void run(int n) const
+    {
+        if (n < a.blocks()) a.run(n);
+        else b.run(n - a.blocks());
+    }
+};
+template<class More>
+__global__ void __launch_bounds__(kMoreBlock) moreKernel(const More more)
+{
+    more.run(blockIdx.x);
+}
+template<class T, class = void>
+struct TakesMore : std::false_type
+{
+};
+template<class T>
+struct TakesMore<T, std::enable_if_t<T::kThreads == kMoreBlock>> : std::true_type
+{
+};
 template<class Parts>
 class Loop
 {
@@ -358,15 +418,19 @@ public:
     std::size_t     longestChain() const { return chain_; } // nodes of the largest graph so far
     int64_t         searches() const { return searches_; }
     int             cardFaults() const { return faults_; } // that a repeat of the steps has cured
+    int64_t         provenSteps() const { return proven_; } // done twice with the same bits, see twice()
+    std::string     plumedBack() const { return cards_ ? cards_->back() : std::string(); } // the way of PLUMED's forces so far
     std::size_t     bytes() const
     {
-        return bytes_ + pairs_->bytes() + update_->bytes() + (terms_ ? terms_->bytes() : 0) + (mesh_ ? mesh_->bytes() : 0) + (device_ ? device_->bytes() : 0);
+        return bytes_ + (pairs_ ? pairs_->bytes() : 0) + (update_ ? update_->bytes() : 0) + (terms_ ? terms_->bytes() : 0) + (mesh_ ? mesh_->bytes() : 0) + (device_ ? device_->bytes() : 0)
+               + (cards_ ? cards_->bytes() : 0);
     }
     std::string path() const
     {
         const int now = searchEvery(plans_.pairs.search, plans_.pairs.renew);
-        return pairs_->path() + " " + (mesh_ ? mesh_->path() : std::string("mesh=none")) + " " + (terms_ ? terms_->path() : std::string("terms=none")) + " " + update_->path()
-               + (now != plans_.pairs.search ? " GMX5X_SEARCH=" + std::to_string(now) : std::string());
+        return (pairs_ ? pairs_->path() : std::string("pairs=none")) + (chargesWithTerms(Step{}) ? ",with-terms " : " ") + (mesh_ ? mesh_->path() : std::string("mesh=none")) + " " + (terms_ ? terms_->path() : std::string("terms=none")) + " "
+               + (update_ ? update_->path() : std::string("update=none"))
+               + (now != plans_.pairs.search ? " GMX5X_SEARCH=" + std::to_string(now) : std::string()) + (twiceEvery() ? " GMX5X_TWICE=" + std::to_string(twiceEvery()) : std::string());
     }
     std::vector<Limit> limits() const
     {
@@ -381,6 +445,15 @@ public:
     {
         plumed_.reset(new PlumedHost(std::move(cmd), s_));
         device_.reset(new BiasDevice(st_.n, stream_));
+        const CardBoard& board = plumed_->board();
+        if (board.empty())
+            return note(!plumed_->knowsCard() ? "PLUMED calculates all its variables on the CPU: this one can't leave centres and contacts to the card"
+                                              : "PLUMED calculates all its variables on the CPU" + std::string(CardBoard::wanted() ? "" : ": GMX5X_PLUMED_CARD=0"));
+        cards_.reset(new CardSums(s_, plumed_->board(), stream_));
+        std::size_t beads = 0;
+        for (const CardCentre& c : board.centres) beads += c.beads.size();
+        note("PLUMED leaves to the card: " + std::to_string(board.centres.size()) + " centres or gyration tensors of " + std::to_string(beads) + " beads together, " + std::to_string(board.contacts.size())
+             + " sums over contacts. The first time it calculates each one itself, too, and compares (GMX5X_PLUMED_CARD=0: all on the CPU)");
     }
     // The run ends with step `last`, which comes later than step(): with energies, a frame and a checkpoint like the last one of the run input. PLUMED can wish
     // for it, too (COMMITTOR): then the next step is the last one, and schedule().last() says so.
@@ -395,18 +468,29 @@ public:
     // Puts a state onto the card, with the plans that came with it or with new ones. fresh: a new run, not one from a checkpoint.
     void start(const HostState& h, bool fresh)
     {
-        fresh_ = fresh;
-        end_   = INT64_MAX;
-        room_  = Room{};
-        rows_  = PullRows{};
-        pulled_ = h.step;
+        fresh_    = fresh;
+        end_      = INT64_MAX;
+        room_     = Room{};
+        rows_     = PullRows{};
+        pulled_   = h.step;
         biases_.clear();
         settle();
         try
         {
             Plans kept;
-            if (unpack(h.plans, kept)) note("goes on with the plans of step " + std::to_string(kept.step)), use(std::move(kept), h, true);
-            else planFor(h, true);
+            if (!unpack(h.plans, kept)) planFor(h, true);
+            else if (h.step == kept.step || h.step - kept.step < planLife()) note("goes on with the plans of step " + std::to_string(kept.step)), use(std::move(kept), h, true);
+            else
+            {
+                try
+                {
+                    planFor(h, true);
+                }
+                catch (const NoRoom& e)
+                {
+                    keep(std::move(kept), h, e.what());
+                }
+            }
         }
         catch (const NoRoom& e)
         {
@@ -432,11 +516,8 @@ public:
         {
             // Steps that are repeated because of a flag end where they did the first time. Then finish() decides, and the run goes on as usual
             const int64_t end = chunk(std::min(doubt_ ? std::min(to, std::max(doubtEnd_, step_ + 1)) : to, schedule_.last()));
-            for (bool good = true; good && step_ < std::min(end, schedule_.last());)
-            {
-                const int64_t biased = nextBias(end - 1);
-                good                 = biased == step_ ? biasedStep() : queue(biased < 0 ? end : biased);
-            }
+            if (!doubt_ && !plumed_ && twiceEvery() && stretches_++ % twiceEvery() == 0) twice(end);
+            else run(end);
             finish(false);
             collect();
         }
@@ -477,7 +558,20 @@ public:
         HostState h = fetch(false);
         h.step      = step_;
         fresh_      = false;
-        if (old()) room_ = Room{}, planFor(h, false);
+        if (old())
+        {
+            Plans was = plans_;
+            room_     = Room{};
+            try
+            {
+                planFor(h, false);
+            }
+            catch (const NoRoom& e)
+            {
+                if (boxLeft_) throw;
+                keep(std::move(was), h, e.what());
+            }
+        }
         else if (boxLeft_) planFor(h, false);
         else use(Plans(plans_), h, false);
         boxLeft_ = false;
@@ -490,7 +584,7 @@ public:
     {
         settle();
         HostState h = fetch(false);
-        if (!old() && !boxLeft_) h.plans = packed();
+        if (!boxLeft_) h.plans = packed(); // also old ones: the run that starts from here makes new ones, and has these if there are none
         return h;
     }
 
@@ -505,7 +599,11 @@ public:
         f.box.edge = { h.coupling.box[0], h.coupling.box[1], h.coupling.box[2] };
         f.box.tilt = s_.box.tilt;
         for (const float4& x : h.x) f.x.push_back({ x.x, x.y, x.z });
-        for (const float4& v : h.v) f.v.push_back({ v.x, v.y, v.z });
+        for (std::size_t i = 0; i < h.v.size(); ++i) // virtual sites get velocities only in steps that are written
+        {
+            const float4 v = s_.mass[i] > 0.0f ? h.v[i] : float4{};
+            f.v.push_back({ v.x, v.y, v.z });
+        }
         return f;
     }
 
@@ -537,11 +635,33 @@ private:
     static constexpr std::size_t kMaxGraphs = 64; // further variants run launch by launch
     static constexpr int         kMostFaults = 2; // of the card in one run
     static constexpr int         kOften = 20, kCalm = 1000; // steps between two looks at a box that changes fast, and how long it has to be quiet until the loop trusts it again
+    static constexpr int64_t     kAged = 20000; // steps after which a full list may only mean that beads have crowded together since the plan was made
 
     // --------------------------------------------------------------------------------------------------------- launches
     // The order here is the chain of the contract, section 6.
     int  blocks(int threads) const { return (st_.n + threads - 1) / threads; }
     void launchCheck() { checkKernel<><<<blocks(kMoveThreads), kMoveThreads, 0, stream_>>>(st_); }
+    template<class Go>
+    void withPhases(const Step& k, const Go& go)
+    {
+        if (mesh_->byWaves()) go(mesh_->waveGuest(st_, pairs_->chargeBlocks()));
+        else if (mesh_->tilted()) go(mesh_->template phases<true>(st_, k, pairs_->chargeBlocks(), card_.sms));
+        else go(mesh_->template phases<false>(st_, k, pairs_->chargeBlocks(), card_.sms));
+    }
+    // The bonded terms with small work of other parts in the last blocks
+    template<class More>
+    void launchTerms(const Step& k, const More& more)
+    {
+        if constexpr (TakesMore<Terms>::value)
+            if (terms_) return terms_->forces(stream_, st_, k, more);
+        if (terms_) terms_->forces(stream_, st_, k);
+        if (more.blocks() > 0) moreKernel<More><<<more.blocks(), kMoreBlock, 0, stream_>>>(more);
+    }
+    bool chargesWithTerms(const Step& k) const // on steps without virial and energies, with a reaction field and few charges
+    {
+        if constexpr (HasPieces<Pairs>::value) return fieldJoint_ && pairs_ && pairs_->inPieces(k);
+        else return false;
+    }
     void launchForces(const Step& k)
     {
         if (k.search)
@@ -557,9 +677,41 @@ private:
             update_->remap(stream_, st_);
         }
         if (k.renew) pairs_->rows(stream_, st_, k);
-        pairs_->forces(stream_, st_, k);
-        if (terms_) terms_->forces(stream_, st_, k);
-        if (mesh_) mesh_->forces(stream_, st_, k);
+        bool inside = false, small = false;
+        if constexpr (CanJoin<Pairs, Mesh>::value)
+        {
+            inside = mesh_ && mesh_->inside(k);
+            small  = inside && mesh_->small();
+            if (small)
+            {
+                // the first launch writes the forces of the beads; the terms, the lists of the mesh and the excluded pairs come next; the mesh and the other charges last
+                const auto launch = [&] {
+                    using More = Both<decltype(mesh_->locateWork(st_)), decltype(pairs_->excludedWork(st_, kMoreBlock))>;
+                    launchTerms(k, More{ mesh_->locateWork(st_), pairs_->excludedWork(st_, kMoreBlock) });
+                };
+                withPhases(k, [&](const auto& phases) { pairs_->forces(stream_, st_, k, phases, launch); });
+            }
+            else if (inside)
+            {
+                mesh_->locate(stream_, st_);
+                withPhases(k, [&](const auto& phases) { pairs_->forces(stream_, st_, k, phases); });
+            }
+        }
+        if constexpr (HasPieces<Pairs>::value)
+        {
+            if (chargesWithTerms(k)) // two launches: the beads; the terms, the charges and their excluded pairs
+            {
+                small = true;
+                pairs_->forces(stream_, st_, k, pairs_->noGuest(), [&] { launchTerms(k, pairs_->chargeWork(st_)); });
+            }
+        }
+        if (!inside && !small) pairs_->forces(stream_, st_, k);
+        if (terms_ && !small) terms_->forces(stream_, st_, k);
+        if constexpr (CanJoin<Pairs, Mesh>::value)
+        {
+            if (inside) mesh_->join(stream_, st_, k);
+        }
+        if (mesh_ && !inside) mesh_->forces(stream_, st_, k);
         if (s_.pull) terms_->pull(stream_, st_, k);
     }
     void launchSpread(const Step& k)
@@ -580,7 +732,7 @@ private:
     void launchTail(const Step& k)
     {
         const WriteRecord w{ ring_, loop_, st_.acc, s_.lj.tail ? s_.lj.tailE : 0.0, s_.lj.tail ? s_.lj.tailEperV : 0.0, kRing, k.offset };
-        couplingKernel<WriteRecord><<<1, coupling::kThreads, 0, stream_>>>(k, settings_, st_, coupling_, move_, w);
+        couplingKernel<WriteRecord><<<1, coupling::kThreads, 0, stream_>>>(k, settings_, st_, coupling_, move_, numbers_->table(), w);
     }
     void launchFrame(bool withV, bool withF)
     {
@@ -673,6 +825,14 @@ private:
         }
         return s;
     }
+    void run(int64_t end)
+    {
+        for (bool good = true; good && step_ < std::min(end, schedule_.last());)
+        {
+            const int64_t biased = nextBias(end - 1);
+            good                 = biased == step_ ? biasedStep() : queue(biased < 0 ? end : biased);
+        }
+    }
     // Queues epochs up to `to`. False: it has stopped earlier because of a flag or the size of the box
     bool queue(int64_t to)
     {
@@ -684,6 +844,7 @@ private:
                 V79_CHECK(cudaEventSynchronize(passed_[slot]));
                 if (bad(hostFlags_[slot]) || outside(hostBox_ + 3 * slot)) return false;
             }
+            numbers_->reach(stream_, settings_, step_);
             if (cudaGraphExec_t g = careful(step_) ? nullptr : graph(step_, n)) V79_CHECK(cudaGraphLaunch(g, stream_));
             else if (!launchEpoch(step_, n)) return false;
             lastSearch_ = step_, newOrder_ = false, ++searches_; // an epoch starts with a search
@@ -696,12 +857,76 @@ private:
         return true;
     }
 
+    // ------------------------------------------------------------------------------------------------- a test of the card
+    // GMX5X_TWICE=N: one of N stretches of steps, the first one included, runs twice. The loop adds in integers and every launch waits for the one before, so both
+    // times end with the same bits. If they don't, the card has made an error that no flag shows, and a third time decides which of the two was right.
+    // A stretch has 20,000 steps at most, fewer if a frame is due. Not with PLUMED, which can't take back what it has done.
+    static int twiceEvery()
+    {
+        static const char* set = std::getenv("GMX5X_TWICE");
+        return set ? std::max(0, std::atoi(set)) : 0;
+    }
+    struct End // of a stretch: all that the next steps depend on, and the records of its own steps
+    {
+        HostState           state;
+        std::vector<Record> records;
+        bool                operator==(const End& o) const
+        {
+            const auto same = [](const auto& a, const auto& b) { return a.size() == b.size() && std::memcmp(a.data(), b.data(), a.size() * sizeof(a[0])) == 0; };
+            return state.step == o.state.step && same(state.x, o.state.x) && same(state.v, o.state.v) && same(records, o.records)
+                   && std::memcmp(&state.coupling, &o.state.coupling, offsetof(CouplingState, friction) + sizeof(CouplingState::friction)) == 0;
+        }
+    };
+    void twice(int64_t end)
+    {
+        collect();
+        const HostState from     = fetch(false);
+        const int64_t   records  = taken_;
+        const int       warnings = counters().constraintWarnings;
+        std::vector<End> ends;
+        while (ends.size() < 3)
+        {
+            if (!ends.empty()) backTo_ = records, backWarnings_ = warnings, load(from);
+            run(end);
+            launchCheck();
+            const uint32_t flags = settle();
+            if (bad(flags)) return; // finish() does these steps again anyway
+            warn(flags);
+            LoopState now;
+            download(&now, loop_, 1);
+            End e{ fetch(false), {} };
+            read(e.records, records, now.records);
+            ends.push_back(std::move(e));
+            if (ends.size() == 2 && ends[0] == ends[1]) return void(proven_ += step_ - from.step);
+        }
+        const std::string steps = "steps " + std::to_string(from.step) + " to " + std::to_string(ends[0].state.step) + " have run twice, with different numbers at the end (" + difference(ends[0], ends[1]) + ") and no flag. ";
+        const bool        first = ends[2] == ends[0];
+        if (!first && !(ends[2] == ends[1])) throw Stop(kFaultyCard, from.step, "this card makes errors: " + steps + "The third time gave yet another result");
+        if (++faults_ > kMostFaults) throw Stop(kFaultyCard, from.step, "this card makes errors: " + std::to_string(faults_) + " times in this run, the last time " + steps + "Go on from the last checkpoint on another card");
+        warned_ |= kWarnFault;
+        note("CARD FAULT " + std::to_string(faults_) + " of at most " + std::to_string(kMostFaults) + " in one run: " + steps + "The third time gave the same as the " + (first ? "first" : "second")
+             + ", and the run goes on with that. If you see this on several cards, please send us the log: then the mistake may be in the program");
+    }
+    static std::string difference(const End& a, const End& b)
+    {
+        std::size_t beads = 0;
+        double      most  = 0.0;
+        for (std::size_t i = 0; i < a.state.x.size() && i < b.state.x.size(); ++i)
+        {
+            const float4 &p = a.state.x[i], &q = b.state.x[i];
+            beads += std::memcmp(&p, &q, sizeof p) != 0 || std::memcmp(&a.state.v[i], &b.state.v[i], sizeof p) != 0;
+            most = std::max(most, std::sqrt(double((p.x - q.x) * (p.x - q.x) + (p.y - q.y) * (p.y - q.y) + (p.z - q.z) * (p.z - q.z))));
+        }
+        return std::to_string(beads) + " beads, up to " + std::to_string(most) + " nm";
+    }
+
     // --------------------------------------------------------------------------------------------- steps by themselves, PLUMED
     // PLUMED gets the positions of a step while the card computes its forces, launches 1 to 6. Then launch 7 adds the bias.
     Step single(bool biased) const
     {
-        Step k = schedule_.at(step_, checkpoint_, biased && !oldBias() && plumed_->energy());
-        k.bias = biased;
+        const bool energy = biased && (oldBias() ? oldBias()->energy : plumed_->energy()); // also in steps that are repeated: with energies the pair forces round in another way
+        Step       k      = schedule_.at(step_, checkpoint_, energy);
+        k.bias = biased, k.scaled = energy;
         if (newOrder_) k.search = k.renew = k.renewCharges = true;
         return k;
     }
@@ -727,7 +952,11 @@ private:
     // Launches 1 to 8. False if the loop has to go back or, unless `stay`, to plan anew for another size of the box. Then PLUMED has seen nothing of this step.
     bool forcesOf(const Step& k, bool stay)
     {
-        if (k.bias) device_->ask(st_, !oldBias() ? &plumed_->beads() : doubt_ ? &oldBias()->beads : nullptr, k.search);
+        const std::vector<int>* const single = !k.bias ? nullptr : !oldBias() ? &plumed_->beads() : doubt_ ? &oldBias()->beads : nullptr;
+        if (k.bias && cards_)
+            cards_->ask(st_, oldBias() ? oldBias()->needs : plumed_->needs(), step_, k.search, k.couple.pressure, device_->give(st_, single, k.search)), device_->asked();
+        else if (k.bias) device_->ask(st_, single, k.search);
+        numbers_->reach(stream_, settings_, step_);
         launchForces(k);
         if (k.search) newOrder_ = false, ++searches_;
         if (k.bias)
@@ -735,8 +964,9 @@ private:
             if (bad(device_->wait()) || (!stay && outside(device_->box()))) return false; // flags of the steps before
             if (k.search) lastSearch_ = step_;
             while (!biases_.empty() && biases_.front().step < lastSearch_) biases_.pop_front(); // the loop never goes back further than to this step
+            if (cards_) cards_->good(lastSearch_), cards_->settle(st_);
             const Box box{ { device_->box()[0], device_->box()[1], device_->box()[2] }, s_.box.tilt };
-            if (const Bias* b = doubt_ ? oldBias() : nullptr; b && b->seen != seenOf(device_->positions(), b->beads.size(), box)) // it can't take back what it has done with them
+            if (const Bias* b = doubt_ ? oldBias() : nullptr; b && b->seen != seenOf(device_->positions(), b->beads.size(), box, cards_ ? cards_->numbers() : std::vector<double>())) // it can't take back what it has done with them
                 throw Stop(kFaultyCard, step_, "the card has made a short fault (" + flagText(doubt_) + "), and PLUMED had already used wrong positions when it was found");
             if (!oldBias())
             {
@@ -749,6 +979,7 @@ private:
                 biases_.push_back(plumed_->calculate(device_->positions(), box, potential, step_ == checkpoint_));
             }
             device_->add(st_, *oldBias(), k.couple.pressure);
+            if (cards_) cards_->push(st_, oldBias()->needs, oldBias()->on);
         }
         launchSpread(k);
         return true;
@@ -797,16 +1028,21 @@ private:
         download(&now, loop_, 1);
         collect(step_, now.records);
     }
+    void read(std::vector<Record>& to, int64_t from, int64_t end) const
+    {
+        if (end - from > kRing) throw std::logic_error("more energy records than the card keeps");
+        while (from < end)
+        {
+            const std::size_t first = std::size_t(from % kRing), n = std::min(std::size_t(end - from), kRing - first), old = to.size();
+            to.resize(old + n);
+            download(to.data() + old, ring_ + first, n);
+            from += int64_t(n);
+        }
+    }
     void collect(int64_t end, int64_t records) // of all steps in front of `end`
     {
-        if (records - taken_ > kRing) throw std::logic_error("more energy records than the card keeps");
-        while (taken_ < records)
-        {
-            const std::size_t first = std::size_t(taken_ % kRing), n = std::min(std::size_t(records - taken_), kRing - first), old = records_.size();
-            records_.resize(old + n);
-            download(records_.data() + old, ring_ + first, n);
-            taken_ += int64_t(n);
-        }
+        read(records_, taken_, records);
+        taken_ = std::max(taken_, records);
         // PLUMED may have asked for energies of other steps
         records_.erase(std::remove_if(records_.begin(), records_.end(), [&](const Record& r) { return !schedule_.recorded(r.step); }), records_.end());
         if (!s_.pull) return;
@@ -844,6 +1080,15 @@ private:
         }
         warn(bad(flags) ? k.flags : flags);
         if (doubt_ && (bad(flags) ? k.step != doubtAt_ : step_ >= doubtEnd_)) passed();
+        if (flags & kLaunchOrder) // other flags of these steps may come from forces that were missing. A real one comes again
+        {
+            if (apart_) throw Stop(flags, k.step, flagText(flags & (kFlagsStop | kFlagsRoom)) + " (after step " + std::to_string(k.step) + "), although the work of the mesh has separate launches already");
+            apart_ = true;
+            apart();
+            note("step " + std::to_string(k.step) + ": " + flagText(kLaunchOrder) + ". This card or driver may start them in another order than all others so far. The same steps again, and the mesh gets separate launches from here on");
+            load(fetch(true));
+            return false;
+        }
         if (bad(flags) && k.step != doubtAt_)
         {
             doubt_ = flags, doubtAt_ = k.step, doubtEnd_ = reached, failedIn_ = -1;
@@ -859,6 +1104,7 @@ private:
             const HostState h = fetch(true);
             pairs_.reset(), mesh_.reset(), terms_.reset(), update_.reset();
             if (device_) device_->renew();
+            if (cards_) cards_->renew();
             try
             {
                 use(Plans(plans_), h, true);
@@ -873,16 +1119,19 @@ private:
         if (flags & kFlagsRoom) // whatever else has happened may come from a list that wasn't complete: the same steps again with more room
         {
             HostState h = fetch(true);
-            tries_      = h.step == failedAt_ ? tries_ + 1 : 1;
-            failedAt_   = h.step;
+            // Beads and charges crowd together in the course of a run. Then a plan for the positions of now will do. Only one that is full soon after needs more room.
+            const bool aged = h.step != failedAt_ && !(flags & kRoomOther) && h.step - plans_.step >= kAged;
+            tries_          = h.step == failedAt_ ? tries_ + 1 : aged ? 0 : 1;
+            failedAt_       = h.step;
             const std::string after = "step " + std::to_string(h.step), room = flagText(flags & kFlagsRoom) + usage(), also = flags & kFlagsStop ? flagText(flags & kFlagsStop) : "";
             const auto        stop  = [&](const std::string& why) { // a system that blows up fills the lists, too
                 if (!also.empty()) throw Stop(flags, h.step, also + where() + " (after " + after + "; the lists were full then, too, " + why + ")");
                 throw Stop(flags, h.step, room + where() + ", " + why + " (after " + after + ")");
             };
             if (tries_ > 4) stop("also with more room");
-            if (flags & (kRoomLists | kRoomOther)) room_.lists *= 1.5f;
-            if (flags & (kRoomCharges | kRoomOther)) room_.charges *= 1.5f;
+            const float more = aged ? 1.0f : 1.5f;
+            if (flags & (kRoomLists | kRoomOther)) room_.lists *= more;
+            if (flags & (kRoomCharges | kRoomOther)) room_.charges *= more;
             if (flags & (kRoomBox | kRoomOther)) room_.box *= 1.5f;
             if (flags & kRoomBox)
             {
@@ -891,15 +1140,20 @@ private:
             }
             note(after + ":" + where() + " " + room + (also.empty() ? "" : "; " + also) + "; back to this step with new plans"
                  + (flags & kRoomBox ? ", and from here on a look at the box " + (stride_ == 1 ? "after every step" : "every " + std::to_string(stride_) + " steps") : ""));
+            const Plans              was  = plans_;
+            const std::vector<Limit> full = limits();
+            drop();
+            const std::vector<Limit> asks = asksOfNow(h, full);
             try
             {
                 planFor(h, false);
             }
             catch (const NoRoom& e)
             {
-                stop(std::string("and no plan with more room fits this card: ") + e.what());
+                stop(std::string("and no ") + (aged ? "new plan" : "plan with more room") + " fits this card: " + e.what());
             }
             ++newPlans_;
+            tellPlans(h, was, full, asks);
             failedIn_ = -1;
             return false;
         }
@@ -913,6 +1167,8 @@ private:
             HostState h = fetch(false);
             h.step      = step_;
             changedAt_  = step_;
+            Plans was = plans_;
+            if (outside(box)) drop();
             if (calm) stride_ = 0, room_ = Room{};
             const std::string size = std::to_string(box[0]) + " x " + std::to_string(box[1]) + " x " + std::to_string(box[2]) + " nm";
             try
@@ -921,12 +1177,21 @@ private:
             }
             catch (const NoRoom& e)
             {
-                throw Stop(0, step_, "no plan for a box of " + size + ": " + e.what());
+                if (outside(box)) throw Stop(0, step_, "no plan for a box of " + size + ": " + e.what());
+                keep(std::move(was), h, e.what());
+                return true;
             }
             note("step " + std::to_string(step_) + ": new plans for a box of " + size + (calm ? ", which hardly changes any more" : ""));
             ++newBoxes_;
         }
         return true;
+    }
+    void apart()
+    {
+        if constexpr (CanPart<Mesh>::value)
+            if (mesh_) mesh_->apart();
+        for (auto& g : graphs_) cudaGraphExecDestroy(g.second);
+        graphs_.clear();
     }
     std::string where() const { return failedIn_ < 0 ? "" : " in step " + std::to_string(failedIn_); }
     void warn(uint32_t flags) // once for each
@@ -983,8 +1248,9 @@ private:
         Room                  room{};
         ChargePlan            charges{};
         PairPlan              pairs{};
+        std::array<int, 2>    partners{}; // the most partners of a bead and of a charge within the radius of these lists, see tellPlans()
     };
-    static void all(Numbers& to, Plans& p) { to(p.step, p.heights, p.room, p.charges, p.pairs); }
+    static void all(Numbers& to, Plans& p) { to(p.step, p.heights, p.room, p.charges, p.pairs, p.partners); }
     bool        unpack(const std::vector<int64_t>& kept, Plans& p) const
     {
         if (kept.empty() || kept.front() != mark_) return false;
@@ -1006,19 +1272,20 @@ private:
         Plans   p = plans_, back;
         Numbers to;
         to(mark), all(to, p);
-        if (!unpack(to.all(), back) || !(back.pairs == p.pairs && back.charges == p.charges && back.room == p.room && back.heights == p.heights)) throw std::logic_error("these plans can't be kept");
+        if (!unpack(to.all(), back) || !(back.pairs == p.pairs && back.charges == p.charges && back.room == p.room && back.heights == p.heights && back.partners == p.partners)) throw std::logic_error("these plans can't be kept");
         return to.all();
     }
     bool old() const { return step_ - plans_.step >= planLife(); }
 
-    void planFor(const HostState& h, bool always)
+    // The positions of a state for the planners. x: takes them, and has to live as long as the frame
+    Frame frameOf(const HostState& h, std::vector<std::array<float, 3>>& x) const
     {
         const std::size_t n = h.x.size();
         Frame             frame;
         frame.box.edge = { h.coupling.box[0], h.coupling.box[1], h.coupling.box[2] };
         frame.box.tilt = s_.box.tilt;
-        const float3                      len = edges(h.coupling.box);
-        std::vector<std::array<float, 3>> x(n);
+        const float3 len = edges(h.coupling.box);
+        x.resize(n);
         for (std::size_t i = 0; i < n; ++i)
         {
             float3 q = make_float3(h.x[i].x, h.x[i].y, h.x[i].z);
@@ -1026,16 +1293,100 @@ private:
             x[i] = { q.x, q.y, q.z };
         }
         frame.x = &x;
-        Plans p;
+        return frame;
+    }
+    // What the planner would want today for those lists that are full. To be asked before it makes new ones: the kernel of the lists may take as much shared memory as
+    // the last builder has said, and that has to be one of the new lists.
+    std::vector<Limit> asksOfNow(const HostState& h, const std::vector<Limit>& full) const
+    {
+        std::vector<Limit>                all;
+        std::vector<std::array<float, 3>> x;
+        const Frame                       frame = frameOf(h, x);
+        for (const bool charges : { false, true })
+        {
+            if (std::none_of(full.begin(), full.end(), [charges](const Limit& l) { return l.fill > l.limit && (std::strstr(l.name, "charge") != nullptr) == charges; })) continue;
+            try
+            {
+                for (const Limit& l : Parts::asks(s_, frame, plans_.pairs, charges)) all.push_back(l);
+            }
+            catch (const std::exception&) // no memory for the trials. A line in the log may not end a run, and an error that lasts meets the planner, too
+            {
+                (void)cudaGetLastError();
+            }
+        }
+        return all;
+    }
+    // One line for each list that was full: what the card needed, what the old and the new plan have, what the planner would want today for the lists of the old one
+    // (left out if the card has no memory for that), and the most partners that a bead has within their radius, now and when the old plan was made. The host counts
+    // those from the positions alone, so a mistake of the card can't look like beads that have crowded together (VERA).
+    void tellPlans(const HostState& h, const Plans& was, const std::vector<Limit>& full, const std::vector<Limit>& want)
+    {
+        std::vector<std::array<float, 3>> x;
+        const Frame                       frame = frameOf(h, x);
+        for (const Limit& l : full)
+        {
+            if (l.fill <= l.limit) continue;
+            const std::string name    = l.name;
+            const bool        charges = name.find("charge") != std::string::npos;
+            const std::string code    = std::string(charges ? "charge_" : "lj_") + (name.find("rows") == 0 ? "rows" : name.find("slots") == 0 ? "slots" : name.find("groups") == 0 ? "groups" : name.find("beads") == 0 ? "columns" : "other");
+            std::string       now     = "none", asks; // none: no lists of this kind any more
+            for (const Limit& m : limits())
+                if (name == m.name) now = std::to_string(m.limit);
+            for (const Limit& m : want)
+                if (name == m.name) asks = " asks=" + std::to_string(m.limit);
+            const double radius = Parts::radii(was.pairs)[charges];
+            char         text[320];
+            std::snprintf(text, sizeof text, "GMX5X_NEW_PLAN step=%lld full=%s used=%d old=%d new=%s%s room=%g rc_old=%.3f rc=%.3f radius_old=%.3f partners=%d partners_old=%d", static_cast<long long>(h.step), code.c_str(),
+                          l.fill, l.limit, now.c_str(), asks.c_str(), double(charges ? plans_.room.charges : plans_.room.lists), was.charges.rc, plans_.charges.rc, radius,
+                          Parts::partners(s_, frame, radius, charges), was.partners[charges]);
+            note(text);
+        }
+    }
+
+    void planFor(const HostState& h, bool always)
+    {
+        std::vector<std::array<float, 3>> x;
+        const Frame                       frame = frameOf(h, x);
+        Plans                             p;
         p.step = h.step, p.heights = frame.box.heights(), p.room = room_;
-        p.charges = Parts::planCharges(s_, frame);
-        p.pairs   = Parts::planPairs(s_, frame, p.charges, card_, room_);
+        for (double below = std::numeric_limits<double>::infinity();;)
+        {
+            p.charges = Parts::planCharges(s_, frame, below); // throws if no cutoff is left
+            try
+            {
+                p.pairs = Parts::planPairs(s_, frame, p.charges, card_, room_);
+                break;
+            }
+            catch (const NoRoomForCharges& e)
+            {
+                if (p.charges.form != Coulomb::Ewald || !(p.charges.rc < below)) throw; // the cutoff of a reaction field is physics
+                below = p.charges.rc;
+                char rc[32];
+                std::snprintf(rc, sizeof rc, "%.2f", below);
+                note(std::string("cutoff ") + rc + " nm: " + e.what() + ". Now with a shorter one");
+            }
+        }
+        p.partners = { Parts::partners(s_, frame, Parts::radii(p.pairs)[0], false), Parts::partners(s_, frame, Parts::radii(p.pairs)[1], true) };
         use(std::move(p), h, always);
+    }
+    // The old plans can't go on: their lists make room on the card for the trials of the planner
+    void drop()
+    {
+        for (auto& g : graphs_) cudaGraphExecDestroy(g.second);
+        graphs_.clear();
+        mesh_.reset(), pairs_.reset();
+    }
+    // New plans would only have been better: those of before go on. use() may have taken their parts apart already
+    void keep(Plans p, const HostState& h, const std::string& why)
+    {
+        note("step " + std::to_string(h.step) + ": the plans of step " + std::to_string(p.step) + " stay, because there are no new ones: " + why);
+        use(std::move(p), h, true);
     }
     void use(Plans p, const HostState& h, bool always) // always: also if they are the present ones
     {
         const bool sameQ = pairs_ && p.charges == plans_.charges && p.room.charges == plans_.room.charges; // the lists of the mesh grow with this room
         const bool same  = !always && sameQ && p.pairs == plans_.pairs;
+        const bool later = update_ != nullptr; // the first ones are in the line GMX5X_PATH
         if (!same)
         {
             for (auto& g : graphs_) cudaGraphExecDestroy(g.second);
@@ -1044,6 +1395,11 @@ private:
             pairs_.reset();
             pairs_.reset(new Pairs(s_, p.pairs));
             if (!mesh_ && p.charges.form == Coulomb::Ewald) mesh_.reset(new Mesh(s_, p.charges, card_, p.room));
+            if constexpr (CanJoin<Pairs, Mesh>::value)
+            {
+                if (mesh_ && mesh_->inside(Step{})) withPhases(Step{}, [&](const auto& phases) { pairs_->prepare(phases); });
+            }
+            if (apart_) apart(); // also the new one
             if (!update_)
             {
                 bool any = false;
@@ -1052,8 +1408,10 @@ private:
                 if (any || s_.pull) terms_.reset(new Terms(s_, card_));
                 update_.reset(new Update(s_, card_));
                 upload(settings_, &s_.coupling, 1);
+                numbers_.reset(new CouplingNumbers(s_.coupling, stream_));
                 suspectFrom_ = tablesOf_, tablesOf_ = h.step;
             }
+            if (later) note("GMX5X_PLANS step=" + std::to_string(h.step) + " " + pairs_->path() + " " + (mesh_ ? mesh_->path() : std::string("mesh=none")));
         }
         plans_    = std::move(p);
         room_     = plans_.room;
@@ -1090,7 +1448,9 @@ private:
         upload(loop_, &now, 1);
         upload(st_.acc, &acc, 1);
         step_ = lastSearch_ = h.step;
+        if (cards_) cards_->back(h.step);
         newOrder_ = true;
+        numbers_->reach(stream_, settings_, h.step, true);
         if (s_.pull) terms_->startPull(h.step, h.pullCentres);
     }
     // The state on the host: of the last good search step, or of now
@@ -1208,7 +1568,7 @@ private:
         cudaStreamSynchronize(stream_);
         for (auto& g : graphs_) cudaGraphExecDestroy(g.second);
         graphs_.clear();
-        pairs_.reset(), mesh_.reset(), terms_.reset(), update_.reset(), device_.reset();
+        pairs_.reset(), mesh_.reset(), terms_.reset(), update_.reset(), numbers_.reset(), device_.reset(), cards_.reset();
         for (void* p : owned_) cudaFree(p);
         owned_.clear();
         for (cudaEvent_t& e : passed_)
@@ -1227,11 +1587,15 @@ private:
     bool          hasSites_ = false, fresh_ = true;
 
     std::unique_ptr<Pairs>  pairs_;
+    const bool              fieldJoint_ = [] { const char* e = std::getenv("GMX5X_FIELD_JOINT"); return !e || std::string(e) != "0"; }(); // 0, for measurements: few charges in launches of their own
     std::unique_ptr<Mesh>   mesh_;
     std::unique_ptr<Terms>  terms_;
     std::unique_ptr<Update> update_;
+    std::unique_ptr<CouplingNumbers> numbers_; // made anew together with update_
+    static_assert(CouplingNumbers::kSteps >= Schedule::kLongest, "one graph needs more random numbers");
     std::unique_ptr<PlumedHost> plumed_;
     std::unique_ptr<BiasDevice> device_;
+    std::unique_ptr<CardSums>   cards_; // what PLUMED leaves to the card, if anything
     std::deque<Bias>        biases_; // of the steps since the last search step that is known to be good
     Plans                   plans_{};
     Room                    room_{}; // for the next plans
@@ -1261,6 +1625,7 @@ private:
     int64_t                                doubtAt_ = -1, doubtEnd_ = 0; // the kept step and the end of the steps that are repeated because of the flags doubt_
     int64_t                                renewedAt_ = -1;              // the kept step from where they are repeated with new tables
     int64_t                                failedIn_  = -1;              // the step in which a flag has come again
+    bool                                   apart_     = false;           // the mesh has to work in launches of its own, see kLaunchOrder
     bool                                   begun_     = false;           // the forces of the step that comes next have been calculated already, and one of them has raised a flag
     int                                    stride_    = 0;               // > 0: the box changes so fast that it leaves the range of any plan within an epoch, so the loop looks after so many steps
     int64_t                                changedAt_ = 0;               // the step of the last new plans for another size of the box
@@ -1269,6 +1634,7 @@ private:
     int                                    faults_ = 0;
     std::size_t                            chain_ = 0;
     int64_t                                searches_ = 0; // those of steps that were done again count twice
+    int64_t                                stretches_ = 0, proven_ = 0; // see twice()
     bool                                   newOrder_ = true; // the slots have no order yet
     bool                                   boxLeft_  = false; // the box has left the range of the plans in a step that was written, see output(): the plans are made before the next one
     bool                                   plumedEnds_ = false;

@@ -1,0 +1,1021 @@
+--- a/src/colvar/Angle.cpp
++++ b/src/colvar/Angle.cpp
+@@ -20,6 +20,7 @@
+    along with plumed.  If not, see <http://www.gnu.org/licenses/>.
+ +++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++ */
+ #include "Colvar.h"
++#include "core/CardVariables.h"
+ #include "ActionRegister.h"
+ #include "tools/Angle.h"
+ 
+@@ -78,11 +79,12 @@
+ */
+ //+ENDPLUMEDOC
+ 
+-class Angle : public Colvar {
++class Angle : public Colvar, public CardVariable {
+   bool pbc;
+ 
+ public:
+   explicit Angle(const ActionOptions&);
++  bool imageFree()const override {return pbc;}
+ // active methods:
+   void calculate() override;
+   static void registerKeywords( Keywords& keys );
+--- a/src/colvar/Coordination.cpp
++++ b/src/colvar/Coordination.cpp
+@@ -100,6 +100,7 @@
+ // active methods:
+   static void registerKeywords( Keywords& keys );
+   double pairing(double distance,double&dfunc,unsigned i,unsigned j)const override;
++  bool rational(double (&p)[7])const override {return switchingFunction.getRational(p);}
+ };
+ 
+ PLUMED_REGISTER_ACTION(Coordination,"COORDINATION")
+--- a/src/colvar/CoordinationBase.cpp
++++ b/src/colvar/CoordinationBase.cpp
+@@ -23,6 +23,8 @@
+ #include "tools/NeighborList.h"
+ #include "tools/Communicator.h"
+ #include "tools/OpenMP.h"
++#include "core/Atoms.h"
++#include "core/PlumedMain.h"
+ 
+ namespace PLMD {
+ namespace colvar {
+@@ -43,7 +45,9 @@
+   pbc(true),
+   serial(false),
+   invalidateList(true),
+-  firsttime(true)
++  firsttime(true),
++  dopair(false),
++  cutoff(0.0)
+ {
+ 
+   parseFlag("SERIAL",serial);
+@@ -57,7 +61,6 @@
+   pbc=!nopbc;
+ 
+ // pair stuff
+-  bool dopair=false;
+   parseFlag("PAIR",dopair);
+ 
+ // neighbor list stuff
+@@ -82,6 +85,9 @@
+   }
+ 
+   requestAtoms(nl->getFullAtomList());
++  groupa=ga_lista;
++  groupb=gb_lista;
++  cutoff=nl_cut;
+ 
+   log.printf("  between two groups of %u and %u atoms\n",static_cast<unsigned>(ga_lista.size()),static_cast<unsigned>(gb_lista.size()));
+   log.printf("  first group:\n");
+@@ -108,7 +114,35 @@
+ // destructor required to delete forward declared class
+ }
+ 
++bool CoordinationBase::offer(const gmx5x_plumed_card* c) {
++  double f[7];
++  if(!pbc || dopair || !rational(f)) return false;
++  std::vector<int> a,b;
++  for(const auto & i : groupa) a.push_back(i.index());
++  for(const auto & i : groupb) b.push_back(i.index());
++  for(const auto & v : {&a,&b}) for(const auto & i : *v) if(i>=plumed.getAtoms().getNatoms()) return false;
++  card=c;
++  number=c->pairs(c->engine,a.size(),a.data(),b.size(),b.data(),f,nl->getStride()>0 ? cutoff : f[4]);
++  return number>=0;
++}
++
++void CoordinationBase::apply() {
++  const double f=getPntrToValue()->getForce();
++  if(onCard && f!=0.0) card->force(card->engine,number,&f);
++  Colvar::apply();
++}
++
+ void CoordinationBase::prepare() {
++  if(number>=0) {
++    const bool fresh=nl->getStride()==0 || firsttime || getStep()%nl->getStride()==0;
++    if(!fresh && getExchangeStep()) error("Neighbor lists should be updated on exchange steps - choose a NL_STRIDE which divides the exchange stride!");
++    need(fresh);
++    if(onCard) {
++      if(getNumberOfAtoms()) requestAtoms(std::vector<AtomNumber>());
++      firsttime=getExchangeStep();
++      return;
++    }
++  }
+   if(nl->getStride()>0) {
+     if(firsttime || (getStep()%nl->getStride()==0)) {
+       requestAtoms(nl->getFullAtomList());
+@@ -126,6 +160,21 @@
+ // calculator
+ void CoordinationBase::calculate()
+ {
++  if(!onCard) calculateHere();
++  if(number<0) return;
++  double v[7];
++  card->value(card->engine,number,v);
++  if(!onCard) {
++    compare(getLabel(),getPntrToValue()->get(),v[0],log);
++    if(!onCard) return;
++    getPntrToValue()->clearDerivatives();
++  }
++  setValue(v[0]);
++  setBoxDerivatives(Tensor(v[1],v[4],v[5],v[4],v[2],v[6],v[5],v[6],v[3]));
++}
++
++void CoordinationBase::calculateHere()
++{
+ 
+   double ncoord=0.;
+   Tensor virial;
+--- a/src/colvar/CoordinationBase.h
++++ b/src/colvar/CoordinationBase.h
+@@ -22,6 +22,7 @@
+ #ifndef __PLUMED_colvar_CoordinationBase_h
+ #define __PLUMED_colvar_CoordinationBase_h
+ #include "Colvar.h"
++#include "core/CardVariables.h"
+ #include <memory>
+ 
+ namespace PLMD {
+@@ -30,12 +31,15 @@
+ 
+ namespace colvar {
+ 
+-class CoordinationBase : public Colvar {
++class CoordinationBase : public Colvar, public CardVariable {
+   bool pbc;
+   bool serial;
+   std::unique_ptr<NeighborList> nl;
+   bool invalidateList;
+   bool firsttime;
++  bool dopair;
++  double cutoff; // of the neighbor list
++  std::vector<AtomNumber> groupa,groupb;
+ 
+ public:
+   explicit CoordinationBase(const ActionOptions&);
+@@ -43,6 +47,12 @@
+ // active methods:
+   void calculate() override;
+   void prepare() override;
++  void apply() override;
++  void calculateHere();
++  bool imageFree()const override {return pbc;}
++  bool offer(const gmx5x_plumed_card*) override;
++/// The parameters of the function if it is rational and nothing else is in pairing(), see SwitchingFunction::getRational
++  virtual bool rational(double (&)[7])const {return false;}
+   virtual double pairing(double distance,double&dfunc,unsigned i,unsigned j)const=0;
+   static void registerKeywords( Keywords& keys );
+ };
+--- a/src/colvar/Distance.cpp
++++ b/src/colvar/Distance.cpp
+@@ -20,6 +20,7 @@
+    along with plumed.  If not, see <http://www.gnu.org/licenses/>.
+ +++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++ */
+ #include "Colvar.h"
++#include "core/CardVariables.h"
+ #include "ActionRegister.h"
+ #include "tools/Pbc.h"
+ 
+@@ -103,7 +104,7 @@
+ */
+ //+ENDPLUMEDOC
+ 
+-class Distance : public Colvar {
++class Distance : public Colvar, public CardVariable {
+   bool components;
+   bool scaled_components;
+   bool pbc;
+@@ -111,6 +112,7 @@
+ public:
+   static void registerKeywords( Keywords& keys );
+   explicit Distance(const ActionOptions&);
++  bool imageFree()const override {return pbc;}
+ // active methods:
+   void calculate() override;
+ };
+--- a/src/colvar/Gyration.cpp
++++ b/src/colvar/Gyration.cpp
+@@ -22,6 +22,11 @@
+ #include "Colvar.h"
+ #include "ActionRegister.h"
+ #include "core/PlumedMain.h"
++#include "core/Atoms.h"
++#include "core/CardVariables.h"
++
++#include <algorithm>
++#include <cmath>
+ 
+ namespace PLMD {
+ namespace colvar {
+@@ -77,7 +82,7 @@
+ */
+ //+ENDPLUMEDOC
+ 
+-class Gyration : public Colvar {
++class Gyration : public Colvar, public CardVariable {
+ private:
+   enum CV_TYPE {RADIUS, TRACE, GTPC_1, GTPC_2, GTPC_3, ASPHERICITY, ACYLINDRICITY, KAPPA2, GYRATION_3, GYRATION_2, GYRATION_1, TOT};
+   int rg_type;
+@@ -87,6 +92,14 @@
+   static void registerKeywords(Keywords& keys);
+   explicit Gyration(const ActionOptions&);
+   void calculate() override;
++  void prepare() override;
++  void apply() override;
++  bool imageFree()const override {return !nopbc;}
++  bool offer(const gmx5x_plumed_card*) override;
++private:
++  void calculateHere();
++  double fromTensor(Tensor3d gyr_tens,double totmass,Tensor3d& onAtoms)const; // a copy, because diagMatSym overwrites its input
++  Tensor3d onAtoms; // the derivative by an atom is its weight times this matrix times its distance from the centre
+ };
+ 
+ PLUMED_REGISTER_ACTION(Gyration,"GYRATION")
+@@ -156,7 +169,97 @@
+   requestAtoms(atoms);
+ }
+ 
++bool Gyration::offer(const gmx5x_plumed_card* c) {
++  if(nopbc) return false;
++  std::vector<int> a;
++  for(const auto & i : getAbsoluteIndexes()) a.push_back(i.index());
++  for(const auto & i : a) if(i>=plumed.getAtoms().getNatoms()) return false;
++  const std::vector<double> one(a.size(),1.0);
++  card=c;
++  number=c->centre(c->engine,a.size(),a.data(),use_masses ? nullptr : one.data(),1);
++  return number>=0;
++}
++
++void Gyration::prepare() {
++  if(number<0) return;
++  need();
++  if(onCard && getNumberOfAtoms()) requestAtoms(std::vector<AtomNumber>());
++}
++
++void Gyration::apply() {
++  const double f=getPntrToValue()->getForce();
++  const double on[9]= {0.0,0.0,0.0,f*onAtoms[0][0],f*onAtoms[1][1],f*onAtoms[2][2],f*onAtoms[0][1],f*onAtoms[0][2],f*onAtoms[1][2]};
++  if(onCard && f!=0.0) card->force(card->engine,number,on);
++  Colvar::apply();
++}
++
+ void Gyration::calculate() {
++  if(number<0) {
++    calculateHere();
++    return;
++  }
++  double v[10];
++  card->value(card->engine,number,v);
++  const Tensor3d g(v[4],v[7],v[8],v[7],v[5],v[9],v[8],v[9],v[6]);
++  const double there=fromTensor(g,v[0],onAtoms);
++  if(!onCard) {
++    calculateHere();
++    compare(getLabel(),getPntrToValue()->get(),there,log);
++    if(!onCard) return;
++    getPntrToValue()->clearDerivatives();
++  }
++  setValue(there);
++  setBoxDerivatives(-1.0*matmul(g,onAtoms));
++}
++
++/// The value from the sums of all atoms: the same steps as in calculateHere()
++double Gyration::fromTensor(Tensor3d gyr_tens,double totmass,Tensor3d& onAtoms)const {
++  const double trace=gyr_tens[0][0]+gyr_tens[1][1]+gyr_tens[2][2];
++  if(rg_type==RADIUS) {
++    const double rgyr=std::sqrt(trace/totmass);
++    onAtoms=1./(rgyr*totmass)*Tensor3d::identity();
++    return rgyr;
++  }
++  if(rg_type==TRACE) {
++    onAtoms=4.*Tensor3d::identity();
++    return 2.*trace;
++  }
++  Tensor3d vectors;
++  Vector value;
++  diagMatSym(gyr_tens,value,vectors); // rows are the eigenvectors
++  unsigned order[3]= {0,1,2};
++  std::sort(order,order+3,[&](unsigned i,unsigned j) {return value[i]>value[j];});
++  const Vector p(value[order[0]],value[order[1]],value[order[2]]);
++  Vector weight;    // of the three principal moments in the square of the value
++  switch(rg_type) {
++  case GTPC_1: weight=Vector(1.0,0.0,0.0); break;
++  case GTPC_2: weight=Vector(0.0,1.0,0.0); break;
++  case GTPC_3: weight=Vector(0.0,0.0,1.0); break;
++  case GYRATION_3: weight=Vector(0.0,1.0,1.0); break;
++  case GYRATION_2: weight=Vector(1.0,0.0,1.0); break;
++  case GYRATION_1: weight=Vector(1.0,1.0,0.0); break;
++  case ASPHERICITY: weight=Vector(1.0,-0.5,-0.5); break;
++  case ACYLINDRICITY: weight=Vector(0.0,1.0,-1.0); break;
++  default: break;
++  }
++  Vector prefactor;
++  double rgyr;
++  if(rg_type==KAPPA2) {
++    const double sum=p[0]+p[1]+p[2];
++    const double tmp=p[0]*p[1]+p[1]*p[2]+p[0]*p[2];
++    rgyr=1.0-3*(tmp/(sum*sum));
++    if(rgyr>1e-6) for(unsigned k=0; k<3; k++) prefactor[k]=-3*((sum-p[k])-2*tmp/sum)/(sum*sum)*2;
++  } else {
++    rgyr=std::sqrt((weight[0]*p[0]+weight[1]*p[1]+weight[2]*p[2])/totmass);
++    const double rm=rgyr*totmass;
++    if(rm>1e-6) prefactor=1.0/rm*weight;
++  }
++  onAtoms.zero();
++  for(unsigned k=0; k<3; k++) onAtoms+=prefactor[k]*Tensor3d(vectors.getRow(order[k]),vectors.getRow(order[k]));
++  return rgyr;
++}
++
++void Gyration::calculateHere() {
+ 
+   if(!nopbc) makeWhole();
+ 
+--- a/src/colvar/Torsion.cpp
++++ b/src/colvar/Torsion.cpp
+@@ -20,6 +20,7 @@
+    along with plumed.  If not, see <http://www.gnu.org/licenses/>.
+ +++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++ */
+ #include "Colvar.h"
++#include "core/CardVariables.h"
+ #include "ActionRegister.h"
+ #include "tools/Torsion.h"
+ 
+@@ -86,12 +87,13 @@
+ */
+ //+ENDPLUMEDOC
+ 
+-class Torsion : public Colvar {
++class Torsion : public Colvar, public CardVariable {
+   bool pbc;
+   bool do_cosine;
+ 
+ public:
+   explicit Torsion(const ActionOptions&);
++  bool imageFree()const override {return pbc;}
+ // active methods:
+   void calculate() override;
+   static void registerKeywords(Keywords& keys);
+--- a/src/core/ActionWithValue.cpp
++++ b/src/core/ActionWithValue.cpp
+@@ -71,6 +71,12 @@
+ 
+ void ActionWithValue::clearDerivatives() {
+   unsigned nt = OpenMP::getNumThreads();
++  std::size_t all=0;
++  if(nt>1 && values.size()>1) for(const auto & v : values) if(v->hasDerivatives()) all+=v->getNumberOfDerivatives();
++  if(all<10000) {
++    for(const auto & v : values) v->clearDerivatives();
++    return;
++  }
+   #pragma omp parallel num_threads(nt)
+   {
+     #pragma omp for
+--- a/src/core/ActionWithVirtualAtom.h
++++ b/src/core/ActionWithVirtualAtom.h
+@@ -45,8 +45,8 @@
+   std::vector<Tensor> derivatives;
+   std::array<Tensor,3> boxDerivatives;
+   std::map<AtomNumber,Tensor> gradients;
+-  void apply() override;
+ protected:
++  void apply() override;
+ /// Set position of the virtual atom
+   void setPosition(const Vector &);
+ /// Set its mass
+--- a/src/core/Atoms.cpp
++++ b/src/core/Atoms.cpp
+@@ -411,8 +411,9 @@
+ }
+ 
+ void Atoms::setAtomsNlocal(int n) {
+-  gatindex.resize(n);
+   g2l.resize(natoms,-1);
++  for(unsigned i=n; i<gatindex.size(); i++) g2l[gatindex[i]]=-1; // these leave the list
++  gatindex.resize(n);
+   if(dd) {
+ // Since these vectors are sent with MPI by using e.g.
+ // &dd.positionsToBeSent[0]
+@@ -430,12 +431,12 @@
+   plumed_massert( g || gatindex.size()==0, "NULL gatindex pointer with non-zero local atoms");
+   auto gg=g.get<const int*>(gatindex.size());
+   ddStep=plumed.getStep();
++  for(const auto i : gatindex) g2l[i]=-1; // the old list: all others are free already
+   if(fortran) {
+     for(unsigned i=0; i<gatindex.size(); i++) gatindex[i]=gg[i]-1;
+   } else {
+     for(unsigned i=0; i<gatindex.size(); i++) gatindex[i]=gg[i];
+   }
+-  for(unsigned i=0; i<g2l.size(); i++) g2l[i]=-1;
+   if( gatindex.size()==natoms ) {
+     shuffledAtoms=0;
+     for(unsigned i=0; i<gatindex.size(); i++) {
+--- a/src/core/CardVariables.cpp
++++ b/src/core/CardVariables.cpp
+@@ -0,0 +1,106 @@
++/* +++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
++   Copyright (c) 2026 The plumed team
++   (see the PEOPLE file at the root of the distribution for a list of names)
++
++   See http://www.plumed.org for more information.
++
++   This file is part of plumed, version 2.
++
++   plumed is free software: you can redistribute it and/or modify
++   it under the terms of the GNU Lesser General Public License as published by
++   the Free Software Foundation, either version 3 of the License, or
++   (at your option) any later version.
++
++   plumed is distributed in the hope that it will be useful,
++   but WITHOUT ANY WARRANTY; without even the implied warranty of
++   MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++   GNU Lesser General Public License for more details.
++
++   You should have received a copy of the GNU Lesser General Public License
++   along with plumed.  If not, see <http://www.gnu.org/licenses/>.
+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++ */
++#include "CardVariables.h"
++#include "ActionAtomistic.h"
++#include "ActionRegister.h"
++#include "ActionSet.h"
++#include "ActionWithVirtualAtom.h"
++#include "Atoms.h"
++#include "PlumedMain.h"
++#include "tools/Log.h"
++#include "tools/Units.h"
++
++#include <algorithm>
++#include <cmath>
++#include <set>
++#include <string>
++
++namespace PLMD {
++
++// This one does nothing. An engine asks for its name to learn whether this PLUMED knows cmd("setCardVariables")
++class CardKnown : public Action {
++public:
++  static void registerKeywords(Keywords& keys) {Action::registerKeywords(keys);}
++  explicit CardKnown(const ActionOptions& ao):Action(ao) {checkRead();}
++  void calculate() override {}
++  void apply() override {}
++};
++PLUMED_REGISTER_ACTION(CardKnown,"GMX5X_CARD")
++
++// Actions that neither use derivatives by single atoms nor change the positions of the atoms. All others, also those of plugins, leave everything with PLUMED.
++static bool harmless(const std::string& name) {
++  static const std::set<std::string> names= {
++    "ABMD","ANGLE","BIASVALUE","CELL","CENTER","COM","COMBINE","COMMITTOR","CONSTANT","COORDINATION","COORDINATIONNUMBER","CUSTOM","DEBUG","DISTANCE","DISTANCES","DUMPATOMS",
++    "DUMPFORCES","DUMPMASSCHARGE","ECV_CUSTOM","ECV_LINEAR","ECV_MULTITHERMAL","ECV_MULTITHERMAL_MULTIBARIC","ECV_UMBRELLAS_FILE","ECV_UMBRELLAS_LINE","ENDPLUMED","ENERGY",
++    "ENSEMBLE","EXTENDED_LAGRANGIAN","EXTERNAL","FLUSH","GROUP","GYRATION","INCLUDE","LOAD","LOWER_WALLS","MATHEVAL","METAD","MOLINFO","MOVINGRESTRAINT","OPES_EXPANDED",
++    "OPES_METAD","OPES_METAD_EXPLORE","PBMETAD","PIECEWISE","POSITION","PRINT","PYTORCH_MODEL","READ","RESTART","RESTRAINT","REWEIGHT_BIAS","REWEIGHT_METAD","SORT","STATS","TIME",
++    "TORSION","UNITS","UPDATE_IF","UPPER_WALLS","VOLUME","WHOLEMOLECULES","XDISTANCES","YDISTANCES","ZDISTANCES"
++  };
++  return names.count(name)>0;
++}
++
++void CardVariable::compare(const std::string& label,double here,double there,Log& log) {
++  log.printf("  %s: %.12g here, %.12g on the engine's card\n",label.c_str(),here,there);
++  if(!(std::abs(here-there)<=1e-6*std::max(1.0,std::abs(here))))
++    plumed_merror(label+": the engine's card gives another value than PLUMED, see the log file. Without the card's help: GMX5X_PLUMED_CARD=0");
++  onCard=!card->always;
++}
++
++void CardVariable::offerAll(PlumedMain& plumed,const gmx5x_plumed_card* card) {
++  Log& log=plumed.getLog();
++  Atoms& atoms=plumed.getAtoms();
++  if(!card || card->version!=1) return;
++  if(atoms.usingNaturalUnits() || atoms.getUnits().getLength()!=atoms.getMDUnits().getLength() || atoms.getUnits().getEnergy()!=atoms.getMDUnits().getEnergy()) {
++    log<<"The engine's card can't help here: PLUMED has other units of length or energy than the engine\n";
++    return;
++  }
++  for(const auto & p : plumed.getActionSet()) {
++    if(harmless(p->getName()) && !p->checkNeedsGradients()) continue;
++    log<<"The engine's card can't help here: "<<p->getName()<<" may need every single atom\n";
++    return;
++  }
++
++// Who needs molecules or centres in a certain periodic image?
++  std::vector<const Action*> bound;
++  std::set<AtomNumber> fixed;
++  for(const auto & p : plumed.getActionSet()) {
++    const auto* a=dynamic_cast<const ActionAtomistic*>(p.get());
++    const auto* c=dynamic_cast<const CardVariable*>(p.get());
++    if(!a || a->getAbsoluteIndexes().empty() || p->getName()=="WHOLEMOLECULES" || p->getName()=="DUMPMASSCHARGE") continue; // the last one is active in all steps
++    const bool free=c && c->imageFree();
++    if(!free) bound.push_back(p.get());
++    if(!free || dynamic_cast<const ActionWithVirtualAtom*>(p.get())) for(const auto & i : a->getAbsoluteIndexes()) if(atoms.isVirtualAtom(i)) fixed.insert(i);
++  }
++
++  std::string taken;
++  for(const auto & p : plumed.getActionSet()) {
++    auto* c=dynamic_cast<CardVariable*>(p.get());
++    if(!c || p->checkNumericalDerivatives()) continue;
++    c->onlyFor(bound);
++    const auto* v=dynamic_cast<const ActionWithVirtualAtom*>(p.get());
++    if(v && fixed.count(v->getIndex())) continue;
++    if(c->offer(card)) taken+=" "+p->getLabel();
++  }
++  log<<"The engine calculates on its card:"<<(taken.empty() ? std::string(" nothing") : taken)<<"\n";
++}
++
++}
+--- a/src/core/CardVariables.h
++++ b/src/core/CardVariables.h
+@@ -0,0 +1,85 @@
++/* +++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
++   Copyright (c) 2026 The plumed team
++   (see the PEOPLE file at the root of the distribution for a list of names)
++
++   See http://www.plumed.org for more information.
++
++   This file is part of plumed, version 2.
++
++   plumed is free software: you can redistribute it and/or modify
++   it under the terms of the GNU Lesser General Public License as published by
++   the Free Software Foundation, either version 3 of the License, or
++   (at your option) any later version.
++
++   plumed is distributed in the hope that it will be useful,
++   but WITHOUT ANY WARRANTY; without even the implied warranty of
++   MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++   GNU Lesser General Public License for more details.
++
++   You should have received a copy of the GNU Lesser General Public License
++   along with plumed.  If not, see <http://www.gnu.org/licenses/>.
+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++ */
++#ifndef __PLUMED_core_CardVariables_h
++#define __PLUMED_core_CardVariables_h
++
++#include <string>
++#include <vector>
++
++extern "C" {
++/// Sums over many beads that an MD engine calculates on its graphics card, where the positions are, instead of handing the positions to PLUMED.
++/// The engine passes this table with cmd("setCardVariables",&table) after its input has been read. The same text is in the engine (orion_v79_cv.hpp).
++/// A PLUMED without this file would stop there, so the engine first asks with cmd("checkAction GMX5X_CARD",&known).
++/// Beads are counted from 0 in input order, lengths are in the units of the engine. No function may throw.
++  struct gmx5x_plumed_card {
++    int version; // 1
++    int always;  // 1: a test, PLUMED calculates everything itself and compares in every step
++    void* engine;
++/// These two return the number of the new variable, or -1 if PLUMED has to calculate it itself.
++/// Centre of beads that are made whole in the order of the list. weight: null for the masses; second: with the sums of w d d
++    int (*centre)(void* engine,int n,const int* bead,const double* weight,int second);
++/// Sum of a rational switching function over all pairs of a and b, or over all pairs i<j of a if nb is 0. A pair counts if it was closer than cutoff when the list was made.
++/// function: n, m, 1/r0, d0, dmax, stretch, shift, see SwitchingFunction
++    int (*pairs)(void* engine,int na,const int* a,int nb,const int* b,const double* function,double cutoff);
++/// Before the step: this variable is needed. fresh: with a new list of pairs
++    void (*need)(void* engine,int number,int fresh);
++/// In the step. centre: sum of the weights w, the centre (3), sum of w d d (xx yy zz xy xz yz) if ordered, d from the centre; pairs: the sum, its derivatives by the box (xx yy zz xy xz yz)
++    void (*value)(void* engine,int number,double* v);
++/// After it. centre: a (3) and b (xx yy zz xy xz yz), the force on each bead is w (a + b d); pairs: the force on the sum
++    void (*force)(void* engine,int number,const double* f);
++  };
++}
++
++namespace PLMD {
++
++class Action;
++class Log;
++class PlumedMain;
++
++/// Actions that can leave their sums to the engine, or that have something to say about it
++class CardVariable {
++public:
++  virtual ~CardVariable() {}
++/// The results are the same whatever periodic images the atoms are in
++  virtual bool imageFree()const {return false;}
++/// Offers itself to the engine. Returns true if the engine takes it
++  virtual bool offer(const gmx5x_plumed_card*) {return false;}
++/// For WHOLEMOLECULES: these actions need whole molecules, and nobody else does
++  virtual void onlyFor(const std::vector<const Action*>&) {}
++/// It can be left out in this step
++  virtual bool rests()const {return false;}
++/// Offers all actions
++  static void offerAll(PlumedMain&,const gmx5x_plumed_card*);
++
++protected:
++  const gmx5x_plumed_card* card=nullptr;
++  int number=-1;
++/// The first time, PLUMED calculates it, too, and compares. From then on, and in this first step already, only the engine's numbers count, so that a restarted run
++/// goes on with the same bits as one that never stopped. With `always` PLUMED goes on with its own
++  bool onCard=false;
++  void need(bool fresh=false)const {card->need(card->engine,number,fresh);}
++  void compare(const std::string& label,double here,double there,Log& log);
++};
++
++}
++
++#endif
+--- a/src/core/Colvar.cpp
++++ b/src/core/Colvar.cpp
+@@ -68,8 +68,7 @@
+   if(nt>ncp/(4*stride)) nt=1;
+ 
+   if(!isEnergy && !isExtraCV) {
+-    #pragma omp parallel num_threads(nt)
+-    {
++    const auto work=[&]() {
+       std::vector<Vector> omp_f(fsz);
+       Tensor              omp_v;
+       std::vector<double> forces(3*nat+9);
+@@ -97,6 +96,11 @@
+         for(unsigned j=0; j<nat; ++j) f[j]+=omp_f[j];
+         v+=omp_v;
+       }
++    };
++    if(nt==1) work();
++    else {
++      #pragma omp parallel num_threads(nt)
++      work();
+     }
+ 
+     if(ncp>4*comm.Get_size()) {
+--- a/src/core/PlumedMain.cpp
++++ b/src/core/PlumedMain.cpp
+@@ -28,6 +28,7 @@
+ #include "ActionWithVirtualAtom.h"
+ #include "Atoms.h"
+ #include "CLToolMain.h"
++#include "CardVariables.h"
+ #include "ExchangePatterns.h"
+ #include "GREX.h"
+ #include "config/Config.h"
+@@ -248,14 +249,19 @@
+ 
+     auto ss=stopwatch.startPause();
+ 
+-    std::vector<std::string> words=Tools::getWords(word);
++    auto it=word_map.find(word);
++    std::vector<std::string> words;
++    if(it!=word_map.end()) words.push_back(word);
++    else {
++      words=Tools::getWords(word);
++      if(!words.empty()) it=word_map.find(words[0]);
++    }
+     unsigned nw=words.size();
+     if(nw==0) {
+       // do nothing
+     } else {
+       int iword=-1;
+       double d;
+-      const auto it=word_map.find(words[0]);
+       if(it!=word_map.end()) iword=it->second;
+       switch(iword) {
+       case cmd_setBox:
+@@ -439,6 +445,7 @@
+       case cmd_clear:
+         CHECK_INIT(initialized,word);
+         actionSet.clearDelete();
++        kinds.clear();
+         break;
+       case cmd_getApiVersion:
+         CHECK_NOTNULL(val,word);
+@@ -651,6 +658,12 @@
+         if(atoms.isExtraCVNeeded(words[1])) val.set(int(1));
+         else                                val.set(int(0));
+         break;
++      /* sums over beads on the engine's graphics card, see CardVariables.h */
++      case cmd_setCardVariables:
++        CHECK_INIT(initialized,word);
++        CHECK_NOTNULL(val,word);
++        CardVariable::offerAll(*this,static_cast<const gmx5x_plumed_card*>(val.get<const void*>()));
++        break;
+       case cmd_GREX:
+         if(!grex) grex=Tools::make_unique<GREX>(*this);
+         plumed_massert(grex,"error allocating grex");
+@@ -853,6 +866,16 @@
+ // here we have the main steps in "calc()"
+ // they can be called individually, but the standard thing is to
+ // traverse them in this order:
++void PlumedMain::findKinds() {
++  if(kinds.size()==actionSet.size()) return;
++  kinds.clear();
++  for(const auto & pp : actionSet) {
++    Action* p=pp.get();
++    kinds.push_back({p,dynamic_cast<ActionWithValue*>(p),dynamic_cast<ActionAtomistic*>(p),dynamic_cast<ActionWithVirtualAtom*>(p),
++                     dynamic_cast<ActionPilot*>(p) ? dynamic_cast<const CardVariable*>(p) : nullptr});
++  }
++}
++
+ void PlumedMain::prepareDependencies() {
+ 
+ // Stopwatch is stopped when sw goes out of scope
+@@ -870,7 +893,8 @@
+   }
+ 
+ // for optimization, an "active" flag remains false if no action at all is active
+-  active=mydatafetcher->activate();
++  const bool fetching=mydatafetcher->activate();
++  active=fetching;
+   for(unsigned i=0; i<pilots.size(); ++i) {
+     if(pilots[i]->onStep()) {
+       pilots[i]->activate();
+@@ -878,6 +902,15 @@
+     }
+   };
+ 
++// WHOLEMOLECULES can rest if the engine's card does all that needs whole molecules. Without it, this may be a step without work
++  findKinds();
++  for(const auto & k : kinds) {
++    if(!k.card || !k.action->isActive() || !k.card->rests()) continue;
++    k.action->deactivate();
++    active=fetching;
++    for(const auto & p : actionSet) if(p->isActive()) active=true;
++  }
++
+ // also, if one of them is the total energy, tell to atoms that energy should be collected
+   for(const auto & p : actionSet) {
+     if(p->isActive()) {
+@@ -929,6 +962,7 @@
+   work=0.0;
+ 
+   int iaction=0;
++  findKinds();
+ // calculate the active actions in order (assuming *backward* dependence)
+   for(const auto & pp : actionSet) {
+     Action* p(pp.get());
+@@ -946,8 +980,8 @@
+           for(int i=0; i<pad; i++) actionNumberLabel=" "+actionNumberLabel;
+           sw=stopwatch.startStop("4A "+actionNumberLabel+" "+p->getLabel());
+         }
+-        ActionWithValue*av=dynamic_cast<ActionWithValue*>(p);
+-        ActionAtomistic*aa=dynamic_cast<ActionAtomistic*>(p);
++        ActionWithValue*av=kinds[iaction].value;
++        ActionAtomistic*aa=kinds[iaction].atoms;
+         {
+           if(av) av->clearInputForces();
+           if(av) av->clearDerivatives();
+@@ -964,7 +998,7 @@
+           work+=av->getOutputQuantity("work");
+           av->setGradientsIfNeeded();
+         }
+-        ActionWithVirtualAtom*avv=dynamic_cast<ActionWithVirtualAtom*>(p);
++        ActionWithVirtualAtom*avv=kinds[iaction].centre;
+         if(avv)avv->setGradientsIfNeeded();
+       }
+     } catch(...) {
+@@ -984,6 +1018,7 @@
+   int iaction=0;
+ // Stopwatch is stopped when sw goes out of scope
+   auto sw=stopwatch.startStop("5 Applying (backward loop)");
++  findKinds();
+ // apply them in reverse order
+   for(auto pp=actionSet.rbegin(); pp!=actionSet.rend(); ++pp) {
+     const auto & p(pp->get());
+@@ -1003,7 +1038,7 @@
+       }
+ 
+       p->apply();
+-      ActionAtomistic*a=dynamic_cast<ActionAtomistic*>(p);
++      ActionAtomistic*a=kinds[kinds.size()-1-iaction].atoms;
+ // still ActionAtomistic has a special treatment, since they may need to add forces on atoms
+       if(a) a->applyForces();
+ 
+--- a/src/core/PlumedMain.h
++++ b/src/core/PlumedMain.h
+@@ -53,8 +53,12 @@
+ 
+ 
+ 
++class Action;
+ class ActionAtomistic;
+ class ActionPilot;
++class ActionWithValue;
++class ActionWithVirtualAtom;
++class CardVariable;
+ class Log;
+ class Atoms;
+ class ActionSet;
+@@ -440,6 +444,17 @@
+   bool getNestedExceptions()const {
+     return nestedExceptions;
+   }
++private:
++/// What each action is, in the order of actionSet. To find this out again in every step takes longer than most actions
++  struct Kinds {
++    Action* action;
++    ActionWithValue* value;
++    ActionAtomistic* atoms;
++    ActionWithVirtualAtom* centre;
++    const CardVariable* card; // only for pilots: it may rest, see prepareDependencies()
++  };
++  std::vector<Kinds> kinds;
++  void findKinds();
+ };
+ 
+ /////
+--- a/src/function/Function.cpp
++++ b/src/function/Function.cpp
+@@ -78,19 +78,29 @@
+   }
+ 
+   unsigned at_least_one_forced=0;
+-  #pragma omp parallel num_threads(OpenMP::getNumThreads()) shared(f)
+-  {
++  const auto work=[&]() {
+     std::vector<double> omp_f(noa,0.0);
+     std::vector<double> forces(noa);
+-    #pragma omp for reduction( + : at_least_one_forced)
++    unsigned forced=0;
++    #pragma omp for
+     for(unsigned i=rank; i<ncp; i+=stride) {
+       if(getPntrToComponent(i)->applyForce(forces)) {
+-        at_least_one_forced+=1;
++        forced+=1;
+         for(unsigned j=0; j<noa; j++) omp_f[j]+=forces[j];
+       }
+     }
+     #pragma omp critical
+-    for(unsigned j=0; j<noa; j++) f[j]+=omp_f[j];
++    {
++      for(unsigned j=0; j<noa; j++) f[j]+=omp_f[j];
++      at_least_one_forced+=forced;
++    }
++  };
++// threads only pay for many numbers
++  const unsigned nt=std::size_t(ncp)*noa<10000 ? 1 : OpenMP::getNumThreads();
++  if(nt==1) work();
++  else {
++    #pragma omp parallel num_threads(nt)
++    work();
+   }
+ 
+   if(noa>0&&ncp>4*cgs) { comm.Sum(&f[0],noa); comm.Sum(at_least_one_forced); }
+--- a/src/generic/WholeMolecules.cpp
++++ b/src/generic/WholeMolecules.cpp
+@@ -22,6 +22,7 @@
+ #include "core/ActionAtomistic.h"
+ #include "core/ActionPilot.h"
+ #include "core/ActionRegister.h"
++#include "core/CardVariables.h"
+ #include "tools/Vector.h"
+ #include "tools/AtomNumber.h"
+ #include "tools/Tools.h"
+@@ -102,7 +103,8 @@
+ 
+ class WholeMolecules:
+   public ActionPilot,
+-  public ActionAtomistic
++  public ActionAtomistic,
++  public CardVariable
+ {
+   std::vector<std::vector<AtomNumber> > groups;
+   std::vector<std::vector<AtomNumber> > roots;
+@@ -113,6 +115,15 @@
+   static void registerKeywords( Keywords& keys );
+   void calculate() override;
+   void apply() override {}
++  void onlyFor(const std::vector<const Action*>& a) override {users=a; canRest=!addref;}
++  bool rests()const override {
++    if(!canRest) return false;
++    for(const auto & a : users) if(a->isActive()) return false;
++    return true;
++  }
++private:
++  std::vector<const Action*> users; // that need whole molecules
++  bool canRest=false;
+ };
+ 
+ PLUMED_REGISTER_ACTION(WholeMolecules,"WHOLEMOLECULES")
+--- a/src/multicolvar/XDistances.cpp
++++ b/src/multicolvar/XDistances.cpp
+@@ -20,6 +20,7 @@
+    along with plumed.  If not, see <http://www.gnu.org/licenses/>.
+ +++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++ */
+ #include "MultiColvarBase.h"
++#include "core/CardVariables.h"
+ #include "AtomValuePack.h"
+ #include "core/ActionRegister.h"
+ 
+@@ -170,12 +171,13 @@
+ //+ENDPLUMEDOC
+ 
+ 
+-class XDistances : public MultiColvarBase {
++class XDistances : public MultiColvarBase, public CardVariable {
+ private:
+   unsigned myc;
+ public:
+   static void registerKeywords( Keywords& keys );
+   explicit XDistances(const ActionOptions&);
++  bool imageFree()const override {return usesPbc();}
+ // active methods:
+   double compute( const unsigned& tindex, AtomValuePack& myatoms ) const override;
+ /// Returns the number of coordinates of the field
+--- a/src/tools/SwitchingFunction.h
++++ b/src/tools/SwitchingFunction.h
+@@ -118,6 +118,12 @@
+   double get_dmax() const;
+ /// Return dmax squared
+   double get_dmax2() const;
++/// If it is a rational one, its parameters: n, m, 1/r0, d0, dmax, stretch, shift
++  bool getRational(double (&p)[7])const {
++    if(type!=rational) return false;
++    p[0]=nn; p[1]=mm; p[2]=invr0; p[3]=d0; p[4]=dmax; p[5]=stretch; p[6]=shift;
++    return true;
++  }
+ };
+ 
+ }
+--- a/src/vatom/Center.cpp
++++ b/src/vatom/Center.cpp
+@@ -23,6 +23,7 @@
+ #include "ActionRegister.h"
+ #include "core/PlumedMain.h"
+ #include "core/Atoms.h"
++#include "core/CardVariables.h"
+ #include <cmath>
+ 
+ namespace PLMD {
+@@ -117,8 +118,10 @@
+ 
+ 
+ class Center:
+-  public ActionWithVirtualAtom
++  public ActionWithVirtualAtom,
++  public CardVariable
+ {
++  double sumOfWeights=0.0,sumOfMasses=0.0,sumOfCharges=0.0; // for the engine's card
+   std::vector<double> weights;
+   std::vector<Tensor> dcenter_sin;
+   std::vector<Tensor> dcenter_cos;
+@@ -133,6 +136,10 @@
+ public:
+   explicit Center(const ActionOptions&ao);
+   void calculate() override;
++  void prepare() override;
++  void apply() override;
++  bool imageFree()const override {return !nopbc;}
++  bool offer(const gmx5x_plumed_card*) override;
+   static void registerKeywords( Keywords& keys );
+ };
+ 
+@@ -209,7 +216,43 @@
+   requestAtoms(atoms);
+ }
+ 
++bool Center::offer(const gmx5x_plumed_card* c) {
++  if(nopbc || phases) return false;
++  std::vector<int> a;
++  for(const auto & i : getAbsoluteIndexes()) a.push_back(i.index());
++  for(const auto & i : a) if(i>=plumed.getAtoms().getNatoms()) return false;
++  card=c;
++  number=c->centre(c->engine,a.size(),a.data(),weight_mass ? nullptr : weights.data(),0);
++  return number>=0;
++}
++
++void Center::prepare() {
++  if(number<0) return;
++  need();
++  if(onCard && getNumberOfAtoms()) requestAtoms(std::vector<AtomNumber>());
++}
++
++void Center::apply() {
++  if(!onCard) {
++    ActionWithVirtualAtom::apply();
++    return;
++  }
++  Vector & f(modifyGlobalForce(getIndex()));
++  const double on[9]= {f[0]/sumOfWeights,f[1]/sumOfWeights,f[2]/sumOfWeights,0.0,0.0,0.0,0.0,0.0,0.0};
++  if(!(f.modulo2()==0.0)) card->force(card->engine,number,on); // also if it isn't a number: the engine stops then
++  f.zero();
++}
++
+ void Center::calculate() {
++  double v[10];
++  if(number>=0) card->value(card->engine,number,v);
++  if(onCard) {
++    setPosition(Vector(v[1],v[2],v[3]));
++    setMass(sumOfMasses);
++    setCharge(sumOfCharges);
++    return;
++  }
++
+   Vector pos;
+   double mass(0.0);
+   const bool dophases=(getPbc().isSet() ? phases : false);
+@@ -315,6 +358,21 @@
+     if(!isMassSet_) setMass(mass);
+     else setMass(mass_);
+     setAtomsDerivatives(deriv);
++
++    if(number>=0) {
++      sumOfWeights=v[0];
++      sumOfMasses=isMassSet_ ? mass_ : mass;
++      sumOfCharges=isChargeSet_ ? charge_ : 0.0;
++      if(!isChargeSet_ && plumed.getAtoms().chargesWereSet()) for(unsigned i=0; i<getNumberOfAtoms(); i++) sumOfCharges+=getCharge(i);
++      const Vector there(v[1],v[2],v[3]);
++      const double far=pbcDistance(pos,there).modulo();
++      log.printf("  %s: %.9f %.9f %.9f here, %.1e nm from there on the engine's card\n",getLabel().c_str(),pos[0],pos[1],pos[2],far);
++      if(!(far<=1e-6)) plumed_merror(getLabel()+": the engine's card gives another centre than PLUMED, see the log file. Without the card's help: GMX5X_PLUMED_CARD=0");
++      if(!card->always) {
++        onCard=true;
++        setPosition(there);
++      }
++    }
+   }
+ }
+ 

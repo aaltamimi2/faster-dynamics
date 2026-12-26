@@ -60,6 +60,10 @@ struct NoRoom : std::runtime_error
 {
     using std::runtime_error::runtime_error;
 };
+struct NoRoomForCharges : NoRoom // for their lists with this cutoff: a shorter one may do
+{
+    using NoRoom::NoRoom;
+};
 inline void demand(bool ok, const char* code, const std::string& why)
 {
     if (!ok) throw Refusal(code, why);

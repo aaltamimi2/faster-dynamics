@@ -7,16 +7,23 @@ const char* const kUsage =
     "  -t FILE.trr       starts from the last state in there, with its step number: NAME_stop.trr of a run that had to stop leads to the same stop\n"
     "  -frames N         positions, velocities and forces every N steps\n"
     "tests:\n"
+    "  -oldplans         with -t: goes on with plans that step 0 has made for the .tpr, as a run does whose beads have moved since\n"
+    "  -noplans N M      the plans number N to M find no room; number 1 is the one of the start\n"
+    "  -asks             only makes a plan and asks what its lists need: at the positions that it was made for, with everything squeezed (edges of the beads' region 0.8 times, of the charges' 0.5 times\n"
+    "                    as long) and, with -oldplans, at those of -t. Exit code 1 if the first is more than the plan has, or if none of the second is\n"
     "  -nograph          every launch by itself\n"
-    "  -restart STEP     checkpoint in front of STEP; a second run starts from it, and both have to end with the same bits\n"
+    "  -restart STEP     checkpoint in front of STEP; a second run starts from it, and both have to end with the same bits (with PLUMED: only without hills, the second run reads them all)\n"
     "  -fail STEP BIT    a list is full (or whatever bit BIT means) at this step until the plan has more room; the results may change by rounding only\n"
     "  -fault STEP BIT TIMES EVERY LATE    short faults of the card: at STEP some beads get wrong numbers, once, and LATE steps later BIT comes up; the next one EVERY steps later\n"
-    "                      EVERY 0: the same step TIMES times. BIT 5: two slots say that they hold the same bead, and the loop has to find that by itself\n"
+    "                      EVERY 0: the same step TIMES times. BIT 5: two slots say that they hold the same bead, and the loop has to find that by itself.\n"
+    "                      BIT none: no flag; every such fault is a little larger than the one before. Only GMX5X_TWICE can find it\n"
     "                    several bits, like 0+8: at every attempt\n"
     "  -search N         new order every N steps; -renew N: new lists\n"
     "  -plumed FILE      only if built with -DWITH_PLUMED, see orion_v79_plumed.cpp; PLUMED writes NAME.plumed.log\n";
 
 #include "orion_v79_files.hpp"
+#include <optional>
+#include <chrono>
 #include <sstream>
 #include "orion_v79_mixture.cuh"
 #include "orion_v79_tpr.hpp"
@@ -126,12 +133,60 @@ void run(Loop<Parts>& loop, const System& s, Outputs* out, double startTime, int
 
 } // namespace
 
+int tellAsks(const System& old, const System& now, const Card& card, bool moved)
+{
+    const auto frameOf = [](const System& s, std::vector<std::array<float, 3>>& x) {
+        Frame        f;
+        const double edge[3] = { s.box.edge[0], s.box.edge[1], s.box.edge[2] };
+        f.box = s.box, x.resize(s.x.size());
+        for (std::size_t i = 0; i < x.size(); ++i)
+        {
+            float3 q = make_float3(float(s.x[i][0]), float(s.x[i][1]), float(s.x[i][2]));
+            intoBox(q, edges(edge), s.box.tilt);
+            x[i] = { q.x, q.y, q.z };
+        }
+        f.x = &x;
+        return f;
+    };
+    std::vector<std::array<float, 3>> x, y;
+    const Frame                       a = frameOf(old, x), b = frameOf(now, y);
+    const auto                        plan = Parts::planPairs(old, a, Parts::planCharges(old, a, std::numeric_limits<double>::infinity()), card, Room{});
+    const Parts::Pairs                pairs(old, plan);
+    bool                              bad = false;
+    for (const bool charges : { false, true })
+    {
+        std::vector<std::array<float, 3>> z = x; // squeezed
+        Frame                             c = a;
+        c.x = &z;
+        for (auto& r : z)
+            for (float& w : r) w *= charges ? 0.5f : 0.8f;
+        const std::vector<Limit> then = Parts::asks(old, a, plan, charges), today = moved ? Parts::asks(now, b, plan, charges) : then, dense = Parts::asks(old, c, plan, charges);
+        bool                     more = then.empty(); // some limit is passed when squeezed
+        for (const Limit& has : pairs.limits())
+            for (std::size_t k = 0; k < then.size(); ++k)
+                if (std::string(has.name) == then[k].name)
+                {
+                    const bool good = then[k].limit <= has.limit;
+                    more            = more || dense[k].limit > has.limit || (std::strncmp(has.name, "rows", 4) == 0 && has.limit <= 16); // that few rows: hardly any partners
+                    std::printf("%-4s %-24s the plan has %4d, needs %4d, squeezed %4d%s\n", good ? "ok" : "BAD", has.name, has.limit, then[k].limit, dense[k].limit,
+                                moved ? (", at the new positions " + std::to_string(today[k].limit)).c_str() : "");
+                    bad = bad || !good;
+                }
+        const double r = Parts::radii(plan)[charges];
+        if (!more) std::printf("BAD  squeezed %s need no more than before\n", charges ? "charges" : "beads"), bad = true;
+        if (!then.empty()) std::printf("  partners within %.3f nm: %d%s\n", r, Parts::partners(old, a, r, charges), moved ? (", at the new positions " + std::to_string(Parts::partners(now, b, r, charges))).c_str() : "");
+        else std::printf("no lists of %s\n", charges ? "charges" : "beads");
+    }
+    return bad;
+}
+
 int main(int argc, char** argv)
 {
     std::string tpr, name = "md", plumed, from;
     int64_t     nsteps = -2, restart = -1;
     int         frames = 0;
-    bool        graphs = true, checkOnly = false;
+    bool        graphs = true, checkOnly = false, oldPlans = false, asks = false;
+    int64_t     warm = -1;
     for (int k = 1; k < argc; ++k)
     {
         const std::string a = argv[k];
@@ -144,7 +199,11 @@ int main(int argc, char** argv)
         else if (a == "-nsteps") nsteps = std::stoll(next());
         else if (a == "-restart") restart = std::stoll(next());
         else if (a == "-nograph") graphs = false;
+        else if (a == "-time") warm = std::stoll(next()); // no files: only the time per step after this many steps
         else if (a == "-check") checkOnly = true;
+        else if (a == "-oldplans") oldPlans = true;
+        else if (a == "-asks") asks = true;
+        else if (a == "-noplans") plain::tests().noPlansFrom = std::stoi(next()), plain::tests().noPlansTo = std::stoi(next());
         else if (a == "-t") from = next();
         else if (a == "-frames") frames = std::stoi(next());
 #ifdef WITH_PLUMED
@@ -168,7 +227,9 @@ int main(int argc, char** argv)
         else if (a == "-fault")
         {
             plain::Faults& f = plain::tests().faults;
-            f.first = std::stoll(next()), f.flag = 1u << std::stoi(next()), f.most = std::stoi(next()), f.every = std::stoi(next()), f.late = std::stoi(next());
+            f.first = std::stoll(next());
+            const std::string bit = next();
+            f.flag = bit == "none" ? 0u : 1u << std::stoi(bit), f.most = std::stoi(next()), f.every = std::stoi(next()), f.late = std::stoi(next());
         }
         else
         {
@@ -208,19 +269,49 @@ int main(int argc, char** argv)
         Outputs     out(name, s, in);
         HostState   saved;
         const auto  log = [](const std::string& line) { std::printf("%s\n", line.c_str()); };
-        Loop<Parts> loop(s, card);
-        loop.graphs = graphs, loop.log = log;
-#ifdef WITH_PLUMED
-        if (!plumed.empty())
+        System      before; // -oldplans: the run input as it was, only the state is the one of -t
+        if (oldPlans)
         {
-            const double t = s.coupling.ensembleT;
-            loop.usePlumed(loadPlumed(plumed.c_str(), (name + ".plumed.log").c_str(), s.size(), float(s.periods.dt), t > 0.0 ? float(t) * float(coupling::kBoltz) : 0.0f, false));
+            raw::Input was = tpr::read(tpr);
+            was.run        = in.run;
+            before         = import(was);
         }
+        if (asks) return tellAsks(oldPlans ? before : s, s, card, oldPlans);
+        std::optional<Loop<Parts>> held(std::in_place, oldPlans ? before : s, card);
+        Loop<Parts>& loop = *held;
+        loop.graphs = graphs, loop.log = log;
+        const auto withPlumed = [&](Loop<Parts>& l, const char* log, bool again) {
+#ifdef WITH_PLUMED
+            const double t = s.coupling.ensembleT;
+            if (!plumed.empty()) l.usePlumed(loadPlumed(plumed.c_str(), (name + log).c_str(), s.size(), float(s.periods.dt), t > 0.0 ? float(t) * float(coupling::kBoltz) : 0.0f, again));
 #endif
-        loop.start(start(s, in.run.continuation), true);
+        };
+        withPlumed(loop, ".plumed.log", false);
+        HostState first = start(s, in.run.continuation);
+        if (oldPlans)
+        {
+            Loop<Parts> planner(before, card);
+            HostState   then = start(before, true);
+            then.step = 0;
+            planner.start(then, true);
+            first.plans = planner.look().plans;
+            std::printf("the old plans: %s\n", planner.path().c_str());
+        }
+        loop.start(first, !oldPlans);
         std::printf("GMX5X_PATH loop=universal %s epoch=%d\n", loop.path().c_str(), loop.schedule().base());
         try
         {
+            if (warm >= 0)
+            {
+                loop.advance(loop.step() + warm), loop.look();
+                const int64_t from  = loop.step();
+                const auto    begin = std::chrono::steady_clock::now();
+                loop.advance(loop.schedule().last()), loop.look();
+                const std::chrono::duration<double, std::micro> us = std::chrono::steady_clock::now() - begin;
+                std::printf("TIME %.3f us per step, %lld steps, %d new plans\n", us.count() / double(loop.step() - from), static_cast<long long>(loop.step() - from), loop.newPlans());
+                if (!loop.plumedBack().empty()) std::printf("PLUMED's forces go back in %s\n", loop.plumedBack().c_str());
+                return 0;
+            }
             run(loop, s, &out, in.run.initTime, restart, restart >= 0 ? &saved : nullptr);
         }
         catch (const Stop&)
@@ -229,17 +320,22 @@ int main(int argc, char** argv)
             if (!f.x.empty()) TrrFile(name + "_stop.trr").write(f, in.run.initTime + double(f.step) * s.periods.dt);
             throw;
         }
+        if (loop.provenSteps()) std::printf("%lld steps twice with the same bits\n", static_cast<long long>(loop.provenSteps()));
+        if (!loop.plumedBack().empty()) std::printf("PLUMED's forces go back in %s\n", loop.plumedBack().c_str());
         std::printf("%zu graphs, %d new plans, %zu MB on the card, %d constraint warnings, %lld searches\n", loop.graphCount(), loop.newPlans() + loop.newBoxes(), loop.bytes() >> 20,
                     loop.counters().constraintWarnings, static_cast<long long>(loop.searches()));
         if (restart >= 0)
         {
+            const HostState a = loop.look();
+            held.reset(); // a restart has the card for itself
             Loop<Parts> again(s, card);
             again.graphs = graphs, again.log = log;
+            withPlumed(again, ".again.log", true);
             HostState h  = saved;
             h.coupling   = startCoupling(Box{ { saved.coupling.box[0], saved.coupling.box[1], saved.coupling.box[2] }, s.box.tilt }, saveCoupling(saved.coupling));
             again.start(h, false);
             run(again, s, nullptr, in.run.initTime, -1, nullptr);
-            const HostState a = loop.look(), b = again.look();
+            const HostState b = again.look();
             const bool      same = a.step == b.step && std::memcmp(a.x.data(), b.x.data(), a.x.size() * sizeof(float4)) == 0 && std::memcmp(a.v.data(), b.v.data(), a.v.size() * sizeof(float4)) == 0
                               && std::memcmp(a.coupling.box, b.coupling.box, sizeof a.coupling.box) == 0;
             std::printf("restart at step %lld: %s\n", static_cast<long long>(restart), same ? "same bits" : "OTHER BITS");

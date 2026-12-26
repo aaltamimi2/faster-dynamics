@@ -292,6 +292,24 @@ int main()
                     if (!previous) below(w.slope, 2e-2, s + "forces against -dV/dx, of the largest");
                 }
             }
+    // A dihedral reference that has moved by whole turns is the same reference. Stock takes back one of them only
+    const double turn = 2.0 * M_PI;
+    double       fixed = 0.0, moving = 0.0, one = 0.0;
+    for (int n = 0; n < 20000; ++n)
+    {
+        const double  at = uniform(-3.1, 3.1), time = uniform(1.0, 5000.0);
+        const int     turns = int(rng() % 41) - 20;
+        bool          ok = true;
+        PullCoordPlan c{};
+        c.geometry = int(PullGeometry::Dihedral), c.init = at + turns * turn, c.rate = 0.0;
+        const double a = pullReference(c, time, ok);
+        fixed = std::max(fixed, std::abs(a - at));
+        if (std::abs(turns) == 1) one = std::max(one, std::abs(a - (turns > 0 ? c.init - turn : c.init + turn)));
+        c.init = at, c.rate = turns * turn / time;
+        moving = std::max(moving, std::abs(pullReference(c, time, ok) - at));
+    }
+    std::printf("dihedral, up to 20 turns\n");
+    below(fixed, 1e-13, "reference far from zero, rad"), below(moving, 1e-13, "moving reference, rad"), below(one, 1e-300, "one turn: difference to stock, rad");
     std::printf("%d checks, %d failed\n%s\n", g_checks, g_bad, g_bad ? "FAIL" : "PASS");
     return g_bad != 0;
 }

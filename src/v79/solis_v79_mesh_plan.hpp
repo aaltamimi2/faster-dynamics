@@ -41,16 +41,20 @@ constexpr int    kMostAlong   = 12;    // a column of waves in the kernel of the
 // ATLAS's kernel for all pairs of charges without lists (planPairs): it always takes systems of up to so many beads or charges, and it can take so many charges.
 constexpr int    kAllPairsBeads = 1024, kAllPairsCharges = 384, kMostAllPairs = 16384;
 
-// For tests and timings: GMX5X_EWALD=mesh|direct, GMX5X_EWALD_RC=cutoff in nm
+// For tests and timings: GMX5X_EWALD=mesh|direct, GMX5X_EWALD_RC=cutoff in nm. GMX5X_CHARGES and GMX5X_PAIRS belong to ATLAS's planPairs(), which also checks them
 struct Wish
 {
     int    method = 0; // 1: mesh, 2: direct sum
     double rc     = 0.0;
+    bool   charges = false, pairs = false; // =bricks: lists, even where all pairs without lists are the better way
+    bool   listsOnly(int beads) const { return charges && (pairs || beads > kAllPairsBeads); }
     static Wish fromEnvironment()
     {
         Wish        w;
         const char* m = std::getenv("GMX5X_EWALD");
         const char* r = std::getenv("GMX5X_EWALD_RC");
+        const auto  bricks = [](const char* name) { const char* v = std::getenv(name); return v && !std::strcmp(v, "bricks"); };
+        w.charges = bricks("GMX5X_CHARGES"), w.pairs = bricks("GMX5X_PAIRS");
         if (m && *m)
         {
             w.method = !std::strcmp(m, "mesh") ? 1 : !std::strcmp(m, "direct") ? 2 : 0;
@@ -175,7 +179,8 @@ inline std::vector<Way> ways(double n, double m, const Box& box, const Wish& wis
 } // namespace ewald
 
 // fits(rc): can the lists of the charges take this cutoff at the positions of `now`? That is chargesFit() of ATLAS. It isn't asked where all pairs without
-// lists are the better way, nor up to 16,384 charges if no cutoff fits.
+// lists are the better way, nor up to 16,384 charges if no cutoff fits. With GMX5X_CHARGES=bricks it is asked for every way, as each one gets lists then: all pairs without
+// lists allow cutoffs that no list can take. If none fits, the first way it is, as without the switch, and planPairs() says what is wrong.
 template<class Fits>
 ChargePlan planCharges(const System& s, const Frame& now, Fits&& fits, const ewald::Wish& wish = ewald::Wish::fromEnvironment())
 {
@@ -186,21 +191,24 @@ ChargePlan planCharges(const System& s, const Frame& now, Fits&& fits, const ewa
     const double m = double(std::count_if(s.charge.begin(), s.charge.end(), [](float q) { return q != 0.0f; }));
     const double height = ewald::smallestHeight(now.box);
     // The order of the ways comes from the box of the run input. If that has changed so much that none of them is possible any more, from the box of now.
-    for (const Box& box : { s.box, now.box })
+    for (const bool askAll : { wish.listsOnly(s.size()), false })
     {
-        for (const ewald::Way& w : ewald::ways(double(s.size()), m, box, wish))
+        for (const Box& box : { s.box, now.box })
         {
-            const double beta = ewald::kBetaRc / w.rc;
-            auto         mesh = ewald::meshFor(now.box, beta);
-            if (w.direct) for (size_t d = 0; d < 3; ++d) mesh[d] = ewald::sizeClass(now.box.edge[d]);
-            const bool possible = w.direct || (mesh[0] && mesh[1] && mesh[2]);
-            if (w.rc > (ewald::kShare + 1e-6) * height || !possible || (w.lists && !fits(w.rc))) continue;
-            p.direct = w.direct;
-            p.rc     = w.rc;
-            p.beta   = beta;
-            p.mesh   = mesh;
-            p.order  = w.direct ? 0 : ewald::kOrder;
-            return p;
+            for (const ewald::Way& w : ewald::ways(double(s.size()), m, box, wish))
+            {
+                const double beta = ewald::kBetaRc / w.rc;
+                auto         mesh = ewald::meshFor(now.box, beta);
+                if (w.direct) for (size_t d = 0; d < 3; ++d) mesh[d] = ewald::sizeClass(now.box.edge[d]);
+                const bool possible = w.direct || (mesh[0] && mesh[1] && mesh[2]);
+                if (w.rc > (ewald::kShare + 1e-6) * height || !possible || ((w.lists || askAll) && !fits(w.rc))) continue;
+                p.direct = w.direct;
+                p.rc     = w.rc;
+                p.beta   = beta;
+                p.mesh   = mesh;
+                p.order  = w.direct ? 0 : ewald::kOrder;
+                return p;
+            }
         }
     }
     throw NoRoom("the Ewald sum of " + std::to_string(int(m)) + " charges: no cutoff between 0.8 nm and " + std::to_string(ewald::kShare * height)

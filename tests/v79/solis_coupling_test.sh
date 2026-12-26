@@ -11,7 +11,7 @@ includes=$(sed -n 's/^CXX_INCLUDES = //p' "$flags"); defines=$(sed -n 's/^CXX_DE
 export OMP_NUM_THREADS=1
 [ "${2:-400}" = 0 ] && exit
 "$W/test" "${2:-400}" "${3:-120}" 2> "$W/stock_warnings"
-for w in 1 2 3 4 5 6 7 8 9; do
+for w in 1 2 3 4 5 6 7 8 9 10 11 12; do
   if WRONG=$w "$W/test" 160 60 > "$W/wrong" 2>&1; then echo "FAIL planted mistake $w was not seen"; exit 1; fi
   echo "ok   planted mistake $w is seen by $(grep -c '^FAIL' "$W/wrong") checks"
 done

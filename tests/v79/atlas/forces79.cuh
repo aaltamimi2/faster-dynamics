@@ -4,7 +4,9 @@
 #define ATLAS_V79_FORCES_CUH
 #include "bench79.cuh"
 
-#define ATLAS_PLANNED(...) (std::getenv("PLAN") ? (void)std::printf(__VA_ARGS__) : (void)0) // PLAN=1: what the planner tries
+#ifndef ATLAS_PLANNED
+#    define ATLAS_PLANNED(...) (std::getenv("PLAN") ? (void)std::printf(__VA_ARGS__) : (void)0) // PLAN=1: what the planner tries
+#endif
 #include "atlas_v79_pairs.cuh"
 
 using namespace gmx5x::v79;

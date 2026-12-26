@@ -91,26 +91,30 @@ struct BeadsOnCard // of a term, with their places and forces in the big arrays
     const float3 step;
     const int4   slot;
     __device__ __forceinline__ uint4 at(int m) const { return st.p[m == 0 ? slot.x : m == 1 ? slot.y : m == 2 ? slot.z : slot.w]; }
-    __device__ __forceinline__ Vec<float> apart(uint4 a, uint4 b) const { return xyz(unpackDifference<Tilted>(a, b, step, st.tilt)); }
+    __device__ __forceinline__ Vec<float> apart(uint4 a, uint4 b) const { return unpacked<Tilted>(a, b, step, st.tilt); }
     __device__ __forceinline__ void push(int m, Vec<float> f) const { addForce(st.f, m == 0 ? slot.x : m == 1 ? slot.y : m == 2 ? slot.z : slot.w, f); }
 };
 template<bool Tilted, bool Virial, bool Energies>
-__device__ __forceinline__ void oneTerm(const TermDev& d, const TermBundle& q, const int row, const State& st, const float3 step, const Cell<float>& cell, TermSums& sum)
+__device__ __forceinline__ void oneTerm(const TermDev& d, const TermBundle& q, const int row, const State& st, const float3 step, const Around& box, TermSums& sum)
 {
     const Kind    kind = Kind(q.kind);
     const int4    slot = d.slots[row];
     const float4* from = d.params + 3 * d.type[row];
     if (q.beads > 1)
     {
-        const bool pair = kind == Kind::Pair14 || kind == Kind::Pair14Charges;
-        tie<Virial, Energies>(kind, q.beads, from, pair ? d.charge[row] : 0.0f, BeadsOnCard<Tilted>{ st, step, slot }, sum);
+        const float4 a = from[0];
+        float        p[6] = { a.x, a.y, a.z, a.w, 0.0f, 0.0f }; // as in termRow()
+        if (isPowerSeries(kind) || kind == Kind::CombinedBendingTorsion || kind == Kind::Pair14Charges) p[4] = from[1].x, p[5] = from[1].y;
+        if (kind == Kind::Pair14Charges) p[0] = p[3], p[1] = p[4];
+        if (kind == Kind::Pair14Charges || kind == Kind::Pair14) p[2] = d.charge[row];
+        tie<Virial, Energies>(kind, q.beads, p, BeadsOnCard<Tilted>{ st, step, slot }, sum);
         return;
     }
     float p[12];
     KIRA_UNROLL
     for (int n = 0; n < 3; ++n) p[4 * n] = from[n].x, p[4 * n + 1] = from[n].y, p[4 * n + 2] = from[n].z, p[4 * n + 3] = from[n].w;
     Vec<float>  f;
-    const float v = restrain(kind, p, xyz(st.x[slot.x]), cell, Virial, f, sum.vir);
+    const float v = restrain(kind, p, xyz(st.x[slot.x]), Energies ? box : aroundOf(st), Virial, f, sum.vir);
     addForce(st.f, slot.x, f);
     if (Energies) sum.energy += v;
 }
@@ -118,16 +122,16 @@ __device__ __forceinline__ void oneTerm(const TermDev& d, const TermBundle& q, c
 constexpr int kTermBlock = 128;
 // Blocks 0 to blocks - 1 do the terms from bundle `from` on, those behind them the sums for the centres of the pull groups, which only read positions.
 template<bool Tilted, bool Virial, bool Energies>
-__global__ void __launch_bounds__(kTermBlock) termsKernel(const State st, const Step k, const TermDev d, const PullDev pull, const int from, const int blocks)
+__device__ __forceinline__ void termsPart(const State& st, const Step& k, const TermDev& d, const PullDev& pull, const int from, const int blocks)
 {
     if (int(blockIdx.x) >= blocks)
     {
-        sumOfChunk<kTermBlock>(pull, st, k, int(blockIdx.x) - blocks);
+        sumOfChunk<kTermBlock, Tilted>(pull, st, k, int(blockIdx.x) - blocks);
         return;
     }
     const int         lane = int(threadIdx.x) & 31, warp = int(blockIdx.x) * (kTermBlock / 32) + (int(threadIdx.x) >> 5), warps = blocks * (kTermBlock / 32);
     const float3      len = edges(st.box), step = make_float3(len.x * 0x1p-32f, len.y * 0x1p-32f, len.z * 0x1p-32f);
-    const Cell<float> cell = cellOf(st);
+    const Around      box  = Energies ? aroundOf(st) : Around{}; // for restraints. Without energies they get it when they need it: fewer registers. With energies ptxas 12.2 spills then (sm_90)
     TermSums          sum  = {};
     int               at   = -1; // energy that sum.energy belongs to
     const auto        book = [&]() {
@@ -144,11 +148,24 @@ __global__ void __launch_bounds__(kTermBlock) termsKernel(const State st, const 
             if (at >= 0) book();
             at = q.energy;
         }
-        if (lane < q.count) oneTerm<Tilted, Virial, Energies>(d, q, q.first + lane, st, step, cell, sum);
+        if (lane < q.count) oneTerm<Tilted, Virial, Energies>(d, q, q.first + lane, st, step, box, sum);
     }
     if (Energies && at >= 0) book();
     if (sum.flags) atomicOr(&st.acc->flags, uint32_t(kGeometry));
     if (Virial) blockSum<6, kTermBlock>(sum.vir, [&](int n, float s) { addExactly(&st.acc->sums.virialForces[n], double(s)); });
+}
+template<bool Tilted, bool Virial, bool Energies>
+__global__ void __launch_bounds__(kTermBlock) termsKernel(const State st, const Step k, const TermDev d, const PullDev pull, const int from, const int blocks)
+{
+    termsPart<Tilted, Virial, Energies>(st, k, d, pull, from, blocks);
+}
+// With small work of other parts in the last blocks, see moreKernel in orion_v79_loop.cuh
+template<bool Tilted, class More>
+__global__ void __launch_bounds__(kTermBlock) termsAndKernel(const State st, const Step k, const TermDev d, const PullDev pull, const int from, const int blocks, const More more)
+{
+    const int b = int(blockIdx.x) - blocks - pull.nChunks;
+    if (b >= 0) more.run(b);
+    else termsPart<Tilted, false, false>(st, k, d, pull, from, blocks);
 }
 #endif // __CUDACC__
 
@@ -187,11 +204,23 @@ public:
         if (st.tilted) launchTerms<true>(q, st, k, from, blocks);
         else launchTerms<false>(q, st, k, from, blocks);
     }
+    // more: work of other parts for the same launch, on steps without virial and energies
+    static constexpr int kThreads = kira::kTermBlock;
+    template<class More>
+    void forces(cudaStream_t q, const State& st, const Step& k, const More& more)
+    {
+        if (k.energies || k.couple.pressure) throw std::logic_error("other work in the launch of the terms on a step with the virial");
+        const bool ride = kira::updatesThatCarry > 0 && kira::termsRide(k);
+        const int  from = ride ? terms_.riding : 0, blocks = ride ? otherTermBlocks_ : termBlocks_, all = blocks + pull_.nChunks + more.blocks();
+        if (all == 0) return; // no terms, no excluded pairs, and a direct sum has no lists
+        if (st.tilted) kira::termsAndKernel<true, More><<<all, kira::kTermBlock, 0, q>>>(st, k, terms_, pull_, from, blocks, more);
+        else kira::termsAndKernel<false, More><<<all, kira::kTermBlock, 0, q>>>(st, k, terms_, pull_, from, blocks, more);
+    }
     void pull(cudaStream_t q, const State& st, const Step& k)
     {
         if (pull_.nCoords == 0) return;
-        if (pull_.nCylinderChunks) kira::cylinderKernel<><<<pull_.nCylinderChunks, kira::kPullBlock, 0, q>>>(st, k, pull_);
-        kira::pullKernel<><<<pullBlocks_, kira::kPullBlock, 0, q>>>(st, k, pull_);
+        if (st.tilted) launchPull<true>(q, st, k);
+        else launchPull<false>(q, st, k);
     }
     // On steps without output only for sites that don't ride in the update
     void spread(cudaStream_t q, const State& st, const Step& k)
@@ -233,6 +262,13 @@ public:
     std::vector<Limit> limits() const { return {}; } // nothing here can overflow
 
 private:
+    template<bool Tilted>
+    void launchPull(cudaStream_t q, const State& st, const Step& k)
+    {
+        if (pull_.nCylinderChunks) kira::cylinderKernel<Tilted><<<pull_.nCylinderChunks, kira::kPullBlock, 0, q>>>(st, k, pull_);
+        if (pull_.rare) kira::pullKernel<Tilted, true><<<pullBlocks_, kira::kPullBlock, 0, q>>>(st, k, pull_);
+        else kira::pullKernel<Tilted, false><<<pullBlocks_, kira::kPullBlock, 0, q>>>(st, k, pull_);
+    }
     template<bool Tilted>
     void launchTerms(cudaStream_t q, const State& st, const Step& k, int from, int blocks)
     {

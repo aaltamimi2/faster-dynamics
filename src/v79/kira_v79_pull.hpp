@@ -3,12 +3,13 @@
 //
 // Formulas: GROMACS main 05a553da8a, pulling/pullutil.cpp and pulling/pull.cpp. Types umbrella, constant-force, flat-bottom and flat-bottom-high, all geometries but
 // transformation. As in stock, the virial has no part from the forces on the two groups that define the direction of direction-relative.
-// Four errors of stock aren't copied. Every force here is the slope of the energy that is printed:
+// Five errors of stock aren't copied. Every force here is the slope of the energy that is printed:
 //   direction-relative: calculateVectorForces() never sets force23 (found by LYRA); it is zero
 //   cylinder: make_cyl_refgrps() adds up the deviation cyl_dev over x, y, z. That is right only if vec is the positive x, y or z axis
 //   cylinder behind any other coordinate: make_cyl_refgrps() looks for its sums in the wrong place and stops
 //   angle and dihedral with an absolute reference: low_get_pull_coord_dr() uses the origin in place of groups 3 and 5, too, also in grompp for start = yes
 //   (direction-relative has that only in its check of the distance: its direction comes straight from groups 3 and 4)
+//   dihedral with a moving reference: make_periodic_2pi() takes back one turn only, so beyond two turns the force is wrong (found by VERA); here the reference stays within half a turn
 #ifndef GMX5X_KIRA_V79_PULL_HPP
 #define GMX5X_KIRA_V79_PULL_HPP
 
@@ -100,7 +101,7 @@ struct PullCoordPlan
 {
     int         groups, group[6], dim[3];
     int         type, geometry;
-    int         absolute;                 // group 0 is a place, `origin`
+    int         absolute, unused;         // group 0 is a place, `origin`
     Vec<double> origin, vec;
     double      init, rate, k;            // nm or rad
 };
@@ -114,6 +115,8 @@ struct PullGroupPlan
 struct PullChunk // of beads of one group for one block; the centre is the sum over its chunks in this order, so it doesn't depend on the card
 {
     int owner, first, count;              // group, or coordinate with a cylinder
+    int group, origin;                    // the group whose centre the block works for or needs: the owner, or group 1 of the cylinder's coordinate. Origin of its distances: a place in
+                                          // `beads` (the bead of reference, or the only one of the group), -1: its centre in the last step
 };
 struct PullShare // part of the force on a bead that comes from one group
 {
@@ -134,7 +137,7 @@ struct PullPlan
 
     int values() const { return pullrow::values(int(coords.size()), int(groups.size())); }
 };
-constexpr int kPullChunk = 1024, kMaxPullChunks = 256; // the chunks grow if there would be more than so many of a sort
+constexpr int kPullChunk = 512, kMaxPullChunks = 256; // the chunks grow if there would be more than so many of a sort
 
 inline PullPlan pullPlan(const System& s)
 {
@@ -208,7 +211,12 @@ inline PullPlan pullPlan(const System& s)
         int        size   = kPullChunk;
         while (number(size) > std::size_t(kMaxPullChunks)) size *= 2;
         for (const auto& g : all)
-            for (int n = 0; n < g.second.count; n += size) chunks.push_back({ g.first, g.second.first + n, std::min(size, g.second.count - n) });
+            for (int n = 0; n < g.second.count; n += size)
+            {
+                const int group = &chunks == &p.chunks ? g.first : p.coords[std::size_t(g.first)].group[1];
+                const PullGroupPlan& q = p.groups[std::size_t(group)];
+                chunks.push_back({ g.first, g.second.first + n, std::min(size, g.second.count - n), group, q.count == 1 ? q.first : q.reference });
+            }
     };
     std::vector<std::pair<int, PullGroupPlan>> whole, cylinders;
     for (std::size_t g = 1; g < p.groups.size(); ++g)
@@ -253,12 +261,23 @@ inline std::vector<double> pullRowOf(const PullPlan& p, int64_t step, const Pull
 }
 
 // -------------------------------------------------------------------------------------------------------- one coordinate
+// Tilted, Rare: kernels leave out the code that they don't need, for boxes that aren't tilted and for coordinates without one of these geometries
+KIRA_HD constexpr bool isRare(int geometry)
+{
+    return geometry == int(PullGeometry::Angle) || geometry == int(PullGeometry::AngleAxis) || geometry == int(PullGeometry::Dihedral) || geometry == int(PullGeometry::DirectionRelative);
+}
+template<bool Rare = true>
 KIRA_HD double pullReference(const PullCoordPlan& c, double time, bool& ok)
 {
-    double r = c.init + c.rate * time;
+    double r = fused(c.rate, time, c.init);
     if (c.geometry == int(PullGeometry::Distance)) ok = ok && r >= 0.0;
-    if (c.geometry == int(PullGeometry::Angle) || c.geometry == int(PullGeometry::AngleAxis)) ok = ok && r >= 0.0 && r <= 0.5 * twoPi<double>() * (1.0 + 1e-12);
-    if (c.geometry == int(PullGeometry::Dihedral)) r = r >= 0.5 * twoPi<double>() ? r - twoPi<double>() : r < -0.5 * twoPi<double>() ? r + twoPi<double>() : r;
+    if (Rare && (c.geometry == int(PullGeometry::Angle) || c.geometry == int(PullGeometry::AngleAxis))) ok = ok && r >= 0.0 && r <= 0.5 * twoPi<double>() * (1.0 + 1e-12);
+    if (Rare && c.geometry == int(PullGeometry::Dihedral))
+    {
+        const double turn = twoPi<double>(), half = 0.5 * turn;
+        r = r >= half ? r - turn : r < -half ? r + turn : r; // the same bits as stock, which leaves it at that
+        if (r >= half || r < -half) r = fused(-turn, floor(fused(1.0 / turn, r, 0.5)), r); // the other turns
+    }
     return r;
 }
 template<class R>
@@ -275,7 +294,7 @@ struct CylinderShape // what every bead has to know of it
 };
 template<class R>
 KIRA_HD CylinderShape<R> cylinderShape(const PullCoordPlan& c, double radius) { return { convert<R>(c.vec), R(1.0 / (radius * radius)) }; }
-KIRA_HD Vec<double> cylinderPlace(const PullCoordPlan& c, double reference, Vec<double> centre1) { return centre1 - reference * c.vec; }
+KIRA_HD Vec<double> cylinderPlace(const PullCoordPlan& c, double reference, Vec<double> centre1) { return fused(-reference, c.vec, centre1); }
 // One bead: its weight (1 - r^2 / radius^2)^2 and the derivative of it, both times its mass, and its place along the axis. dx in FP32 as in stock, nearest image. False
 // outside of the cylinder.
 template<class R>
@@ -283,10 +302,10 @@ KIRA_HD bool inCylinder(const CylinderShape<R>& c, Vec<float> dx, float mass, R&
 {
     const Vec<R> d = convert<R>(dx);
     axial          = dot(c.axis, d);
-    const Vec<R> r = d - axial * c.axis;
-    const R      y = R(1) - dot(r, r) * c.inverse2;
+    const Vec<R> r = fused(-axial, c.axis, d);
+    const R      y = fused(-dot(r, r), c.inverse2, R(1));
     if (!(y > R(0))) return false;
-    weight = R(mass) * (y * y);
+    weight = times(R(mass), y * y);
     slope  = (R(-4) * R(mass) * y * c.inverse2) * r;
     return true;
 }
@@ -296,8 +315,8 @@ KIRA_HD void addToCylinder(const CylinderShape<R>& c, Vec<float> dx, float mass,
     R      weight, axial;
     Vec<R> slope;
     if (!inCylinder(c, dx, mass, weight, axial, slope)) return;
-    s.mass += weight, s.axial += weight * axial;
-    s.slope = s.slope + slope, s.slopeAxial = s.slopeAxial + axial * slope;
+    s.mass += weight, s.axial = fused(weight, axial, s.axial);
+    s.slope = s.slope + slope, s.slopeAxial = fused(axial, slope, s.slopeAxial);
 }
 
 struct PullResult // without initial values, because the kernel keeps it in shared memory
@@ -310,12 +329,12 @@ struct PullResult // without initial values, because the kernel keeps it in shar
     double      virial[9];         // -1/2 f (x) d as stock books it: the row is the axis of the force
 };
 // The nearest image of the distance of two centres. FP32 finds out which one it is.
-KIRA_HD Vec<double> nearestOfCentres(Vec<double> d, const Cell<double>& c)
+template<bool Tilted = true>
+KIRA_HD Vec<double> nearestOfCentres(Vec<double> d, const Cell<double>& c, const Cell<float>& cell) // cell: the same in FP32
 {
-    const Cell<float> cell{ convert<float>(c.edge), float(c.xy), float(c.xz), float(c.yz) };
-    const Vec<float>  first = convert<float>(d);
-    Vec<float>        k     = imageOf(first, cell);
-    if (cell.xy != 0.0f || cell.xz != 0.0f || cell.yz != 0.0f)
+    const Vec<float> first = convert<float>(d);
+    Vec<float>       k     = imageOf(first, cell);
+    if (Tilted && (cell.xy != 0.0f || cell.xz != 0.0f || cell.yz != 0.0f))
     {
         const Vec<float> here = first - fromFraction(k, cell);
         Vec<float>       best{ 0, 0, 0 };
@@ -328,45 +347,49 @@ KIRA_HD Vec<double> nearestOfCentres(Vec<double> d, const Cell<double>& c)
         }
         k = k - best;
     }
+    if (k.x == 0.0f && k.y == 0.0f && k.z == 0.0f) return d; // mostly. FP64 is slow on most cards, and the whole launch waits for it
     return d - fromFraction(convert<double>(k), c);
 }
+KIRA_HD Vec<double> onAxes(const PullCoordPlan& c, Vec<double> d) { return { c.dim[0] ? d.x : 0.0, c.dim[1] ? d.y : 0.0, c.dim[2] ? d.z : 0.0 }; }
 // 0.98^2 times the square of the longest distance that a coordinate may have; negative: no limit
-KIRA_HD double pullLimit2(const PullCoordPlan& c, Vec<double> vec, const Cell<double>& cell)
+template<class R>
+KIRA_HD R pullLimit2(const PullCoordPlan& c, Vec<double> vec, const Cell<R>& cell)
 {
-    if (c.geometry == int(PullGeometry::DirectionPeriodic)) return -1.0;
-    const double a[3][3] = { { cell.edge.x, 0, 0 }, { cell.xy * cell.edge.x, cell.edge.y, 0 }, { cell.xz * cell.edge.x, cell.yz * cell.edge.y, cell.edge.z } };
+    if (c.geometry == int(PullGeometry::DirectionPeriodic)) return R(-1);
+    const R      a[3][3] = { { cell.edge.x, 0, 0 }, { cell.xy * cell.edge.x, cell.edge.y, 0 }, { cell.xz * cell.edge.x, cell.yz * cell.edge.y, cell.edge.z } };
     const bool   along   = c.geometry == int(PullGeometry::Direction) || c.geometry == int(PullGeometry::DirectionRelative) || c.geometry == int(PullGeometry::Cylinder);
-    double       least   = DBL_MAX;
+    R            least   = R(FLT_MAX);
     for (int m = 0; m < 3; ++m)
     {
-        double l = a[m][m] * a[m][m];
+        R l = times(a[m][m], a[m][m]);
         if (along)
         {
             if ((&vec.x)[m] == 0.0) continue;
-            for (int d = m + 1; d < 3; ++d) l -= a[d][m] * a[d][m];
+            for (int d = m + 1; d < 3; ++d) l = fused(-a[d][m], a[d][m], l);
         }
         else
         {
             if (!c.dim[m]) continue;
             for (int d = 0; d < m; ++d)
-                if (c.dim[d]) l += a[m][d] * a[m][d];
+                if (c.dim[d]) l = fused(a[m][d], a[m][d], l);
         }
-        least = fmin(least, l);
+        least = l < least ? l : least;
     }
-    return 0.98 * 0.98 * 0.25 * least;
+    return R(0.98 * 0.98 * 0.25) * least;
 }
-KIRA_HD Vec<double> pullDistance(const PullCoordPlan& c, Vec<double> vec, double reference, const Cell<double>& cell, Vec<double> to, Vec<double> from, double limit2, bool& ok)
+template<bool Tilted = true>
+KIRA_HD Vec<double> pullDistance(const PullCoordPlan& c, Vec<double> vec, double reference, const Cell<double>& cell, const Cell<float>& cellF, Vec<double> to, Vec<double> from, float limit2, bool& ok)
 {
-    const bool        periodic = c.geometry == int(PullGeometry::DirectionPeriodic);
-    const bool        along    = periodic || c.geometry == int(PullGeometry::Direction) || c.geometry == int(PullGeometry::DirectionRelative) || c.geometry == int(PullGeometry::Cylinder);
-    const Vec<double> away     = periodic ? reference * vec : Vec<double>{ 0, 0, 0 };
-    Vec<double>       d        = nearestOfCentres(to - (from + away), cell);
-    d                          = { d.x * c.dim[0], d.y * c.dim[1], d.z * c.dim[2] };
-    double l = 0.0;
+    const bool periodic = c.geometry == int(PullGeometry::DirectionPeriodic);
+    const bool along    = periodic || c.geometry == int(PullGeometry::Direction) || c.geometry == int(PullGeometry::DirectionRelative) || c.geometry == int(PullGeometry::Cylinder);
+    if (periodic) from = fused(reference, vec, from);
+    const Vec<double> d = onAxes(c, nearestOfCentres<Tilted>(to - from, cell, cellF));
+    const Vec<float>  e = convert<float>(d);
+    float             l = 0.0f; // the limit is one of the plan's own, a rounding of FP32 more or less doesn't matter
     for (int m = 0; m < 3; ++m)
-        if (!(along && (&vec.x)[m] == 0.0)) l += (&d.x)[m] * (&d.x)[m];
-    if (limit2 > 0.0 && !(l <= limit2)) ok = false;
-    return d + away;
+        if (!(along && (&vec.x)[m] == 0.0)) l = fused((&e.x)[m], (&e.x)[m], l);
+    if (limit2 > 0.0f && !(l <= limit2)) ok = false;
+    return periodic ? fused(reference, vec, d) : d;
 }
 KIRA_HD double angleBetween(Vec<double> a, Vec<double> b)
 {
@@ -374,22 +397,25 @@ KIRA_HD double angleBetween(Vec<double> a, Vec<double> b)
     return atan2(sqrt(dot(n, n)), dot(a, b));
 }
 // centre[n]: of its n-th group (its origin if that is an absolute reference). Cylinder: centre[0] isn't read, `sums` counts. False if stock would stop here.
-KIRA_HD bool pullCoordinate(const PullCoordPlan& c, const Cell<double>& cell, double time, const Vec<double> (&centre)[6], const CylinderSums<double>& sums, bool virial, PullResult& r)
+template<bool Tilted = true, bool Rare = true>
+KIRA_HD bool pullCoordinate(const PullCoordPlan& c, const Cell<double>& cell, const Cell<float>& cellF, double time, const Vec<double> (&centre)[6], const CylinderSums<double>& sums, bool virial, PullResult& r)
 {
     bool              ok   = true;
     const Vec<double> none{ 0, 0, 0 };
     const int         geometry = c.geometry;
+    const bool        angle = Rare && geometry == int(PullGeometry::Angle), angleAxis = Rare && geometry == int(PullGeometry::AngleAxis), dihedral = Rare && geometry == int(PullGeometry::Dihedral);
+    const bool        relative = Rare && geometry == int(PullGeometry::DirectionRelative);
     KIRA_UNROLL
     for (int n = 0; n < 6; ++n) r.f[n] = none;
     KIRA_UNROLL
     for (int n = 0; n < 9; ++n) r.virial[n] = 0.0;
     r.d23 = r.d45 = r.cylinder = none, r.cylinderShift = r.cylinderScale = 0.0;
-    r.reference = pullReference(c, time, ok);
+    r.reference = pullReference<Rare>(c, time, ok);
     Vec<double> vec = c.vec, from = c.absolute ? c.origin : centre[0], radial = none;
     double      vecLength = 0.0;
-    if (geometry == int(PullGeometry::DirectionRelative))
+    if (relative)
     {
-        const Vec<double> d = nearestOfCentres(centre[3] - centre[2], cell), e = { d.x * c.dim[0], d.y * c.dim[1], d.z * c.dim[2] };
+        const Vec<double> e = onAxes(c, nearestOfCentres<Tilted>(centre[3] - centre[2], cell, cellF));
         vecLength = sqrt(dot(e, e));
         ok        = ok && vecLength > 0.0;
         vec       = (1.0 / vecLength) * e;
@@ -397,22 +423,23 @@ KIRA_HD bool pullCoordinate(const PullCoordPlan& c, const Cell<double>& cell, do
     if (geometry == int(PullGeometry::Cylinder))
     {
         ok                       = ok && sums.mass > 0.0; // stock: the group does not cover the whole area
-        r.cylinderScale          = double(float(1.0 / sums.mass));
+        const double inverse     = 1.0 / sums.mass;
+        r.cylinderScale          = double(float(inverse));
         const double      along  = sums.axial * r.cylinderScale;
-        r.cylinder               = cylinderPlace(c, r.reference, centre[1]) + along * vec;
+        r.cylinder               = fused(along, vec, cylinderPlace(c, r.reference, centre[1]));
         r.cylinderShift          = -along;
-        radial                   = (1.0 / sums.mass) * (sums.slopeAxial + r.cylinderShift * sums.slope);
+        radial                   = inverse * fused(r.cylinderShift, sums.slope, sums.slopeAxial);
         from                     = r.cylinder;
     }
-    const double limit2 = pullLimit2(c, vec, cell);
-    r.d01               = pullDistance(c, vec, r.reference, cell, centre[1], from, limit2, ok);
-    if (c.groups >= 4) r.d23 = pullDistance(c, vec, r.reference, cell, centre[3], centre[2], limit2, ok);
-    if (c.groups >= 6) r.d45 = pullDistance(c, vec, r.reference, cell, centre[5], centre[4], limit2, ok);
+    const float limit2 = pullLimit2(c, vec, cellF);
+    r.d01              = pullDistance<Tilted>(c, vec, r.reference, cell, cellF, centre[1], from, limit2, ok);
+    if (Rare && c.groups >= 4) r.d23 = pullDistance<Tilted>(c, vec, r.reference, cell, cellF, centre[3], centre[2], limit2, ok);
+    if (Rare && c.groups >= 6) r.d45 = pullDistance<Tilted>(c, vec, r.reference, cell, cellF, centre[5], centre[4], limit2, ok);
     Vec<double> m = none, n = none;
     if (geometry == int(PullGeometry::Distance)) r.value = sqrt(dot(r.d01, r.d01));
-    else if (geometry == int(PullGeometry::Angle)) r.value = angleBetween(r.d01, r.d23);
-    else if (geometry == int(PullGeometry::AngleAxis)) r.value = angleBetween(r.d01, vec);
-    else if (geometry == int(PullGeometry::Dihedral))
+    else if (angle) r.value = angleBetween(r.d01, r.d23);
+    else if (angleAxis) r.value = angleBetween(r.d01, vec);
+    else if (dihedral)
     {
         m = cross(r.d01, -r.d23), n = cross(-r.d23, r.d45);
         r.value = (dot(r.d01, n) < 0.0 ? 1.0 : -1.0) * angleBetween(m, n);
@@ -420,7 +447,7 @@ KIRA_HD bool pullCoordinate(const PullCoordPlan& c, const Cell<double>& cell, do
     else r.value = dot(vec, r.d01);
     double off = r.value - r.reference;
     if (geometry == int(PullGeometry::Distance) && r.value == 0.0) off = 0.0;
-    if (geometry == int(PullGeometry::Dihedral)) off = off >= 0.5 * twoPi<double>() ? off - twoPi<double>() : off < -0.5 * twoPi<double>() ? off + twoPi<double>() : off;
+    if (dihedral) off = off >= 0.5 * twoPi<double>() ? off - twoPi<double>() : off < -0.5 * twoPi<double>() ? off + twoPi<double>() : off;
     if (c.type == int(PullType::ConstantForce)) r.force = -c.k, r.energy = c.k * r.value;
     else
     {
@@ -430,19 +457,19 @@ KIRA_HD bool pullCoordinate(const PullCoordPlan& c, const Cell<double>& cell, do
     // forces on groups 1, 3 and 5; 0, 2 and 4 get the opposite
     Vec<double> f01 = none, f23 = none, f45 = none;
     if (geometry == int(PullGeometry::Distance)) f01 = (r.value > 0.0 ? r.force / r.value : 0.0) * r.d01;
-    else if (geometry == int(PullGeometry::Angle) || geometry == int(PullGeometry::AngleAxis))
+    else if (angle || angleAxis)
     {
-        const Vec<double> other = geometry == int(PullGeometry::Angle) ? r.d23 : vec;
+        const Vec<double> other = angle ? r.d23 : vec;
         const double      l1 = sqrt(dot(r.d01, r.d01)), l2 = sqrt(dot(other, other)), co = cos(r.value);
         if (co * co < 1.0)
         {
             const Vec<double> u1 = (1.0 / l1) * r.d01, u2 = (1.0 / l2) * other;
-            const double      a  = -1.0 / sqrt(1.0 - co * co), b = a * co;
-            f01 = (r.force / l1) * (a * u2 - b * u1);
-            if (geometry == int(PullGeometry::Angle)) f23 = (r.force / l2) * (a * u1 - b * u2);
+            const double      a  = -1.0 / sqrt(fused(-co, co, 1.0)), b = a * co;
+            f01 = (r.force / l1) * fused(a, u2, -(b * u1));
+            if (angle) f23 = (r.force / l2) * fused(a, u1, -(b * u2));
         }
     }
-    else if (geometry == int(PullGeometry::Dihedral))
+    else if (dihedral)
     {
         const Vec<double> d32 = -r.d23;
         const double      m2 = dot(m, m), n2 = dot(n, n), l2 = dot(d32, d32), limit = l2 * 1.1920929e-07;
@@ -450,7 +477,7 @@ KIRA_HD bool pullCoordinate(const PullCoordPlan& c, const Cell<double>& cell, do
         {
             const double l = sqrt(l2);
             f01 = (-r.force * l / m2) * m, f45 = (-r.force * l / n2) * n;
-            f23 = (dot(r.d01, d32) / l2) * f01 + (dot(r.d45, d32) / l2) * f45;
+            f23 = fused(dot(r.d01, d32) / l2, f01, (dot(r.d45, d32) / l2) * f45);
         }
     }
     else f01 = r.force * vec;
@@ -458,13 +485,13 @@ KIRA_HD bool pullCoordinate(const PullCoordPlan& c, const Cell<double>& cell, do
     {
         const Vec<double> d[3] = { r.d01, r.d23, r.d45 }, f[3] = { f01, f23, f45 };
         KIRA_UNROLL
-        for (int q = 0; q < 3; ++q)
-            for (int j = 0; j < 9; ++j) r.virial[j] -= 0.5 * (&f[q].x)[j / 3] * (&d[q].x)[j % 3];
+        for (int q = 0; q < (Rare ? 3 : 1); ++q) // the others have at most two groups
+            for (int j = 0; j < 9; ++j) r.virial[j] = fused(-0.5 * (&f[q].x)[j / 3], (&d[q].x)[j % 3], r.virial[j]);
     }
-    r.f[0] = -f01, r.f[1] = f01 + r.force * radial, r.f[2] = -f23, r.f[3] = f23, r.f[4] = -f45, r.f[5] = f45;
-    if (geometry == int(PullGeometry::DirectionRelative))
+    r.f[0] = -f01, r.f[1] = fused(r.force, radial, f01), r.f[2] = -f23, r.f[3] = f23, r.f[4] = -f45, r.f[5] = f45;
+    if (relative)
     {
-        const Vec<double> across = (r.force / vecLength) * (r.d01 - dot(r.d01, vec) * vec);
+        const Vec<double> across = (r.force / vecLength) * fused(-dot(r.d01, vec), vec, r.d01);
         r.f[2] = r.f[2] - across, r.f[3] = r.f[3] + across;
     }
     return ok;
@@ -484,7 +511,7 @@ KIRA_HD Vec<R> cylinderForce(const CylinderShape<R>& c, Vec<float> dx, float mas
     R      weight, axial;
     Vec<R> slope;
     if (!inCylinder(c, dx, mass, weight, axial, slope)) return { 0, 0, 0 };
-    return weight * push.along - ((axial + push.shift) * push.force) * slope;
+    return fused(weight, push.along, -(((axial + push.shift) * push.force) * slope));
 }
 
 // ------------------------------------------------------------------------------- one step on the host, for tests and checks
@@ -575,7 +602,7 @@ inline PullStep pullOnHost(const PullPlan& p, const std::vector<std::array<float
             }
         }
         PullResult& r = results[std::size_t(k)];
-        if (!pullCoordinate(c, cell, time, of, sums, true, r) && out.ok) out.ok = false, out.undefined = k;
+        if (!pullCoordinate(c, cell, cellF, time, of, sums, true, r) && out.ok) out.ok = false, out.undefined = k;
         for (int n = c.geometry == int(PullGeometry::Cylinder); n < c.groups; ++n) force[std::size_t(c.group[n])] = force[std::size_t(c.group[n])] + r.f[n];
         out.energy += r.energy;
         for (int n = 0; n < 9; ++n) out.virial[n] += r.virial[n];

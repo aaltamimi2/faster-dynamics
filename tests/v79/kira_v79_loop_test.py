@@ -9,7 +9,8 @@ Same bits: graphs or every launch by itself; runs that go on and runs that resta
 random order (CPU). Same results: new plans in the middle of a run; other periods for lists.
 cuts: constraints in blocks and patches of other sizes have the same bits, as long as nothing depends on sums over blocks, so without couplings. A patch that knows too
 little of its neighbours shows nowhere else, because LINCS repairs small errors by itself.
-riders: bonded terms and virtual sites that ride in the update, either or both of them with launches of their own, and a mixture, again without couplings: same bits.
+riders: bonded terms, restraints and virtual sites that ride in the update, some or all of them with launches of their own, and a mixture, again without couplings: same bits.
+few: what the planner does by itself, everywhere else it has to let all terms ride that can. As few as here stay together if some can't ride.
 refused: angles from an absolute reference that can't be right. grompp lets them through, because it measures their second vector from the origin, too.
 Sums of forces have the same bits in any order as long as every component stays below 2^13 = 8,192 kJ/(mol nm), see onGrid() in orion_v79_state.cuh. In a random
 network a torsion may pass a straight angle, where its forces have no limit, so START names a start structure in which that doesn't happen within 300 steps.
@@ -31,8 +32,8 @@ SYSTEMS = {  # name in k.CASES: changes of the settings there
 }
 START = {"everything": 22, "mixture": 22}  # random numbers of make_system(), otherwise 7. Largest component of a force here: 2,776
 CUTS = {"network": (512, 300, 200), "network-2-1": (512, 200, 128), "network-8-2": (512, 400), "rings-8-2": (512, 16)}  # GMX5X_CONSTRAINT_PATCH
-RIDE = {"ref": {}, "sites": {"GMX5X_SITES": "apart"}, "terms": {"GMX5X_TERMS": "apart"}, "apart": {"GMX5X_SITES": "apart", "GMX5X_TERMS": "apart"}, "mixed": {"GMX5X_CONSTRAINT_PATCH": "16"},
-        "scatter": {"CUDA_ON_CPU_SCATTER": "3"}}
+RIDE = {"ref": {}, "few": {"GMX5X_TERMS": ""}, "sites": {"GMX5X_SITES": "apart"}, "terms": {"GMX5X_TERMS": "apart"}, "apart": {"GMX5X_SITES": "apart", "GMX5X_TERMS": "apart"}, "mixed": {"GMX5X_CONSTRAINT_PATCH": "16"},
+        "restraints": {"GMX5X_RESTRAINTS": "apart"}, "scatter": {"CUDA_ON_CPU_SCATTER": "3"}}
 STILL = {"tcoupl": "no", "pcoupl": "no", "comm-mode": "none", "nstxout": "7", "nstvout": "7", "nstfout": "14"}
 
 
@@ -70,7 +71,7 @@ def cuts(program, root, only=""):
         l.make_system(out, shape, True)
         l.grompp(out, {**l.RUN, **change, **SMALL, **STILL, "nsteps": "98"})
         for size in sizes:
-            _, text = l.go(program, out, f"cut{size}", env={"GMX5X_CONSTRAINT_PATCH": str(size)})
+            _, text = l.go(program, out, f"cut{size}", env={"GMX5X_CONSTRAINT_PATCH": str(size), "GMX5X_TERMS": "ride"})
             parts.append(sum(map(int, re.search(r"(\d+) blocks of molecules and (\d+) patches", text).groups())))
             if len(parts) > 1:
                 same = (out / f"cut{sizes[0]}.trr").read_bytes() == (out / f"cut{size}.trr").read_bytes()
@@ -79,7 +80,7 @@ def cuts(program, root, only=""):
 
 def riders(program, root, only=""):
     k.CASES["mixture"] = (*k.CASES["everything"][:2], k.CASES["everything"][2] - {"pull"}, *k.CASES["everything"][3:])  # the force of pulling is on no grid, so its bits depend on the order
-    for name in ("sites-skewed", "rings-rahman", "mixture", "molecules"):
+    for name in ("sites-skewed", "rings-rahman", "mixture", "molecules", "tethers", "tethers-com", "tethers-all", "tethers-two"):
         if only not in ("", name):
             continue
         shape, _, _, change = k.CASES[name][:4]
@@ -88,15 +89,22 @@ def riders(program, root, only=""):
         l.make_system(out, shape, True)
         l.grompp(out, {**l.RUN, **change, "dt": "0.002" if name == "molecules" else SMALL["dt"], **STILL, "nstcalcenergy": "10"})
         for run, env in RIDE.items():
-            _, text = l.go(program, out, run, env={"GMX5X_CONSTRAINT_PATCH": "512", **env})
-            terms, sites, ride, tied, held = (int((re.findall(p, text) or ["0"])[0]) for p in (r" terms=(\d+)", r" sites=(\d+)", r"(\d+) sites ride", r"(\d+) bonded terms ride", r"update=(\d+) constraints"))
+            _, text = l.go(program, out, run, env={"GMX5X_CONSTRAINT_PATCH": "512", "GMX5X_TERMS": "ride", **env})
+            terms, sites, ride, tied, hung, held = (int((re.findall(p, text) or ["0"])[0]) for p in (r" terms=(\d+)", r" sites=(\d+)", r"(\d+) sites ride", r"(\d+) bonded terms ride", r"(\d+) of them restraints", r"update=(\d+) constraints"))
             if run == "ref":
-                most = tied
-            if run == "mixed" and (not held or name == "molecules"):
-                continue  # the switch cuts molecules by their constraints, and here none of them has enough
-            enough = (0 < ride + tied and (ride < sites or tied < most)) if run == "mixed" else ride == (0 if "GMX5X_SITES" in env else sites) and (tied == 0 if "GMX5X_TERMS" in env else (tied > 0) == (terms > 0) or "GMX5X_SITES" in env)
+                most, tethers = tied, hung
+            if run == "mixed" and (not held or name in ("molecules", "tethers-com")) or run == "restraints" and not tethers:
+                continue  # the switch cuts molecules by their constraints, and here none of them has enough; there are no restraints
+            if run == "mixed":
+                enough = 0 < ride + tied and (ride < sites or tied < most)
+            elif run == "few":
+                enough = ride == sites and tied == (most if most == terms else 0)
+            elif run == "restraints":
+                enough = ride == sites and hung == 0 and tied == most - tethers
+            else:
+                enough = ride == (0 if "GMX5X_SITES" in env else sites) and (tied == 0 if "GMX5X_TERMS" in env else (tied > 0) == (terms > 0) or "GMX5X_SITES" in env)
             same = (out / "ref.trr").read_bytes() == (out / f"{run}.trr").read_bytes()
-            yield enough and same, f"riders   {name}, {run}: {ride} of {sites} sites and {tied} bonded terms ride" + (", same bits" if same else ", OTHER BITS") * (run != "ref")
+            yield enough and same, f"riders   {name}, {run}: {ride} of {sites} sites and {tied} of {terms} bonded terms ride, {hung} restraints among them" + (", same bits" if same else ", OTHER BITS") * (run != "ref")
 
 
 def main():
@@ -115,6 +123,7 @@ def main():
             shape, _, _, change = k.CASES[name][:4]
             l.SYSTEMS[name] = (shape, {**change, **SMALL, **SYSTEMS[name]})
             k.o.ENV["GMX5X_CONSTRAINT_PATCH"] = str(k.PATCH.get(name, 512))
+            k.o.ENV.setdefault("GMX5X_TERMS", "ride")
             lines = l.system(program, root, name)
             same = all((root / name / f"ref.{e}").read_bytes() == (root / name / f"scatter.{e}").read_bytes() for e in ("trr", "edr"))
             lines.append((same, f"{name:8s} threads in random order: same bits"))

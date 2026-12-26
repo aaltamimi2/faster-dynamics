@@ -40,23 +40,12 @@ struct SiteDev // SitePlan
 // What the blocks of the update do themselves, with the virial: forces of sites unless they are written to a file, bonded terms unless somebody needs their energy or
 // the complete forces before, as PLUMED does.
 V79_HD bool forcesRide(const Step& k) { return !k.output; }
-V79_HD bool termsRide(const Step& k) { return !k.output && !k.energies && !k.bias; }
+V79_HD bool termsRide(const Step& k) { return !k.output && !k.energies && !k.scaled; }
 // How many Updates exist that do so. A program may run Terms with another update, which knows nothing of all this: then Terms has to do everything.
 inline int updatesThatCarry = 0;
 
 #ifdef __CUDACC__
 // ----------------------------------------------------------------------------------------------------------- one site
-struct Around // box for nearest images
-{
-    float3 len, inv;
-    Tilt   tilt;
-    __device__ __forceinline__ Vec<float> nearest(Vec<float> d) const { return xyz(nearestImage(make_float3(d.x, d.y, d.z), len, inv, tilt)); }
-};
-__device__ __forceinline__ Around aroundOf(const State& st)
-{
-    const float3 len = edges(st.box);
-    return { len, inverse(len), st.tilt };
-}
 // The force of PLUMED or of the mesh on a site isn't on the grid. Its rest is rounded up or down by chance: many small equal ones would otherwise all be wrong by the same.
 // x: any numbers that are different from step to step and from site to site
 __device__ __forceinline__ Vec<float> onGridByChance(Vec<float> f, Vec<float> x)
@@ -86,16 +75,16 @@ __device__ __forceinline__ Vec<float> newPlace(const Site& s, Vec<float> old, co
     const Vec<float> o = s.x(1);
     Vec<float>       d{ 0, 0, 0 };
     if (Kind(s.kind) == Kind::SiteN)
-        for (int m = 2; m <= s.count; ++m) d = d + s.w(m) * box.nearest(s.x(m) - o);
+        for (int m = 2; m <= s.count; ++m) d = fused(s.w(m), box.nearest(s.x(m) - o), d);
     else
     {
         const SiteFrame q = siteFrame(s, box);
         d = placeSite(Kind(s.kind), s.p, q.a, q.b, q.c, ok);
     }
-    const Vec<float> place = o + d, away = place - old;
-    float3           k;
-    (void)nearestImage(make_float3(away.x, away.y, away.z), box.len, box.inv, box.tilt, k);
-    return k.x != 0.0f || k.y != 0.0f || k.z != 0.0f ? place - xyz(fromFraction(k, box.len, box.tilt)) : place;
+    const Vec<float> place = o + d;
+    Vec<float>       k;
+    (void)box.nearest(place - old, k);
+    return k.x != 0.0f || k.y != 0.0f || k.z != 0.0f ? place - fromFraction(k, box.cell) : place;
 }
 // The force F of the site, which is at `here`, goes to the parents: push(m, force)
 template<bool Virial, class Site, class Push>
@@ -133,7 +122,7 @@ __device__ __forceinline__ Vec<float> newVelocity(const Site& s, Speed v, const 
     if (Kind(s.kind) == Kind::SiteN)
     {
         Vec<float> sum = v0;
-        for (int m = 2; m <= s.count; ++m) sum = sum + s.w(m) * (v(m) - v0);
+        for (int m = 2; m <= s.count; ++m) sum = fused(s.w(m), v(m) - v0, sum);
         return sum;
     }
     const SiteFrame q = siteFrame(s, box);

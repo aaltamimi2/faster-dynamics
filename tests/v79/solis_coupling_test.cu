@@ -2,7 +2,8 @@
 //   solis_coupling_test.sh        builds and runs this for the CPU
 // solis_coupling_test [runs] [steps] ; exit code 0 = all good. Two trajectories of a random gas side by side, with the same random forces and virials:
 // one with couplingKernel and moveKernel, one with the functions of libgromacs.so. In the middle of each run ours goes through a checkpoint, with the
-// same bits as without it. WRONG=1..9 plants a mistake, then the test must fail. SHOW=RUN prints a run step by step.
+// same bits as without it. Next to every launch another one makes its random numbers itself, with the same bits. WRONG=1..12 plants a mistake, then the
+// test must fail. SHOW=RUN prints a run step by step.
 #include "solis_v79_coupling.cuh"
 #include "solis_stock_coupling.hpp"
 
@@ -40,6 +41,26 @@ struct EnergyRecord
     }
 };
 
+// couplingKernel with the numbers of the table and, on copies, with numbers of its own: 1 if any bit differs
+template<class Writer>
+static int bothWays(cudaStream_t stream, const Step& s, const CouplingSettings& p, const State& st, CouplingState& cs, Move& move, const CouplingNumbers& numbers, const Writer& writer)
+{
+    struct Copy
+    {
+        CouplingState cs;
+        Accumulators  acc;
+        Move          move;
+    };
+    static Copy own; // zeros between the members in both
+    std::memcpy(&own.cs, &cs, sizeof cs), std::memcpy(&own.acc, st.acc, sizeof own.acc), std::memcpy(&own.move, &move, sizeof move);
+    State other = st;
+    other.box = own.cs.box, other.acc = &own.acc;
+    couplingKernel<NoRecord><<<1, coupling::kThreads, 0, stream>>>(s, &p, other, &own.cs, &own.move, nullptr, NoRecord{});
+    couplingKernel<Writer><<<1, coupling::kThreads, 0, stream>>>(s, &p, st, &cs, &move, numbers.table(), writer);
+    if (cudaStreamSynchronize(stream) != cudaSuccess) std::exit(3);
+    return std::memcmp(&own.cs, &cs, sizeof cs) != 0 || std::memcmp(&own.acc, st.acc, sizeof own.acc) != 0 || std::memcmp(&own.move, &move, sizeof move) != 0;
+}
+
 struct Worst
 {
     int    runs = 0;
@@ -57,7 +78,7 @@ int main(int argc, char** argv)
     std::normal_distribution<double>       normal;
     const auto   pick = [&](std::initializer_list<int> list) { return *(list.begin() + size_t(u(rng) * double(list.size()))); };
     Worst        worst[4][4][2];
-    int          stopped = 0, restarts = 0, otherBits = 0, leftovers = 0;
+    int          stopped = 0, restarts = 0, otherBits = 0, leftovers = 0, otherWay = 0;
     cudaStream_t stream;
     if (cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking) != cudaSuccess) return 3;
 
@@ -144,9 +165,13 @@ int main(int argc, char** argv)
         st.n = n, st.x = x.data(), st.v = v.data(), st.p = pack4.data(), st.box = cs.box, st.tilt = start.tilt, st.tilted = tilted, st.epochStart = &step, st.acc = &acc;
         Move       move{};
         double     energy = 0;
-        const auto launch = [&](const Step& s) { couplingKernel<EnergyRecord><<<1, coupling::kThreads, 0, stream>>>(s, &p, st, &cs, &move, EnergyRecord{ &p, &energy }); };
+        CouplingSettings else_ = p; // for the numbers only
+        else_.seed += wrong == 10;
+        CouplingNumbers numbers(else_, stream);
+        const auto      launch = [&](const Step& s) { otherWay += bothWays(stream, s, p, st, cs, move, numbers, EnergyRecord{ &p, &energy }); };
         // the first launch of a run: what the update of the first step needs
         const auto begin = [&] {
+            numbers.reach(stream, wrong == 10 ? &else_ : &p, step, true);
             const CouplingStep last = couplingStep(p, step - 1, false, false);
             Step               s;
             s.offset = -1, s.couple.thermostat = last.thermostat, s.couple.boxSpeed = last.boxSpeed;
@@ -166,6 +191,7 @@ int main(int argc, char** argv)
         ++w.runs;
         for (int t = 0; t < steps; ++t, ++step)
         {
+            if (t % CouplingNumbers::kSteps == 0) numbers.reach(stream, &p, step);
             std::vector<float> f(3 * size_t(n));
             for (float& a : f) a = float(300 * normal(rng));
             double fv[6], cv[6], outside[9] = {}; // outside: a pull or a bias on some axes only, not symmetric
@@ -301,8 +327,91 @@ int main(int argc, char** argv)
     report("energy of thermostat and barostat, against the kinetic energy", all.energy, 2e-5);
     report("runs that were stopped", stopped, 0);
     report("sums that were not cleared", leftovers, 0);
+    report("launches with other bits than with their own random numbers", otherWay, 0);
     std::printf("%d checkpoints\n", restarts);
     report("parts of the state with other bits after a checkpoint", otherBits, 0);
+
+    // ---- the table of random numbers as the loop uses it: graphs of 1 to 128 steps, now and then back to an earlier step
+    int graphs = 0, made = 0, back = 0, differs = 0, flagged = 0, thermostats = 0, barostats = 0;
+    uint32_t which = 0;
+    for (int turn = 0; turn < turns / 4; ++turn)
+    {
+        CouplingSettings p;
+        p.dt = 0.02, p.seed = int64_t(rng()), p.nTc = 1 + turn % 8, p.nCom = 0, p.barostat = Barostat(pick({ 0, 1, 2, 2, 2, 3 })), p.boxCoupling = BoxCoupling(pick({ 0, 1, 3 })), p.tauP = 4, p.ensembleT = 300;
+        p.nsttcouple = pick({ 1, 1, 2, 3, 7, 10, 20, 100, 1000 }), p.nstpcouple = pick({ 1, 1, 2, 3, 7, 10, 20, 100, 1000 });
+        for (int g = 0; g < p.nTc; ++g) p.nrdf[g] = pick({ 0, 1, 2, 3, 4, 57, 30000 }), p.refT[g] = 300, p.tauT[g] = turn % 7 == 3 ? -1 : 1;
+        for (int d = 0; d < 3; ++d) p.refP[d] = 1, p.compress[d] = 3e-4 / p.nstpcouple; // soft enough for every period
+        Box box;
+        box.edge = { 10, 10, 10 };
+        CouplingState cs = startCoupling(box, CouplingCheckpoint{});
+        Accumulators acc{};
+        Move         move{};
+        int64_t      epoch = 0, step = turn % 3 ? int64_t(u(rng) * 1e10) : 0, table = INT64_MIN;
+        State        st;
+        st.box = cs.box, st.epochStart = &epoch, st.acc = &acc;
+        CouplingNumbers numbers(p, stream);
+        const auto      launch = [&](int from, int to) {
+            for (int i = from; i < to; ++i)
+            {
+                Step s;
+                s.offset = i, s.couple = couplingStep(p, epoch + i, false, false);
+                if (!s.couple.any()) continue;
+                for (auto& sum : acc.sums.kinetic) sum[0] = 1000 * u(rng) + 1, sum[1] = 500;
+                differs += bothWays(stream, s, p, st, cs, move, numbers, NoRecord{});
+                for (float a : cs.lambda) thermostats += a != 1.0f;
+                barostats += p.barostat == Barostat::CRescale && move.mu.x != 1.0f && move.mu.z != 1.0f;
+                cs.box[0] = cs.box[1] = cs.box[2] = 10; // the walk of the box isn't what this is about
+                flagged += (acc.flags & ~uint32_t(kWarnScaling)) != 0, which |= acc.flags, acc.flags = 0;
+            }
+        };
+        const auto reach = [&](bool anew) {
+            if (wrong != 11 || anew) numbers.reach(stream, &p, step, anew);
+            if (cudaStreamSynchronize(stream) != cudaSuccess) std::exit(3);
+            if (const CouplingAhead* a = numbers.table()) made += a->first[0] + a->first[1] != table, table = a->first[0] + a->first[1];
+        };
+        reach(true), epoch = step, launch(-1, 0);
+        for (int k = 0; k < 40; ++k)
+        {
+            if (u(rng) < 0.1) step = std::max<int64_t>(0, step - int64_t(300 * u(rng))), reach(true), ++back;
+            const int n = u(rng) < 0.3 ? CouplingNumbers::kSteps : 1 + int(u(rng) * CouplingNumbers::kSteps);
+            reach(false), epoch = step, launch(0, n), step += n, ++graphs;
+        }
+    }
+    std::printf("%d graphs, %d times back, thermostat %d times, C-rescale %d times, table made %d times, flags %x\n", graphs, back, thermostats, barostats, made, which);
+    bad += thermostats < 1000 || barostats < 1000;
+    report("coupling steps with other bits than with their own random numbers", differs, 0);
+    report("coupling steps without their random numbers", flagged, 0);
+
+    // ---- a step that the table doesn't have must be seen, whatever is in the memory
+    for (const Barostat kind : { Barostat::None, Barostat::CRescale })
+        for (int what = 0; what < 4; ++what)
+        {
+            static const char* const text[4] = { "that nobody has made", "beyond the end of the table", "before its beginning", "with an entry of another step" };
+            CouplingSettings p;
+            p.dt = 0.02, p.nCom = 0, p.nsttcouple = p.nstpcouple = 10, p.barostat = kind, p.tauP = 4, p.ensembleT = 300, p.nrdf[0] = 1000, p.refT[0] = 300, p.tauT[0] = kind == Barostat::None ? 1 : -1;
+            for (int d = 0; d < 3; ++d) p.refP[d] = 1, p.compress[d] = 3e-4;
+            Box box;
+            box.edge = { 10, 10, 10 };
+            CouplingState cs = startCoupling(box, CouplingCheckpoint{});
+            Accumulators acc{};
+            acc.sums.kinetic[0][0] = 1000;
+            Move         move{};
+            int64_t      step = 5000 + (what == 1 ? 2560 : what == 2 ? -10 : 0);
+            State        st;
+            st.box = cs.box, st.epochStart = &step, st.acc = &acc;
+            CouplingNumbers numbers(p, stream);
+            if (what) numbers.reach(stream, &p, 5000);
+            if (cudaStreamSynchronize(stream) != cudaSuccess) return 3;
+            CouplingAhead* const table = const_cast<CouplingAhead*>(numbers.table());
+            if (what == 3) table->thermostat[0][0].step += 10, table->barostat[0][1].step += 10;
+            Step s;
+            s.couple = couplingStep(p, step, false, false);
+            couplingKernel<NoRecord><<<1, coupling::kThreads, 0, stream>>>(s, &p, st, &cs, &move, wrong == 12 ? nullptr : table, NoRecord{});
+            if (cudaStreamSynchronize(stream) != cudaSuccess) return 3;
+            const bool good = acc.flags == kOrder && cs.lambda[0] == 1.0f && cs.thermostatWork[0] == 0.0 && (what == 3 || (cs.box[0] == 10 && cs.box[1] == 10 && cs.box[2] == 10));
+            std::printf("%s %s: a step %s raises a flag\n", good ? "ok  " : "FAIL", kind == Barostat::None ? "thermostat" : "C-rescale", text[what]);
+            bad += !good;
+        }
 
     // ---- runs that must stop, and settings that must be refused
     const auto stops = [&](Barostat kind, double virial, uint32_t flag, const char* what) {
@@ -320,7 +429,7 @@ int main(int argc, char** argv)
         for (int d = 0; d < 3; ++d) acc.sums.virialForces[d] = virial;
         Step s;
         s.offset = 20, s.couple = couplingStep(p, 20, false, false);
-        couplingKernel<NoRecord><<<1, coupling::kThreads, 0, stream>>>(s, &p, st, &cs, &move, NoRecord{});
+        couplingKernel<NoRecord><<<1, coupling::kThreads, 0, stream>>>(s, &p, st, &cs, &move, nullptr, NoRecord{});
         if (cudaStreamSynchronize(stream) != cudaSuccess) std::exit(3);
         const bool good = acc.flags == flag && cs.box[0] == 10 && cs.box[2] == 10 && move.mu.x == 1.0f && move.invMu.z == 1.0f && cs.friction[0] == 0.0f && cs.boxVelocity[1] == 0.0;
         std::printf("%s %s\n", good ? "ok  " : "FAIL", what);

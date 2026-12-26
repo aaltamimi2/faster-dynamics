@@ -886,25 +886,42 @@ __device__ __forceinline__ uint32_t nextOf(Stream& s)
     return sh<uint16_t>(s.at + 32u * static_cast<uint32_t>(n));
 }
 
-// Takes the bonded exclusions of the lane's two atoms out of the result words.
+// Takes the bonded exclusions out of the result words. The four lanes of a cluster share those of its two atoms: each lane looks for the queue place of every fourth
+// partner and tells the lane that has the partner's column. Entries come from the memory of the card two at a time, and the next two are requested ahead.
 template<int T>
 __device__ __forceinline__ void dropExclusions(const Rows& k, const Brick& b, const Tile& t, uint32_t area, uint32_t (&A)[4], uint32_t (&B)[4])
 {
-    const int      lane = threadIdx.x & 31, first = (lane >> 2) * 2 + ((lane >> 1) & 1);
-    const int      lenA = t.len, lenB = __shfl_xor_sync(0xffffffffu, t.len, 4); // no array: an index at run time would put it into local memory
-    constexpr uint32_t kAtTab = At<T>::tab;
-    const uint32_t row0 = area + kAtRow0;
-#pragma unroll 1
-    for (int ab = 0; ab < 2; ++ab)
-    {
-        const int      d  = first ^ ab;
-        const uint2    hd = d < t.cnt ? __ldg(k.exclHdr + b.s0 + t.i0 + d) : make_uint2(0u, 0u);
-        for (int e = static_cast<int>(hd.x), end = e + static_cast<int>(hd.y); e < end; ++e)
+    constexpr uint32_t kAtTab = At<T>::tab, kNews = 1u << 10; // a message: bit of the word 0-4, word 5-6, second atom 7, lane of the cluster 8-9, and this bit
+    constexpr int      kLoads = 2;
+    const int          lane = threadIdx.x & 31, q4 = lane & 3, d0 = (lane >> 2) * 2;
+    const uint32_t     row0 = area + kAtRow0;
+    const uint2        none = make_uint2(0u, 0u), h0 = d0 < t.cnt ? __ldg(k.exclHdr + b.s0 + t.i0 + d0) : none, h1 = d0 + 1 < t.cnt ? __ldg(k.exclHdr + b.s0 + t.i0 + d0 + 1) : none;
+    const int          n0 = static_cast<int>(h0.y), all = n0 + static_cast<int>(h1.y);
+    int                ahead[kLoads];
+    const auto         load = [&](int at) __attribute__((always_inline)) {
+#pragma unroll
+        for (int u = 0; u < kLoads; ++u)
         {
-            const int ps   = __ldg(k.exclSlot + e);
+            const int e = at + 4 * u + q4;
+            ahead[u] = e < all ? __ldg(k.exclSlot + (e < n0 ? static_cast<int>(h0.x) + e : static_cast<int>(h1.x) + e - n0)) : -1;
+        }
+    };
+    load(0);
+#pragma unroll 1
+    for (int at = 0; __any_sync(0xffffffffu, at < all); at += 4 * kLoads)
+    {
+        int now[kLoads];
+#pragma unroll
+        for (int u = 0; u < kLoads; ++u) now[u] = ahead[u];
+        load(at + 4 * kLoads);
+        uint32_t say = 0u;
+#pragma unroll 1
+        for (int u = 0; u < kLoads; ++u)
+        {
+            const int ps   = u == 0 ? now[0] : now[1];
             int       want = -1;
             if (ps >= b.s0 && ps < b.s0 + b.nOwn) want = ps - b.s0;
-            else
+            else if (ps >= 0)
             {
                 int lo = 0, hi = b.nTiles; // last halo tile that starts at or before the partner
                 while (hi - lo > 1)
@@ -921,30 +938,45 @@ __device__ __forceinline__ void dropExclusions(const Rows& k, const Brick& b, co
                     else if ((m >> (16 + o)) & 1u) want = static_cast<int>(base >> 16) - __popc((m >> 16) & below);
                 }
             }
-            if (want < 0 || ((want ^ lane) & 3)) continue;
-            const int s = ((want ^ lane) >> 2) & 1, in = want - 16 * t.c0;
-            int       row = in >> 3;
-            if (in < 0 || in >= 16 * t.n0) // behind the tile's own chunks a column ascends
+            const int len = __shfl_sync(0xffffffffu, t.len, want & 7), in = want - 16 * t.c0; // the first eight lanes know the lengths of the columns
+            int       row = -1;
+            if (want >= 0)
             {
-                const uint32_t col = row0 + 2 * (want & 7), key = static_cast<uint32_t>(want) << 4;
-                const int      len = s ? lenB : lenA;
-                int            lo = 2 * t.n0, hi = len;
-                while (lo < hi)
+                if (in >= 0 && in < 16 * t.n0) row = in >> 3;
+                else // behind the tile's own chunks a column ascends
                 {
-                    const int mid = (lo + hi) >> 1;
-                    if (sh<uint16_t>(col + 16 * mid) < key) lo = mid + 1;
-                    else hi = mid;
+                    const uint32_t col = row0 + 2 * (want & 7), key = static_cast<uint32_t>(want) << 4;
+                    int            lo = 2 * t.n0, hi = len;
+                    while (lo < hi)
+                    {
+                        const int mid = (lo + hi) >> 1;
+                        if (sh<uint16_t>(col + 16 * mid) < key) lo = mid + 1;
+                        else hi = mid;
+                    }
+                    if (lo < len && sh<uint16_t>(col + 16 * lo) == key) row = lo;
                 }
-                row = lo < len && sh<uint16_t>(col + 16 * lo) == key ? lo : -1;
             }
-            if (row < 0) continue;
-            const int      word = s | (((row ^ (lane >> 3)) & 1) << 1);
-            const uint32_t keep = ~(1u << (row >> 1));
-#pragma unroll
-            for (int q = 0; q < 4; ++q)
+            if (row >= 0) // the lane q of the cluster with q = want & 3 has the partner's column, see `Tile`; its first atom is d0 + q / 2
             {
-                if (ab == 0 && q == word) A[q] &= keep;
-                if (ab == 1 && q == word) B[q] &= keep;
+                const uint32_t word = ((want ^ lane) >> 2 & 1) | ((row ^ (lane >> 3)) & 1) << 1, second = (at + 4 * u + q4 >= n0 ? 1 : 0) ^ (want >> 1 & 1);
+                say |= (static_cast<uint32_t>(row >> 1) | word << 5 | second << 7 | static_cast<uint32_t>(want & 3) << 8 | kNews) << (16 * u);
+            }
+        }
+#pragma unroll
+        for (int o = 0; o < 4; ++o)
+        {
+            const uint32_t y = o == 0 ? say : __shfl_xor_sync(0xffffffffu, say, o);
+#pragma unroll
+            for (int u = 0; u < kLoads; ++u)
+            {
+                const uint32_t m = y >> (16 * u), keep = ~(1u << (m & 31u)), place = m >> 5 & 7u;
+                const bool     mine = (m >> 8 & 7u) == (kNews >> 8 | static_cast<uint32_t>(q4));
+#pragma unroll
+                for (uint32_t q = 0; q < 4; ++q)
+                {
+                    if (mine && place == q) A[q] &= keep;
+                    if (mine && place == q + 4) B[q] &= keep;
+                }
             }
         }
     }
@@ -1843,6 +1875,7 @@ public:
         const std::size_t size = std::max<std::size_t>(indexable(many), 1) * sizeof(T);
         void*             p    = nullptr;
         const cudaError_t e    = cudaMalloc(&p, size);
+        if (e == cudaErrorMemoryAllocation) (void)cudaGetLastError(); // the planner may go on with another plan, and the next check of a launch would find this error again
         if (e == cudaErrorMemoryAllocation) throw NoRoom("the card has no " + std::to_string((size >> 20) + 1) + " MB left for an array of the pair lists, which have " + std::to_string(bytes_ >> 20) + " MB");
         ok(e);
         owned_.push_back(p), bytes_ += size;

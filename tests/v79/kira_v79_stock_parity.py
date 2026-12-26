@@ -19,6 +19,7 @@ SEMI, STILL = o.SEMI, {"pcoupl": "no"}
 SECOND = {"nsteps": "4", **{k: "2" for k in ("nstxout", "nstvout", "nstfout", "nstcalcenergy", "nstenergy", "nstlog")}}  # steps 1 and 3 have a virial, but no energies and no output. In coupled-energies they have energies, too: sites ride in the update then, bonded terms don't
 TERMS, SITES = {"terms", "pairs"}, {"sites", "bonds"}
 HALVES = {"tc-grps": "WARM COOL", "tau-t": "0.5 0.2", "ref-t": "300 300", "comm-grps": "WARM COOL"}  # random halves, so constraints and sites connect beads of both
+PUSHED = {"lincs-order": "8", "lincs-iter": "2", "pcoupl": "Berendsen", "tau-p": "0.5", "nstpcouple": "1", "nsttcouple": "1"}
 PULL = {"pull": "yes", "pull-ngroups": "7", "pull-cylinder-r": "1.2", "pull-nstxout": "0", "pull-nstfout": "0"}
 COORDS = [  # type, geometry, groups, vector, dimensions, start, rate, force constant
     ("umbrella", "distance", "1 2", None, "Y Y Y", 1.1, 0.01, 800), ("constant-force", "direction", "3 4", "1 2 -1", None, 0, 0, 90), ("flat-bottom", "distance", "2 5", None, "N Y Y", 0.4, 0, 500),
@@ -48,6 +49,11 @@ CASES = {  # name: (box, charged, features, changes of the settings, stock)
     "coupled": ("skewed", True, TERMS | SITES | {"rings", "pieces"}, {"lincs-order": "8", "lincs-iter": "2", "pcoupl": "Berendsen", "tau-p": "0.5", "nstpcouple": "1", "nsttcouple": "1", **SECOND}, o.NEW),
     "coupled-energies": ("skewed", True, TERMS | SITES | {"rings", "pieces"}, {"lincs-order": "8", "lincs-iter": "2", "pcoupl": "Berendsen", "tau-p": "0.5", "nstpcouple": "1", "nsttcouple": "1", **SECOND, "nstcalcenergy": "1"}, o.NEW),
     "molecules": ("skewed", True, TERMS | SITES | {"rings", "pieces"}, {"lincs-order": "8", "lincs-iter": "2", "pcoupl": "Berendsen", "tau-p": "0.5"}, o.NEW),
+    # restraints of positions that ride in the update, so with steps without output: by themselves, with everything else, in fractions of the box, and only those of one of two centres
+    "tethers": ("brick", True, {"tethers"}, {"refcoord-scaling": "no", "comm-mode": "none", **PUSHED, "tau-p": "20", **SECOND}),
+    "tethers-com": ("skewed", True, TERMS | SITES | {"rings", "pieces", "tethers"}, {"refcoord-scaling": "com", "comm-mode": "none", **PUSHED, **SECOND}, o.NEW),
+    "tethers-all": ("dodecahedron", True, TERMS | {"pieces", "tethers"}, {"refcoord-scaling": "all", "comm-mode": "none", **PUSHED, **SECOND}),
+    "tethers-two": ("skewed", True, SITES | {"rings", "tethers", "strays"}, {"refcoord-scaling": "com", **HALVES, **PUSHED, **SECOND}, o.NEW),
 }
 # Terms and sites are computed in FP32 and forces are rounded to 2^-11 kJ/(mol nm). The first frame of systems with sites or constraints starts from positions that are
 # no multiples of 1/128 nm, so they are rounded to floats there, too.
@@ -57,6 +63,8 @@ FIRST = 2e-5
 HELD = {"x": 4e-6, "v": 1e-4, "f": 5e-4, "p": 0.5, "E": 5e-6}
 # An inverted flat bottom keeps its bead away from an axis. Next to that, the rounding of a place turns the force by more than elsewhere.
 TURNED = {"f": 4e-4}
+# Stock's virial of a restraint counts its force at its place in the box, some nm from the origin. So with 1,000 of them the rounding of places, 5e-7 nm, is worth 0.03 bar.
+FAR = {**TURNED, "p": 0.05}
 PATCH = {"network": 200, "network-2-1": 128, "network-8-2": 400, "frozen-network": 128}  # constraints in a patch, so that these small networks are cut like large ones
 
 
@@ -130,6 +138,8 @@ class Network:
             self.pairs(60)
         if "restraints" in want:
             self.restraints(50)
+        if "tethers" in want:
+            self.tethers("strays" in want)
         self.groups = self.pull_groups() if "pull" in want else {}
         if "frozen" in want:
             still, order = set(), rng.permutation(self.plain)
@@ -227,6 +237,15 @@ class Network:
             self.add("position_restraints", i + 1, 2, n % 8 + 1, float(u(0.05, 0.2) * self.rng.choice([-1, 1])), float(u(200, 2000)))
         for _ in range(count):
             self.add("dihedral_restraints", *[b + 1 for b in self.chain(4)], 1, float(u(-180, 180)), float(u(0, 30)), float(u(5, 60)))
+
+    def tethers(self, strays):
+        """Restraints of the positions of five beads in six, some of them along one or two axes only, a fifth of them flat-bottomed. strays: two for the same bead, and of virtual sites, which can't ride"""
+        u, some = self.rng.uniform, self.rng.permutation(self.plain)[:5 * self.plain // 6]
+        for n, i in enumerate([*some, *(some[:7] if strays else []), *(range(self.plain, self.size, 6) if strays else [])]):
+            if n % 5 == 4:
+                self.add("position_restraints", i + 1, 2, n // 5 % 8 + 1, float(u(0.05, 0.2) * self.rng.choice([-1, 1])), float(u(200, 2000)))
+            else:
+                self.add("position_restraints", i + 1, 1, *map(float, u(100, 2000, 3) * [(1, 1, 1), (1, 1, 0), (1, 1, 1), (0, 0, 1)][n % 4]))
 
     def network(self):
         """One network of nearly all beads: long strands that go through the ball, tied together here and there, with triangles, some of which share an edge"""
@@ -389,6 +408,7 @@ MIDDLE = {}  # case: {pull group: bead in its middle, counted from 1}
 
 def make_system(out, shape, charged, seed=7):
     want = CASES[out.name][2]
+    alone = {"POLY_1": ["[ position_restraints ]", "1 1 900 900 300"]} if "tethers" in want else {}  # single beads
     n = Network(shape, charged, want, seed)
     rng, m = n.rng, n.box
     kinds = rng.permutation(np.arange(len(n.rest)) % 5)  # three of five neutral, the others ions of both signs
@@ -415,7 +435,7 @@ def make_system(out, shape, charged, seed=7):
             top += [f"[ {section} ]"] + n.lines[section]
     charge = 1.0 if charged else 0.0
     for name, t, q, mass in (("POLY_1", "B", 0.0, 54.0), ("ION_1", "C", charge, 54.0), ("ION_2", "D", -charge, 36.0)):
-        top += ["[ moleculetype ]", f"{name} 1", "[ atoms ]", f"1 {t} 1 {name[:5]} B 1 {q} {mass}"]
+        top += ["[ moleculetype ]", f"{name} 1", "[ atoms ]", f"1 {t} 1 {name[:5]} B 1 {q} {mass}", *alone.get(name, [])]
     top += ["[ system ]", "network", "[ molecules ]", "NET_1 1"] + [f"{k} {singles.count(k)}" for k in ("POLY_1", "ION_1", "ION_2")]
     (out / "topol.top").write_text("\n".join(top) + "\n")
     MIDDLE[out.name] = {7 if k == "LAYER" else int(k[-1]): int(b[np.argmin(np.linalg.norm(nearest(x[b] - x[b[0]] - nearest(x[b] - x[b[0]], m).mean(0), m), axis=1))]) + 1 for k, b in n.groups.items() if k[:5] in ("PULL_", "LAYER")}
@@ -482,9 +502,10 @@ def main():
             limit["f0"] = limit["f"] if want & {"rings", "network", "sites"} else FIRST
             if want & {"rings", "network"}:
                 limit.update({k: max(v, limit[k]) for k, v in HELD.items()})
-            if "restraints" in want:
-                limit.update({k: max(v, limit[k]) for k, v in TURNED.items()})
+            if want & {"restraints", "tethers"}:
+                limit.update({k: max(v, limit[k]) for k, v in (FAR if "tethers" in want else TURNED).items()})
         o.ENV["GMX5X_CONSTRAINT_PATCH"] = str(PATCH.get(name, 512))
+        o.ENV.setdefault("GMX5X_TERMS", "ride")  # there are too few terms here to do so by themselves
         o.ENV.pop("CUDA_ON_CPU_SCATTER", None)
         try:
             now["stock"] = (*stock, o.GMX)[0]

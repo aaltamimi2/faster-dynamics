@@ -30,4 +30,19 @@ inline System systemOfTpr(const Options& o)
     }
     return s;
 }
+// renew=N, renewq=N in the line of a case: lists of the beads or of the charges that live N steps, whatever the planner thinks of it. 0: its own choice. To be called
+// before planPairs().
+inline void onlyPeriod(System& s, const Options& o)
+{
+    const int renew = o.whole("renew", 0), renewQ = o.whole("renewq", 0);
+    if (renewQ > 0)
+    {
+        const auto far      = s.buffers.coulomb;
+        s.buffers.coulomb = [far, renewQ](int steps, double rc, double beta) { return steps == renewQ ? far(steps, rc, beta) : 5.0f; };
+    }
+    if (renew < 1) return;
+    const auto reach = s.buffers.lj;
+    s.buffers.lj     = [reach, renew](int steps) { return steps == renew ? reach(steps) : 5.0f; };
+    s.periods.dt     = 0.2 / renew; // the planner tries periods up to 0.2 ps
+}
 #endif

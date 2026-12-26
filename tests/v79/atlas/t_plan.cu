@@ -1,4 +1,4 @@
-// Which way does the planner take, and what does it think that costs? Nothing is launched but the counting of the planner itself.
+// Which way does the planner take, and what does it think that costs? renew=N: with lists that live N steps. Nothing is launched but the counting of the planner itself.
 //   t_plan CASES [name part]   or   t_plan - "name key=value ..."     keys: see bench79.cuh and forces79.cuh; arch sms shared: the card (89, 66, 101376)
 //   GMX5X_CHARGES=bricks shows what the lists would cost where the planner takes all pairs of charges.
 #include "forces79.cuh"
@@ -23,7 +23,8 @@ int main(int argc, char** argv)
             const Options o(line);
             const auto    file = o.text("tpr", "") != "" ? std::make_unique<System>(systemOfTpr(o)) : nullptr;
             const auto    mix  = file ? std::make_unique<Mix>(*file) : std::make_unique<Mix>(o);
-            const System  s    = file ? *file : systemOf(*mix, o);
+            System        s    = file ? *file : systemOf(*mix, o);
+            onlyPeriod(s, o);
             Card          card;
             card.arch = o.whole("arch", 89), card.sms = o.whole("sms", 66), card.sharedBytes = o.whole("shared", 101376), card.memory = std::size_t(1) << 34;
             lists::Planner::origins() = o.whole("trials", 2);
@@ -32,7 +33,7 @@ int main(int argc, char** argv)
             const PairPlan p  = planPairs(s, frame, chargePlanOf(s, o), card, Room{});
             const int      nQ = int(std::count_if(s.charge.begin(), s.charge.end(), [](float q) { return q != 0; }));
             std::printf("%-12s %8d beads %6d charges on %3d SMs: beads %s", line.substr(0, line.find(' ')).c_str(), s.size(), nQ, card.sms,
-                        p.direct ? "all pairs" : (std::to_string(p.beads.nBricks) + " bricks, r " + std::to_string(p.radius) + ", every " + std::to_string(p.renew)).c_str());
+                        p.direct ? "all pairs" : (std::to_string(p.beads.nBricks) + " bricks, r " + std::to_string(p.radius) + ", every " + std::to_string(p.renew) + " of " + std::to_string(p.search)).c_str());
             if (nQ)
                 std::printf("; charges %s; all pairs would be %.0f cycles", p.directCharges ? "all pairs" : (std::to_string(p.charges.nBricks) + " bricks, r " + std::to_string(p.chargeRadius) + ", every " + std::to_string(p.renewCharges)).c_str(),
                             directCycles(nQ, card.sms, card.arch));

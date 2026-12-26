@@ -158,7 +158,7 @@ __global__ void faultKernel(const State st, const int offset, const Faults f)
         {
             if (i == 0) st.inputOfSlot[0] = st.inputOfSlot[1];
         }
-        else if (i < st.n && f.late > 0) st.x[i].x += 0.0005f;
+        else if (i < st.n && (f.late > 0 || !f.flag)) st.x[i].x += 0.0005f * float(f.flag ? 1 : damaged + 1);
         else if (i < st.n) st.x[i].x += 0.3f, st.v[i].y = 9.0f, st.p[i].z ^= 1u << 28;
         if (i == 0) gFaults[0] = damaged + 1;
     }
@@ -173,11 +173,17 @@ struct Tests // switches for tests of the loop
     float    failRoom = 1.4f;
     uint32_t failFlag = kRoomLists;
     int      renew = 0, search = 0; // 0: as the .tpr says
+    int      plans = 0, noPlansFrom = 0, noPlansTo = 0; // so many so far; the first and last one that finds no room
 };
 inline Tests& tests()
 {
     static Tests t;
     return t;
+}
+inline void countPlan()
+{
+    Tests& t = tests();
+    if (++t.plans >= t.noPlansFrom && t.plans <= t.noPlansTo) throw NoRoom("a test: no plan number " + std::to_string(t.plans));
 }
 
 inline void fail(cudaStream_t q, const State& st, const Step& k, const Room& room)
@@ -210,7 +216,7 @@ public:
     {
         if (k.energies) pairKernel<true><<<(st.n + 63) / 64, 64, 0, q>>>(st, d_, k.couple.pressure);
         else pairKernel<false><<<(st.n + 63) / 64, 64, 0, q>>>(st, d_, k.couple.pressure);
-        fail(q, st, k, plan_.room); // not in rows(), which only runs when the lists are due
+        fail(q, st, k, plan_.room);
     }
     std::size_t        bytes() const { return m_.bytes; }
     std::string        path() const { return "pairs=plain"; }
@@ -312,7 +318,10 @@ struct Parts
     static void tailCorrection(System&) { throw Refusal("stand-in", "there is no plain tail correction"); }
     static void markBeads(System&) {}
     static std::shared_ptr<const PullSetup> pull(const raw::Input&, const System&) { throw Refusal("stand-in", "there is no plain pulling"); }
-    static ChargePlan planCharges(const System& s, const Frame&)
+    static int                   partners(const System&, const Frame&, double, bool) { return 0; }
+    static std::array<double, 2> radii(const PairPlan&) { return {}; }
+    static std::vector<Limit>    asks(const System&, const Frame&, const PairPlan&, bool) { return {}; }
+    static ChargePlan planCharges(const System& s, const Frame&, double = 0.0)
     {
         ChargePlan p;
         p.form = s.el.form, p.rc = s.el.rc, p.beta = s.el.beta;
@@ -323,6 +332,7 @@ struct Parts
         const std::array<double, 3> h = f.box.heights();
         const double                r = std::max(double(s.lj.rc), charges.form == Coulomb::None ? 0.0 : charges.rc);
         demand(std::min({ h[0], h[1], h[2] }) > 2.0 * r, "box", "the box is thinner than twice the cutoff");
+        countPlan();
         const Tests& t = tests();
         PairPlan     p;
         p.search = t.search ? t.search : std::min(s.periods.search, Schedule::kLongest);

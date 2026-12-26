@@ -491,6 +491,9 @@ inline PairPlan planPairs(const System& s, const Frame& f, const ChargePlan& c, 
     const int nQ = static_cast<int>(q.bead.size());
     demand(ways.charges != 2 || nQ <= 4 * kDirectMost, "pairs", "too many charges for GMX5X_CHARGES=all");
     p.directCharges = ways.charges == 2 || (ways.charges == 0 && nQ <= kDirectCharges);
+    // planCharges() takes a cutoff that chargesFit() refuses only for all pairs. Lists for it would be tried with more and more bricks, up to gigabytes on the card,
+    // and given up in the end.
+    if (ways.charges == 0 && c.form == Coulomb::Ewald && nQ <= kDirectMost && !p.directCharges) p.directCharges = !chargesFit(s, f, c.rc);
     if (p.directCharges) return p;
     lists::Points e;
     e.at.reserve(q.bead.size());
@@ -499,36 +502,50 @@ inline PairPlan planPairs(const System& s, const Frame& f, const ChargePlan& c, 
     for (std::size_t d = 0; d < 3; ++d) e.box[d] = h.box[d];
     e.tilt = h.tilt, e.waterType = -1, e.exclStart = &q.exclStart, e.exclAtoms = &q.exclCharge;
     findGaps(e);
-    // Radii: rows grow with r^2, about. A new list costs as much as five force calculations.
+    // The trial lists tell what the forces cost with each radius: among few charges hardly more with a larger one. A new list costs as much as five force calculations.
     struct Option
     {
         int    renew;
-        double radius, cost;
+        double radius;
     };
     std::vector<Option> options;
+    std::string         tooBig; // why a trial ended early
     for (int k = p.renew; k <= p.search; k += p.renew)
     {
         if (p.search % k) continue;
         const double r = c.rc + static_cast<double>(s.buffers.coulomb(k, c.rc, c.beta));
         if (!std::isfinite(r)) break;
-        options.push_back({ k, r, std::pow(r / c.rc, 2) * (1 + 5.0 / k) });
+        options.push_back({ k, r });
     }
-    std::stable_sort(options.begin(), options.end(), [](const Option& a, const Option& b) { return a.cost < b.cost; });
+    PairPlan listed = p;
+    double   least5 = 0, bestQ = 0; // five times the cycles of the forces with the smallest radius, and the fewest cycles per step
     for (const Option& o : options)
     {
+        if (bestQ > 0 && least5 / 5.0 + least5 / o.renew > 0.97 * bestQ) continue;
         lists::Layout at = Planner::layoutFor(e, o.radius, static_cast<double>(room.charges), card.sharedBytes, 0, false);
         const int     least = lists::bricksFor(e, 1, at.other), wanted = std::max(1, std::min(card.sms, nQ / 48));
         at.nBricks       = std::max(least, wanted);
         if (at.nBricks > card.sms) at.nBricks = (at.nBricks + card.sms - 1) / card.sms * card.sms;
-        const auto found = Planner::choose(e, o.radius, at, at.nBricks < card.sms ? std::max(1, card.sms / 4) : card.sms, card.sms, static_cast<double>(room.charges), frameRoom, true);
+        Planner::Found found;
+        try
+        {
+            found = Planner::choose(e, o.radius, at, at.nBricks < card.sms ? std::max(1, card.sms / 4) : card.sms, card.sms, static_cast<double>(room.charges), frameRoom, true);
+        }
+        catch (const NoRoom& e) // trials with very many bricks can need more memory than the card has left: that says nothing about all pairs
+        {
+            tooBig = std::string(": ") + e.what();
+        }
         if (found.cycles == 0) continue;
-        if (ways.charges == 0 && nQ <= kDirectMost && directCycles(nQ, card.sms, card.arch) < static_cast<double>(found.cycles) / Planner::rated() * (1 + 5.0 / o.renew)) break;
-        p.charges = found.layout, p.renewCharges = o.renew, p.chargeRadius = static_cast<float>(o.radius);
-        return p;
+        const double force = static_cast<double>(found.cycles) / Planner::rated();
+        if (least5 == 0) least5 = 5.0 * force;
+        const double cost = force + least5 / o.renew;
+        ATLAS_PLANNED("  charges every %d steps, r %.3f: %.0f cycles, with the lists %.0f per step\n", o.renew, o.radius, force, cost);
+        if (bestQ > 0 && cost > 0.97 * bestQ) continue;
+        bestQ = cost, listed.charges = found.layout, listed.renewCharges = o.renew, listed.chargeRadius = static_cast<float>(o.radius);
     }
-    if (nQ > kDirectMost || ways.charges == 1) throw NoRoom("no number of bricks has room for the lists of the charges");
-    p.directCharges = true;
-    return p;
+    if (bestQ == 0 && (nQ > kDirectMost || ways.charges == 1)) throw NoRoomForCharges("no number of bricks has room for the lists of the charges" + tooBig);
+    p.directCharges = bestQ == 0 || (ways.charges == 0 && nQ <= kDirectMost && directCycles(nQ, card.sms, card.arch) < bestQ);
+    return p.directCharges ? p : listed;
 }
 
 // ============================================================================================================== kernels
@@ -667,6 +684,7 @@ public:
             x_.e = q_.e;
             if (y.directCharges) allCharges_ = upload(allBut(q.exclStart, q.exclCharge)), allowDirect(kindQ_);
             else sharedQ_ = nb::sharedBytes(y.charges.slotStride, 0, 0), allow(kindQ_, sharedQ_);
+            if (!ewald && x_.n > 0) prepare<nb::Field>(nb::ExcludedGuest<nb::Field>{});
         }
         check(cudaStreamSynchronize(nullptr));
     }
@@ -703,8 +721,44 @@ public:
         }
         check(cudaGetLastError());
     }
-    void forces(cudaStream_t stream, const State& st, const Step& k)
+    // guest: MeshPhases inside the launch of the forces between the charges, only for steps without virial and energies. prepare() once before.
+    int chargeBlocks() const { return charges_ ? q_.nBricks : (nQ_ + 31) / 32; }
+    template<int K = nb::Ewald, class Guest>
+    void prepare(const Guest& guest) const
     {
+        const auto allowed = [&](auto* kernel, std::size_t bytes) {
+            cudaFuncAttributes now{};
+            check(cudaFuncGetAttributes(&now, kernel));
+            if (std::size_t(now.maxDynamicSharedSizeBytes) < bytes) check(cudaFuncSetAttribute(kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, static_cast<int>(bytes)));
+        };
+        if (charges_) allowed(nb::pairGuestKernel<K, Guest>, std::max(sharedQ_, guest.shared()));
+        else allowed(nb::directGuestKernel<K, Guest>, std::max(nb::kDirectShared, guest.shared()));
+    }
+    // Few charges without a mesh: on steps without virial and energies their forces and the excluded pairs can be small work in the launch of the terms, with the same
+    // bits. forces(..., small) then launches the beads and small() alone, and small() has to run chargeWork().
+    bool inPieces(const Step& k) const { return kindQ_ == nb::Field && nQ_ > 0 && !charges_ && !k.energies && !k.couple.pressure; }
+    static nb::NoGuest noGuest() { return {}; } // for forces(..., noGuest(), small)
+    nb::ChargeWork chargeWork(const State& st) const
+    {
+        nb::ChargeWork w;
+        w.d.of = q_, w.d.of.p = st.p, w.d.of.box = st.box, w.d.of.f = st.f, w.d.of.flags = &st.acc->flags, w.d.mask = allCharges_, w.d.n = nQ_, w.x = excluded(st);
+        w.perRow = nQ_ >= 288 ? 8 : nQ_ >= 144 ? 4 : nQ_ >= 72 ? 2 : 1; // nine partners for a thread, or more
+        w.all = (nQ_ + 31) / 32 * w.perRow, w.excluded = (x_.n + nb::kPiece - 1) / nb::kPiece;
+        return w;
+    }
+    // small: launches other work between the forces of the beads, which are the first ones, and those between the charges, on steps without virial and energies. With a
+    // mesh the excluded pairs have to be in there (excludedWork), with a reaction field and few charges chargeWork. With lists of the charges a reaction field takes no
+    // small work: the excluded pairs ride in the launch of the charges already.
+    nb::ExcludedWork excludedWork(const State& st, int threads) const
+    {
+        nb::ExcludedWork w;
+        w.k = excluded(st), w.n = nQ_ > 0 ? (x_.n + threads - 1) / threads : 0;
+        return w;
+    }
+    template<class Guest = nb::NoGuest, class Small = std::nullptr_t>
+    void forces(cudaStream_t stream, const State& st, const Step& k, const Guest& guest = {}, const Small& small = nullptr)
+    {
+        constexpr bool between = !std::is_same_v<Small, std::nullptr_t>;
         const int  mode = k.energies ? nb::Energy : !k.couple.pressure ? nb::Force : k.couple.planar ? nb::Planar : nb::Virial;
         const auto here = [&st](auto a) {
             a.p = st.p, a.box = st.box, a.f = st.f, a.vir6 = st.acc->sums.virialForces, a.energy = st.acc->energy, a.flags = &st.acc->flags;
@@ -720,18 +774,33 @@ public:
             const auto kernel = nb::kernelFor(kind, mode);
             kernel<<<a.nBricks, nb::threadsOf(mode, kind), shared, stream>>>(here(a));
         };
+        if (between && (mode != nb::Force || (kindQ_ == nb::Field && nQ_ > 0 && !inPieces(k)))) throw std::runtime_error("pairs: small work in the wrong step");
         if (beads_) listed(kind_, lj_, sharedLj_);
         else all(kind_, lj_, allBeads_, st.n);
-        if (nQ_ > 0)
+        if constexpr (between) small();
+        if (nQ_ > 0 && !(between && inPieces(k)))
         {
-            if (charges_) listed(kindQ_, q_, sharedQ_);
+            const auto with = [&](auto kindOf, const auto& g) {
+                using G         = std::decay_t<decltype(g)>;
+                constexpr int K = decltype(kindOf)::value;
+                if (kindQ_ != K || mode != nb::Force) throw std::runtime_error("pairs: a guest in the wrong step");
+                nb::DirectArgs d;
+                if (charges_) nb::pairGuestKernel<K, G><<<q_.nBricks + g.blocks(), nb::kThreads, std::max(sharedQ_, g.shared()), stream>>>(here(q_), g);
+                else
+                {
+                    d.of = here(q_), d.mask = allCharges_, d.n = nQ_;
+                    nb::directGuestKernel<K, G><<<(nQ_ + 31) / 32 + g.blocks(), nb::kThreads, std::max(nb::kDirectShared, g.shared()), stream>>>(d, g);
+                }
+            };
+            const bool ride = kindQ_ == nb::Field && mode == nb::Force && x_.n > 0; // the excluded pairs, in the launch of the charges
+            if constexpr (!std::is_same_v<Guest, nb::NoGuest>) with(std::integral_constant<int, nb::Ewald>{}, guest);
+            else if (ride) with(std::integral_constant<int, nb::Field>{}, excludedGuest(st));
+            else if (charges_) listed(kindQ_, q_, sharedQ_);
             else all(kindQ_, q_, allCharges_, nQ_);
-            if (x_.n > 0 || mode == nb::Energy)
+            if (!between && !ride && (x_.n > 0 || mode == nb::Energy))
             {
-                nb::ExcludedArgs a  = here(x_);
-                a.slotOfInput       = st.slotOfInput;
-                const auto excluded = nb::excludedFor(kindQ_, mode);
-                excluded<<<std::max(1, (x_.n + nb::kExcludedBlock - 1) / nb::kExcludedBlock), nb::kExcludedBlock, 0, stream>>>(a);
+                const auto kernel = nb::excludedFor(kindQ_, mode);
+                kernel<<<std::max(1, (x_.n + nb::kExcludedBlock - 1) / nb::kExcludedBlock), nb::kExcludedBlock, 0, stream>>>(excluded(st));
             }
         }
         check(cudaGetLastError());
@@ -773,6 +842,18 @@ private:
         if (e != cudaSuccess) throw std::runtime_error(std::string("pairs: ") + cudaGetErrorString(e));
     }
     static int blocks(int n) { return std::max(1, (n + kCopyBlock - 1) / kCopyBlock); }
+    nb::ExcludedArgs excluded(const State& st) const
+    {
+        nb::ExcludedArgs a = x_;
+        a.p = st.p, a.box = st.box, a.f = st.f, a.vir6 = st.acc->sums.virialForces, a.energy = st.acc->energy, a.flags = &st.acc->flags, a.slotOfInput = st.slotOfInput;
+        return a;
+    }
+    nb::ExcludedGuest<nb::Field> excludedGuest(const State& st) const
+    {
+        nb::ExcludedGuest<nb::Field> g;
+        g.k = excluded(st), g.others = chargeBlocks();
+        return g;
+    }
     // Whether a step with `renew` also renews the lists of the charges: at a search step, and every PairPlan::renewCharges steps. A loop whose Step does not say so gets
     // new ones every time.
     template<typename S>

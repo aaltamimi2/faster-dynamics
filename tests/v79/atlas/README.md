@@ -8,10 +8,14 @@ Everything is checked against sums over all pairs in double precision that know 
 | lists alone | `OUT lists cases_lists.txt` |
 | lists of a box with an empty region, moved through the box | `OUT lists - "name n=15000 box=12.48,12.48,36 slab=0.375 vapour=30 shifts=24 gap=1"`; of a run input at another frame: `tpr=FILE gro=FILE` |
 | lists, forces, energies, virials | `OUT cases_pairs.txt`, one system: `OUT cases_pairs.txt NAME`, a new one: `OUT - "name n=4000 types=40"` |
-| the same with other ways through the code | `GMX5X_PAIRS=bricks`, `GMX5X_PAIRS=all`, `GMX5X_CHARGES=bricks`, `GMX5X_CHARGES=all`, `GMX5X_TABLE=wide` and `cases_ways.txt` |
+| the same with other ways through the code | `GMX5X_PAIRS=bricks`, `GMX5X_PAIRS=all`, `GMX5X_CHARGES=bricks`, `GMX5X_CHARGES=all`, `GMX5X_TABLE=wide` and `cases_ways.txt`; for one case alone `ask=bricks` or `ask=all` (GMX5X_CHARGES) |
 | up to 2,097,152 beads, on a card only | `OUT cases_big.txt` |
 | run inputs, pair forces only | `OUT cases_tpr.txt`, with the `.tpr` files of the stress suite in `tpr/` |
 | on a card: compiler messages, the tests above, times | `./pack.sh NAME` makes a package, `run.sh` in it does the rest, `results.py out/` turns what comes back into tables |
+| excluded pairs in the launch of the charges, few charges in pieces for the launch of the terms: the same bits as from launches of their own; small work in the wrong step is refused | in every run of `t_pairs.cu` with a reaction field; few charges: `rffew`, `rfscarce`, `rffewtilt`, `tinytilt`, `small` |
+| two versions of the list kernel | `HASH=1`: one number for everything that the force kernel reads of the lists |
+| lists that live a given number of steps | `renew=N` (beads), `renewq=N` (charges) in the line of a case |
+| registers and spills of the kernels with guests and pieces | `k_pieces.cu` with `nvcc -Xptxas -v`, for all of `k_pairs.cu` too |
 | what the planner chooses for a card, without that card | `./build_cpu.sh t_plan.cu OUT`, `OUT - "name n=25000 charged=0.02 sms=124 arch=80 shared=..."` |
 | shape of the lists: groups and rows per brick, the longest brick | `t_shape.cu`; the same for V78's lists of the same box: `old_shape.cu`, built with V78's headers |
 | bricks in the whole loop against stock | `../atlas_v79_bricks_in_loop.py PROGRAM OUT` |
