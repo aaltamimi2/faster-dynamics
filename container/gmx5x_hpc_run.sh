@@ -1,37 +1,73 @@
 #!/usr/bin/env bash
-# Unified site-aware launcher for Faster Dynamics patched GROMACS (V76 multi-arch .sif / Colab portable).
+# Unified site-aware launcher for Faster Dynamics patched GROMACS (V79 multi-arch .sif / portable).
 #
-# Built-in site exceptions (verified against mdlib/sighandler.cpp:83-111 & astra_md_preflight.inc:36-39):
+# Built-in site exceptions:
 #   - Fail-closed GPU & SM capability probe (refuses CPU-only slots [exit 78] and < sm_70 GPUs [exit 79])
-#   - Single-SIGTERM safety: forwards AT MOST ONE SIGTERM to mdrun on SIGUSR1/SIGTERM (never double-forwards,
-#     since 2nd SIGTERM escalates and 3rd aborts; USR1 alone only sets a status flag in GROMACS).
-#   - Enforces positive -cpt (never -cpt -1) and default -confout so automatic final checkpointing works.
-#   - Verifies non-empty state.cpt on preemption (even when mdrun returns rc=1 after SIGTERM with no final GRO).
-#   - Auto-resumes standard MD from existing state.cpt (-cpi); refuses native -cpi for generalized Swarm-CG
-#     (astra_md_preflight.inc:36-39) — Swarm-CG persists completed molecule fits and restarts interrupted fits cleanly.
-#   - Portable Colab mode: runs identically via unsquashfs or tarball unpack with GMX5X_ROOT.
+#   - Single-SIGTERM safety: forwards AT MOST ONE SIGTERM to mdrun on SIGUSR1/SIGTERM
+#   - Enforces positive -cpt (never -cpt -1) and default -confout so automatic final checkpointing works
+#   - Verifies non-empty state.cpt on preemption (even when mdrun returns rc=1 after SIGTERM with no final GRO)
+#   - Auto-resumes standard MD from existing state.cpt (-cpi); refuses raw -cpo (use --cpt-file)
+#   - Passes GMX5X_LOOP (auto/classic/universal) and -plumed FILE straight through; sets PLUMED_KERNEL & plumed PATH
+#   - Portable mode: runs identically via container or tarball unpack with GMX5X_ROOT
 
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 export GMX5X_ROOT="${GMX5X_ROOT:-$(cd "${SCRIPT_DIR}/.." && pwd)}"
-if [[ -x "${GMX5X_ROOT}/v77/bin/gmx" ]]; then
+if [[ -x "${GMX5X_ROOT}/v79/bin/gmx" ]]; then
+    GMX5X_INSTALL="${GMX5X_ROOT}/v79"
+    DEFAULT_SERIES="v79"
+elif [[ -x "${GMX5X_ROOT}/v78/bin/gmx" ]]; then
+    GMX5X_INSTALL="${GMX5X_ROOT}/v78"
+    DEFAULT_SERIES="v78"
+elif [[ -x "${GMX5X_ROOT}/v77/bin/gmx" ]]; then
     GMX5X_INSTALL="${GMX5X_ROOT}/v77"
+    DEFAULT_SERIES="v77"
 elif [[ -x "${GMX5X_ROOT}/v76/bin/gmx" ]]; then
     GMX5X_INSTALL="${GMX5X_ROOT}/v76"
+    DEFAULT_SERIES="v76"
 else
     GMX5X_FOUND="$(ls -1 "${GMX5X_ROOT}"/*/bin/gmx 2>/dev/null | sed -n '1p' || true)"
     GMX5X_INSTALL="${GMX5X_FOUND:+$(dirname "$(dirname "${GMX5X_FOUND}")")}"
-    GMX5X_INSTALL="${GMX5X_INSTALL:-${GMX5X_ROOT}/v77}"
+    GMX5X_INSTALL="${GMX5X_INSTALL:-${GMX5X_ROOT}/v79}"
+    DEFAULT_SERIES="v79"
 fi
 export GMX5X_BIN="${GMX5X_INSTALL}/bin/gmx"
 export GMXDATA="${GMX5X_INSTALL}/share/gromacs"
-export LD_LIBRARY_PATH="${GMX5X_INSTALL}/lib:${GMX5X_INSTALL}/lib64:${GMX5X_ROOT}/cuda_libs:${LD_LIBRARY_PATH:-}"
-export PATH="${GMX5X_INSTALL}/bin:${GMX5X_ROOT}/bin:${PATH}"
+
+# Locate bundled PLUMED 2.9.0 + CPU libtorch (container /opt/{plumed,libtorch} or portable ${GMX5X_ROOT}/{plumed,libtorch})
+PLUMED_PREFIX=""
+if [[ -d "${GMX5X_ROOT}/plumed" ]]; then
+    PLUMED_PREFIX="${GMX5X_ROOT}/plumed"
+elif [[ -d "/opt/plumed" ]]; then
+    PLUMED_PREFIX="/opt/plumed"
+fi
+LIBTORCH_LIB=""
+if [[ -d "${GMX5X_ROOT}/libtorch/lib" ]]; then
+    LIBTORCH_LIB="${GMX5X_ROOT}/libtorch/lib"
+elif [[ -d "/opt/libtorch/lib" ]]; then
+    LIBTORCH_LIB="/opt/libtorch/lib"
+fi
+
+EXTRA_LD="${GMX5X_INSTALL}/lib:${GMX5X_INSTALL}/lib64:${GMX5X_ROOT}/cuda_libs"
+EXTRA_PATH="${GMX5X_INSTALL}/bin:${GMX5X_ROOT}/bin"
+if [[ -n "${PLUMED_PREFIX}" ]]; then
+    EXTRA_LD="${EXTRA_LD}:${PLUMED_PREFIX}/lib"
+    EXTRA_PATH="${EXTRA_PATH}:${PLUMED_PREFIX}/bin"
+    if [[ -z "${PLUMED_KERNEL:-}" && -f "${PLUMED_PREFIX}/lib/libplumedKernel.so" ]]; then
+        export PLUMED_KERNEL="${PLUMED_PREFIX}/lib/libplumedKernel.so"
+    fi
+fi
+if [[ -n "${LIBTORCH_LIB}" ]]; then
+    EXTRA_LD="${EXTRA_LD}:${LIBTORCH_LIB}"
+fi
+
+export LD_LIBRARY_PATH="${EXTRA_LD}:${LD_LIBRARY_PATH:-}"
+export PATH="${EXTRA_PATH}:${PATH}"
 
 MIN_SM=70
-GMX5X_SPME_MAX_RADIUS="${GMX5X_SPME_MAX_RADIUS:-v77_auto}"
-GMX5X_ENGINE_SERIES="${GMX5X_ENGINE_SERIES:-v77}"
+GMX5X_ENGINE_SERIES="${GMX5X_ENGINE_SERIES:-${DEFAULT_SERIES}}"
+GMX5X_SPME_MAX_RADIUS="${GMX5X_SPME_MAX_RADIUS:-${GMX5X_ENGINE_SERIES}_auto}"
 
 log() {
     printf '[gmx5x-hpc %s] %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*" >&2
@@ -71,7 +107,7 @@ probe_gpu() {
     lib_path="$(ls -1 "${GMX5X_INSTALL}"/lib*/libgromacs.so.*.*.* 2>/dev/null | sed -n '1p' || true)"
     lib_sha="$( [[ -n "${lib_path}" ]] && sha256sum "${lib_path}" 2>/dev/null | awk '{print substr($1,1,12)}' || echo unknown )"
     CUR_LIB_SHA="${lib_sha}"
-    log "Engine binary: ${GMX5X_BIN} (gmx=${gmx_sha}, libgromacs=${lib_sha}, GMX5X_NATIVE=${GMX5X_NATIVE:-graph}, min_sm=sm_${MIN_SM})"
+    log "Engine binary: ${GMX5X_BIN} (series=${GMX5X_ENGINE_SERIES}, gmx=${gmx_sha}, libgromacs=${lib_sha}, GMX5X_NATIVE=${GMX5X_NATIVE:-graph}, GMX5X_LOOP=${GMX5X_LOOP:-auto}, PLUMED_KERNEL=${PLUMED_KERNEL:-unset}, min_sm=sm_${MIN_SM})"
     return 0
 }
 
@@ -82,10 +118,17 @@ case "${cmd}" in
     probe)
         probe_gpu
         "${GMX5X_BIN}" --version | sed -n '1,20p'
+        if command -v plumed >/dev/null 2>&1; then
+            plumed --no-mpi info --version 2>/dev/null || plumed --version 2>/dev/null || true
+        fi
         ;;
 
     gmx)
         exec "${GMX5X_BIN}" "$@"
+        ;;
+
+    plumed)
+        exec plumed "$@"
         ;;
 
     swarmcg)
@@ -131,12 +174,14 @@ case "${cmd}" in
             exit 80
         fi
 
-        has_cpi=0; cpi_target=""; has_cpt=0; has_ntmpi=0; has_ntomp=0; has_maxh=0; has_cpo=0
+        has_cpi=0; cpi_target=""; has_cpt=0; has_ntmpi=0; has_ntomp=0; ntomp_val=""; has_maxh=0; has_cpo=0
         has_nb=0; has_bonded=0; has_update=0; has_pme=0; has_tunepme=0
         prev=""
         for a in "${MDRUN_ARGS[@]}"; do
             if [[ "$prev" == "-cpi" ]]; then
                 cpi_target="$a"
+            elif [[ "$prev" == "-ntomp" ]]; then
+                ntomp_val="$a"
             fi
             [[ "$a" == "-cpi" ]] && has_cpi=1
             [[ "$a" == "-cpt" ]] && has_cpt=1
@@ -182,9 +227,9 @@ case "${cmd}" in
             prev_sm="$(awk -F= '$1=="sm"{print $2}' "${meta}" 2>/dev/null || true)"
             prev_lib="$(awk -F= '$1=="libgromacs"{print $2}' "${meta}" 2>/dev/null || true)"
             prev_spme="$(awk -F= '$1=="spme_max_radius"{print $2}' "${meta}" 2>/dev/null || true)"
-            # Hard cross-binary SPME cutoff guard (never bypassed by --allow-arch-mismatch)
+            # Hard cross-binary SPME cutoff / series guard (never bypassed by --allow-arch-mismatch)
             if [[ -z "${prev_spme}" || "${prev_spme}" != "${GMX5X_SPME_MAX_RADIUS}" ]]; then
-                log "FAIL-CLOSED (exit 84): checkpoint '${target}' SPME cutoff mismatch (prev spme_max_radius=${prev_spme:-missing/legacy} vs cur=${GMX5X_SPME_MAX_RADIUS}). Cross-binary SPME resume (e.g. 2.56 nm -> 3.4 nm) is refused."
+                log "FAIL-CLOSED (exit 84): checkpoint '${target}' engine/SPME series mismatch (prev spme_max_radius=${prev_spme:-missing/legacy} vs cur=${GMX5X_SPME_MAX_RADIUS}). Cross-binary resume is refused."
                 exit 84
             fi
             if (( ALLOW_ARCH_MISMATCH == 1 )); then
@@ -195,6 +240,11 @@ case "${cmd}" in
                 exit 81
             fi
         }
+
+        # V79.1 UX fix: auto-sync OMP_NUM_THREADS to user-supplied -ntomp N so '-ntomp 4' alone avoids GROMACS fatal mismatch
+        if (( has_ntomp == 1 )) && [[ "${ntomp_val}" =~ ^[1-9][0-9]*$ ]]; then
+            export OMP_NUM_THREADS="${ntomp_val}"
+        fi
 
         EXTRA=()
         (( has_ntmpi == 0 ))   && EXTRA+=(-ntmpi 1)
@@ -211,7 +261,6 @@ case "${cmd}" in
         fi
         CPT_META="${CPT_FILE}.meta"
         if (( has_cpi == 1 )); then
-            # Explicit -cpi must ALSO pass the exact SM + libgromacs sidecar guard
             local_cpi="${cpi_target:-${CPT_FILE}}"
             [[ -s "${local_cpi}" ]] && verify_cpt_meta "${local_cpi}"
         elif (( AUTO_RESUME == 1 )) && [[ -s "${CPT_FILE}" ]]; then
@@ -230,7 +279,7 @@ case "${cmd}" in
             fi
         fi
 
-        # Record active SM architecture, libgromacs hash, and SPME cutoff stamp beside checkpoint (only after passing guard)
+        # Record active SM architecture, libgromacs hash, and engine series stamp beside checkpoint
         printf 'sm=%s\nlibgromacs=%s\nengine=%s\nspme_max_radius=%s\ngpu=%s\ndriver=%s\nts=%s\n' \
             "${CUR_SM}" "${CUR_LIB_SHA}" "${GMX5X_ENGINE_SERIES}" "${GMX5X_SPME_MAX_RADIUS}" "${CUR_GPU_NAME}" "${CUR_DRIVER}" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "${CPT_META}.tmp" \
             && mv -f "${CPT_META}.tmp" "${CPT_META}"
@@ -264,7 +313,6 @@ case "${cmd}" in
         while true; do
             wait "${CHILD_PID}"
             RC=$?
-            # If wait returned early due to trapped signal (>128), keep waiting for mdrun to finish flushing state.cpt
             if kill -0 "${CHILD_PID}" 2>/dev/null; then
                 continue
             fi
@@ -290,11 +338,12 @@ case "${cmd}" in
 
     *)
         cat <<'EOF'
-gmx5x_hpc_run.sh — Unified Faster Dynamics V77 HPC Container Entrypoint
-  probe                 Verify GPU/SM >= sm_70 (refuses CPU-only slots) and print build info
-  mdrun [opts] -- ...   Run GPU-resident V77 mdrun with single-SIGTERM preemption flush & auto -cpi resume
+gmx5x_hpc_run.sh — Unified Faster Dynamics V79 HPC Container Entrypoint
+  probe                 Verify GPU/SM >= sm_70 (refuses CPU-only slots) and print build + PLUMED info
+  mdrun [opts] -- ...   Run GPU-resident V79 mdrun (-plumed & GMX5X_LOOP supported) with SIGTERM flush & auto -cpi resume
   gmx [args...]         Run any GROMACS tool (grompp, energy, dump, etc.)
-  swarmcg [cmd...]      Run inside the bundled py39 + V77 Swarm-CG environment (no mid-fit -cpi)
+  plumed [args...]      Run bundled PLUMED 2.9.0 CLI (driver, sum_hills, config, etc.)
+  swarmcg [cmd...]      Run inside the bundled py39 + V79 Swarm-CG environment (no mid-fit -cpi)
 EOF
         exit 0
         ;;
