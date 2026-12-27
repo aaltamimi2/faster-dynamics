@@ -202,5 +202,19 @@
    "plumed_WHOLEMOLECULES",
    "plumed_ZDISTANCES"
   ]
+ },
+ "carry": {
+  "_about": "Card runs of V79.2 RC1 count for RC2 (question of 2026-12-27 12:49, NEON's yes before RC2 existed). RC2 mends the end of a repeat in the host code of V79's own loop (ORION). The changed line does the same as before as long as tried_ is 0, and it can only be set after the engine has written the note. A repaired version with other lines, or another candidate, needs a new yes. may_differ: entries of BUILD_MANIFEST.txt that say which build it is; everything else in it has to be the same, and programs have to be there. kernels: the engine's own per architecture, GROMACS's come on top",
+  "by": "NEON, 2026-12-27, before RC2 existed",
+  "from": "4609aae122203d79687c1802303e91f1e7109c898facf9f39b21123f1b364292",
+  "kinds": ["judge", "refusals", "drift", "long", "crowd", "speed", "workflow", "taken", "plumed"],
+  "kinds_without_image": ["census", "mutations"],
+  "note": "the same steps once more, to see whether it comes again",
+  "kernels": 965,
+  "spot": 26,
+  "own_loop": {"part": "h", "cards": ["v100", "sff_ada"]},
+  "source": {"file": "orion_v79_loop.cuh", "old": ["else if (!launchEpoch(step_, n)) return false;", "const int64_t  reached = step_ + begun_;"], "new": ["else if (!launchEpoch(step_, n)) return tried_ = step_ + n, false;", "const int64_t  reached = std::max(step_ + int64_t(begun_), std::exchange(tried_, 0)); // the same steps again, up to the same end: a flag that has a reason comes again in one of them", "int64_t                                tried_     = 0;               // the end of an epoch of steps that run one by one, if a flag has stopped it. step_ is still at its start"]},
+  "may_differ": ["GMX5X_CONTAINER", "CG_V79_2_GIT_COMMIT", "CG_V79_2_LAUNCHER_COMMIT", "BASE_RUNTIME_SIF_SHA256", "BUILD_VENUE", "PATCH_SHA256", "LIBGROMACS_SHA256", "V78_SM89_AUDIT"],
+  "programs": ["BASE_COMMIT", "GMX_BIN_SHA256", "AA_V3_BIN_SHA256", "PLUMED_BIN_SHA256", "PLUMED_KERNEL_SHA256", "PLUMED_PATCH_01_SHA256", "PLUMED_PATCH_02_SHA256", "PLUMED_PATCH_03_SHA256", "LIBTORCH_VERSION", "LAUNCHER_SHA256", "CUDA_TOOLKIT", "CUDA_ARCHES", "FAST_MATH", "GMX_SIMD", "SWARMCG_WRAPPER_SHA256"]
  }
 }

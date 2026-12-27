@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Release gate of CG-V79: reads the receipts of all lanes, calculates every verdict again, and says PASS or FAIL.
 
-    cg_v79_release_qual_gate.py RELEASE --previous LAST_RELEASE [--json OUT]        exit code 0 = PASS, 1 = FAIL, 2 = can't read
+    cg_v79_release_qual_gate.py RELEASE --previous LAST_RELEASE [--carried CANDIDATE] [--json OUT]        exit code 0 = PASS, 1 = FAIL, 2 = can't read
 
 RELEASE is a folder:
     release.json              {"engine": "v79", "patch": FILE, "patch_sha256", "image_sha256", "gmx_sha256", "libgromacs_sha256", "rulings": [...]}
@@ -26,6 +26,13 @@ RELEASE is a folder:
     refusals/*.json           inputs that the engine has to refuse: "tpr_sha256", "exit_code", "reason", "files_written"
     taken/CARD.json           refusals.py take: inputs that the last release refused and this one takes, started with the launcher: "tpr_sha256", "exit_code", "path_end", "facts"
     mutations/*.json          planted errors: {name: {"detected": true}}
+  only if card runs of an earlier candidate count for this image (--carried, rule at the end; carry.py writes these receipts):
+    release.json              "carries": {"image_sha256", "receipts_sha256" = checksum of the candidate's SHA256SUMS.txt}; BUILD_MANIFEST.txt in both folders
+    carry/kernels.json        "from" and "to": {"libgromacs_sha256", "kernels": {architecture: [[checksum, instructions, name], ...]}}
+    notes/*.json              who has the note in the log: "receipts" {KIND/NAME: checksum}, "noted" {KIND/NAME: {case: logs}}, "raw" [{"files", "scanned"}], "logs", "ends", "unnamed",
+                              "stops" {log: {"before", "again", "image_sha256"}}: runs that stop because they have to and are in no receipt
+    proof/CARD.spot.json      the boxes spot:* of judge/CARD.boxes.json with this image: cases with "bits"
+    proof/CARD.PART.json      part PART of LYRA's kit with both images: cases with "bits", "bits_before"
 
 Rules
   - A verdict in a receipt is never believed: value and limit are compared again, and a receipt that disagrees with its own numbers fails.
@@ -58,9 +65,16 @@ Rules
   - V78's loop counts its older lists as a fallback. That is no fault if the engine has chosen them and says so (GMX5X_ROUTE ... code=low-box GMX5X_NB=i16). Without this line it's a silent fallback and fails.
   - If a box was timed again, all rounds of both timings count, by their median. Which boxes are timed again depends on the scatter of either engine, never on who was faster.
   - A failed number may be accepted by a ruling in release.json: {"check": exact name, "by": who, "why": reason}. It stays visible in the verdict.
+  - Card runs of one candidate may count for the next (NEON, 2026-12-27, before RC2 of V79.2 existed; gate_spec.json: carry). The two may only differ in the lines of the host code that the spec names, and these
+    can do something only after the engine has written a certain note into its log. So: (1) every kernel of all six architectures is the same; (2) the patches differ in nothing but those lines, and all other
+    programs have the same checksum; (3) somebody has looked for the note in all logs, and a case that has it ran again with this image, which counts whatever it says (if it has to stop: in the same step, with the same flags); (4) every other case counts as it is, a
+    FAIL like a PASS: if it ran again all the same, both count; (5) on every card the boxes spot:* give the same bits with both images, and on two cards a part that runs in V79's own loop does, too;
+    (6) the verdict names every receipt that comes from the candidate. If one of these fails, the release fails, and no ruling helps: then everything has to run again.
 """
 import argparse
 import collections
+import copy
+import difflib
 import hashlib
 import json
 import math
@@ -165,9 +179,60 @@ def counted_searches(case, box, want):
     return sum(int(path_line(q).get("searches", 0)) for q in case["path_end"])
 
 
+def images(receipt):
+    """All images and libraries that a receipt names."""
+    return {n[k] for _, n in walk(receipt) for k in HASHES if k in n}
+
+
+def places(receipt):
+    """{case: (table, key)}, so that a case can be replaced where it stands, in all known forms of a receipt."""
+    table = next((receipt[k] for k in ("cases", "runs", "rows") if k in receipt), None)
+    if table is None:
+        table = receipt["body"]["items"] if "items" in receipt.get("body", {}) else {k: v for k, v in receipt.items() if isinstance(v, dict) and "checks" in v}
+    return {q["id"]: (table, i) for i, q in enumerate(table)} if isinstance(table, list) else {k: (table, k) for k in table}
+
+
+def closing_lines(tree):
+    return [q for _, n in walk(tree) if "path_end" in n for q in (n["path_end"] if isinstance(n["path_end"], list) else [n["path_end"]]) if q]
+
+
+def loops(case):
+    """How many runs of a case ended in which loop. V78's closing line doesn't name one. Drift rows only have the numbers."""
+    out = collections.Counter(path_line(q).get("loop", "classic") for q in closing_lines(case))
+    out.update(case.get("paths", {}).get("loop", {}))
+    return out
+
+
+def without_own_loop(receipt):
+    """Whether every case says where it ran, and none ran in V79's own loop, the only one that repeats steps."""
+    table = [t[k] for t, k in places(receipt).values()]
+    return bool(table) and all(set(loops(c)) == {"classic"} for c in table)
+
+
+def patched(path):
+    """{file: its lines in the patch}, without the lines that only say where something stands."""
+    lines, out, name = path.read_text(errors="surrogateescape").split("\n"), {}, None
+    for line, after in zip(lines, [*lines[1:], ""]):
+        if line.startswith("--- a/") and after.startswith("+++ b/"):
+            name = after[6:].split("\t")[0]
+            if name in out:
+                raise ValueError(f"{path.name}: {name} is there twice")
+            out[name] = []
+        elif line.startswith("diff "):
+            name = None
+        elif name and not line.startswith(("+++ b/", "@@")):
+            out[name].append(line)
+    return out
+
+
+def manifest(root):
+    return dict(line.split("=", 1) for line in (root / "BUILD_MANIFEST.txt").read_text().splitlines() if "=" in line)
+
+
 class Gate:
-    def __init__(self, new, old, spec, support):
-        self.new, self.old, self.spec = new, old, spec
+    def __init__(self, new, old, spec, support, candidate=None):
+        self.new, self.old, self.spec, self.candidate = new, old, spec, candidate
+        self.loaded, self.noted, self.carried, self.mixed = {}, {}, {}, set()      # receipts by kind; {receipt: {case with the note: logs}}; {receipt of the candidate: cases that ran again}; those with cases of both
         self.release = json.loads((new / "release.json").read_text())
         self.engine = self.release["engine"]
         self.support = support["engines"][self.engine]
@@ -184,7 +249,11 @@ class Gate:
         return bool(ok)
 
     def receipts(self, kind, root=None):
-        root = root or self.new
+        """All receipts of a kind. Without root: those of this release, together with what it carries over from the candidate."""
+        if root is None:
+            if kind not in self.loaded:
+                self.loaded[kind] = self.joined(kind, self.receipts(kind, self.new))
+            return self.loaded[kind]
         out = {}
         for f in sorted((root / kind).glob("*.json")):
             try:
@@ -195,11 +264,13 @@ class Gate:
 
     def image(self, name, receipt):
         """A receipt has to name this image, and no other."""
-        mine = {self.release["image_sha256"], self.release["libgromacs_sha256"]}
+        mine = {self.release["image_sha256"], self.release["libgromacs_sha256"]} if name not in self.carried or name in self.mixed else set()
+        if name in self.carried:                           # joined() has looked at the two parts
+            mine |= {self.before["image_sha256"], self.before["libgromacs_sha256"]}
         if "sifs" in receipt:                              # a timing receipt names several images
             found = {receipt["sifs"].get(self.engine, {}).get("sha256")}
         else:
-            found = {n[k] for _, n in walk(receipt) for k in HASHES if k in n}
+            found = images(receipt)
         return self.tell(f"{name}: image", bool(found) and found <= mine, f"names {sorted(str(f)[:12] for f in found) or 'no image'}, not {self.release['image_sha256'][:12]}")
 
     def chain(self, name, lines, route=None):
@@ -216,6 +287,129 @@ class Gate:
             nodes, edges = int(p.get("graph_nodes", 0)), int(p.get("graph_edges", 0))
             self.tell(f"{name}: path", ok and (nodes == 0 or edges + 1 == nodes),
                       f"flags {p.get('flags')}, fallbacks {p.get('fallbacks')}, card faults {faults}{f' and {more} more in the log' if more != '0' else ''}, serial {p.get('all_serial')}, {nodes} nodes and {edges} edges")
+
+    # what comes from the candidate before
+
+    def joined(self, kind, mine):
+        if not self.candidate or kind not in self.spec["carry"]["kinds"] + self.spec["carry"]["kinds_without_image"]:
+            return mine
+        out = dict(mine)
+        for stem, r in self.receipts(kind, self.candidate).items():
+            name, again = f"{kind}/{stem}", mine.get(stem)
+            if kind in self.spec["carry"]["kinds_without_image"]:                  # what inputs contain, planted errors of the judge: no matter of the image, so all of it counts
+                out[stem if again in (None, r) else f"{stem}.carried"] = r
+                continue
+            self.carried[name] = []
+            if kind == "refusals" or name in self.noted or self.tell(f"carry: {name}: logs", without_own_loop(r), "nobody has looked for the note in the logs of these runs"):
+                out[stem] = self.renewed(name, kind, r, again, self.noted.get(name, {}))
+            else:
+                out[stem] = r
+        if kind == "speed":                                # the candidate's timing counts, whatever a second one would say
+            twice = sorted({k.split(".")[0] for k in mine} & {n.split("/")[1].split(".")[0] for n in self.carried if n.startswith("speed/")})
+            self.tell("carry: speed: timed once", not twice, f"both images were timed on {', '.join(twice)}")
+        return out
+
+    def renewed(self, name, kind, r, again, noted):
+        """A receipt of the candidate, in which the cases with the note are replaced by those of this image. Whatever else ran again counts beside the first result, never instead of it."""
+        r = copy.deepcopy(r)
+        old, new = places(r), places(again) if again else {}
+        if again:
+            self.mixed.add(name)
+            ids = {again["sifs"].get(self.engine, {}).get("sha256")} if "sifs" in again else images(again)
+            self.tell(f"carry: {name}: image of the runs made again", ids and ids <= {self.release["image_sha256"], self.release["libgromacs_sha256"]}, f"names {sorted(str(q)[:12] for q in ids) or 'no image'}")
+        for case in noted:
+            if self.tell(f"carry: {name}/{case}: known", case in old, "the note was found in a run that this receipt doesn't have") and \
+                    self.tell(f"carry: {name}/{case}: ran again", case in new, "its log has the note, and there is no run with this image"):
+                table, key = old[case]
+                table[key] = new[case][0][new[case][1]]
+                self.carried[name].append(case)
+        for case in sorted(set(new) - set(noted)):
+            value, table = new[case][0][new[case][1]], next(iter(old.values()))[0]
+            label = f"{case} (again)" if case in old else case
+            if isinstance(table, list):
+                table.append({**value, "id": label})
+            else:
+                table[label] = value
+        return r
+
+    def carry(self):
+        """The six conditions under which card runs of the candidate count for this image. None of them can be ruled away."""
+        says, want = self.release.get("carries"), self.spec.get("carry", {})
+        if not says and not self.candidate:
+            return
+        if not self.tell("carry: both folders", says and self.candidate and want, "release.json has to say it (carries), --carried has to name the folder, and gate_spec.json has to allow it"):
+            self.candidate = None
+            return
+        root = self.candidate
+        self.before = b = json.loads((root / "release.json").read_text())
+        self.tell("carry: allowed for this image", want["from"] == b["image_sha256"] == says.get("image_sha256") != self.release["image_sha256"] and b["engine"] == self.engine, f"{b['image_sha256'][:12]}, the rule is for {want['from'][:12]}")
+        sums = root / "SHA256SUMS.txt"
+        listed = {n: h for h, n in (line.split(None, 1) for line in sums.read_text().splitlines() if line.strip())}
+        self.tell("carry: receipts as they were", sha256(sums) == says.get("receipts_sha256"), "another list of receipts than the one in release.json")
+        there = {str(f.relative_to(root)): sha256(f) for f in root.glob("*/*.json")}
+        self.tell("carry: every receipt of the candidate", there == listed, f"changed, missing or not listed: {', '.join(sorted(n for n in {*there, *listed} if there.get(n) != listed.get(n))[:6])}")
+
+        lists = json.loads((self.new / "carry/kernels.json").read_text()) if (self.new / "carry/kernels.json").is_file() else {"from": {}, "to": {}}            # 1: the machine code
+        for side, r in (("from", b), ("to", self.release)):
+            self.tell(f"carry: kernels {side}: library", lists[side].get("libgromacs_sha256") == r["libgromacs_sha256"], "no list of kernels, or of another library")
+        for arch in self.spec["compiler"]["arches"]:
+            one, two = (sorted(map(tuple, lists[side].get("kernels", {}).get(arch, []))) for side in ("from", "to"))
+            other = sorted({k[-1] for k in set(one) ^ set(two)})
+            self.tell(f"carry: kernels {arch}", len(one) >= want["kernels"] and one == two, f"{len(one)} and {len(two)} kernels, at least {want['kernels']} expected; different: {', '.join(other[:4]) or 'none'}")
+
+        files = [patched(q / r["patch"]) for q, r in ((root, b), (self.new, self.release))]                                                                     # 2: the source and the other programs
+        self.tell("carry: patch of the candidate", sha256(root / b["patch"]) == b["patch_sha256"], "another file than in its release.json")
+        other = sorted(n for n in {*files[0], *files[1]} if files[0].get(n) != files[1].get(n))
+        self.tell("carry: source files", [n.rsplit("/", 1)[-1] for n in other] == [want["source"]["file"]], f"different: {', '.join(other[:6]) or 'none'}, allowed: {want['source']['file']}")
+        lines = [q for n in other for q in difflib.unified_diff(files[0].get(n, []), files[1].get(n, []), n=0, lineterm="") if not q.startswith(("--- ", "+++ ", "@@"))]
+        gone, came = ([q[1:].lstrip("+").strip() for q in lines if q[0] == sign] for sign in "-+")
+        self.tell("carry: source lines", gone == want["source"]["old"] and came == want["source"]["new"], f"{len(gone)} lines gone, {len(came)} new; the rule knows {len(want['source']['old'])} and {len(want['source']['new'])}, word by word")
+        for q, r in ((root, b), (self.new, self.release)):
+            m = manifest(q)
+            self.tell(f"carry: manifest of {r['image_sha256'][:12]}", (m.get("PATCH_SHA256"), m.get("LIBGROMACS_SHA256"), m.get("GMX_BIN_SHA256")) == (r["patch_sha256"], r["libgromacs_sha256"], r["gmx_sha256"]), "says something else than release.json")
+        one, two = manifest(root), manifest(self.new)
+        other = sorted(k for k in {*one, *two} - set(want["may_differ"]) if one.get(k) != two.get(k))
+        missing = sorted(set(want["programs"]) - {k for k in one if one[k]})
+        self.tell("carry: other programs", not other and not missing, f"different: {', '.join(other) or 'none'}; not named: {', '.join(missing) or 'none'}")
+
+        seen = {}                                                                                                                                              # 3: who has the note
+        for k, r in self.receipts("notes", self.new).items():
+            names, raw = r.get("receipts", {}), r.get("raw", [])
+            whole = raw and all(q.get("files", 0) == q.get("scanned") > 0 for q in raw)
+            self.tell(f"carry: notes/{k}: all logs", whole and r.get("note") == want["note"] and not r.get("unnamed") and set(r.get("noted", {})) <= set(names),
+                      f"files and those read: {[(q.get('files'), q.get('scanned')) for q in raw]}; runs with the note that belong to no case: {r.get('unnamed')}")
+            for n, h in names.items():
+                self.tell(f"carry: notes/{k}: {n}", listed.get(n + ".json") == h and n not in seen, "the logs belong to another receipt, or two lists name it")
+                seen[n] = k
+                self.noted[n] = r.get("noted", {}).get(n, {})
+            for log, c in r.get("stops", {}).items():
+                known = any("-".join(log.removeprefix("./").split("/")[:-1]) in places(json.loads((root / f"{n}.json").read_text())) for n in names if (root / f"{n}.json").is_file())
+                self.tell(f"carry: notes/{k}: stop of {log}", not known and c.get("image_sha256") == self.release["image_sha256"] and c.get("before") == c.get("again") and
+                          re.fullmatch(r"GMX5X_V79 STOP step=\d+ failure_flags=0x0*[1-9a-f][0-9a-f]*", str(c.get("before"))), f"{c.get('before')}; again: {c.get('again')}; its receipt {'has' if known else 'does not have'} it")
+            ends = sum(sum(loops(t[c]).values()) for n in names if (root / f"{n}.json").is_file() for t, c in places(json.loads((root / f"{n}.json").read_text())).values())
+            self.tell(f"carry: notes/{k}: as many runs as in the receipts", r.get("logs", 0) > 0 and r.get("ends", 0) >= ends, f"{r.get('ends')} logs with a closing line, the receipts have {ends}")
+
+        proof = self.receipts("proof", self.new)                                                                                                               # 5: the same bits
+        for card in self.spec["cards"]:
+            r, was = proof.get(f"{card}.spot", {}), self.receipts("judge", root).get(f"{card}.boxes", {"cases": {}})["cases"]
+            one, two = ({n: c.get("bits") for n, c in q.items() if n.startswith("spot:")} for q in (was, r.get("cases", {})))
+            self.tell(f"carry: proof/{card}.spot: image", images(r) and images(r) <= {self.release["image_sha256"], self.release["libgromacs_sha256"]}, "none, or of another image")
+            self.tell(f"carry: proof/{card}.spot: same bits", len(one) == want["spot"] and all(one.values()) and one == two, f"{sum(bool(h) and two.get(n) == h for n, h in one.items())} of {want['spot']} boxes")
+        for card in want["own_loop"]["cards"]:
+            part = want["own_loop"]["part"]
+            r, was = proof.get(f"{card}.{part}", {}), self.receipts("judge", root).get(f"{card}.{part}.lyra", {"cases": {}})["cases"]
+            runs, need = r.get("cases", {}), {n for n, c in was.items() if not must_be_refused(c)}
+            self.tell(f"carry: proof/{card}.{part}: images", (r.get("image_sha256"), r.get("before_image_sha256")) == (self.release["image_sha256"], b["image_sha256"]), "none, or of other images")
+            good = {n for n, c in runs.items() if c.get("bits") and c["bits"] == c.get("bits_before") and path_line(c.get("path_end")).get("loop") == "universal"}
+            self.tell(f"carry: proof/{card}.{part}: same bits", need and need | set(runs) == good, f"{len(good)} of {len(need | set(runs))} runs, in V79's own loop: not {', '.join(sorted((need | set(runs)) - good)[:4]) or 'any'}")
+
+    def tell_carried(self):                                                                                                                                    # 6: nothing of this is hidden
+        if self.carried:
+            again = sum(map(len, self.carried.values()))
+            self.lines.append(f"CARRIED    {len(self.carried)} receipts are from runs with the image {self.before['image_sha256'][:12]} (libgromacs {self.before['libgromacs_sha256'][:12]}), which has the same kernels as "
+                              f"{self.release['image_sha256'][:12]} (libgromacs {self.release['libgromacs_sha256'][:12]}); {again} cases of them ran again. Rule: {self.spec['carry']['by']}")
+            for name, cases_again in sorted(self.carried.items()):
+                self.lines.append(f"CARRIED    {name}" + (f", again with this image: {', '.join(cases_again)}" if cases_again else ""))
 
     # the parts
 
@@ -607,7 +801,7 @@ class Gate:
         self.lines.append(f"coverage   {done} of {len(self.support['accept'])} features judged on {need} or more cards, {len(self.refused & set(refuse))} of {len(refuse)} refusals tested")
 
     def run(self):
-        for part in (self.provenance, self.compiler, self.judge, self.drift, self.long_runs, self.crowd, self.speed, self.workflow, self.taken, self.plumed, self.refusals, self.mutations, self.coverage, self.refused_before):
+        for part in (self.provenance, self.carry, self.compiler, self.judge, self.drift, self.long_runs, self.crowd, self.speed, self.workflow, self.taken, self.plumed, self.refusals, self.mutations, self.coverage, self.refused_before, self.tell_carried):
             part()
         rulings, open_, ruled = {r["check"]: r for r in self.release.get("rulings", [])}, [], []
         for name, why in self.bad:
@@ -621,13 +815,14 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("release", type=pathlib.Path)
     ap.add_argument("--previous", type=pathlib.Path, help="folder of the last release in the same form")
+    ap.add_argument("--carried", type=pathlib.Path, help="folder of the candidate whose card runs count for this image, too")
     ap.add_argument("--spec", type=pathlib.Path, default=HERE / "gate_spec.json")
     ap.add_argument("--support", type=pathlib.Path, default=HERE / "support.json")
     ap.add_argument("--json", type=pathlib.Path)
     ap.add_argument("--all", action="store_true", help="print every failed check, not the first 40")
     a = ap.parse_args(argv)
     try:
-        g = Gate(a.release, a.previous, json.loads(a.spec.read_text()), json.loads(a.support.read_text()))
+        g = Gate(a.release, a.previous, json.loads(a.spec.read_text()), json.loads(a.support.read_text()), a.carried)
         open_, ruled = g.run()
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
         print(f"RELEASE_QUAL_GATE_ERROR {type(e).__name__}: {e}", file=sys.stderr)
@@ -644,7 +839,7 @@ def main(argv=None):
     verdict = f"{'FAIL' if open_ else 'PASS'} {g.engine} {g.release['image_sha256'][:12]}: {g.good} checks passed, {len(open_)} failed, {len(ruled)} accepted by a ruling; rules {sha256(a.spec)[:8]} {sha256(a.support)[:8]}"
     print(f"RELEASE_QUAL_GATE_{verdict}")
     if a.json:
-        a.json.write_text(json.dumps({"verdict": verdict, "summary": g.lines, "failed": [x[:2] for x in open_], "ruled": [(n, w, r["by"], r["why"]) for n, w, r in ruled]}, indent=1) + "\n")
+        a.json.write_text(json.dumps({"verdict": verdict, "summary": g.lines, "failed": [x[:2] for x in open_], "carried": g.carried, "ruled": [(n, w, r["by"], r["why"]) for n, w, r in ruled]}, indent=1) + "\n")
     return 1 if open_ else 0
 
 
