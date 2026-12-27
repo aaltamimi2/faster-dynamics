@@ -270,6 +270,13 @@ def _inputrec(b, ver):
         raise TprError("QM/MM is not supported")
     r.tree = _tree(b)
     r.tree_internal = _tree(b)
+    if r.deform.any():
+        r.extras.append("deform")
+    if r.cos_accel:
+        r.extras.append("cos-acceleration")
+    for name, m in r.tree.get("applied-forces", {}).items():       # forces from modules of GROMACS. One that this judge doesn't know stops it, too
+        if any(k["E0"] for k in m.values()) if name == "electric-field" else m.get("active", True):
+            r.extras.append(name)
     if ver >= 139:
         o = r.tree.get("output-control", {})
         out = {k: o[k] for k in ("nstcalcenergy", "nstlog", "nstxout", "nstvout", "nstfout", "nstenergy", "nstxout-compressed", "x-compression-precision") if k in o}

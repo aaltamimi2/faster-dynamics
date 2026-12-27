@@ -452,7 +452,10 @@ def _moduli(K, p):
     lib().aa3_spline_nodes(_i(p), _p(m, _d))
     k = np.arange(K)
     s = sum(m[j + 1] * np.exp(2j * math.pi * k * j / K) for j in range(p - 1))
-    return np.abs(s) ** 2
+    s = np.abs(s) ** 2
+    if p % 2 and K % 2 == 0:                                       # zero there for an odd order; GROMACS (make_dft_mod) takes the mean of the neighbours
+        s[K // 2] = 0.5 * (s[K // 2 - 1] + s[K // 2 + 1])
+    return s
 
 
 def mesh(S, x, L, P, F):
