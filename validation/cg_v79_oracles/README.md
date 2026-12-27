@@ -36,6 +36,7 @@ python3 -B handover.py OUT KIT PROGRAM              # needs GMX and PROGRAM on t
 NumPy, SciPy and g++ are needed. One thread and about 200 MB are enough for 3,500 beads. `BEAD_ROOM=4400` lets each run of `selftest.py` and `suite.py judge` wait until 4,400 MB of memory are free, and for boxes above about 700,000 beads accordingly more (the judge needs 1.4 kB for each bead).
 
 `IMAGE=SHA256` in front of `run.sh` names the container in the receipts, `LAUNCHER=.../gmx5x_hpc_run.sh` starts the runs that get a SIGTERM with that script (it has to return 99 and go on by itself).
+From V79.2 on that script hands an input that V79 refuses to GROMACS's own code, and that run ends with 99, too. So `run.sh` sets `GMX5X_REQUIRE_NATIVE=1`. Kits packed before 27 December 2026 (a to h) don't: set it outside for them.
 One of them is `umbrella`, an ordinary window of umbrella sampling: with `-deffnm` alone GROMACS refuses to append to the files of the pulling, so the launcher has to name them (it does since 26 December 2026).
 `suite.py receipt OUT CARD FOLDER` writes the receipts for `cg_v79_release_qual_gate.py`: every check with its value and its limit. If a card has more than one kit, each gets a name of its own (`a4500.a`, `a4500.b_2`): the gate reads the card before the first dot, and an existing file is never replaced. `suite.py judge OUT KIT --like OTHER` takes over the verdict of
 another card for every run whose files have the same bits.

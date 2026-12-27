@@ -106,6 +106,7 @@ if [ "${J:-1}" -gt 1 ]; then
   [ "$all" -gt 0 ] || REFUSED=only bash "$K/run.sh" "$P"; exit
 fi
 unset GMX5X_NATIVE GMX5X_LOOP                                       # these runs set them themselves; LOOP=... for GMX5X_LOOP
+export GMX5X_REQUIRE_NATIVE=1                                       # from V79.2 on LAUNCHER hands what V79 refuses to GROMACS's own code; here it has to stop
 case "$(basename "$P")" in
   gmx*) G=1; X=("$P" mdrun -ntmpi 1 -ntomp "${T:-1}" -pin off -bonded cpu -update cpu -pme cpu -notunepme); "$P" --version 2> /dev/null | grep -q "^GPU support: *disabled" || X+=(-nb gpu)
     export CUDA_DISABLE_PTX_JIT=1 GMX5X_NATIVE=graph GMX5X_LOOP=${LOOP:-auto} GMX5X_FULL=1 GMX_DD_SINGLE_RANK=0 OMP_NUM_THREADS=${T:-1};;

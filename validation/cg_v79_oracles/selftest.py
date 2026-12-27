@@ -1204,6 +1204,31 @@ def asked(have, work):
         shutil.rmtree(work)
 
 
+def native_only(have, work):
+    """From V79.2 on the launcher hands an input that V79 refuses to GROMACS's own code, unless GMX5X_REQUIRE_NATIVE=1. run.sh has to set that for the launcher, whatever somebody has set outside."""
+    work = work / "trial_native"
+    shutil.rmtree(work, ignore_errors=True)
+    (work / "in/one").mkdir(parents=True)
+    shutil.copyfile(have["plain"] / "run.tpr", work / "in/one/run.tpr")
+    (work / "gmx").write_text('#!/bin/bash\n[ "$1" = --version ] && echo "GPU support: disabled"\nexit 1\n')
+    (work / "launcher.sh").write_text('#!/bin/bash\necho "$1 require=${GMX5X_REQUIRE_NATIVE-none}"\necho "GMX5X_PATH " >> run.log\ntrap "exit 99" TERM\nfor i in $(seq 100); do sleep 0.1; done\n')
+    try:
+        with contextlib.redirect_stdout(None):
+            suite.prepare(work / "kit", work / "in", ["one"])
+        for k in ("long", "after"):
+            shutil.copyfile(have["plain"] / "run.tpr", work / f"kit/cases/one/{k}.tpr")
+        for outside in ({}, {"GMX5X_REQUIRE_NATIVE": "0"}):
+            env = {**{k: v for k, v in os.environ.items() if k not in ("RUNS", "GMX5X_REQUIRE_NATIVE")}, **outside, "O": str(work / "out"), "LAUNCHER": str(work / "launcher.sh"), "S": "0"}
+            subprocess.run(["bash", str(work / "kit/run.sh"), str(work / "gmx"), "one"], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+            said = [(work / "out/one/signal" / k / "out.txt").read_text().split("\n")[-2 if k else 0] for k in ("", "again")]
+            ends = [w for w in (work / "out/runs.txt").read_text().split("\n") if " signal-1 " in w or " signal-again " in w][-2:]
+            if said != ["mdrun require=1"] * 2 or not all(w.endswith("exit 99 want 99") for w in ends):
+                return False, f"with {outside or 'nothing'} from outside: {said}, {ends}"
+        return True, "the launcher gets GMX5X_REQUIRE_NATIVE=1"
+    finally:
+        shutil.rmtree(work)
+
+
 def turned_away(work):
     """Runs with an input that has to be refused: which ones does suite.refusal() take for a refusal? Yields (what is wrong or None, taken?, text)."""
     reason, path = "GMX5X_START_REFUSED before any output: interaction: molecule A has Morse bonds (3)\n", "Reading file /kit/refused/one.tpr, VERSION 2028.0-dev (single precision)\n"
@@ -1327,6 +1352,9 @@ def main():
             right, text = asked(have, Path(a[0]))
             good, bad = good + right, bad + (not right)
             print(f"{'ok  ' if right else 'BAD '} random switches for a system, and for no other: " + ("PASS" if right else text), flush=True)
+            right, text = native_only(have, Path(a[0]))
+            good, bad = good + right, bad + (not right)
+            print(f"{'ok  ' if right else 'BAD '} the launcher may not hand a run to GROMACS's own code: " + ("PASS" if right else text), flush=True)
             for wrong, fine, text in turned_away(a[0]):
                 right = fine == (wrong is None)
                 good, bad = good + right, bad + (not right)
