@@ -173,6 +173,7 @@ class Stepper:
         self.gm = np.bincount(S["com"], weights=self.m, minlength=self.ngc + 1)[: self.ngc]
         self.compress, self.pref = np.diag(r.compress), np.diag(r.ref_p)
         self.group = None
+        self.single = False                                                            # the barostat's factors in single precision, as GROMACS and most programs keep them
 
     # ---- which steps do what
     def t_step(self, s):
@@ -303,6 +304,7 @@ class Stepper:
         out["mu"], out["work"] = np.ones(3), 0.0
         if self.p_step(s):
             mu = self.mu(s, out["p"], V)
+            mu = mu.astype(np.float32).astype(float) if self.single else mu
             out["work"] = -2.0 * float(((mu - 1.0) * np.diag(out["fvir"] + cvir)).sum())
             xc, vc, L = xc * mu, vc / mu, L * mu
             out["mu"] = mu

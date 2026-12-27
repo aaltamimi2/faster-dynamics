@@ -46,6 +46,7 @@ struct Options
     int         nPme = 0;
     bool        resetHalfway = false, graphs = true, keepPlan = false;
     float       room = 1.0f; // AaEngine::listRoom
+    double      shrink = 0.0; // AaEngine::shrink
     std::string why; // a second attempt: what happened to the first
 };
 
@@ -160,9 +161,9 @@ public:
                 std::vector<float> some;
                 some.reserve(3 * picked_.size());
                 for (int32_t k : picked_) some.insert(some.end(), a.x.begin() + 3 * ptrdiff_t(k), a.x.begin() + 3 * ptrdiff_t(k) + 3);
-                xtc_->writeFrame(step, float(t), a.box[0], a.box[1], a.box[2], picked_.empty() ? a.x.data() : some.data());
+                xtc_->writeFrame(step, float(t), AaBoxRows(a).v, picked_.empty() ? a.x.data() : some.data());
             }
-            if (x || v || f) trr_->writeFrameRect(step, t, a.box, atoms_, x ? a.x.data() : nullptr, v ? a.v.data() : nullptr, f ? a.f.data() : nullptr);
+            if (x || v || f) trr_->writeFrame(step, t, AaBoxRows(a).v, atoms_, x ? a.x.data() : nullptr, v ? a.v.data() : nullptr, f ? a.f.data() : nullptr);
         });
         return f;
     }
@@ -247,8 +248,13 @@ static int simulate(Options o)
     md.capture   = o.graphs;
     md.followBox = !o.keepPlan;
     md.listRoom  = o.room;
+    md.shrink    = o.shrink;
     md.allocate(s, card, Trajectories::periods(s.run), resuming ? &from.coupling : nullptr);
     md.start();
+    auto tellSmallBox = [&, told = false]() mutable {
+        if (told || md.smallBox().empty()) return;
+        log("note: %s\n", md.smallBox().c_str()), told = true;
+    };
     if (md.listRoom > o.room) s.notes.push_back("a pair list was full right after planning; all of them have " + std::to_string(md.listRoom / o.room) + " times the planned room now");
     {
         cudaDeviceProp p{};
@@ -257,10 +263,12 @@ static int simulate(Options o)
         log("AA-v3, %s: %s\n", (o.tpr.empty() ? o.files.top : o.tpr).c_str(), raw.title.c_str());
         log("%zu sites: %d solute atoms and %d waters with %d sites; box %.4f x %.4f x %.4f nm\n", s.inputAtom.size(), s.nSolute, s.nWaters, s.water.sites, double(s.box.box.x),
             double(s.box.box.y), double(s.box.box.z));
+        if (s.tilt.any()) log("tilted box: b leans over by %.4f a, c by %.4f a and %.4f b\n", double(s.tilt.xy), double(s.tilt.xz), double(s.tilt.yz));
         log("cutoff %.3f nm%s, PME mesh %d x %d x %d every %d step(s), time step %g ps, %s, %s\n", double(s.params.rc), s.params.useForceSwitch ? " (force switch)" : "", s.params.pmeNx,
             s.params.pmeNy, s.params.pmeNz, r.nPme, r.dt, r.constraintKind == kNoConstraints ? "no constraints" : r.constraintKind == kHBonds ? "constraints on hydrogen bonds" : "constraints on all bonds",
             !r.pressureCoupling ? "constant volume" : r.semiIsotropic ? "semi-isotropic C-rescale" : "isotropic C-rescale");
         for (const std::string& note : s.notes) log("note: %s\n", note.c_str());
+        tellSmallBox();
         if (s.nFourier > 0 && size_t(s.nFourier) < s.ryckaerts.size()) log("note: the energy term Ryckaert-Bell. includes %d Fourier dihedrals (type 5)\n", s.nFourier);
         log("%s, sm_%d, %d SMs, %zu MB; prepared in %.1f s\n", p.name, card.arch, card.sms, md.deviceBytes() >> 20, secondsSince(started));
         log("steps %lld to %lld%s\n", static_cast<long long>(first), static_cast<long long>(last), resuming ? ", from a checkpoint" : "");
@@ -311,6 +319,7 @@ static int simulate(Options o)
         earlier += warnings, warnings = 0;
         md.planAnew(s, step);
         log("note: new pair lists at step %lld for a box of %.4f x %.4f x %.4f nm\n", static_cast<long long>(step), double(s.box.box.x), double(s.box.box.y), double(s.box.box.z));
+        tellSmallBox();
     };
     // Where the host has something to do next: a frame, the end, or a look at clock, signals and flags.
     const auto nextStop = [&](int64_t step) {
@@ -395,13 +404,15 @@ int main(int argc, char** argv)
             catch (const AaStop& e)
             {
                 // A list overflows when some place has become much denser than at the start. The last checkpoint and lists planned for it get over that, once for
-                // every checkpoint, and then with more room. A system that has blown up ends the run.
+                // every checkpoint, and then with more room, or with room for a smaller box: 3 %, 6 % and 12 %. A system that has blown up ends the run.
                 if (!e.newListsHelp()) throw;
-                if (g_saved <= before && (o.room *= 1.5f) > 3.5f) throw; // no new checkpoint since the last time: more room, three times
+                const bool smaller = (e.flags & kFlagBoxTooSmall) != 0;
+                if (g_saved <= before && (smaller ? e.smallBox || (o.shrink = std::max(0.03, 2.0 * o.shrink)) > 0.13 : (o.room *= 1.5f) > 3.5f)) throw; // no new checkpoint
                 before     = g_saved;
                 o.keepPlan = false; // the box has to be followed now
                 if (g_saved >= 0) o.cpi = o.name + ".aacpt";
-                o.why = std::string(e.what()) + (o.cpi.empty() ? ". Beginning again with larger pair lists." : ". Going on from the last checkpoint with new pair lists.");
+                o.why = std::string(e.what()) + (o.cpi.empty() ? smaller ? ". Beginning again with lists for a smaller box." : ". Beginning again with larger pair lists."
+                                                                 : ". Going on from the last checkpoint with new pair lists.");
             }
         }
     }

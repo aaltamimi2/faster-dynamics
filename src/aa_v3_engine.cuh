@@ -327,7 +327,8 @@ void aaForAtoms(System& s, F&& f)
 class AaStartConstraints
 {
 public:
-    explicit AaStartConstraints(const AaSystem& s) : box_{ double(s.box.box.x), double(s.box.box.y), double(s.box.box.z) }
+    explicit AaStartConstraints(const AaSystem& s) :
+        box_{ double(s.box.box.x), double(s.box.box.y), double(s.box.box.z) }, tilt_{ double(s.tilt.xy), double(s.tilt.xz), double(s.tilt.yz) }
     {
         aaForAtoms(s, [&](const float4&, const float4&, double mass, int, int, size_t) { w_.push_back(1.0 / mass); });
         for (const AaConstraint& c : s.constraints) pins_.push_back({ size_t(c.i), size_t(c.j), double(c.r0) });
@@ -346,11 +347,9 @@ public:
             for (const Pin& p : pins_)
             {
                 double b[3], r[3], rr = 0.0, rb = 0.0;
-                for (size_t d = 0; d < 3; ++d)
-                {
-                    b[d] = near(ref[3 * p.i + d] - ref[3 * p.j + d], d), r[d] = near(x[3 * p.i + d] - x[3 * p.j + d], d);
-                    rr += r[d] * r[d], rb += r[d] * b[d];
-                }
+                for (size_t d = 0; d < 3; ++d) b[d] = ref[3 * p.i + d] - ref[3 * p.j + d], r[d] = x[3 * p.i + d] - x[3 * p.j + d];
+                near(b), near(r);
+                for (size_t d = 0; d < 3; ++d) rr += r[d] * r[d], rb += r[d] * b[d];
                 const double off = p.length * p.length - rr;
                 worst            = std::max(worst, std::abs(off) / (p.length * p.length));
                 if (!(rb > 0.1 * p.length * p.length)) throw std::runtime_error("the start configuration can't be constrained: atoms " + std::to_string(p.i) + " and " + std::to_string(p.j));
@@ -368,9 +367,16 @@ private:
         size_t i, j;
         double length;
     };
-    double near(double v, size_t d) const { return v - box_[d] * std::rint(v / box_[d]); }
+    void near(double (&v)[3]) const
+    {
+        const double z = std::rint(v[2] / box_[2]);
+        v[2] -= z * box_[2], v[1] -= z * (tilt_[2] * box_[1]), v[0] -= z * (tilt_[1] * box_[0]);
+        const double y = std::rint(v[1] / box_[1]);
+        v[1] -= y * box_[1], v[0] -= y * (tilt_[0] * box_[0]);
+        v[0] -= box_[0] * std::rint(v[0] / box_[0]);
+    }
 
-    double              box_[3];
+    double              box_[3], tilt_[3];
     std::vector<double> w_;
     std::vector<Pin>    pins_;
 };
@@ -429,6 +435,7 @@ struct AaFrame
 {
     int64_t            step = 0;
     float              box[3] = {};
+    AaTilt             tilt;
     std::vector<float> x, v, f; // [3 * atoms]; v and f only if asked for
 };
 
@@ -513,10 +520,11 @@ struct AaVirialKernel<Pairs, std::void_t<decltype(Pairs::virialKernel)>> : std::
 // A kernel has raised a flag
 struct AaStop : std::runtime_error
 {
-    AaStop(int f, const std::string& what) : std::runtime_error(what), flags(f) {}
+    AaStop(int f, const std::string& what, bool small = false) : std::runtime_error(what), flags(f), smallBox(small) {}
     // A buffer that was planned for the start of the run is too small now, and nothing else is wrong. New lists for a state from before help.
     bool newListsHelp() const { return (flags & (kFlagListOverflow | kFlagBoxTooSmall | kFlagCellOverflow | kFlagSoluteList)) && !(flags & kFlagNonFinite); }
     int  flags;
+    bool smallBox; // the lists had all the room that the box has, so it would stop again
 };
 
 // Pairs: ATLAS. Bonded and Update: KIRA. Mesh and Coupling: SOLIS. The calls are listed in .work/aa_v3/shared/engine_hooks.md.
@@ -539,6 +547,7 @@ public:
     bool   capture   = true;  // false: no graphs, every launch on its own (for tests)
     bool   followBox = false; // true: run() comes back early when boxMoved(), and the caller goes on with planAnew()
     float  listRoom  = 1.0f;  // times the room that the pair lists get beyond what the planner has counted; for the next allocate()
+    double shrink    = 0.0;   // by this share the edges may get shorter before the lists no longer fit, see AaNbChoice; for the next allocate(), too
 
     static constexpr bool virialKernel = AaVirialKernel<Pairs>::value;
 
@@ -600,8 +609,9 @@ public:
         d_records_ = zeros<int64_t>(1);
 
         const AaBondedPlan plan = aaPlanBonded(s);
-        pairs.want.room = listRoom;
+        pairs.want.room = listRoom, pairs.want.shrink = shrink;
         pairs.allocate(s, card);
+        shortest_ = float(1.0 - std::max(0.002, std::min(0.01, 0.5 * pairs.mayShrink())));
         bonded.allocate(plan, 16 * std::max(1, card.sms));
         bondedBytes_ = aaBondedDeviceBytes(plan);
         update.allocate(s, card);
@@ -642,8 +652,8 @@ public:
         }
     }
 
-    // The buffers of the lists are planned for the box at the start, with room for a density about 15 % higher, and a small box may lose 1.5 % of an edge before
-    // the bricks no longer fit it. True as soon as an edge is 1 % shorter or 5 % longer than it was then; seen kAhead segments late.
+    // The buffers of the lists are planned for the box at the start, with room for a density about 15 % higher, and a small box may lose 1.5 % of an edge or less
+    // before the bricks no longer fit it (AaPairForces::mayShrink). True as soon as an edge is 1 % or half of that shorter, or 5 % longer; seen kAhead segments late.
     bool boxMoved() const { return boxMoved_; }
 
     // Plans everything anew for the state in front of `step` and goes on from there, like a restart from a checkpoint. Records and frames have to be fetched
@@ -741,7 +751,7 @@ public:
         };
         f.step = h.step;
         const AaBoxState& b = *static_cast<const AaBoxState*>(h.box.p);
-        f.box[0] = b.box.x, f.box[1] = b.box.y, f.box[2] = b.box.z;
+        f.box[0] = b.box.x, f.box[1] = b.box.y, f.box[2] = b.box.z, f.tilt = sys_->tilt;
         put(h.x, AaFrameKind::Positions, f.x);
         if (h.withV) put(h.v, AaFrameKind::Velocities, f.v);
         if (h.withF)
@@ -812,7 +822,7 @@ public:
     }
 
     // Stops the run if a kernel has raised a flag. LINCS warnings only count; a constraint that is really off raises kFlagConstraint.
-    static void stopOn(int flags)
+    void stopOn(int flags) const
     {
         if (flags == 0) return;
         static const struct
@@ -838,7 +848,24 @@ public:
         {
             if (flags & n.bit) m += between + n.text, between = "; ";
         }
-        throw AaStop(flags, m);
+        const std::string small = (flags & (kFlagBoxTooSmall | kFlagListStale)) && !(flags & kFlagNonFinite) ? smallBox() : "";
+        throw AaStop(flags, small.empty() ? m : m + "; " + small, !small.empty());
+    }
+    // What the user has to know about a box that is hardly large enough for the lists; empty if it is
+    std::string smallBox() const
+    {
+        const float3 b    = sys_->box.box;
+        const double edge = double(std::min(b.x, std::min(b.y, b.z)));
+        const char*  name = sys_->tilt.any() ? "the smallest of ax, by and cz" : "the shortest edge of the box";
+        char         text[320];
+        if (pairs.edgeWanted() > 0.0f)
+            std::snprintf(text, sizeof(text), "%s, %.3f nm, leaves hardly any room for the pair lists. With this cutoff and time step it should be at least %.3f nm, otherwise the run can stop",
+                          name, edge, double(pairs.edgeWanted()));
+        else if (sys_->run.pressureCoupling && shrink > pairs.mayShrink()) // it asked for more than there is: the next attempt would get the same lists
+            std::snprintf(text, sizeof(text), "%s, %.3f nm, leaves room for lists that last until it is %.1f %% shorter, not more. If the box shrinks faster than that, begin with a denser one or a larger tau-p",
+                          name, edge, 100.0 * pairs.mayShrink());
+        else return "";
+        return text;
     }
 
     // ------------------------------------------------------------------------------------------ the launches, called by aaRunStep
@@ -850,11 +877,11 @@ public:
     {
         AaStepV3 q = k;
         q.energies = k.energies && !(k.virial && virialKernel);
-        pairs.enqueueForces(q, stream_, mesh.phases(meshIsInside(k), d_box_, d_acc_, pairs.view().nBricks, card_.sms * pairs.bricksPerSm()));
+        mesh.phases(meshIsInside(k), d_box_, d_acc_, pairs.view().nBricks, card_.sms * pairs.bricksPerSm(), [&](const auto& guest) { pairs.enqueueForces(q, stream_, guest); });
     }
     void launchBonded(const AaStepV3& k)
     {
-        if (k.mesh) bonded.enqueue(S_, d_box_, k.energies, d_acc_, stream_, mesh.locate(W_, S_, d_box_));
+        if (k.mesh) mesh.locate(W_, S_, d_box_, [&](const auto& guest) { bonded.enqueue(S_, d_box_, k.energies, d_acc_, stream_, guest); });
         else bonded.enqueue(S_, d_box_, k.energies, d_acc_, stream_);
     }
     void launchMesh(const AaStepV3& k)
@@ -980,7 +1007,7 @@ private:
             if (sys_->run.pressureCoupling)
             {
                 const float3 now = h_box_[n], then = sys_->box.box;
-                for (float r : { now.x / then.x, now.y / then.y, now.z / then.z }) boxMoved_ = boxMoved_ || !(r > 0.99f && r < 1.05f);
+                for (float r : { now.x / then.x, now.y / then.y, now.z / then.z }) boxMoved_ = boxMoved_ || !(r > shortest_ && r < 1.05f);
             }
         }
         AA_V3_CHECK(cudaMemcpyAsync(h_flags_ + n, &d_acc_->base.overflowFlags, sizeof(int), cudaMemcpyDeviceToHost, stream_));
@@ -1065,6 +1092,7 @@ private:
     int*                                   h_flags_ = nullptr;
     float3*                                h_box_   = nullptr;
     bool                                   boxMoved_ = false;
+    float                                  shortest_ = 0.99f; // see boxMoved()
 };
 
 #endif // __CUDACC__

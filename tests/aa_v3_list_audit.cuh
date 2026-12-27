@@ -35,7 +35,7 @@ struct Audit
     const AaSystem&  s;
     size_t           sites; // canonical: solute, then the sites of every water, M included
     std::vector<V3>  x;
-    double           L[3], rc;
+    double           L[3], T[3] = {}, rc; // edges ax, by, cz; bx, cx, cy
     explicit Audit(const AaSystem& sys) : s(sys), sites(size_t(s.nSolute) + size_t(s.water.sites) * size_t(s.nWaters)), rc(s.params.rc) {}
 
     void take(const AaFrame& f)
@@ -47,12 +47,18 @@ struct Audit
             x[k]           = V3{ f.x[a], f.x[a + 1], f.x[a + 2] };
         }
         for (int d = 0; d < 3; ++d) L[d] = f.box[d];
+        T[0] = double(f.tilt.xy) * L[0], T[1] = double(f.tilt.xz) * L[0], T[2] = double(f.tilt.yz) * L[1];
     }
+    // The block ax * by * cz is a cell of the lattice too: the image in it is the nearest one if any image is nearer than half of its shortest edge.
     double r2(int a, int b) const
     {
         const V3 &p = x[size_t(a)], &q = x[size_t(b)];
         double    d[3] = { p.x - q.x, p.y - q.y, p.z - q.z };
-        for (int k = 0; k < 3; ++k) d[k] -= L[k] * std::rint(d[k] / L[k]);
+        const double z = std::rint(d[2] / L[2]);
+        d[2] -= z * L[2], d[1] -= z * T[2], d[0] -= z * T[1];
+        const double y = std::rint(d[1] / L[1]);
+        d[1] -= y * L[1], d[0] -= y * T[0];
+        d[0] -= L[0] * std::rint(d[0] / L[0]);
         return d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
     }
     bool sameWater(int a, int b) const { return a >= s.nSolute && b >= s.nSolute && (a - s.nSolute) / s.water.sites == (b - s.nSolute) / s.water.sites; }
@@ -66,10 +72,13 @@ struct Audit
     template<class F>
     void search(double reach, F&& f) const
     {
-        int nc[3];
-        for (int d = 0; d < 3; ++d) nc[d] = std::max(1, std::min(400, int(L[d] / (0.5 * reach))));
+        // cells along the box vectors: q = u a + v b + w c; the rows of the inverse box say how far two faces are apart
+        int          nc[3];
+        const double iy = 1.0 / L[1], iz = 1.0 / L[2], ix = 1.0 / L[0], vz = -T[2] * iy * iz, uy = -T[0] * ix * iy, uz = (T[0] * T[2] * iy - T[1]) * ix * iz;
+        const double apart[3] = { 1.0 / std::sqrt(ix * ix + uy * uy + uz * uz), 1.0 / std::sqrt(iy * iy + vz * vz), L[2] };
+        for (int d = 0; d < 3; ++d) nc[d] = std::max(1, std::min(400, int(apart[d] / (0.5 * reach))));
         const auto cell = [&](const V3& q, int d) {
-            const double v = (d == 0 ? q.x : d == 1 ? q.y : q.z) / L[d];
+            const double v = d == 0 ? ix * q.x + uy * q.y + uz * q.z : d == 1 ? iy * q.y + vz * q.z : iz * q.z;
             return std::min(nc[d] - 1, int((v - std::floor(v)) * nc[d]));
         };
         const size_t        cells = size_t(nc[0]) * size_t(nc[1]) * size_t(nc[2]);
@@ -170,6 +179,7 @@ static double allowed(const AaPairForces& p, int kind)
 static AaSystem withVacuum(const std::string& file, const std::array<double, 3>& vacuum)
 {
     RawSystem raw = aaReplicate(tpr::read(file), 1, 1, 1, 0x1p-19);
+    if (raw.tilt[0] != 0.0 || raw.tilt[1] != 0.0 || raw.tilt[2] != 0.0) throw std::runtime_error("a vacuum is only made in rectangular boxes");
     for (size_t d = 0; d < 3; ++d)
     {
         const double before = raw.box[d];
@@ -243,7 +253,8 @@ static int copies(const std::string& file, int nx, int ny, int nz, bool withList
 {
     double          t0 = seconds();
     const RawSystem raw  = tpr::read(file);
-    const double    edge = std::max({ raw.box[0] * nx, raw.box[1] * ny, raw.box[2] * nz }), grid = std::ldexp(1.0, int(std::ceil(std::log2(edge * 1.05))) - 24);
+    // how far the copies reach: in a tilted box further than its longest edge
+    const double    edge = std::max({ raw.box[0] * (nx + std::abs(raw.tilt[0]) * ny + std::abs(raw.tilt[1]) * nz), raw.box[1] * (ny + std::abs(raw.tilt[2]) * nz), raw.box[2] * nz }), grid = std::ldexp(1.0, int(std::ceil(std::log2(edge * 1.05))) - 24);
     const AaSystem  one  = aaBuildSystem(aaReplicate(raw, 1, 1, 1, grid));
     AaSystem        s    = aaBuildSystem(aaReplicate(raw, nx, ny, nz, grid));
     const int       many = nx * ny * nz;
@@ -258,12 +269,24 @@ static int copies(const std::string& file, int nx, int ny, int nz, bool withList
     const auto           x = R.startPositions();
     ref::Terms           q;
     R.bonded(x, q), R.pairs(x, q), R.mesh(x, q);
+    // In the virial, restraints count their places from the origin, so every copy has a share of its own there. And they are the only forces that push the whole system.
+    double own[6] = {}, push[3] = {};
+    if (!s.posres.empty())
+    {
+        const ref::Reference S(s);
+        ref::Terms           together, alone;
+        S.bonded(S.startPositions(), together), R.bonded(x, alone);
+        for (int k = 0; k < 6; ++k) own[k] = together.virialForce[k] / many - alone.virialForce[k];
+        for (const V3& f : together.bonded) push[0] += f.x, push[1] += f.y, push[2] += f.z;
+    }
+    // Forces of pairs within 1e-6 nm of the cutoff. In every copy the rounding decides for itself whether they count: `prism copies 4 4 4` has two pairs of M sites 7e-9 nm beyond it.
+    std::vector<double> doubt(atoms, 0.0);
     std::vector<V3> want(atoms);
     double          rms = 0.0;
     for (size_t i = 0; i < x.size(); ++i)
     {
         const size_t ns = size_t(one.nSolute), w = i < ns ? 0 : (i - ns) / 3, k = i < ns ? i : ns + size_t(one.water.sites) * w + (i - ns) % 3;
-        want[size_t(one.inputAtom[k])] = q.bonded[i] + q.pairs[i] + q.mesh[i];
+        want[size_t(one.inputAtom[k])] = q.bonded[i] + q.pairs[i] + q.mesh[i], doubt[size_t(one.inputAtom[k])] = q.edge[i];
         rms += ref::dot(q.bonded[i] + q.pairs[i] + q.mesh[i], q.bonded[i] + q.pairs[i] + q.mesh[i]);
     }
     rms = std::sqrt(rms / double(x.size()));
@@ -288,11 +311,13 @@ static int copies(const std::string& file, int nx, int ny, int nz, bool withList
     for (size_t a = 0; a < all; ++a)
     {
         const V3 g{ f.f[3 * a], f.f[3 * a + 1], f.f[3 * a + 2] }, first{ f.f[3 * (a % atoms)], f.f[3 * (a % atoms) + 1], f.f[3 * (a % atoms) + 2] };
-        worst = std::max(worst, ref::norm(g - want[a % atoms])), spread = std::max(spread, ref::norm(g - first));
+        worst = std::max(worst, ref::norm(g - want[a % atoms]) - doubt[a % atoms]), spread = std::max(spread, ref::norm(g - first) - doubt[a % atoms]);
         sum[0] += g.x, sum[1] += g.y, sum[2] += g.z;
     }
+    std::printf("  %lld pairs within 1e-6 nm of the cutoff: their forces are allowed to be missing or superfluous\n", (long long)q.edgePairs);
     line("largest force error / rms force, all copies against FP64", worst / rms, 2e-5);
     line("largest difference between two copies / rms force", spread / rms, 2e-5);
+    for (int d = 0; d < 3; ++d) sum[d] -= push[d];
     line("sum of all forces / (rms force * sqrt(atoms))", std::sqrt(sum[0] * sum[0] + sum[1] * sum[1] + sum[2] * sum[2]) / (rms * std::sqrt(double(all))), 1e-2);
     if (records.size() != 1) { std::printf("  FAIL: %zu records\n", records.size()); return 1; }
     double pot = 0.0, off = 0.0, vir = 0.0;
@@ -301,7 +326,7 @@ static int copies(const std::string& file, int nx, int ny, int nz, bool withList
     for (int k = 0; k < kEnerCount; ++k) off = std::max(off, std::abs(records[0].energy[k] / many - q.energy[k]));
     for (int k = 0; k < kExtraCount; ++k)
         if (k != kExtraDispCorr) off = std::max(off, std::abs(records[0].extra[k] / many - q.extra[k]));
-    for (int k = 0; k < 6; ++k) vir = std::max({ vir, std::abs(records[0].virialForce[k] / many - q.virialForce[k]), std::abs(records[0].virialPme[k] / many - q.virialPme[k]) });
+    for (int k = 0; k < 6; ++k) vir = std::max({ vir, std::abs(records[0].virialForce[k] / many - own[k] - q.virialForce[k]), std::abs(records[0].virialPme[k] / many - q.virialPme[k]) });
     line("largest error of an energy term per copy / potential energy", off / std::abs(pot), 2e-6);
     line("largest error of a virial element, as a pressure in bar", 2.0 * 16.6053907 * vir / double(one.box.volume), 0.1);
 
@@ -358,9 +383,14 @@ static int energies(const std::string& file, int steps, int every, const std::st
         const AaRun run = s.run;
         s.run.nsteps = warm, s.run.nstenergy = s.run.nstlog = s.run.nstxout = s.run.nstvout = s.run.nstfout = s.run.nstxoutCompressed = 0;
         AaMd w;
+        w.followBox = true, w.listRoom = 1.5f, w.shrink = 0.03; // the box may still change a lot, and some places get denser
         w.allocate(s, aaThisCard(), {});
         w.start();
-        w.run(0, warm);
+        for (int64_t k = 0; k < warm;)
+        {
+            k = w.run(k, warm);
+            if (w.boxMoved() && k < warm) w.planAnew(s, k);
+        }
         w.copyState(0, warm, true, false);
         const AaFrame f = w.frame(0);
         w.checkFlags();
@@ -372,6 +402,8 @@ static int energies(const std::string& file, int steps, int every, const std::st
     // Without a thermostat two iterations of LINCS, as the GROMACS manual advises: with one, KIRA measured 0.5 kJ/mol per ns of heat for every constraint
     if (kind == "nve") s.run.nsttcouple = 0, s.run.lincsIter = std::max(2, s.run.lincsIter), std::fill(s.groups.tauT, s.groups.tauT + s.groups.nTc, -1.0);
     s.run.nsteps = steps, s.run.nstenergy = every, s.run.nstlog = 0, s.run.nstcalcenergy = every, s.run.nstcomm = 100;
+    // Held atoms push the whole system. Every removal of that motion takes its energy out (a hexagonal prism lost 0.24 kJ/mol/ns per atom that way), so leave it in.
+    if (kind == "nve" && !s.posres.empty()) s.run.nstcomm = 0;
     AaMd e;
     e.allocate(s, aaThisCard(), {});
     e.start();

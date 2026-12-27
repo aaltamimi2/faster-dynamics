@@ -10,7 +10,7 @@
 #ifndef GMX5X_AA_V3_TOP_READER_HPP
 #define GMX5X_AA_V3_TOP_READER_HPP
 
-#include "aa_gro_top_loader.hpp" // sealed: words, numbers, .gro files
+#include "aa_gro_top_loader.hpp" // sealed: words and numbers
 #include "aa_v3_raw_topology.hpp"
 
 #include <algorithm>
@@ -1439,7 +1439,9 @@ inline void readRun(Mdp& mdp, RawSystem& s, const TopInput& in, const std::vecto
     for (int d = 0; d < 3; ++d) r.mesh[d] = int(mdp.integer(meshName[d], 0)), given += r.mesh[d] > 0;
     aaNeed(given == 0 || given == 3, "fourier-nx, fourier-ny and fourier-nz: all or none of them have to be given");
     aaNeed(given == 3 || spacing > 0.0, "fourierspacing has to be positive");
-    for (int d = 0; d < 3 && given == 0; ++d) r.mesh[d] = meshPoints(s.box[d], spacing);
+    const double bx = s.tilt[0] * s.box[0], cx = s.tilt[1] * s.box[0], cy = s.tilt[2] * s.box[1]; // the mesh follows the lengths of the box vectors
+    const double length[3] = { s.box[0], std::sqrt(bx * bx + s.box[1] * s.box[1]), std::sqrt(cx * cx + cy * cy + s.box[2] * s.box[2]) };
+    for (int d = 0; d < 3 && given == 0; ++d) r.mesh[d] = meshPoints(length[d], spacing);
 
     // output. As in GROMACS, energies are recorded in steps in which they are calculated.
     run.nstlog            = mdp.interval("nstlog", 1000);
@@ -1576,9 +1578,68 @@ inline void makeVelocities(Mdp& mdp, RawSystem& s, std::vector<std::string>& not
 }
 
 // ----------------------------------------------------------------------------------------------------------- all together
-inline aa_input::Gro readPositions(const std::string& path, const RawSystem& s, const std::string& topName)
+struct GroFile
 {
-    aa_input::Gro g = aa_input::readGro(path);
+    std::vector<std::string>           names;
+    std::vector<std::array<double, 3>> x, v; // as FP32 numbers, like stock; no v if the file has no velocities
+    double                             box[3] = {}, tilt[3] = {}; // see RawSystem
+};
+// Fixed columns: 20 for numbers and names, then three or six numbers, all as wide as the first line says. Numbers of atoms and residues start again after 99999,
+// so only the order counts.
+inline GroFile readGro(const std::string& path)
+{
+    std::ifstream in(path);
+    need(bool(in), path, "can't open the file");
+    std::string line;
+    int64_t     number = 0; // of the line
+    const auto  next   = [&](const char* what) {
+        need(bool(std::getline(in, line)), path, std::string("the file ends before ") + what);
+        line.erase(line.find_last_not_of(" \t\r") + 1);
+        return path + ":" + std::to_string(++number);
+    };
+    next("the number of atoms");
+    const std::string where = next("the number of atoms");
+    const int64_t     n     = integer64(trim(line), where);
+    need(n > 0 && n <= std::numeric_limits<int32_t>::max(), where, "not a possible number of atoms");
+    GroFile g;
+    size_t  width = 0, columns = 0;
+    for (int64_t i = 0; i < n; ++i)
+    {
+        const std::string at = next("the last atom");
+        if (i == 0)
+        {
+            const size_t a = line.find('.', 20), b = a == std::string::npos ? a : line.find('.', a + 1);
+            need(b != std::string::npos, at, "no positions behind column 20");
+            width = b - a, columns = line.size();
+            need(width >= 6 && width <= 32 && (columns == 20 + 3 * width || columns == 20 + 6 * width), at, "neither three nor six numbers of the same width");
+        }
+        need(line.size() == columns, at, "has " + std::to_string(line.size()) + " columns, the first atom " + std::to_string(columns));
+        std::array<double, 3> q[2] = {};
+        for (size_t k = 0; k < (columns - 20) / width; ++k)
+        {
+            const std::string part = line.substr(20 + k * width, width);
+            need(part.find('.') != std::string::npos, at, "a number without a decimal point");
+            q[k / 3][k % 3] = double(float(real(trim(part), at)));
+        }
+        g.names.push_back(trim(line.substr(10, 5)));
+        g.x.push_back(q[0]);
+        if (columns > 20 + 3 * width) g.v.push_back(q[1]);
+    }
+    const std::string at = next("the box");
+    const Words       w  = words(line);
+    need(w.size() == 3 || w.size() == 9, at, "a box has three or nine numbers");
+    float b[9] = {}; // ax by cz ay az bx bz cx cy
+    for (size_t k = 0; k < w.size(); ++k) b[k] = float(real(w[k], at));
+    need(b[0] > 0.0f && b[1] > 0.0f && b[2] > 0.0f, at, "not a box");
+    need(b[3] == 0.0f && b[4] == 0.0f && b[6] == 0.0f, at, "the first box vector has to lie along x, the second one in the xy plane (gmx editconf turns the system)");
+    for (size_t d = 0; d < 3; ++d) g.box[d] = b[d];
+    g.tilt[0] = double(b[5]) / b[0], g.tilt[1] = double(b[7]) / b[0], g.tilt[2] = double(b[8]) / b[1];
+    while (std::getline(in, line)) need(trim(line).empty(), path, "there is something behind the box; only files with one frame can be read");
+    return g;
+}
+inline GroFile readPositions(const std::string& path, const RawSystem& s, const std::string& topName)
+{
+    GroFile g = readGro(path);
     need(int64_t(g.x.size()) == s.atoms(), path, std::to_string(g.x.size()) + " atoms, but " + std::to_string(s.atoms()) + " in " + topName);
     size_t a = 0;
     for (const RawBlock& b : s.blocks)
@@ -1595,16 +1656,25 @@ inline aa_input::Gro readPositions(const std::string& path, const RawSystem& s, 
 
 // refcoord-scaling, as grompp 2026 does it: `all` takes the box of the file with the references, `com` that of the start of the run. The centre of a COM
 // group is that of all its atoms in molecules with restraints, whether they are restrained or not. comm-mode = none doesn't matter.
-inline void scaleReferences(RawSystem& s, const float3& box)
+struct ToFractions // of the box vectors, in FP32 as grompp does it
+{
+    float d[3], yx, zx, zy; // the inverse of the box
+    ToFractions(const double (&box)[3], const double (&tilt)[3])
+    {
+        const float bx = float(tilt[0] * box[0]), cx = float(tilt[1] * box[0]), cy = float(tilt[2] * box[1]);
+        for (int k = 0; k < 3; ++k) d[k] = 1.0f / float(box[k]);
+        yx = -bx * d[0] * d[1], zy = -cy * d[1] * d[2], zx = (bx * cy * d[1] - cx) * d[0] * d[2];
+    }
+    std::array<double, 3> operator()(float x, float y, float z) const { return { double(x * d[0] + yx * y + zx * z), double(y * d[1] + zy * z), double(z * d[2]) }; }
+};
+inline void scaleReferences(RawSystem& s, const GroFile& reference)
 {
     RawRun& r = s.run;
-    aaNeed(r.posresReference == 0 || (box.x > 0.0f && box.y > 0.0f && box.z > 0.0f), "the file with the reference positions has no box");
     if (r.posresReference == 1)
     {
-        const float per[3] = { 1.0f / box.x, 1.0f / box.y, 1.0f / box.z };
+        const ToFractions fraction(reference.box, reference.tilt);
         for (RawBlock& b : s.blocks)
-            for (auto& x : b.posresX)
-                for (size_t d = 0; d < 3; ++d) x[d] = double(float(x[d]) * per[d]);
+            for (auto& x : b.posresX) x = fraction(float(x[0]), float(x[1]), float(x[2]));
     }
     if (r.posresReference != 2) return;
     const int  groups = int(r.posresCom.size()); // atoms in none of them get this number
@@ -1632,8 +1702,8 @@ inline void scaleReferences(RawSystem& s, const float3& box)
         for (size_t d = 0; d < 3; ++d) x[d] = double(float(x[d]) - centre[size_t(g)][d]);
     });
     r.posresCom.clear();
-    for (const auto& c : centre)
-        r.posresCom.push_back({ double(c[0] * (1.0f / float(s.box[0]))), double(c[1] * (1.0f / float(s.box[1]))), double(c[2] * (1.0f / float(s.box[2]))) });
+    const ToFractions fraction(s.box, s.tilt);
+    for (const auto& c : centre) r.posresCom.push_back(fraction(c[0], c[1], c[2]));
 }
 
 inline RawSystem read(const TopInput& in, std::vector<std::string>& notes)
@@ -1663,16 +1733,14 @@ inline RawSystem read(const TopInput& in, std::vector<std::string>& notes)
     aaNeed(massFactor >= 1.0, "mass-repartition-factor has to be at least 1");
     RawSystem s = assemble(file, Constrain(constrain), massFactor);
 
-    const aa_input::Gro gro = readPositions(in.gro, s, in.top);
-    s.box[0] = gro.box.box.x, s.box[1] = gro.box.box.y, s.box[2] = gro.box.box.z;
-    s.x.reserve(gro.x.size());
-    for (const float4& q : gro.x) s.x.push_back({ q.x, q.y, q.z });
+    GroFile gro = readPositions(in.gro, s, in.top);
+    std::copy(gro.box, gro.box + 3, s.box), std::copy(gro.tilt, gro.tilt + 3, s.tilt);
+    s.x = std::move(gro.x);
 
     readRun(mdp, s, in, library, notes);
     countFreedom(s);
     if (mdp.yes("gen-vel")) makeVelocities(mdp, s, notes);
-    else if (gro.velocities)
-        for (const float4& q : gro.v) s.v.push_back({ q.x, q.y, q.z });
+    else s.v = std::move(gro.v);
     mdp.refuseTheRest();
 
     // position restraints
@@ -1680,17 +1748,17 @@ inline RawSystem read(const TopInput& in, std::vector<std::string>& notes)
     if (restrained)
     {
         aaNeed(!in.restraint.empty(), "position restraints need a file with the reference positions (-r, it may be the same as -c)");
-        const aa_input::Gro reference = readPositions(in.restraint, s, in.top);
-        size_t              first     = 0;
+        const GroFile reference = readPositions(in.restraint, s, in.top);
+        size_t        first     = 0;
         for (RawBlock& b : s.blocks)
         {
             const RawMolecule& m = s.molecules[size_t(b.molecule)];
             const size_t       n = m.atoms.size() * size_t(b.count);
             if (!m[Term::PosRes].empty())
-                for (size_t a = first; a < first + n; ++a) b.posresX.push_back({ reference.x[a].x, reference.x[a].y, reference.x[a].z });
+                b.posresX.assign(reference.x.begin() + std::ptrdiff_t(first), reference.x.begin() + std::ptrdiff_t(first + n));
             first += n;
         }
-        scaleReferences(s, reference.box.box);
+        scaleReferences(s, reference);
     }
     return s;
 }

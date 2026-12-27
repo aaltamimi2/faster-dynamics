@@ -29,9 +29,11 @@ CASES = {  # name: (file, changes, factor for the hydrogens, steps between two m
     "octahedron": ("octahedron.tpr", {**TEN, "lincs-order": 4, "lincs-iter": 1}, None, 1),
     "prism": ("prism.tpr", {**TEN, "lincs-order": 4, "lincs-iter": 1}, None, 1),
     "charmm fine Ewald": ("reference/c27/npt_iso.tpr", {**TEN, "lincs-order": 4, "lincs-iter": 1, "ewald-rtol": 1e-6}, None, 1),
+    # with this tau-p the rounding of the barostat's factors adds up to 5.5 units in the last place of an edge in 20 steps
+    "prism coupled in every step": ("prism.tpr", {**TEN, "lincs-order": 4, "lincs-iter": 1, "nstpcouple": 1, "tau-p": 0.9}, None, 1),
 }
 ALLOWED = "allowed: "                                                                  # an engine may be so
-CLEAN = [(c, None, True) for c in CASES] + [(c, None, False) for c in ("charmm", "amber tip4p semi", "octahedron", "prism")]
+CLEAN = [(c, None, True) for c in CASES if c != "prism coupled in every step"] + [(c, None, False) for c in ("charmm", "amber tip4p semi", "octahedron", "prism")]
 PLANTS = [  # case, error, forces in the file
     ("charmm", "one pair lost at 0.8 rc in one step", False),
     ("charmm", "one pair counted twice in one step", False),
@@ -86,6 +88,9 @@ FOLLOW = [  # the same for whole stretches between two frames
     ("charmm 4 fs", "one water without a kick in one step"),
     ("charmm split mesh", "mesh kick with weight one in one step"),
     ("amber tip4p semi", "barostat with one random number for all axes"),
+    ("prism coupled in every step", None),
+    ("prism coupled in every step", ALLOWED + "the barostat's factors in double precision"),
+    ("prism coupled in every step", "barostat reads a pressure 1 bar too high"),
 ]
 START = [  # case, what is wrong with the first frame
     ("charmm", None), ("amber tip4p semi", None), ("octahedron", None), ("prism", None), ("charmm", "positions as in the input"), ("charmm", "velocities as in the input"),
@@ -142,12 +147,16 @@ def main():
             if forces == "start":
                 results = [try_start(y, plant)[:2]]
             else:
-                out, f = work / f"run{part[0]}", []
-                for seed, p in ((1, plant), (2, None)):                                # the second run is right: a pair of runs has to show the error, too
+                out, f, allowed = work / f"run{part[0]}", [], bool(plant) and plant.startswith(ALLOWED)
+                for seed, p in ((1, plant), (2, plant if allowed else None)):          # the second run is right: a pair of runs has to show the error, too
                     fake.run(y, out, 21, p, False, every=y.step.every, seed=seed)
                     f.append(follow.frames(f"{out}.trr", (0, 20)))
                 s = follow.Stretch(y, f[0][0], 20)
                 results = [s.check(f[0][20])[:2], s.pair(f[0][20], f[1][20])[:2]]
+                if allowed:                                                            # it says something only if the twins alone would have refused it
+                    alone = s.box_fits(f[0][20]["box"], s.boxes[1:])[0]
+                    results.append((not alone, "the box doesn't fit to the twins alone" if not alone else "its box fits to the twins, too: this test says nothing"))
+                    plant = None if not alone else plant
             good = all(ok == (plant is None) for ok, _ in results)
             wrong += not good
             print(f"{'ok ' if good else 'BAD'} {case}, {forces}, {plant or 'no error'}: " + " | ".join(f"{'accepted' if ok else 'REJECTED'} {t[:230]}" for ok, t in results))

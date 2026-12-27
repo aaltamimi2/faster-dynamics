@@ -215,10 +215,12 @@ AA_D void aaNbUnitWater(const AaNbConst& c, const AaPhysicsParams& p, const floa
 }
 
 // Other work in the launch of the force kernel, see AaPmePhases: a guest needs blocks() more blocks, and every block of the launch calls place() first. It returns the
-// number of the block among those for bricks, or -1 for a block that was one of the guest's.
+// number of the block among those for bricks, or -1 for a block that was one of the guest's. tilt() is how the kernel sees the box: AaNoTilt from a guest that is built for
+// rectangular ones only.
 struct AaNbNoGuest
 {
     __host__ __device__ int blocks() const { return 0; }
+    AA_D AaTilt tilt(const AaTilt& t) const { return t; }
     template<int Out>
     AA_D int place(int block) const { return block; }
 };
@@ -231,6 +233,7 @@ __global__ void __launch_bounds__((kNbMostThreads<Out == kNbEnergies>), 1) aaNbF
     AaNbForceMem&         mem = *reinterpret_cast<AaNbForceMem*>(aaShdMem);
     const int             t = threadIdx.x, T = blockDim.x, lane = t & 31, brick = int(v.launch[place]);
     const AaBoxState      box = *d_box;
+    const auto            tilt = guest.tilt(v.tilt);
     const int4            size = v.inner[brick]; // units, waters, those of the brick itself
     const uint32_t* const active = v.active + size_t(brick) * v.capActive;
     const int             nU = size.x, nW = size.y, nTypes = v.nTypes;
@@ -264,8 +267,9 @@ __global__ void __launch_bounds__((kNbMostThreads<Out == kNbEnergies>), 1) aaNbF
     }
     for (int s = t; s < nU; s += T)
     {
-        const uint32_t slot = active[s], u = slot & kShdWaterMask;
-        const float3   k = aaShdShift(slot, box), o = make_float3(mid.x - k.x, mid.y - k.y, mid.z - k.z); // first these two: x is small where k is not 0
+        const uint32_t slot = active[s], u = slot & kNbIdMask;
+        const float3   k = aaNbShift(slot, box.box, tilt), o = make_float3(mid.x - k.x, mid.y - k.y, mid.z - k.z); // first these two: x is small where k is not 0
+        const float3   e = aaNbLost(mid, k, o, tilt);
         const int4     at = v.atom[u];
         const int      atom[4] = {at.x, at.y, at.z, at.w};
         float4* const  to = reinterpret_cast<float4*>(s_mem + AaNbPool::units(nW)) + 4 * s;
@@ -276,7 +280,7 @@ __global__ void __launch_bounds__((kNbMostThreads<Out == kNbEnergies>), 1) aaNbF
         {
             // no atom: so far from everything, also from other missing ones, that no pair is in range
             float4 x = make_float4(1.0e15f * float(4 * s + a + 1), 0.0f, 0.0f, 0.0f);
-            if (atom[a] >= 0) x = S.xq[atom[a]], x.x -= o.x, x.y -= o.y, x.z -= o.z;
+            if (atom[a] >= 0) x = S.xq[atom[a]], x.x = (x.x - o.x) - e.x, x.y = (x.y - o.y) - e.y, x.z = (x.z - o.z) - e.z;
             to[a] = x;
         }
 #pragma unroll
@@ -284,11 +288,12 @@ __global__ void __launch_bounds__((kNbMostThreads<Out == kNbEnergies>), 1) aaNbF
     }
     for (int s = t; s < nW; s += T)
     {
-        const uint32_t slot = active[nU + s], id = slot & kShdWaterMask;
-        const float3   k = aaShdShift(slot, box), o = make_float3(mid.x - k.x, mid.y - k.y, mid.z - k.z);
+        const uint32_t slot = active[nU + s], id = slot & kNbIdMask;
+        const float3   k = aaNbShift(slot, box.box, tilt), o = make_float3(mid.x - k.x, mid.y - k.y, mid.z - k.z), e = aaNbLost(mid, k, o, tilt);
         const float4   x = W.wO[id], h1 = W.wH1[id], h2 = W.wH2[id];
         float* const   to = w + 18 * s;
-        to[0] = x.x - o.x, to[1] = x.y - o.y, to[2] = x.z - o.z, to[3] = h1.x - o.x, to[4] = h1.y - o.y, to[5] = h1.z - o.z, to[6] = h2.x - o.x, to[7] = h2.y - o.y, to[8] = h2.z - o.z;
+        to[0] = (x.x - o.x) - e.x, to[1] = (x.y - o.y) - e.y, to[2] = (x.z - o.z) - e.z, to[3] = (h1.x - o.x) - e.x, to[4] = (h1.y - o.y) - e.y, to[5] = (h1.z - o.z) - e.z;
+        to[6] = (h2.x - o.x) - e.x, to[7] = (h2.y - o.y) - e.y, to[8] = (h2.z - o.z) - e.z;
 #pragma unroll
         for (int q = 9; q < 18; ++q) to[q] = 0.0f; // integers from now on
     }
@@ -309,7 +314,7 @@ __global__ void __launch_bounds__((kNbMostThreads<Out == kNbEnergies>), 1) aaNbF
         return kNbTight ? reinterpret_cast<int*>(s_mem + kNbWaterBytes * j) + int(sizeof(AaNbForceMem) / 4) + 9 + 3 * b : reinterpret_cast<int*>(w) + 18 * j + 9 + 3 * b;
     };
     const auto typesOf = [](const int* g, int i) { return reinterpret_cast<const uint8_t*>(g + 13 * i + 12); }; // four bytes
-    const auto slotOf = [&](int k) { return v.active[size_t(mem.here[0]) * v.capActive + k] & kShdWaterMask; };
+    const auto slotOf = [&](int k) { return v.active[size_t(mem.here[0]) * v.capActive + k] & kNbIdMask; };
     const auto largest = [](float x, float y, float z) { return fmaxf(fabsf(x), fmaxf(fabsf(y), fabsf(z))); };
     const auto add = [](int* to, float fx, float fy, float fz) { atomicAdd(to, __float2int_rn(fx)), atomicAdd(to + 1, __float2int_rn(fy)), atomicAdd(to + 2, __float2int_rn(fz)); };
 
@@ -673,6 +678,7 @@ struct AaNbChoice // for tests and tuning; the defaults decide by themselves
     int       perSm   = 0;  // bricks at a time on a multiprocessor
     bool      smooth  = true;
     float     room    = 1.0f; // times the room in all lists: more after one was full although it had just been planned
+    double    shrink  = 0.0;  // by this share the barostat may make an edge shorter before new lists are planned. 0: 1.5 %. A small box gets as much of it as it has room for
 };
 
 // What the checks of aaNbSkinKernel add up to for the two fastest anchors in free flight. `steps`: from the prune to the end of the forecast; `rare`: this many
@@ -752,7 +758,7 @@ inline float aaNbLargestUnit(const AaSystem& s, const AaNbUnits& u)
             for (int j = 0; j < n; ++j) sum += d[i][j];
             if (sum < 9.0f) most = std::max(most, sum / float(n) + reach[i]);
         }
-        most = std::max(most, 1.02f * aaNbSphere(s.solXQ.data(), u.anchor[g], u.reach[g], s.box.box, s.box.invBox).w);
+        most = std::max(most, 1.02f * aaNbSphere(s.solXQ.data(), u.anchor[g], u.reach[g], s.box.box, s.box.invBox, s.tilt).w);
     }
     return most + 0.001f;
 }
@@ -811,7 +817,7 @@ public:
     AaNbPlanner(const AaSystem& s, const AaNbUnits& u, const AaCard& card, const AaNbSkins& skins, float rMost, double least) : s_(s), u_(u), card_(card)
     {
         const float L[3] = {s.box.box.x, s.box.box.y, s.box.box.z};
-        for (int k = 0; k < u.n; ++k) add(aaNbSphere(s.solXQ.data(), u.anchor[k], u.reach[k], s.box.box, s.box.invBox), true, 2.2f);
+        for (int k = 0; k < u.n; ++k) add(aaNbSphere(s.solXQ.data(), u.anchor[k], u.reach[k], s.box.box, s.box.invBox, s.tilt), true, 2.2f);
         for (int k = 0; k < s.nWaters; ++k) add(make_float4(s.wO[k].x, s.wO[k].y, s.wO[k].z, s.water.dOH), false, 1.0f);
         AaNbView& v = view;
         v.nUnits = u.n, v.nWaters = s.nWaters, v.nSolute = s.nSolute, v.nAnchors = int(u.anchors.size()), v.nTypes = s.nTypes;
@@ -820,6 +826,7 @@ public:
         v.rMost = rMost;
         v.skinInner = skins.inner, v.skinOuter = skins.outer;
         v.rOuter = s.params.rc + skins.outer, v.rInner = s.params.rc + skins.inner;
+        v.tilt = s.tilt, v.tiltBins = aaTiltBins(s.tilt);
         for (int d = 0; d < 3; ++d)
         {
             // the widest brick that sees no unit twice
@@ -930,10 +937,12 @@ public:
                 for (int z = 0; z < cells_[2]; ++z)
                 {
                     double     nU = 0.0, nW = 0.0;
-                    const auto wrap = [](int a, int n) { return (a % n + n) % n; };
                     for (const Near& a : near)
                     {
-                        const size_t c = (size_t(wrap(x + a.d[0], cells_[0])) * cells_[1] + wrap(y + a.d[1], cells_[1])) * cells_[2] + wrap(z + a.d[2], cells_[2]);
+                        // to the nearest cell across a face of a tilted box: this is an estimate of costs
+                        const int    iz = z + a.d[2], kz = turns(iz, cells_[2]), iy = y + a.d[1] - int(std::lround(kz * s_.tilt.yz * cells_[1])), ky = turns(iy, cells_[1]);
+                        const int    ix = x + a.d[0] - int(std::lround((kz * s_.tilt.xz + ky * s_.tilt.xy) * cells_[0])), kx = turns(ix, cells_[0]);
+                        const size_t c = (size_t(ix - kx * cells_[0]) * cells_[1] + size_t(iy - ky * cells_[1])) * cells_[2] + size_t(iz - kz * cells_[2]);
                         nU += a.part * many[2 * c], nW += a.part * many[2 * c + 1];
                     }
                     const size_t c = (size_t(x) * cells_[1] + y) * cells_[2] + z;
@@ -949,10 +958,11 @@ public:
         const uint32_t *px = planes.data(), *py0 = px + v.nx + 1, *pz0 = py0 + v.nx * (v.ny + 1);
         const float            L[3] = {s_.box.box.x, s_.box.box.y, s_.box.box.z};
         std::vector<int>       home(v.nBricks, 0), units(v.nBricks, 0), waters(v.nBricks, 0), more(v.nBricks, 0), inU(v.nBricks, 0), inW(v.nBricks, 0);
-        const auto gap = [](float x, uint32_t lo, uint32_t hi) { // to the space between two planes, as a fraction of the box
+        const bool tilted = s_.tilt.any();
+        const auto gap = [tilted](float x, uint32_t lo, uint32_t hi) { // to the space between two planes, as a fraction of the box
             const float m = 0.5f * float(lo + hi) / kShdBins, h = 0.5f * float(hi - lo) / kShdBins;
             float       d = std::fabs(x - m);
-            d             = std::min(d, 1.0f - d);
+            if (!tilted) d = std::min(d, 1.0f - d);
             return std::max(d - h, 0.0f);
         };
         for (size_t k = 0; k < item_.size(); ++k)
@@ -961,26 +971,39 @@ public:
             // near: a unit without a partner across the brick is not in the list, so it reaches less far than half the longest pair
             const float     far = 0.5f * (v.rOuter + a.r + v.rMost) + kShdMargin, near = 0.5f * (v.rInner + a.r + 0.12f) - 0.03f;
             const int       extra = a.unit ? (u_.anchor[k].y >= 0) + (u_.anchor[k].z >= 0) + (u_.anchor[k].w >= 0) : 0;
-            for (int x = 0; x < v.nx; ++x)
-            {
-                const float gx = L[0] * gap(a.x[0], px[x], px[x + 1]);
-                if (gx > far) continue;
-                for (int y = 0; y < v.ny; ++y)
+            const auto      count = [&](const float (&at)[3]) {
+                for (int x = 0; x < v.nx; ++x)
                 {
-                    const uint32_t* const py = py0 + x * (v.ny + 1) + y;
-                    const float           gy = L[1] * gap(a.x[1], py[0], py[1]);
-                    if (gx * gx + gy * gy > far * far) continue;
-                    for (int z = 0; z < v.nz; ++z)
+                    const float gx = L[0] * gap(at[0], px[x], px[x + 1]);
+                    if (gx > far) continue;
+                    for (int y = 0; y < v.ny; ++y)
                     {
-                        const uint32_t* const pz = pz0 + (x * v.ny + y) * (v.nz + 1) + z;
-                        const float           gz = L[2] * gap(a.x[2], pz[0], pz[1]), g2 = gx * gx + gy * gy + gz * gz;
-                        if (g2 > far * far) continue;
-                        const int b = (x * v.ny + y) * v.nz + z;
-                        ++(a.unit ? units : waters)[b], more[b] += extra, home[b] += g2 == 0.0f ? 1 : 0;
-                        if (g2 <= near * near) ++(a.unit ? inU : inW)[b];
+                        const uint32_t* const py = py0 + x * (v.ny + 1) + y;
+                        const float           gy = L[1] * gap(at[1], py[0], py[1]);
+                        if (gx * gx + gy * gy > far * far) continue;
+                        for (int z = 0; z < v.nz; ++z)
+                        {
+                            const uint32_t* const pz = pz0 + (x * v.ny + y) * (v.nz + 1) + z;
+                            const float           gz = L[2] * gap(at[2], pz[0], pz[1]), g2 = gx * gx + gy * gy + gz * gz;
+                            if (g2 > far * far) continue;
+                            const int b = (x * v.ny + y) * v.nz + z;
+                            ++(a.unit ? units : waters)[b], more[b] += extra, home[b] += g2 == 0.0f ? 1 : 0;
+                            if (g2 <= near * near) ++(a.unit ? inU : inW)[b];
+                        }
                     }
                 }
-            }
+            };
+            if (!tilted) count(a.x);
+            else // every image near the block
+                for (int kz = -1; kz <= 1; ++kz)
+                    for (int ky = -2; ky <= 2; ++ky)
+                        for (int kx = -3; kx <= 3; ++kx)
+                        {
+                            const float at[3] = {a.x[0] + float(kx) + float(ky) * s_.tilt.xy + float(kz) * s_.tilt.xz, a.x[1] + float(ky) + float(kz) * s_.tilt.yz, a.x[2] + float(kz)};
+                            bool        ok = true;
+                            for (int d = 0; d < 3; ++d) ok = ok && at[d] * L[d] > -far && (at[d] - 1.0f) * L[d] < far;
+                            if (ok) count(at);
+                        }
         }
         AaNbLoad         l;
         if (cost)
@@ -1014,7 +1037,15 @@ public:
         const auto  add  = [&](const AaNbItem& a, const AaNbItem& c) {
             std::array<uint16_t, 3> bin;
             float                   r2 = 0.0f;
-            for (int d = 0; d < 3; ++d)
+            if (s_.tilt.any())
+            {
+                const float3 b = s_.box.box, inv = s_.box.invBox, way = aaTiltImage(make_float3((c.x[0] - a.x[0]) * L[0], (c.x[1] - a.x[1]) * L[1], (c.x[2] - a.x[2]) * L[2]), b, inv, s_.tilt);
+                const float3 m = make_float3(a.x[0] * L[0] + 0.5f * way.x, a.x[1] * L[1] + 0.5f * way.y, a.x[2] * L[2] + 0.5f * way.z), out = aaNbOutside(m, b, inv, s_.tilt);
+                const float  in[3] = {(m.x - out.x) * inv.x, (m.y - out.y) * inv.y, (m.z - out.z) * inv.z};
+                r2 = way.x * way.x + way.y * way.y + way.z * way.z;
+                for (int d = 0; d < 3; ++d) bin[d] = uint16_t(std::min(std::max(int(in[d] * kShdBins), 0), kShdBins - 1));
+            }
+            else for (int d = 0; d < 3; ++d)
             {
                 float way = c.x[d] - a.x[d];
                 way -= std::rint(way);
@@ -1042,25 +1073,15 @@ public:
         for (int k : some)
         {
             const AaNbItem& a = item_[k];
-            const float     far = view.rOuter + a.r + view.rMost;
-            int             from[3], many[3];
-            for (int d = 0; d < 3; ++d)
-            {
-                const float w = L[d] / cells_[d];
-                from[d] = int(std::floor((a.x[d] * L[d] - far) / w)), many[d] = std::min(int(std::floor((a.x[d] * L[d] + far) / w)) - from[d] + 1, cells_[d]);
-            }
-            const auto wrap = [](int c, int n) { return (c % n + n) % n; };
-            for (int x = 0; x < many[0]; ++x)
-                for (int y = 0; y < many[1]; ++y)
-                    for (int z = 0; z < many[2]; ++z)
-                    {
-                        const int c = (wrap(from[0] + x, cells_[0]) * cells_[1] + wrap(from[1] + y, cells_[1])) * cells_[2] + wrap(from[2] + z, cells_[2]);
-                        for (int q = start[c]; q < start[c + 1]; ++q)
-                        {
-                            const int j = some[q];
-                            if (j > k && ((u_.fix[k].want & u_.fix[j].own) || (u_.fix[j].want & u_.fix[k].own)) && !excluded(k, j)) add(a, item_[j]);
-                        }
-                    }
+            const float     far = view.rOuter + a.r + view.rMost, lo[3] = {a.x[0] * L[0] - far, a.x[1] * L[1] - far, a.x[2] * L[2] - far};
+            const float     hi[3] = {a.x[0] * L[0] + far, a.x[1] * L[1] + far, a.x[2] * L[2] + far};
+            cellsNear(lo, hi, [&](int c) {
+                for (int q = start[c]; q < start[c + 1]; ++q)
+                {
+                    const int j = some[q];
+                    if (j > k && ((u_.fix[k].want & u_.fix[j].own) || (u_.fix[j].want & u_.fix[k].own)) && !excluded(k, j)) add(a, item_[j]);
+                }
+            });
         }
     }
 
@@ -1102,38 +1123,32 @@ public:
                 for (int d = 0; d < 3; ++d) mid[d] = 0.5f * float(lo[d] + hi[d]) / kShdBins * L[d], half[d] = 0.5f * float(hi[d] - lo[d]) / kShdBins * L[d];
             }
             slot.clear();
-            const float most = 0.5f * (out + 2.0f * v.rMost) + kShdMargin;
-            int         from[3], many[3];
-            for (int d = 0; d < 3; ++d)
-            {
-                const float w = L[d] / cells_[d];
-                from[d] = int(std::floor((mid[d] - half[d] - most) / w)), many[d] = std::min(int(std::floor((mid[d] + half[d] + most) / w)) - from[d] + 1, cells_[d]);
-            }
-            for (int x = 0; x < many[0]; ++x)
-                for (int y = 0; y < many[1]; ++y)
-                    for (int z = 0; z < many[2]; ++z)
+            const float most = 0.5f * (out + 2.0f * v.rMost) + kShdMargin, lo[3] = {mid[0] - half[0] - most, mid[1] - half[1] - most, mid[2] - half[2] - most};
+            const float hi[3] = {mid[0] + half[0] + most, mid[1] + half[1] + most, mid[2] + half[2] + most};
+            cellsNear(lo, hi, [&](int c) {
+                for (int q = first_[c]; q < first_[c + 1]; ++q)
+                {
+                    const AaNbItem& a = item_[sorted_[q]];
+                    Slot            t;
+                    float           g2 = 0.0f;
+                    if (s_.tilt.any())
                     {
-                        const auto wrap = [](int a, int n) { return (a % n + n) % n; };
-                        const int  c = (wrap(from[0] + x, cells_[0]) * cells_[1] + wrap(from[1] + y, cells_[1])) * cells_[2] + wrap(from[2] + z, cells_[2]);
-                        for (int q = first_[c]; q < first_[c + 1]; ++q)
-                        {
-                            const AaNbItem& a = item_[sorted_[q]];
-                            Slot            t;
-                            float           g2 = 0.0f;
-                            for (int d = 0; d < 3; ++d)
-                            {
-                                t.x[d] = a.x[d] * L[d] - mid[d];
-                                t.x[d] -= std::rint(t.x[d] / L[d]) * L[d];
-                                const float g = std::max(std::fabs(t.x[d]) - half[d], 0.0f);
-                                g2 += g * g;
-                            }
-                            const float far = 0.5f * (out + a.r + v.rMost) + kShdMargin;
-                            if (g2 > far * far) continue;
-                            t.r = a.r, t.item = sorted_[q], t.unit = a.unit, t.used = false;
-                            t.own = a.unit && !u_.fix.empty() ? u_.fix[t.item].own : 0u, t.want = a.unit && !u_.fix.empty() ? u_.fix[t.item].want : 0u;
-                            slot.push_back(t);
-                        }
+                        const float3 x = aaTiltImage(make_float3(a.x[0] * L[0] - mid[0], a.x[1] * L[1] - mid[1], a.x[2] * L[2] - mid[2]), s_.box.box, s_.box.invBox, s_.tilt);
+                        t.x[0] = x.x, t.x[1] = x.y, t.x[2] = x.z;
                     }
+                    for (int d = 0; d < 3; ++d)
+                    {
+                        if (!s_.tilt.any()) t.x[d] = a.x[d] * L[d] - mid[d], t.x[d] -= std::rint(t.x[d] / L[d]) * L[d];
+                        const float g = std::max(std::fabs(t.x[d]) - half[d], 0.0f);
+                        g2 += g * g;
+                    }
+                    const float far = 0.5f * (out + a.r + v.rMost) + kShdMargin;
+                    if (g2 > far * far) continue;
+                    t.r = a.r, t.item = sorted_[q], t.unit = a.unit, t.used = false;
+                    t.own = a.unit && !u_.fix.empty() ? u_.fix[t.item].own : 0u, t.want = a.unit && !u_.fix.empty() ? u_.fix[t.item].want : 0u;
+                    slot.push_back(t);
+                }
+            });
             int64_t outer = 0, inner = 0;
             int     used[2] = {0, 0};
             for (size_t i = 0; i < slot.size(); ++i)
@@ -1301,11 +1316,48 @@ public:
     AaNbLoad              loads;
 
 private:
+    static int turns(int a, int n) { return a >= 0 ? a / n : -((n - 1 - a) / n); } // a / n, rounded down
+
+    // Calls f for every cell that touches the space lo to hi (nm, may reach beyond the faces of the box), each once.
+    template<class F>
+    void cellsNear(const float (&lo)[3], const float (&hi)[3], F&& f) const
+    {
+        const float  L[3] = {s_.box.box.x, s_.box.box.y, s_.box.box.z};
+        const AaTilt tilt = s_.tilt;
+        const bool   tilted = tilt.any();
+        // Beyond a face everything is shifted, so in a tilted box a cell that is cut there has to be looked for from both sides.
+        const auto range = [&](int d, float shift, int& from, int& to) {
+            const float w = L[d] / cells_[d];
+            from = int(std::floor((lo[d] - shift) / w)), to = from + std::min(int(std::floor((hi[d] - shift) / w)) - from + 1, cells_[d] + (tilted ? 1 : 0));
+        };
+        if (tilted && seen_.empty()) seen_.assign(first_.size(), 0);
+        ++look_;
+        int z, endZ, y, endY, x, endX;
+        for (range(2, 0.0f, z, endZ); z < endZ; ++z)
+        {
+            const int kz = turns(z, cells_[2]);
+            for (range(1, float(kz) * tilt.yz * L[1], y, endY); y < endY; ++y)
+            {
+                const int ky = turns(y, cells_[1]);
+                for (range(0, (float(kz) * tilt.xz + float(ky) * tilt.xy) * L[0], x, endX); x < endX; ++x)
+                {
+                    const int c = ((x - turns(x, cells_[0]) * cells_[0]) * cells_[1] + y - ky * cells_[1]) * cells_[2] + z - kz * cells_[2];
+                    if (tilted && seen_[c] == look_) continue;
+                    if (tilted) seen_[c] = look_;
+                    f(c);
+                }
+            }
+        }
+    }
+    mutable std::vector<int> seen_; // for cellsNear in a tilted box
+    mutable int              look_ = 0;
+
     void add(const float4& c, bool unit, float weight)
     {
         AaNbItem a{};
-        const float p[3] = {c.x * s_.box.invBox.x, c.y * s_.box.invBox.y, c.z * s_.box.invBox.z};
-        for (int d = 0; d < 3; ++d) a.x[d] = std::min(p[d] - std::floor(p[d]), 0.99999994f);
+        const float3 out = s_.tilt.any() ? aaNbOutside(make_float3(c.x, c.y, c.z), s_.box.box, s_.box.invBox, s_.tilt) : make_float3(0.0f, 0.0f, 0.0f);
+        const float  p[3] = {(c.x - out.x) * s_.box.invBox.x, (c.y - out.y) * s_.box.invBox.y, (c.z - out.z) * s_.box.invBox.z};
+        for (int d = 0; d < 3; ++d) a.x[d] = s_.tilt.any() ? std::min(std::max(p[d], 0.0f), 0.99999994f) : std::min(p[d] - std::floor(p[d]), 0.99999994f);
         a.r = c.w, a.weight = weight, a.unit = unit;
         item_.push_back(a);
     }
@@ -1354,34 +1406,45 @@ public:
         const float rc = s.params.rc, edge = std::min(s.box.box.x, std::min(s.box.box.y, s.box.box.z));
         if (s.nTypes > kMaxAtomTypes) throw std::runtime_error("more than 256 atom types in use");
         if (s.nSolute + s.nWaters == 0) throw std::runtime_error("the system has no atoms");
-        // Joined units need fewer partners, but a small box has no room for their radii.
-        double least = 0.985;
-        bool   join = want.join != 0;
+        // Joined units need fewer partners, but a small box has no room for their radii. With a barostat lists that last for a few steps only come before less room to
+        // shrink, unless their inner skin would be too thin for the fastest atoms.
+        double shrink = std::max(want.shrink, 0.015), least;
+        bool   join   = want.join != 0;
+        float  asked  = 0.0f; // the inner skin that the time step needs
         for (;;)
         {
             units_       = aaNbMakeUnits(s, join);
             skins_       = aaNbDefaultSkins(s, units_);
             rMost_       = aaNbLargestUnit(s, units_);
+            least        = 1.0 - shrink;
             const float room = float(0.5 * least * edge) - rc - 2.0f * rMost_ - 5.0f * kShdMargin;
             if (want.skins.outer > 0.0f) skins_.outer = want.skins.outer;
             if (want.skins.inner > 0.0f) skins_.inner = want.skins.inner;
+            asked = skins_.inner;
             if (skins_.outer <= room) break;
             if (want.skins.outer <= 0.0f && room > 1.8f * skins_.inner)
             {
                 skins_.outer = room;
                 break;
             }
+            const bool few = want.skins.outer <= 0.0f && room > 0.04f; // lists that last for a few steps only
             if (join && want.join < 0) join = false;
-            else if (least < 0.99) least = 0.995;
-            else if (want.skins.outer <= 0.0f && room > 0.04f) // lists that last for a few steps only
+            else if (few && (shrink < 0.01 || (s.run.pressureCoupling && 0.65f * room >= skins_.inner)))
             {
                 skins_.outer = room, skins_.inner = 0.65f * room;
                 break;
             }
+            else if (shrink > 0.005) shrink = shrink > 0.03 ? 0.5 * shrink : shrink > 0.015 ? 0.015 : 0.005;
             else
-                throw std::runtime_error("the box is too small for this cutoff: its shortest edge is " + std::to_string(edge) + " nm and has to be "
+                throw std::runtime_error((s.tilt.any() ? std::string("the tilted box is too small for this cutoff: the smallest of ax, by and cz, here ") + (edge == s.box.box.z ? "cz, its height," : edge == s.box.box.y ? "by," : "ax,")
+                                                       : std::string("the box is too small for this cutoff: its shortest edge")) + " is " + std::to_string(edge) + " nm and has to be "
                                          + std::to_string(2.0f * (rc + 2.0f * rMost_ + (want.skins.outer > 0.0f ? want.skins.outer : 1.8f * skins_.inner)) / float(least)) + " nm");
         }
+        // Is there less room than usual? That is 1.5 % to shrink with a barostat, inner lists that last up to the next check, and outer ones that last up to the next look (with
+        // 4 fs that takes more), even for the fastest atoms.
+        const float lasts = std::max(asked / 0.65f, float(aaNbFlight(s, units_, kNbRebuildSteps - 1, 0.001)) - 0.5f * kShdLate);
+        if (s.run.pressureCoupling && shrink < 0.01) edgeWanted_ = 2.0f * (rc + 2.0f * rMost_ + 5.0f * kShdMargin + lasts) / 0.985f;
+        else edgeWanted_ = skins_.outer < lasts ? 2.0f * (rc + 2.0f * rMost_ + 5.0f * kShdMargin + lasts) / float(least) : 0.0f;
         if (want.skins.inner <= 0.0f) skins_.inner = std::max(skins_.inner, std::min(aaNbBestInner(s, units_), 0.4f * skins_.outer));
         const bool hasWater = s.nWaters > 0;
         // Are near pairs of waters all within the cutoff as long as an inner list lasts?
@@ -1407,6 +1470,14 @@ public:
         plan.choose(want);
         v_     = plan.view;
         perSm_ = plan.perSm, load_ = plan.loads;
+        mayShrink_ = 1.0;
+        const double edges[3] = {s.box.box.x, s.box.box.y, s.box.box.z}, reach = double(v_.rOuter) + 2.0 * double(v_.rMost);
+        const int    bricks[3] = {v_.nx, v_.ny, v_.nz};
+        for (int d = 0; d < 3; ++d) // the test in aaNbSearchKernel, for the widest brick that the planes allow
+        {
+            const double wide = std::min(1.0 + 2.0 * double(v_.slack[d]), 1.0 / double(kNbLeast) + 1.0) / bricks[d];
+            mayShrink_ = std::min(mayShrink_, 1.0 - std::max(2.0 * reach, (reach + 2.0 * double(kShdMargin)) / (1.0 - wide)) / edges[d]);
+        }
         const float dOF = hasWater ? aaNbSiteDistance(s.water) : 0.0f;
         v_.rWater       = rc + 2.0f * v_.dOH + skins_.inner;
         v_.rWaterMiddle = fit_.r0 > 0.0f ? fit_.r0 + 2.0f * v_.dOH + skins_.inner + kShdMargin : 1.0e9f;
@@ -1489,6 +1560,9 @@ public:
     const AaNbLoad&   load() const { return load_; } // of the start structure
     const AaNbConst&  constants() const { return c_; }
     int               bricksPerSm() const { return perSm_; }
+    double            mayShrink() const { return mayShrink_; } // the run stops with kFlagBoxTooSmall if an edge gets shorter by a larger share than this
+    // 0, or the smallest edge with which the lists would have the usual room; without it a run can stop with kFlagBoxTooSmall or kFlagListStale
+    float             edgeWanted() const { return edgeWanted_; }
     size_t            forceBytes() const { return forceBytes_; }
     size_t            pruneBytes() const { return pruneBytes_; }
     int               forceThreads() const { return forceThreads_; }
@@ -1538,11 +1612,11 @@ public:
                         {
                             const uint4    w = cols[c / 32 * 64 + (q < 8 ? 0 : 32) + c % 32];
                             const uint32_t x = (q % 8) / 2 == 0 ? w.x : (q % 8) / 2 == 1 ? w.y : (q % 8) / 2 == 2 ? w.z : w.w, j = (q & 1u ? x >> 16 : x & 0xffffu) + (unitJ ? 0u : uint32_t(size[k].x));
-                            pair(unitI, slot[i] & kShdWaterMask, unitJ, slot[j] & kShdWaterMask, kind, 0u);
+                            pair(unitI, slot[i] & kNbIdMask, unitJ, slot[j] & kNbIdMask, kind, 0u);
                         }
                     }
                 }
-                for (const uint2& e : get(v_.pick + k * v_.capPick, size_t(many[7]))) pair(true, slot[e.x & 0xffffu] & kShdWaterMask, true, slot[e.x >> 16] & kShdWaterMask, kNbKinds, e.y);
+                for (const uint2& e : get(v_.pick + k * v_.capPick, size_t(many[7]))) pair(true, slot[e.x & 0xffffu] & kNbIdMask, true, slot[e.x >> 16] & kNbIdMask, kNbKinds, e.y);
             }
             else
             {
@@ -1555,9 +1629,9 @@ public:
                 {
                     const uint32_t p[8] = {e.x & 0xffffu, e.x >> 16, e.y & 0xffffu, e.y >> 16, e.z & 0xffffu, e.z >> 16, e.w & 0xffffu, e.w >> 16};
                     for (int q = 1; q < 8; ++q)
-                        if (p[q] != uint32_t(v_.capSlots)) pair(int(p[0]) < wS, slot[p[0]] & kShdWaterMask, int(p[q]) < wS, slot[p[q]] & kShdWaterMask, -1, 0u);
+                        if (p[q] != uint32_t(v_.capSlots)) pair(int(p[0]) < wS, slot[p[0]] & kNbIdMask, int(p[q]) < wS, slot[p[q]] & kNbIdMask, -1, 0u);
                 }
-                for (const uint2& e : get(v_.special + k * v_.capSpecial, size_t(size[k].w))) pair(true, slot[e.x & 0xffffu] & kShdWaterMask, true, slot[e.x >> 16] & kShdWaterMask, kNbKinds, e.y);
+                for (const uint2& e : get(v_.special + k * v_.capSpecial, size_t(size[k].w))) pair(true, slot[e.x & 0xffffu] & kNbIdMask, true, slot[e.x >> 16] & kNbIdMask, kNbKinds, e.y);
             }
         }
     }
@@ -1653,6 +1727,8 @@ private:
     AaNbPool          pool_{};
     AaPhysicsParams   params_{};
     float             rMost_ = 0.0f;
+    double            mayShrink_ = 1.0;
+    float             edgeWanted_ = 0.0f;
     int               model_ = kNbThree, sites_ = 3, perSm_ = 1;
     bool              switch_ = false;
     size_t            forceBytes_ = 0, pruneBytes_ = 0, bytes_ = 0;

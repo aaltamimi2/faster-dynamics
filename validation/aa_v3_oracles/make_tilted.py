@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Small systems in boxes that aren't rectangular: a peptide in a rhombic dodecahedron, a truncated octahedron and a hexagonal prism, with 0.6 nm more than two cutoffs along each edge.
+"""Small systems in boxes that aren't rectangular: a peptide in a rhombic dodecahedron, a truncated octahedron and a hexagonal prism, with at least 0.6 nm more than two cutoffs along each edge.
+The octahedron has 1.0 nm more: 3.9 nm wide it was 3.18 nm high and shrank by 1.9 %, but the program needs 3.25 nm for lists that last ten steps of 4 fs.
 
     GMX_D=.../bin/gmx_d python3 -B make_tilted.py OUT        writes OUT/{dodecahedron,octahedron,prism}.tpr, double precision, readable by every newer GROMACS
 
@@ -24,7 +25,7 @@ MDP = {"integrator": "md", "dt": 0.002, "nsteps": 5000, "nstlist": 20, "cutoff-s
 CHARMM = {"rcoulomb": 1.2, "rvdw": 1.2, "vdw-modifier": "Force-switch", "rvdw-switch": 1.0, "DispCorr": "no"}
 SEMI = {"pcoupltype": "semiisotropic", "ref-p": "1.0 1.0", "compressibility": "4.5e-5 3e-5", "tau-p": 3.0}
 HELD = {"define": "-DPOSRES", "refcoord-scaling": "com"}
-SYSTEMS = {"dodecahedron": ("a99", ["-bt", "dodecahedron", "-box", "3.9"], "tip4p.gro", MDP), "octahedron": ("c27", ["-bt", "octahedron", "-box", "3.9"], "spc216.gro", {**MDP, **CHARMM}),
+SYSTEMS = {"dodecahedron": ("a99", ["-bt", "dodecahedron", "-box", "3.9"], "tip4p.gro", MDP), "octahedron": ("c27", ["-bt", "octahedron", "-box", "4.2"], "spc216.gro", {**MDP, **CHARMM}),
            "prism": ("a99", ["-bt", "triclinic", "-box", "3.4", "3.4", "3.5", "-angles", "90", "90", "60"], "tip4p.gro", {**MDP, **SEMI, **HELD})}
 
 MEMBRANE = {**MDP, **CHARMM, "dt": 0.0025, "fourierspacing": 0.14, "ewald-rtol": 1e-6, "ref-t": 310, "pcoupltype": "semiisotropic", "ref-p": "1.0 1.0",

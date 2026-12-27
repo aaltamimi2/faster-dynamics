@@ -3,8 +3,8 @@
 
     GMX=.../bin/gmx GMX_TOP=.../share/top python3 -B tools.py WORK PROGRAM
 
-A peptide in water, 60 steps, stopped by a checkpoint after 30 and continued into the same files. Then gmx check, energy, trjconv, and grompp with the last frame of
-the .trr, which has to give the state of the program to the last bit."""
+A peptide in water, 60 steps, stopped by a checkpoint after 30 and continued into the same files, in a cube and in a box that leans over. Then gmx check, energy, trjconv, and grompp with the
+last frame of the .trr, which has to give the state of the program to the last bit."""
 import os
 import re
 import sys
@@ -18,6 +18,7 @@ from aa3judge import files, tpr
 GMX = os.environ.get("GMX", "gmx")
 MDP = {**options.MDP, "nsteps": 60, "nstxout": 20, "nstvout": 20, "nstfout": 20, "nstxout-compressed": 10, "compressed-x-precision": 10000, "compressed-x-grps": "Protein Ion",
        "nstenergy": 10, "nstcalcenergy": 10, "nstlog": 20}
+BOXES = {"cube": None, "tilted": "3.0 3.4 3.4 0 0 -0.7 0 1.2 1.6"}                          # last line of the .gro file
 bad = []
 
 
@@ -33,12 +34,12 @@ def gmx(d, *args, text=""):
     return r.returncode, r.stdout + r.stderr
 
 
-def main():
-    if len(sys.argv) != 3:
-        raise SystemExit(__doc__)
-    d, program = Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve()
+def check(d, program, box):
     d.mkdir(parents=True, exist_ok=True)
     options.start(d, "a99")
+    if box:
+        gro = (d / "start_a99.gro").read_text().rstrip().split("\n")
+        (d / "start_a99.gro").write_text("\n".join([*gro[:-1], box]) + "\n")
     (d / "md.mdp").write_text("".join(f"{k} = {v}\n" for k, v in MDP.items()))
     (d / "topol.top").write_text((options.DATA / "topol.top").read_text())
     code, out = gmx(d, "grompp", "-f", "md.mdp", "-c", "start_a99.gro", "-p", "topol.top", "-o", "md.tpr", "-maxwarn", "9")
@@ -82,11 +83,20 @@ def main():
         say(False, "gmx grompp -t md.trr: " + options.last_words(out))
     else:
         t = tpr.read(d / "next.tpr")
-        say(all((np.asarray(a) == b).all() for a, b in ((t.x, trr[-1]["x"]), (t.v, trr[-1]["v"]), (np.diag(t.box).astype(np.float32), trr[-1]["box"].astype(np.float32)))),
+        say(all((np.asarray(a) == b).all() for a, b in ((t.x, trr[-1]["x"]), (t.v, trr[-1]["v"]), ((t.box if box else np.diag(t.box)).astype(np.float32), trr[-1]["box"].astype(np.float32)))),
             "gmx grompp -t md.trr: the new run input has the last state of the program to the last bit")
     code, out = gmx(d, "editconf", "-f", "md.gro", "-o", "again.gro")
     a, b = ((d / f).read_text().split("\n") for f in ("md.gro", "again.gro"))
-    say(code == 0 and len(a) == len(b) and [s[:15] for s in a[2:-2]] == [s[:15] for s in b[2:-2]], "gmx editconf: reads the .gro, same atoms")
+    shape = lambda s: [float(v) for v in s[-2].split()]                                     # a rectangular box has three numbers, others nine
+    say(code == 0 and len(a) == len(b) and [s[:15] for s in a[2:-2]] == [s[:15] for s in b[2:-2]] and shape(a) == shape(b) and len(shape(a)) == (9 if box else 3), "gmx editconf: reads the .gro, same atoms, same box")
+
+
+def main():
+    if len(sys.argv) != 3:
+        raise SystemExit(__doc__)
+    for name, box in BOXES.items():
+        print(name)
+        check(Path(sys.argv[1]).resolve() / name, Path(sys.argv[2]).resolve(), box)
     print(f"{'PASS' if not bad else 'FAIL'}: {len(bad)} problems")
     return 1 if bad else 0
 

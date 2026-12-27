@@ -324,39 +324,44 @@ AA_HD void aaEvalImproper(const AaImproperRow& d,
     if (CalcEV) energy += 0.5 * double(d.kd) * double(over) * double(over);
 }
 
+AA_HD float3 aaMinus(const float3& a, const float3& b) { return make_float3(a.x - b.x, a.y - b.y, a.z - b.z); }
+
 // Brings the atoms of a term together that lie at different edges of the box, so that the formulas find nothing to shift. Atoms only move down, by whole
 // edges, which FP32 does without rounding. aaMinImage moves the first atom of each distance, whichever that is; just above 0 it is rounded like a number of
-// the size of the box then, which is 0.3 kJ/(mol nm) for a C=O bond in a box of 8 nm (found by OPUS).
-AA_HD void aaTogether(float3 (&x)[5], const int atoms, const float3 box, const float3 invBox)
+// the size of the box then, which is 0.3 kJ/(mol nm) for a C=O bond in a box of 8 nm (found by OPUS). In a tilted box a step along b or c moves x and y by a
+// part of an edge, too, and that is rounded: 2.4e-7 nm at 4 to 8 nm, 0.12 kJ/(mol nm) for a C=O bond.
+AA_HD void aaTogether(float3 (&x)[5], const int atoms, const float3 box, const float3 invBox, const AaTilt& tilt)
 {
-    float3 k[5], least = make_float3(0.0f, 0.0f, 0.0f); // edges between each atom and atom 1
+    float3 k[5], least = make_float3(0.0f, 0.0f, 0.0f); // box vectors between each atom and atom 1
 #ifdef __CUDA_ARCH__
 #pragma unroll
 #endif
     for (int n = 0; n < 5; ++n)
     {
-        const bool there = n != 1 && n < atoms;
-        k[n]             = there ? make_float3(aaRintf((x[n].x - x[1].x) * invBox.x), aaRintf((x[n].y - x[1].y) * invBox.y), aaRintf((x[n].z - x[1].z) * invBox.z))
-                                 : make_float3(0.0f, 0.0f, 0.0f);
-        least            = make_float3(fminf(least.x, k[n].x), fminf(least.y, k[n].y), fminf(least.z, k[n].z));
+        k[n] = make_float3(0.0f, 0.0f, 0.0f);
+        if (n != 1 && n < atoms) aaTiltImage(aaMinus(x[n], x[1]), box, invBox, tilt, k[n]);
+        least = make_float3(fminf(least.x, k[n].x), fminf(least.y, k[n].y), fminf(least.z, k[n].z));
     }
 #ifdef __CUDA_ARCH__
 #pragma unroll
 #endif
-    for (int n = 0; n < 5; ++n)
-        x[n] = make_float3(x[n].x - (k[n].x - least.x) * box.x, x[n].y - (k[n].y - least.y) * box.y, x[n].z - (k[n].z - least.z) * box.z);
+    for (int n = 0; n < 5; ++n) x[n] = aaMinus(x[n], aaTiltShift(aaMinus(k[n], least), box, tilt));
 }
 
-// V = sum over d of k[d] / 2 dx[d]^2 with dx = x - (x0 + frac * box), nearest image. x0 stays where it is when the box changes, so it counts in the
+// V = sum over d of k[d] / 2 dx[d]^2 with dx = x - (x0 + frac * box), nearest image; frac counts the box vectors. x0 stays where it is when the box changes, so it counts in the
 // virial as in stock: Xi_dd = -1/2 (dx + x0) f. The part frac * box moves with the box.
-AA_HD float3 aaPosResShift(const AaPosRes& r, float3 x, float3 box, float3 invBox)
+AA_HD float3 aaPosResShift(const AaPosRes& r, float3 x, float3 box, float3 invBox, const AaTilt& t)
 {
-    return aaMinImage(x, make_float3(fmaf(r.frac[0], box.x, r.x0[0]), fmaf(r.frac[1], box.y, r.x0[1]), fmaf(r.frac[2], box.z, r.x0[2])), box, invBox);
+    const float3 k = make_float3(r.frac[0] + r.frac[1] * t.xy + r.frac[2] * t.xz, r.frac[1] + r.frac[2] * t.yz, r.frac[2]); // see aaTiltShift
+    const float3 to = make_float3(fmaf(k.x, box.x, r.x0[0]), fmaf(k.y, box.y, r.x0[1]), fmaf(k.z, box.z, r.x0[2]));
+    float3       n;
+    aaTiltImage(aaMinus(x, to), box, invBox, t, n);
+    return aaMinus(aaMinus(x, aaTiltShift(n, box, t)), to); // in a rectangular box the bits of aaMinImage
 }
 template<bool CalcEV>
-AA_HD void aaEvalPosRes(const AaPosRes& r, float3 x, float3 box, float3 invBox, float3& f, double& ePosRes, double vir[6])
+AA_HD void aaEvalPosRes(const AaPosRes& r, float3 x, float3 box, float3 invBox, const AaTilt& tilt, float3& f, double& ePosRes, double vir[6])
 {
-    const float3 dx = aaPosResShift(r, x, box, invBox);
+    const float3 dx = aaPosResShift(r, x, box, invBox, tilt);
     f               = make_float3(-r.k[0] * dx.x, -r.k[1] * dx.y, -r.k[2] * dx.z);
     if (CalcEV)
     {
@@ -407,6 +412,7 @@ struct AaBondedRowsV3
 struct AaBondedPlan
 {
     AaBondedRowsV3              rows{};
+    AaTilt                      tilt;
     std::vector<AaHarmBond>     bonds;
     std::vector<AaAngleRow>     angles;       // type 1, then Urey-Bradley
     std::vector<float4>         angleTypes;
@@ -476,6 +482,7 @@ struct AaHarmonics
 inline AaBondedPlan aaPlanBonded(const AaSystem& s)
 {
     AaBondedPlan p;
+    p.tilt      = s.tilt;
     p.bonds     = s.bonds;
     p.cmaps     = s.cmaps;
     p.cmapCells = s.cmapCells;
@@ -629,7 +636,7 @@ inline void aaBondedOnHost(const AaBondedPlan&  p,
     const auto   read = [&](std::initializer_list<int> atoms) {
         int n = 0;
         for (int a : atoms) x[n++] = at(a);
-        aaTogether(x, n, L, iL);
+        aaTogether(x, n, L, iL, p.tilt);
     };
     for (const AaHarmBond& b : p.bonds)
     {
@@ -689,7 +696,7 @@ inline void aaBondedOnHost(const AaBondedPlan&  p,
     }
     for (const AaPosRes& r : p.posres)
     {
-        aaEvalPosRes<true>(r, at(r.i), L, iL, fi, slot(acc.extra[kExtraPosRes]), vir);
+        aaEvalPosRes<true>(r, at(r.i), L, iL, p.tilt, fi, slot(acc.extra[kExtraPosRes]), vir);
         add(r.i, fi);
     }
 }
@@ -713,6 +720,7 @@ inline size_t aaBondedDeviceBytes(const AaBondedPlan& p)
 struct AaBondedDev
 {
     AaBondedRowsV3        rows{};
+    AaTilt                tilt;
     const AaHarmBond*     d_bonds        = nullptr;
     const AaAngleRow*     d_angles       = nullptr;
     const float4*         d_angleTypes   = nullptr;
@@ -809,7 +817,7 @@ AA_D void aaBondedTerm(const int kind, const AaTerm& t, const AaBondedDev& B, fl
 {
     double    term[3] = {}, unused[6] = {}; // the virial comes from the forces below; what isn't used costs nothing
     const int atoms = aaAtomsOf(kind);
-    if (atoms > 1) aaTogether(x, atoms, L, iL);
+    if (atoms > 1) aaTogether(x, atoms, L, iL, B.tilt);
     if (kind == kKindBond) aaEvalHarmBond<CalcEV>({ 0, 1, t.p.x, t.p.y }, x[0], x[1], L, iL, f[0], f[1], term[0], unused);
     else if (kind <= kKindUreyBradley)
     {
@@ -831,11 +839,11 @@ AA_D void aaBondedTerm(const int kind, const AaTerm& t, const AaBondedDev& B, fl
     else
     {
         const AaPosRes r = B.d_posres[t.type];
-        aaEvalPosRes<CalcEV>(r, x[0], L, iL, f[0], term[0], unused);
+        aaEvalPosRes<CalcEV>(r, x[0], L, iL, B.tilt, f[0], term[0], unused);
         if (CalcEV)
         {
             // x0 stays where it is when the box changes, so it counts: dx + x0. Stock books the diagonal only.
-            const float3 dx = aaPosResShift(r, x[0], L, iL);
+            const float3 dx = aaPosResShift(r, x[0], L, iL, B.tilt);
             vir[0] = fmaf(-0.5f * (dx.x + r.x0[0]), f[0].x, vir[0]), vir[1] = fmaf(-0.5f * (dx.y + r.x0[1]), f[0].y, vir[1]), vir[2] = fmaf(-0.5f * (dx.z + r.x0[2]), f[0].z, vir[2]);
         }
     }
@@ -980,6 +988,7 @@ public:
     {
         release();
         dev_.rows           = p.rows;
+        dev_.tilt           = p.tilt;
         dev_.d_angleTypes   = upload(p.angleTypes);
         dev_.d_torsionTypes = upload(p.torsionTypes);
         dev_.d_cmapCells    = upload(p.cmapCells);

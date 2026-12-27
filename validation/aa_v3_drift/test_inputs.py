@@ -11,7 +11,7 @@ import gmxfiles, kit, tpr
 def write_trr(path, step, t, box, x, v):
     n = len(x); s = b"GMX_trn_file"; f = lambda a: np.asarray(a, ">f4").tobytes()
     with open(path, "wb") as h:
-        h.write(struct.pack(">3i", 1993, len(s) + 1, len(s)) + s + struct.pack(">13i", 0, 0, 36, 0, 0, 0, 0, 12 * n, 12 * n, 0, n, step, 0) + struct.pack(">2f", t, 0.0) + f(np.diag(box)) + f(x) + f(v))
+        h.write(struct.pack(">3i", 1993, len(s) + 1, len(s)) + s + struct.pack(">13i", 0, 0, 36, 0, 0, 0, 0, 12 * n, 12 * n, 0, n, step, 0) + struct.pack(">2f", t, 0.0) + f(box) + f(x) + f(v))
 
 
 def dump(gmx, path):
@@ -40,9 +40,9 @@ def main():
     gmx, work = sys.argv[1], Path(sys.argv[2]); work.mkdir(parents=True, exist_ok=True); bad = 0
     for system in sys.argv[3:] or kit.SYSTEMS:
         a = dump(gmx, kit.base(system)); rng = np.random.default_rng(5); t = tpr.read(kit.base(system)); n = t.natoms
-        x, v, box = t.x + rng.normal(0, 0.01, (n, 3)), rng.normal(0, 0.5, (n, 3)), np.diag(t.box) * [1.001, 1.002, 0.997]
-        state = work / "state.trr"; write_trr(state, 500, 1.0, box, x, v); q = gmxfiles.last_state(state)
-        if not (np.array_equal(q["x"], np.float32(x)) and np.array_equal(q["v"], np.float32(v)) and np.array_equal(q["box"], np.float32(box).astype(float))): raise SystemExit("the .trr reader is wrong")
+        x, v, box = t.x + rng.normal(0, 0.01, (n, 3)), rng.normal(0, 0.5, (n, 3)), t.box * [1.001, 1.002, 0.997]
+        state = work / "state.trr"; write_trr(state, 500, 1.0, box, x, v); q = gmxfiles.last_state(state); cell = q["cell"] if np.ndim(q["cell"]) == 2 else np.diag(q["cell"])
+        if not (np.array_equal(q["x"], np.float32(x)) and np.array_equal(q["v"], np.float32(v)) and np.array_equal(cell, np.float32(box).astype(float))): raise SystemExit("the .trr reader is wrong")
         for stage in kit.STAGES:
             if not kit.length(system, stage): continue
             use = None if stage == "eq" or (stage == "npt" and t.ir.continuation) else state; out = work / f"{system}_{stage}.tpr"; kit.make_input(system, stage, use, out); b = dump(gmx, out)
@@ -55,7 +55,7 @@ def main():
                 if got is None or not all((g == w) if isinstance(w, str) else float(g) == float(w) for g in got): wrong.append(f"{k} is {got}, not {w}")
             same = without_output(a[1]) == without_output(b[1]); g = [q for q in b[1] if q.lstrip().startswith("Compressed X:")]
             if len(g) != 1 or g[0].split()[2] != str(n): wrong.append(f"not all atoms in the compressed output: {g}")
-            e = [np.abs(b[2]["x"] - (x if use else a[2]["x"])).max(), np.abs(b[2]["v"] - (v if use else a[2]["v"])).max(), np.abs(b[2]["box"] - (np.diag(box) if use else a[2]["box"])).max()]
+            e = [np.abs(b[2]["x"] - (x if use else a[2]["x"])).max(), np.abs(b[2]["v"] - (v if use else a[2]["v"])).max(), np.abs(b[2]["box"] - (box if use else a[2]["box"])).max()]
             ok = not wrong and same and max(e) < 6e-5 * max(1, np.abs(x).max()); bad += not ok       # gmx dump prints six digits
             print(f"{'PASS' if ok else 'FAIL'} {system:8s} {stage:5s} {len(want)} settings, {len(diff)} of them differ from the start file; topology {'unchanged' if same else 'CHANGED'}; x, v, box off by {e[0]:.0e} {e[1]:.0e} {e[2]:.0e}" + (f"; WRONG: {wrong}" if wrong else ""))
     print("all inputs as intended" if not bad else f"{bad} inputs are wrong"); return bool(bad)

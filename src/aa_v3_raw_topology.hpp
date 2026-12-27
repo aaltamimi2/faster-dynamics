@@ -113,7 +113,7 @@ struct RawSystem
     double                   fudgeQQ = 1.0;
     std::vector<std::vector<AaCmapPoint>> cmapTables;
     RawRun                   run{};
-    double                   box[3] = {};
+    double                   box[3] = {}, tilt[3] = {}; // ax, by, cz; the ratios bx / ax, cx / ax, cy / by of a tilted box
     std::vector<std::array<double, 3>> x, v; // [atoms of the input], M sites included; v may be empty
 
     int64_t atoms() const

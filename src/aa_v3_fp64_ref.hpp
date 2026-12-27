@@ -61,6 +61,7 @@ public:
     explicit Reference(const AaSystem& s) : s_(s), n_(size_t(s.nSolute) + 3 * size_t(s.nWaters))
     {
         setBox({ double(s.box.box.x), double(s.box.box.y), double(s.box.box.z) });
+        xy_ = s.tilt.xy, xz_ = s.tilt.xz, yz_ = s.tilt.yz;
         mass_.reserve(n_);
         for (float m : s.solMass) mass_.push_back(double(m));
         for (int w = 0; w < s.nWaters; ++w) mass_.push_back(s.water.mO), mass_.push_back(s.water.mH), mass_.push_back(s.water.mH);
@@ -70,6 +71,8 @@ public:
     const std::vector<double>& mass() const { return mass_; }
     V3                         box() const { return L_; }
     void                       setBox(V3 L) { L_ = L; }
+    void                       setTilt(double xy, double xz, double yz) { xy_ = xy, xz_ = xz, yz_ = yz; }
+    V3                         nearest(V3 d) const { return image(d); }
 
     std::vector<V3> startPositions() const { return gather(s_.solXQ, s_.wO, s_.wH1, s_.wH2); }
     std::vector<V3> startVelocities() const { return gather(s_.solVM, s_.vO, s_.vH1, s_.vH2); }
@@ -164,7 +167,7 @@ public:
         }
         for (const auto& r : s_.posres)
         {
-            const V3 x0{ r.x0[0], r.x0[1], r.x0[2] }, scaled{ r.frac[0] * L_.x, r.frac[1] * L_.y, r.frac[2] * L_.z }, d = image(x[size_t(r.i)] - (x0 + scaled));
+            const V3 x0{ r.x0[0], r.x0[1], r.x0[2] }, scaled = lattice(r.frac[0], r.frac[1], r.frac[2]), d = image(x[size_t(r.i)] - (x0 + scaled));
             const V3 f{ -double(r.k[0]) * d.x, -double(r.k[1]) * d.y, -double(r.k[2]) * d.z };
             F[size_t(r.i)] += f;
             t.extra[kExtraPosRes] -= 0.5 * dot(f, d);
@@ -192,13 +195,14 @@ public:
         const double         shift = std::erfc(beta * rc) / rc;
         const std::vector<V3>& r = p.x;
 
-        // cells of at least a quarter of the cutoff
+        // cells of at least a quarter of the cutoff, in fractions of the box vectors
         int    nc[3];
         double Ld[3] = { L_.x, L_.y, L_.z };
         for (int d = 0; d < 3; ++d) nc[d] = std::max(1, int(Ld[d] / (0.26 * rc)));
         if (std::min({ L_.x, L_.y, L_.z }) < 2.0 * rc) throw std::runtime_error("reference: the box is smaller than twice the cutoff");
         const auto cellOf = [&](const V3& q) {
-            const double f[3] = { q.x / L_.x, q.y / L_.y, q.z / L_.z };
+            const V3     s    = fraction(q);
+            const double f[3] = { s.x, s.y, s.z };
             int          c[3];
             for (int d = 0; d < 3; ++d) c[d] = std::min(nc[d] - 1, int((f[d] - std::floor(f[d])) * nc[d]));
             return (size_t(c[0]) * nc[1] + c[1]) * nc[2] + c[2];
@@ -214,7 +218,9 @@ public:
         }
         std::vector<std::array<int, 3>> stencil;
         int                             reach[3];
-        for (int d = 0; d < 3; ++d) reach[d] = int(std::ceil(rc / (Ld[d] / nc[d])));
+        const V3 g[3] = { gradient({ 1, 0, 0 }), gradient({ 0, 1, 0 }), gradient({ 0, 0, 1 }) }; // 1 / |g| is the distance of two faces of the box
+        for (int d = 0; d < 3; ++d) reach[d] = int(std::ceil(rc * norm(g[d]) * nc[d]));
+        const bool tilted = xy_ != 0.0 || xz_ != 0.0 || yz_ != 0.0;
         for (int a = -reach[0]; a <= reach[0]; ++a)
         {
             for (int b = -reach[1]; b <= reach[1]; ++b)
@@ -222,7 +228,7 @@ public:
                 for (int c = -reach[2]; c <= reach[2]; ++c)
                 {
                     const auto gap = [&](int k, int d) { return std::max(0, std::abs(k) - 1) * Ld[d] / nc[d]; };
-                    if (gap(a, 0) * gap(a, 0) + gap(b, 1) * gap(b, 1) + gap(c, 2) * gap(c, 2) < rc * rc) stencil.push_back({ a, b, c });
+                    if (tilted || gap(a, 0) * gap(a, 0) + gap(b, 1) * gap(b, 1) + gap(c, 2) * gap(c, 2) < rc * rc) stencil.push_back({ a, b, c });
                 }
             }
         }
@@ -340,14 +346,15 @@ public:
     {
         const Sites  p = sites(x);
         const int    K[3] = { s_.params.pmeNx, s_.params.pmeNy, s_.params.pmeNz };
-        const double Ld[3] = { L_.x, L_.y, L_.z }, V = L_.x * L_.y * L_.z, beta = s_.params.ewaldBeta, fc = s_.params.fc;
+        const double V = L_.x * L_.y * L_.z, beta = s_.params.ewaldBeta, fc = s_.params.fc;
         using C = std::complex<double>;
         std::vector<C> grid(size_t(K[0]) * K[1] * K[2]);
         const auto     spline = [&](const V3& r, int (&k)[3], double (&w)[3][4], double (&d)[3][4]) {
-            const double c[3] = { r.x, r.y, r.z };
+            const V3     s    = fraction(r);
+            const double c[3] = { s.x, s.y, s.z };
             for (int a = 0; a < 3; ++a)
             {
-                double u = c[a] / Ld[a];
+                double u = c[a];
                 u        = (u - std::floor(u)) * K[a];
                 k[a]     = std::min(K[a] - 1, int(u));
                 const double f = u - k[a], g = 1.0 - f;
@@ -379,13 +386,18 @@ public:
                 b2[a].push_back(36.0 / ((4.0 + 2.0 * std::cos(h)) * (4.0 + 2.0 * std::cos(h))));
             }
         }
+        // The highest frequency of an even mesh is n/2 and -n/2 at once. In a tilted box the sign matters. As in stock (pme_solve.cpp): -n/2 along x and y, n/2 along z,
+        // for the half with z >= 0. The other half are the complex conjugates, with the same factor.
+        const auto wave = [&](int a, int b, int c) {
+            const auto low = [](int k, int n) { return double(2 * k < n ? k : k - n); };
+            if (2 * c <= K[2]) return V3{ low(a, K[0]), low(b, K[1]), double(c) };
+            return V3{ -low((K[0] - a) % K[0], K[0]), -low((K[1] - b) % K[1], K[1]), double(c - K[2]) };
+        };
         double energy = 0.0, vir[6] = {};
         for (int a = 0; a < K[0]; ++a)
         {
-            const double mx = (2 * a <= K[0] ? a : a - K[0]) / Ld[0];
             for (int b = 0; b < K[1]; ++b)
             {
-                const double my = (2 * b <= K[1] ? b : b - K[1]) / Ld[1];
                 for (int c = 0; c < K[2]; ++c)
                 {
                     C& g = grid[(size_t(a) * K[1] + b) * K[2] + c];
@@ -394,7 +406,8 @@ public:
                         g = 0.0;
                         continue;
                     }
-                    const double mz = (2 * c <= K[2] ? c : c - K[2]) / Ld[2], m2 = mx * mx + my * my + mz * mz;
+                    const V3     m  = gradient(wave(a, b, c));
+                    const double mx = m.x, my = m.y, mz = m.z, m2 = dot(m, m);
                     const double infl = fc / (kPi * V) * std::exp(-kPi * kPi * m2 / (beta * beta)) / m2 * b2[0][size_t(a)] * b2[1][size_t(b)] * b2[2][size_t(c)];
                     const double e = 0.5 * infl * std::norm(g), v = 2.0 * (1.0 / m2 + kPi * kPi / (beta * beta));
                     energy += e;
@@ -422,7 +435,7 @@ public:
                     }
                 }
             }
-            f[i] = { -p.q[i] * g.x * K[0] / Ld[0], -p.q[i] * g.y * K[1] / Ld[1], -p.q[i] * g.z * K[2] / Ld[2] };
+            f[i] = -p.q[i] * gradient({ g.x * K[0], g.y * K[1], g.z * K[2] });
         }
         t.energy[kEnerPmeRecip] += energy;
         for (int c = 0; c < 6; ++c) t.virialPme[c] += vir[c];
@@ -628,7 +641,21 @@ private:
 
     V3 image(V3 d) const
     {
-        return { d.x - L_.x * std::rint(d.x / L_.x), d.y - L_.y * std::rint(d.y / L_.y), d.z - L_.z * std::rint(d.z / L_.z) };
+        d -= std::rint(d.z / L_.z) * lattice(0, 0, 1);
+        d -= std::rint(d.y / L_.y) * lattice(0, 1, 0);
+        d -= std::rint(d.x / L_.x) * lattice(1, 0, 0);
+        return d;
+    }
+    // The box: a = (Lx, 0, 0), b = (xy Lx, Ly, 0), c = (xz Lx, yz Ly, Lz)
+    V3 lattice(double a, double b, double c) const { return { (a + b * xy_ + c * xz_) * L_.x, (b + c * yz_) * L_.y, c * L_.z }; }
+    V3 fraction(V3 r) const // r = lattice(fraction)
+    {
+        const double c = r.z / L_.z, b = r.y / L_.y - c * yz_;
+        return { r.x / L_.x - b * xy_ - c * xz_, b, c };
+    }
+    V3 gradient(V3 g) const // from derivatives along the fractions to those along x, y, z; also from whole numbers to a wave vector
+    {
+        return { g.x / L_.x, (g.y - xy_ * g.x) / L_.y, (g.z - xz_ * g.x - yz_ * (g.y - xy_ * g.x)) / L_.z };
     }
     static void virial(double* v, V3 d, V3 f)
     {
@@ -694,6 +721,7 @@ private:
     const AaSystem&     s_;
     size_t              n_;
     V3                  L_;
+    double              xy_ = 0.0, xz_ = 0.0, yz_ = 0.0; // the tilt
     std::vector<double> mass_;
     mutable double      backgroundEnergy_ = 0.0;
 };

@@ -20,6 +20,7 @@ LIMITS = {
     "solute_T": (3.0, 5.0),     # K, solute minus water, new: from the energy file at constant energy, from 30 single frames with thermostat (solutes with more than 4,000 degrees of freedom)
     "constraint_rms": 1e-5, "force": 5e-6, "worst": 2e-4, "energy": (3e-6, 0.05),                       # T4, F1, F2 and E_T of section 5.3
     "box": 3.0,                 # rounding units of the box edge: every step of the barostat against stock's formula and random numbers, new
+    "tilt": 4.0,                # rounding units of the longest edge: the box vectors b and c keep the tilt of the input, new
     "com": 0.05,                # kJ/mol in the motion of the whole system (2 % of kT), new
     "g": 0.05, "peak": (0.003, 0.05),                                                                  # R1, R2
     # differences of averages; ("rel", x): share of the reference (7.2, 7.3). Bonded energies of a solute are a thermometer (1 % = 3 K); they get a limit where the reference knows them to a fifth of it
@@ -98,10 +99,11 @@ def bookkeeping(T, name, stage, run):
 
 def single_frames(T, name, stage, run):
     if run.r is None: T.add(name, stage, "single frames", math.nan, limit=None, note="not reduced"); return
-    f = run.r["frames"]; L = max(np.diag(run.t.box)); ulp = float(np.spacing(np.float32(L * 0.999)))
+    f = run.r["frames"]; L = np.abs(run.t.box).sum(0).max(); ulp = float(np.spacing(np.float32(L * 0.999)))
     if "constraint_rms" in f[0]: T.add(name, stage, "bond constraints, relative rms error", max(q["constraint_rms"] for q in f), limit=LIMITS["constraint_rms"], note=f"largest of {len(f)} frames; worst bond {max(q['constraint_max'] for q in f):.1e}", show=".1e")
     if "water_max" in f[0]: T.add(name, stage, "water geometry, largest relative error", max(q["water_max"] for q in f), limit=max(1e-5, 3 * ulp / 0.0957), note="limit: 3 rounding units of the coordinates, at least 1e-5", show=".1e")
     if "site_max_nm" in f[0]: T.add(name, stage, "virtual sites, largest error", max(q["site_max_nm"] for q in f), limit=3 * ulp, unit="nm", show=".1e")
+    if "tilt_units" in f[0]: T.add(name, stage, "tilt of the box, largest change", max(q["tilt_units"] for q in f), limit=LIMITS["tilt"], unit="rounding units", show=".2f")
     if "com_energy" in f[0]: T.add(name, stage, "motion of the whole system", max(q["com_energy"] for q in f), limit=LIMITS["com"], unit="kJ/mol", show=".1e")
     if run.j:
         T.add(name, stage, "forces against double precision, relative", max(q["relF"] for q in run.j), limit=LIMITS["force"], note=f"{len(run.j)} frames; worst atom {max(q['worst'] / q['rmsF'] for q in run.j):.1e} of the rms force", show=".1e")

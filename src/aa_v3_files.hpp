@@ -151,10 +151,21 @@ private:
     std::vector<char>         out_;
 };
 
+// The box vectors of a frame, row by row
+struct AaBoxRows
+{
+    float v[9];
+    explicit AaBoxRows(const AaFrame& f) :
+        v{ f.box[0], 0.0f, 0.0f, f.tilt.xy * f.box[0], f.box[1], 0.0f, f.tilt.xz * f.box[0], f.tilt.yz * f.box[1], f.box[2] }
+    {
+    }
+};
+
 // ------------------------------------------------------------------------------------------------- the last configuration
 // Molecules in one piece: every atom moves to the image that lies nearest to the atom it is bonded to.
 inline void aaMakeWhole(const AaSystem& s, const float box[3], std::vector<float>& x)
 {
+    const float3 edge = make_float3(box[0], box[1], box[2]), inv = make_float3(1.0f / box[0], 1.0f / box[1], 1.0f / box[2]);
     std::vector<std::vector<int>> bonded(size_t(s.nSolute));
     for (const AaHarmBond& b : s.bonds) bonded[size_t(b.i)].push_back(b.j), bonded[size_t(b.j)].push_back(b.i);
     for (const AaConstraint& c : s.constraints) bonded[size_t(c.i)].push_back(c.j), bonded[size_t(c.j)].push_back(c.i);
@@ -172,12 +183,12 @@ inline void aaMakeWhole(const AaSystem& s, const float box[3], std::vector<float
             {
                 if (done[size_t(b)]) continue;
                 done[size_t(b)] = 1, open.push_back(b);
-                for (size_t d = 0; d < 3; ++d)
-                {
-                    const float there = x[3 * size_t(s.inputAtom[size_t(a)]) + d];
-                    float&      here  = x[3 * size_t(s.inputAtom[size_t(b)]) + d];
-                    here -= box[d] * std::rint((here - there) / box[d]);
-                }
+                const float* there = &x[3 * size_t(s.inputAtom[size_t(a)])];
+                float*       here  = &x[3 * size_t(s.inputAtom[size_t(b)])];
+                float3       k;
+                aaTiltImage(make_float3(here[0] - there[0], here[1] - there[1], here[2] - there[2]), edge, inv, s.tilt, k);
+                const float3 shift = aaTiltShift(k, edge, s.tilt);
+                here[0] -= shift.x, here[1] -= shift.y, here[2] -= shift.z;
             }
         }
     }
@@ -219,7 +230,10 @@ inline void aaWriteGro(const std::string& path, const RawSystem& raw, const AaFr
             if (through) ++highest;
         }
     }
-    std::fprintf(out, "%10.5f%10.5f%10.5f\n", double(f.box[0]), double(f.box[1]), double(f.box[2]));
+    std::fprintf(out, "%10.5f%10.5f%10.5f", double(f.box[0]), double(f.box[1]), double(f.box[2]));
+    if (f.tilt.any()) // ay az bx bz cx cy
+        std::fprintf(out, "%10.5f%10.5f%10.5f%10.5f%10.5f%10.5f", 0.0, 0.0, double(f.tilt.xy * f.box[0]), 0.0, double(f.tilt.xz * f.box[0]), double(f.tilt.yz * f.box[1]));
+    std::fputc('\n', out);
     const bool bad = std::ferror(out) != 0;
     if (std::fclose(out) != 0 || bad) throw std::runtime_error("can't write " + path);
 }
@@ -247,6 +261,8 @@ inline checkpoint::Digest aaSignature(const AaSystem& s)
     h.array(s.exclStart), h.array(s.exclAtom), h.array(s.bonds), h.array(s.angles), h.array(s.ureyBradleys), h.array(s.dihedrals), h.array(s.ryckaerts);
     h.array(s.impropers), h.array(s.cmaps), h.array(s.cmapCells), h.array(s.pairs14), h.array(s.constraints), h.array(s.posres);
     if (!s.dihres.empty()) h.array(s.dihres); // older checkpoints of systems without them stay valid
+    if (s.tilt.any()) // rounded, because a new .gro of the same box has five digits; checkpoints of rectangular boxes stay valid
+        for (float t : { s.tilt.xy, s.tilt.xz, s.tilt.yz }) h.value(int32_t(std::lround(1e4 * double(t))));
     const AaPhysicsParams& p = s.params;
     for (float v : { p.rc, p.rvdwSwitch, p.ewaldBeta, p.ewaldShift, p.fc }) h.value(v);
     for (int v : { p.pmeNx, p.pmeNy, p.pmeNz, int(p.useForceSwitch) }) h.value(v);

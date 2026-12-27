@@ -44,6 +44,8 @@ class FakeStepper(Stepper):
         return super().com_step(s) and self.plant != "centre of mass keeps moving"
 
     def mu(self, s, p, V):
+        if self.plant == "barostat reads a pressure 1 bar too high":
+            p = p + np.eye(3)
         if self.plant == "barostat with one random number for all axes" and self.r.epct == 1:
             g = noise.barostat(s, self.r.ld_seed, 1)[0]
             keep, noise.barostat = noise.barostat, lambda *a: [g, g]
@@ -203,7 +205,7 @@ def spoil(sys_, r, s, x, L, plant, rng, before):
 def run(sys_, out, nsteps, plant=None, forces=True, every=1, seed=1):
     """Writes out.trr and out.edr of nsteps steps. every: steps between energies (and forces in the file)."""
     S, q, rng = sys_.S, FakeStepper(sys_.S, sys_.P, sys_.step.every, sys_.step.order, sys_.step.iterations), np.random.default_rng(seed)
-    q.plant = plant
+    q.plant, q.single = plant, plant != "allowed: the barostat's factors in double precision"
     v, L, ek = S["v"].astype(f32), S["box"].astype(f32), None
     x = fo.place_sites(S, S["x"].astype(f32).astype(float), L.astype(float)).astype(f32)
     frames, recs, conserved, before = [], [], 0.0, (x.astype(float), L.astype(float))

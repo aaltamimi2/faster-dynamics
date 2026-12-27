@@ -8,7 +8,7 @@ One small system (AA3_DATA/reference/a99: a peptide in 850 waters with four site
 every energy term, pressure tensor, forces) and with the judge over two steps.
 
 --random 1-200: instead of the list, 200 random mixtures of settings and interactions that the program supports, six steps each, with AMBER99SB-ILDN and TIP4P-Ew,
-CHARMM27 with either of its waters, or OPLS-AA and TIP4P. All of them have to run and be right."""
+CHARMM27 with either of its waters, or OPLS-AA and TIP4P. All of them have to run and be right. --random 1001-1200: in boxes that aren't rectangular."""
 import os
 import re
 import shutil
@@ -217,20 +217,26 @@ V = {
     "bond between molecules": ({}, lambda t: t + "\n[ intermolecular_interactions ]\n[ bonds ]\n38 200 6 0.8 5000\n", "ntermolecular"),
     "own C6 and C12 for a pair of types": ({}, lambda t: t.replace("[ moleculetype ]", "[ nonbond_params ]\nCT OW_tip4pew 1 0.33 0.9\n\n[ moleculetype ]", 1), None),
 }
-BOX = {  # last line of the .gro file
-    "rhombic box": ("3.0 3.0 2.8 0 0 0 0 0.6 0.6", "triclinic|rectang|orthorhom"),
-    "slightly skewed box": ("3.0 3.0 3.0 0 0 0.01 0 0 0", "triclinic|rectang|orthorhom"),
+BOX = {  # last line of the .gro file: ax by cz ay az bx bz cx cy. 0.4 nm of free space between layers that a tilt shifts against each other
     "edges of 3.0, 3.2 and 3.4 nm": ("3.0 3.2 3.4", True),
+    "slightly skewed box": ("3.0 3.0 3.0 0 0 0.01 0 0 0", True),
+    "b tilted by half an edge": ("3.0 3.4 3.0 0 0 1.5 0 0 0", True),
+    "c tilted along x and y": ("3.0 3.4 3.4 0 0 0 0 0.6 -1.1", True),
+    "b and c tilted": ("3.0 3.4 3.4 0 0 -0.7 0 1.2 1.6", True),
+    "tilted by more than half an edge": ("3.0 3.4 3.4 0 0 1.7 0 0 0", True),               # grompp makes an equal box of it, which leans over less
+    "first box vector not along x": ("3.0 3.4 3.4 0.3 0 0 0 0 0", "vector"),
+    "long edges, but low": ("5.0 2.1 5.0 0 0 2.4 0 0 0", "box|nm|cut"),                    # b is 3.2 nm long, its layers are 2.1 nm apart
 }
 for _name, (_line, _want) in BOX.items():
     V[_name] = ({}, None, _want, _line)
+TEXT = {"tilted by more than half an edge": "tilt|half"}                                    # what a program that reads the .gro file itself has to do instead
 
 
 BASES = {"a99": "CT OW_tip4pew", "c27": "CT1 OT", "c27k": "CT1 OT", "opl": "opls_224B opls_113"}    # the same peptide in other force fields: types of a carbon and of the water
 
 
 def mixture(number):
-    """Settings drawn at random from what the program promises, the same ones for the same number."""
+    """Settings drawn at random from what the program promises, the same ones for the same number. Numbers above 1000 have boxes that aren't rectangular."""
     rng = np.random.default_rng(number)
     base = list(BASES)[rng.integers(len(BASES))]
     any_of = lambda *a: a[rng.integers(len(a))]
@@ -282,6 +288,12 @@ def mixture(number):
             top = p(top)
         return top
     ch["base"], L = base, 3.2 if base == "c27k" else 3.0
+    if number > 1000:                                                                   # any tilt that GROMACS takes, for each of the three with its sign; the layers have 0.4 nm of free space or more
+        ratio = lambda: any_of(0.0, 0.5, -0.5, 1 / 3, some(-0.5, 0.5), some(-0.5, 0.5), some(-0.05, 0.05, 4))
+        a, b, c, xy, xz, yz = L, L + some(0.4, 0.9), L + some(0.4, 1.4), ratio(), ratio(), ratio()
+        if not (xy or xz or yz):
+            xy = 0.25
+        return ch, change if chosen else None, True, f"{a:.5f} {b:.5f} {c:.5f} 0 0 {xy * a:.5f} 0 {xz * a:.5f} {yz * b:.5f}"
     return (ch, change if chosen else None, True, *any_of((), (), (f"{L} {L + 0.2:.1f} {L + 0.4:.1f}",), (f"{L + 0.1:.1f} {L + 0.1:.1f} {L + 1.6:.1f}",)))
 
 
@@ -299,7 +311,7 @@ def against_stock(d, S):
     """Step 0 of the program (md.edr, md.trr) and of GROMACS (st.edr, st.trr). Returns a list of what doesn't agree."""
     bad, a, b = [], files.read_edr(d / "md.edr")[0], files.read_edr(d / "st.edr")[0]
     fa, fb = next(files.read_trr(d / "md.trr")), next(files.read_trr(d / "st.trr"))
-    kin, V = b["Kinetic En."], float(np.prod(fb["box"]))
+    kin, V = b["Kinetic En."], fo.volume(fb["box"])
     for k in sorted(set(a) | set(b)) if a["step"] == b["step"] else []:                     # a run may begin between two steps with energies
         if k in ("step", "t", "Constr. rmsd", "pV", "Enthalpy", "Density", "Volume", "#Surf*SurfTen", "Pres. DC", "dVremain/dl") or k[:4] == "Box-" or ":" in k or k[:2] in ("T-", "La") or "Conserved" in k:
             continue
@@ -354,6 +366,7 @@ def start(work, base):
 
 def one(name, work, program, text, **more):
     ch, change, want, *box = V[name] if name in V else mixture(int(name.split()[1]))
+    want = TEXT.get(name, want) if text else want
     ch = {**ch, **more}
     d = work / re.sub(r"[^a-zA-Z0-9]+", "_", name)
     shutil.rmtree(d, ignore_errors=True)

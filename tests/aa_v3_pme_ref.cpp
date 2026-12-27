@@ -1,10 +1,12 @@
 // FP64 smooth PME of order 4 with FFTW, written apart from the kernels. Compares files of aa_v3_pme_test with it: aa_v3_pme_ref FILE ...
+// TILT="xy xz yz": the box is tilted, bx = xy ax, cx = xz ax, cy = yz by. Its highest frequencies are -n/2 along x and y and n/2 along z, as in stock.
 // g++ -O2 -std=c++17 tests/aa_v3_pme_ref.cpp -o aa_v3_pme_ref -l:libfftw3.so.3      (no header of FFTW needed)
 #include <algorithm>
 #include <cmath>
 #include <complex>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <vector>
 extern "C"
@@ -27,7 +29,12 @@ static void spline(double t, double (&w)[4], double (&d)[4]) // weights of the p
 }
 int main(int argc, char** argv)
 {
-    int bad = 0;
+    int   bad = 0;
+    float ratio[3] = {}; // floats, as in the kernels
+    if (const char* text = std::getenv("TILT"))
+        if (std::sscanf(text, "%f %f %f", ratio, ratio + 1, ratio + 2) != 3) return 2;
+    const double xy = ratio[0], xz = ratio[1], yz = ratio[2];
+    const bool   tilted = xy != 0 || xz != 0 || yz != 0;
     for (int f = 1; f < argc; ++f)
     {
         FILE* in = std::fopen(argv[f], "rb");
@@ -56,9 +63,11 @@ int main(int argc, char** argv)
         const auto     around = [&](int i, int (&at)[3][4], double (&w)[3][4], double (&d)[3][4]) {
             double p[3];
             place(i, p);
+            double s[3] = { p[0] / L[0], p[1] / L[1], p[2] / L[2] };
+            s[1] -= yz * s[2], s[0] -= xy * s[1] + xz * s[2];
             for (int c = 0; c < 3; ++c)
             {
-                double u = p[c] / L[c];
+                double u = s[c];
                 u        = (u - std::floor(u)) * n[c];
                 int first = int(u);
                 spline(u - first, w[c], d[c]);
@@ -92,7 +101,9 @@ int main(int argc, char** argv)
                 {
                     auto& s = spec[(size_t(i) * n[1] + j) * half + k];
                     if (i + j + k == 0) { s = 0; continue; }
-                    const double m[3] = { (2 * i <= n[0] ? i : i - n[0]) / L[0], (2 * j <= n[1] ? j : j - n[1]) / L[1], k / L[2] };
+                    double m[3] = { double(2 * i < n[0] ? i : i - n[0]), double(2 * j < n[1] ? j : j - n[1]), double(k) };
+                    m[1] -= xy * m[0], m[2] -= xz * m[0] + yz * m[1];
+                    for (int c = 0; c < 3; ++c) m[c] /= L[c];
                     const double m2 = m[0] * m[0] + m[1] * m[1] + m[2] * m[2], g = fc / (pi * V) * std::exp(-pi * pi * m2 / (beta * beta)) / m2 * b2[0][i] * b2[1][j] * b2[2][k];
                     const double e = (k == 0 || 2 * k == n[2] ? 0.5 : 1.0) * g * std::norm(s), t = 2 * (1 / m2 + pi * pi / (beta * beta));
                     E += e;
@@ -102,7 +113,7 @@ int main(int argc, char** argv)
                     for (int c = 0; c < 6; ++c)
                     {
                         const int p = pair[c][0], q = pair[c][1];
-                        W[c] += -0.5 * e * ((p == q ? 1.0 : 0.0) - (p != q && (edge[p] || edge[q]) ? 0.0 : t * m[p] * m[q]));
+                        W[c] += -0.5 * e * ((p == q ? 1.0 : 0.0) - (p != q && (edge[p] || edge[q]) && !tilted ? 0.0 : t * m[p] * m[q]));
                     }
                     s *= g;
                 }
@@ -121,9 +132,11 @@ int main(int argc, char** argv)
                 const double v = mesh[(size_t(at[0][j]) * n[1] + at[1][k]) * wide + at[2][l]];
                 g[0] += v * d[0][j] * w[1][k] * w[2][l], g[1] += v * w[0][j] * d[1][k] * w[2][l], g[2] += v * w[0][j] * w[1][k] * d[2][l];
             }
+            for (int c = 0; c < 3; ++c) g[c] *= n[c];
+            g[1] -= xy * g[0], g[2] -= xz * g[0] + yz * g[1];
             for (int c = 0; c < 3; ++c)
             {
-                const double v = -q * g[c] * n[c] / L[c];
+                const double v = -q * g[c] / L[c];
                 if (i < nw && a != 0.0) F[3 * size_t(i) + c] += (1 - 2 * a) * v, F[3 * size_t(i + nw) + c] += a * v, F[3 * size_t(i + 2 * nw) + c] += a * v;
                 else F[3 * size_t(i) + c] += v;
             }

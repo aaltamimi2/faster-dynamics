@@ -9,6 +9,7 @@ aa_v3_program_test.py PROGRAM SYSTEMS PARITY OUT [CASE ...]
   records   the .edr has the steps of nstenergy and the last one, the .log those of nstlog, as in stock; also after a restart in between
   squeezed  a box that loses about 3 % of its edges under 5000 bar: the program plans new lists on its way, and the trajectory stays the one of a run without them
   overflow  the same under 20,000 bar and without new plans, until the box is too small for its lists: the run goes on from its last checkpoint and gets to the end
+  small     boxes that get smaller faster than their lists can be planned anew: the next attempt gets more room, or the message says why there is none
   crowded   pair lists with half the room they need: the program gives them more by itself, and the trajectory stays the one of a run with the usual room
   charmm_gui  the seven runs of a membrane from CHARMM-GUI (6.1 to 6.6 and 7), 20 steps each, every one from the .gro of the one before and only from text files
 """
@@ -141,6 +142,23 @@ def overflow(new):
     return bad
 
 
+def small(new):
+    """The cutoff decides how much smaller this box may get before its lists no longer fit. It loses about 1 % of its edges in the 40 steps from a change to the new plan."""
+    c, bad = new("opc", "water-opc"), []
+    # room for 3 %, for 1.5 %, for 0.5 %: the exit code, the number of attempts, and what the program has to say
+    for name, cutoff, code, attempts, words in (("room", 1.1, 0, 2, "Complete."), ("less", 1.245, 1, 2, "leaves room for lists that last until it is 1.5 % shorter, not more"),
+                                                ("none", 1.28, 1, 1, "leaves hardly any room for the pair lists")):
+        mdp = settings(c.of / "text.mdp", c.out / f"small_{name}.mdp", ref_p=5000, tau_p=0.25, **{**SQUEEZE, "rcoulomb": cutoff, "rvdw": cutoff})
+        got, text = c.run(mdp, name, "-nsteps", 120)
+        begun, last = 1 + text.count("Beginning again with lists for a smaller box"), text.strip().splitlines()[-1]
+        print(f"  small: cutoff {cutoff} nm: exit {got} after {begun} attempts, new lists {text.count('new pair lists at step')} times; {last[:220]}")
+        if (got, begun) != (code, attempts):
+            bad.append(f"cutoff {cutoff}: exit {got} after {begun} attempts instead of {code} after {attempts}")
+        if words not in (text if code == 0 else last):
+            bad.append(f"cutoff {cutoff}: the end doesn't say '{words}'")
+    return bad
+
+
 def crowded(new):
     c, bad = new("c27", "charmm"), []
     usual, tight = (c.run(c.of / "text.mdp", name, "-nsteps", 12, *more)[0] for name, more in (("usual", ()), ("tight", ("-listroom", 0.4))))
@@ -210,7 +228,9 @@ def charmm_gui(new):
     lines, away = section.splitlines(), (25, -25, 10, 7, 170, -170)
     for n, row in enumerate(k for k, line in enumerate(lines) if line[0] not in "[;"):
         f = lines[row].split()
-        lines[row] = " ".join([*f[:5], f"{(float(f[5]) - away[n % 6] + 180) % 360 - 180:.1f}", ("2.5", "0.0")[n % 2], "DIHRES_FC"])
+        # The hydroxyl group of the serine points somewhere else in every copy, up to 99 degrees from one common target: 1,500 kJ/mol in one torsion, and some runs blew up.
+        wide = "120" if dict(atoms)[int(f[2])] == "OG" else ("2.5", "0.0")[n % 2]
+        lines[row] = " ".join([*f[:5], f"{(float(f[5]) - away[n % 6] + 180) % 360 - 180:.1f}", wide, "DIHRES_FC"])
     section = "\n".join(lines)
     (c.out / "topol.top").write_text(f"{head}#ifdef DIHRES\n{section}\n#endif{tail}")
     copies, size, total = 14, atoms[-1][0], int((c.system / "em.gro").read_text().splitlines()[1])
@@ -255,7 +275,7 @@ def charmm_gui(new):
 
 def main():
     program, systems, results, out = (Path(a).resolve() for a in sys.argv[1:5])
-    cases = {f.__name__: f for f in (seed, backups, records, squeezed, overflow, crowded, charmm_gui)}
+    cases = {f.__name__: f for f in (seed, backups, records, squeezed, overflow, small, crowded, charmm_gui)}
     failed = 0
     for name in sys.argv[5:] or cases:
         bad = cases[name](lambda system, of: Case(program, systems, results, out / name, system, of))

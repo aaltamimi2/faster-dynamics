@@ -300,20 +300,20 @@ inline AaConstraintPlan aaPlanConstraints(const AaSystem& s)
 
 // --------------------------------------------------------------------------------------------------- steps of one constraint
 // The arithmetic of aa_lincs.cuh (aaLincsSetup, Matrix, Rhs, Mvb, Proj, Gather) with the constraint and its neighbours from a patch.
-AA_HD float3 aaPatchDirection(float3 xi, float3 xj, float3 box, float3 invBox)
+AA_HD float3 aaPatchDirection(float3 xi, float3 xj, float3 box, float3 invBox, const AaTilt& tilt)
 {
-    const float3 dx   = aaPbcDxRect(xi, xj, box, invBox);
+    const float3 dx   = aaTiltImage(aaSub(xi, xj), box, invBox, tilt);
     const float  rlen = aaStockRsqrt(dx.x * dx.x + dx.y * dx.y + dx.z * dx.z);
     return make_float3(rlen * dx.x, rlen * dx.y, rlen * dx.z);
 }
-AA_HD float aaPatchRhs(const AaPatchCons& c, float3 rc, float3 xi, float3 xj, float3 box, float3 invBox)
+AA_HD float aaPatchRhs(const AaPatchCons& c, float3 rc, float3 xi, float3 xj, float3 box, float3 invBox, const AaTilt& tilt)
 {
-    const float3 dx = aaPbcDxRect(xi, xj, box, invBox);
+    const float3 dx = aaTiltImage(aaSub(xi, xj), box, invBox, tilt);
     return c.sqrtmu * ((rc.x * dx.x + rc.y * dx.y + rc.z * dx.z) - c.len);
 }
-AA_HD float aaPatchProjection(const AaPatchCons& c, float3 xi, float3 xj, float3 box, float3 invBox, float warnFac, bool& warned)
+AA_HD float aaPatchProjection(const AaPatchCons& c, float3 xi, float3 xj, float3 box, float3 invBox, const AaTilt& tilt, float warnFac, bool& warned)
 {
-    const float3 dx    = aaPbcDxRect(xi, xj, box, invBox);
+    const float3 dx    = aaTiltImage(aaSub(xi, xj), box, invBox, tilt);
     const float  len2  = c.len * c.len;
     const float  dlen2 = 2.0F * len2 - aaNorm2(dx);
     warned             = warned || dlen2 < warnFac * len2;
@@ -328,9 +328,9 @@ AA_HD void aaPatchPull(float3& x, float3 t, bool second, float im)
     x.z            = aaAddProdNoFma(x.z, s.z, im);
 }
 // Is a constraint more than 1 % off?
-AA_HD bool aaConstraintOff(float3 xi, float3 xj, float len, float3 box, float3 invBox)
+AA_HD bool aaConstraintOff(float3 xi, float3 xj, float len, float3 box, float3 invBox, const AaTilt& tilt)
 {
-    const float r2 = aaNorm2(aaPbcDxRect(xi, xj, box, invBox)), l2 = len * len;
+    const float r2 = aaNorm2(aaTiltImage(aaSub(xi, xj), box, invBox, tilt)), l2 = len * len;
     return !(r2 < 1.0201f * l2 && r2 > 0.9801f * l2);
 }
 
@@ -347,6 +347,7 @@ struct AaPatchDev
     int                nPatches = 0, order = 4, iter = 1;
     bool               triangles = false;
     float              warnFac = 0.75f, dt = 0.0f, invdt = 0.0f;
+    AaTilt             tilt;
     const AaPatchHead* d_head  = nullptr;
     const AaPatchCons* d_cons  = nullptr;
     const AaPatchAtom* d_atom  = nullptr;
@@ -425,7 +426,7 @@ __global__ void __launch_bounds__(kPatchBlock) aaCoupledConstraintsKernel(const 
         __syncthreads();
         float3 rc = make_float3(0.0f, 0.0f, 0.0f);
         float  A[kMaxCouplings], sol = 0.0f, lagrange = 0.0f;
-        if (mine) sm.rc[t] = rc = aaPatchDirection(sm.x[c.i], sm.x[c.j], box, invBox);
+        if (mine) sm.rc[t] = rc = aaPatchDirection(sm.x[c.i], sm.x[c.j], box, invBox, P.tilt);
         __syncthreads();
 #    pragma unroll
         for (int n = 0; n < kMaxCouplings; ++n)
@@ -445,7 +446,7 @@ __global__ void __launch_bounds__(kPatchBlock) aaCoupledConstraintsKernel(const 
         {
             if (mine)
             {
-                sol = it == 0 ? aaPatchRhs(c, rc, sm.x[c.i], sm.x[c.j], box, invBox) : aaPatchProjection(c, sm.x[c.i], sm.x[c.j], box, invBox, P.warnFac, warned);
+                sol = it == 0 ? aaPatchRhs(c, rc, sm.x[c.i], sm.x[c.j], box, invBox, P.tilt) : aaPatchProjection(c, sm.x[c.i], sm.x[c.j], box, invBox, P.tilt, P.warnFac, warned);
                 sm.rhs[0][t] = sol;
             }
             const int most = P.triangles ? 2 * P.order : P.order; // the second half only inside triangles, as in stock
@@ -489,7 +490,7 @@ __global__ void __launch_bounds__(kPatchBlock) aaCoupledConstraintsKernel(const 
         if (pass == 1)
         {
             if (mine) sm.rhs[0][t] = lagrange;
-            if (Full && mine && c.owned && aaConstraintOff(sm.x[c.i], sm.x[c.j], c.len, box, invBox)) atomicOr(&acc->base.overflowFlags, int(kFlagConstraint));
+            if (Full && mine && c.owned && aaConstraintOff(sm.x[c.i], sm.x[c.j], c.len, box, invBox, P.tilt)) atomicOr(&acc->base.overflowFlags, int(kFlagConstraint));
             __syncthreads();
 #    pragma unroll
             for (int e = 0; e < 2; ++e)

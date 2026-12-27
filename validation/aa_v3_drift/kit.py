@@ -25,9 +25,12 @@ SYSTEMS = {
     "ddao":    dict(atoms=21089, eq=0.0, nvt=5.0, npt=10.0, npme=2, us=71, ref="stock", what="undecanoic acid, TIP3P; CHARMM; 2 fs"),
     "ddao4":   dict(atoms=21089, eq=0.0, nvt=5.0, npt=10.0, npme=2, us=79, ref="stock", what="the same with 4 fs, hydrogens x 3, LINCS 6/2"),
     "popc":    dict(atoms=53472, eq=0.0, nvt=1.0, npt=22.0, npme=2, us=190, ref="public", what="200 POPC, TIP3P, 0.1 M NaCl; CHARMM36; semi-isotropic pressure"),
+    "dhfr_dd": dict(atoms=16822, eq=1.0, nvt=1.0, npt=3.0, npme=2, us=68, ref="stock", what="the protein of dhfr in a rhombic dodecahedron, same distance between images"),
 }
 STAGES = ("eq", "nve", "nvt", "probe", "npt")
-if os.environ.get("KIT_REHEARSAL"):                                       # two boxes of 3 nm for a rehearsal on the CPU: a peptide in four-site water, semi-isotropic, and one with CMAP, isotropic
+if os.environ.get("KIT_REHEARSAL") == "tilted":                           # three small tilted boxes: TIP4P water with a dodecahedron, CMAP with an octahedron, position restraints and semi-isotropic pressure with a hexagonal prism
+    q = AA / ".work/aa_v3/lyra/inputs/tilted"; SYSTEMS = {n: dict(SYSTEMS[like], atoms=k, base=q / f"{n}.tpr", what="rehearsal", set={"nsttcouple": 10, "nstpcouple": 10, "nstcomm": 20}) for n, like, k in (("dodecahedron", "dhfr4", 5056), ("octahedron", "crambin", 4296), ("prism", "dhfr4", 4660))}
+elif os.environ.get("KIT_REHEARSAL"):                                       # two boxes of 3 nm for a rehearsal on the CPU: a peptide in four-site water, semi-isotropic, and one with CMAP, isotropic
     q = AA / ".work/aa_v3/shared/reference"; SYSTEMS = {"mini4": dict(SYSTEMS["dhfr4"], atoms=3542, base=q / "a99/npt_semi.tpr", what="rehearsal", set={"nsttcouple": 10, "nstpcouple": 10, "nstcomm": 20}), "mini3": dict(SYSTEMS["crambin"], atoms=2620, base=q / "c27/npt_iso.tpr", what="rehearsal", set={"nsttcouple": 10, "nstpcouple": 10, "nstcomm": 20})}
 NVE_PS, PROBE_PS = 500.0, 100.0
 NO, V_RESCALE, C_RESCALE = 0, 6, 5                                        # numbers of the coupling types in a run input file
@@ -67,7 +70,7 @@ def make_input(system, stage, state, out, steps=None, seed=0):
     if stage == "eq" or t.ir.continuation or state is not None: pass
     else: raise SystemExit(f"{system} {stage}: the start file isn't in equilibrium, run its eq stage first")
     if state is not None:
-        q = gmxfiles.last_state(state); x, v, box = q["x"], q["v"], q["box"]
+        q = gmxfiles.last_state(state); x, v, box = q["x"], q["v"], q["cell"]
         if len(x) != t.natoms: raise SystemExit(f"{state} has {len(x)} atoms, the start file {t.natoms}")
     if stage in ("nve", "nvt"): c = {k: w for k, w in c.items() if not (k == "nsttcouple" and w == t.ir.nsttcouple)}
     tpr.edit(base(system), out, c, x=x, v=v, box=box); return all_atoms(Path(out))

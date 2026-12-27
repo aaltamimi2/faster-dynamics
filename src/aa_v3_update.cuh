@@ -127,6 +127,7 @@ struct AaUpdateDev
     int                  order = 4, iter = 1;     // LINCS
     float                warnFac = 0.75f, dt = 0.0f, invdt = 0.0f;
     AaWaterMotion        water{};
+    AaTilt               tilt;                    // of the box
     const AaArmRow*      d_arms   = nullptr;
     const float*         d_mu     = nullptr;
     const AaBlockGroups* d_groups = nullptr;
@@ -196,7 +197,7 @@ AA_D void aaMoveArm(const int item, const AaStepV3& k, float weight, const AaUpd
     const float3   zero  = make_float3(0.0f, 0.0f, 0.0f);
     const auto     atom  = [&](int a) { const float4 r = keep.get(6); return __float_as_int(a ? r.y : r.x); };
     const auto     from  = [&](float value, int place) { return __shfl_sync(0xffffffffU, value, first + place); }; // of constraint `place` of the star
-    const auto     apart = [&](const float3& a, const float3& b) { return flip ? aaPbcDxRect(b, a, box, invBox) : aaPbcDxRect(a, b, box, invBox); };
+    const auto     apart = [&](const float3& a, const float3& b) { return aaTiltImage(flip ? aaSub(b, a) : aaSub(a, b), box, invBox, U.tilt); };
     const bool     arm   = atom(1) >= 0;
     const float    mu    = load ? U.d_mu[info >> 12] : 0.0f;
     float3         f[2], m[2];
@@ -334,7 +335,7 @@ AA_D void aaMoveArm(const int item, const AaStepV3& k, float weight, const AaUpd
         *(real ? S.fNb + g : U.d_nowhere) = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
         if (Full) moved.v[a] = y[a];
     }
-    if (real) aaKeepWarnings(acc, warned, finite, Full && arm && aaConstraintOff(aaXyz(keep.get(New)), aaXyz(keep.get(New + 1)), keep.get(6).z, box, invBox));
+    if (real) aaKeepWarnings(acc, warned, finite, Full && arm && aaConstraintOff(aaXyz(keep.get(New)), aaXyz(keep.get(New + 1)), keep.get(6).z, box, invBox, U.tilt));
 }
 
 // An atom whose new place the launch in front has found.
@@ -613,7 +614,7 @@ public:
         const float dt = float(s.run.dt);
         U_.nArms = int(plan_.arms.size()), U_.nCoupled = int(c.coupledAtom.size());
         U_.starBlocks = plan_.starBlocks, U_.coupledBlocks = plan_.coupledBlocks;
-        U_.water = plan_.water, U_.dt = dt, U_.invdt = 1.0f / dt, U_.nPme = s.run.nPme;
+        U_.water = plan_.water, U_.tilt = s.tilt, U_.dt = dt, U_.invdt = 1.0f / dt, U_.nPme = s.run.nPme;
         U_.order = s.run.lincsOrder, U_.iter = s.run.lincsIter, U_.warnFac = aaLincsWarnFac(s.run.lincsWarnAngle);
         U_.d_arms = put(plan_.arms), U_.d_mu = put(plan_.mu);
         U_.d_groups = put(plan_.groups), U_.d_mass = put(s.solMass), U_.d_done = room<int>(2), U_.d_nowhere = room<float4>(1);
@@ -621,7 +622,7 @@ public:
         if (!c.patches.empty())
         {
             P_.nPatches = int(c.patches.size()), P_.order = s.run.lincsOrder, P_.iter = s.run.lincsIter, P_.triangles = c.triangles;
-            P_.warnFac = U_.warnFac, P_.dt = dt, P_.invdt = U_.invdt;
+            P_.warnFac = U_.warnFac, P_.tilt = s.tilt, P_.dt = dt, P_.invdt = U_.invdt;
             P_.d_head = put(c.patches), P_.d_cons = put(c.cons), P_.d_atom = put(c.atoms);
             P_.d_newX = room<float4>(c.coupledAtom.size()), P_.d_newV = room<float4>(c.coupledAtom.size());
             U_.d_coupledAtom = put(c.coupledAtom), U_.d_newX = P_.d_newX, U_.d_newV = P_.d_newV;

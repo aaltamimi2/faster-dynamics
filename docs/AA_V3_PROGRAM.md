@@ -20,10 +20,10 @@ aa_v3_md ... -cpi -maxh 24                                      # for a queue: g
 | Electrostatics | PME, order 4, 12 to 256 points per edge, an even number along z (grompp picks 25 for edges near 3 nm: set `fourier-nz = 28`), every step or every second one (`mts`, or `-npme 2`) |
 | Cutoff | `rcoulomb = rvdw`; potential-shift, force-switch or none; `DispCorr` no, Ener, EnerPres |
 | Coupling | V-rescale (up to 8 groups), C-rescale (isotropic, semi-isotropic), or none; `comm-mode` linear (up to 4 groups) or none |
-| Box | rectangular, every edge at least twice the cutoff plus about 0.6 nm; vacuum above a slab or around a droplet is fine |
+| Box | rectangular, or tilted as `gmx editconf -bt` makes it: rhombic dodecahedron (71 % of the atoms of a cube), truncated octahedron, hexagonal prism and any other box of GROMACS. Every edge, in tilted boxes ax, by and cz, at least twice the cutoff plus about 0.7 nm, with 4 fs 0.8 nm (a smaller box gets a note in the log); vacuum above a slab or around a droplet is fine |
 | Time step | 2 fs; 4 fs with heavy hydrogens (LINCS 4/1 becomes 6/2 above 3 fs, with a note in the log) |
 
-**Refused, always with the reason** (nothing is dropped silently): boxes that aren't rectangular, free energy, pulling, AWH, freeze and acceleration groups, walls, other
+**Refused, always with the reason** (nothing is dropped silently): boxes that lean over by more than half an edge, free energy, pulling, AWH, freeze and acceleration groups, walls, other
 thermostats and barostats, other integrators, virtual sites except the M site of a water, two water models in one system, unknown `.mdp` options.
 
 ## A membrane from CHARMM-GUI
@@ -49,10 +49,10 @@ The `.mdp` files need `tcoupl = v-rescale` and `pcoupl = C-rescale`. Where yours
 | message | what to do |
 |---|---|
 | a coordinate or energy is not finite; atoms moved further than the pair list allows; a constraint is more than 1 % off | the system blows up: minimise longer, start with a shorter time step |
-| the box is too small for the cutoff and the lists | the box has shrunk too much for the cutoff: use a larger one |
+| the box is too small for the cutoff and the lists | the box has shrunk faster than the lists allow. The program goes on by itself with lists for a smaller box. If the box has no room for them, the message says how large it should be, or how to start |
 | a list ... is full; too many atoms in one place | the program goes on by itself, from the last checkpoint or from the start, with new lists and up to 3.4 times the room. It only ends when that doesn't help |
 
-A box that changes during equilibration needs no care: when an edge has become 1 % shorter (or 5 % longer), the program plans its lists anew, with a note in the log.
+A box that changes during equilibration needs no care: when an edge has become 1 % shorter (in a small box less than that) or 5 % longer, the program plans its lists anew, with a note in the log.
 
 ## Speed
 Whole steps with lists and coupling, measured on 2026-12-24, one run each; cutoffs and meshes as the inputs have them. Writing energies and trajectories costs DHFR another 2 %. Measured again on 2026-12-26 with an RTX 4080: at most 3 % faster or slower, STMV 44 ns/day.

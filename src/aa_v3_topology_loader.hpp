@@ -223,7 +223,13 @@ inline AaSystem aaBuildSystem(const RawSystem& raw)
     aaNeed(total <= kMaxAtoms, std::to_string(total) + " atoms, at most " + std::to_string(kMaxAtoms) + " are possible");
     aaNeed(int64_t(raw.x.size()) == total && (raw.v.empty() || int64_t(raw.v.size()) == total),
            "the topology has " + std::to_string(total) + " atoms, the positions " + std::to_string(raw.x.size()));
-    for (double l : raw.box) aaNeed(l > 2.0 * run.rc, "a box edge of " + std::to_string(l) + " nm is shorter than twice the cutoff");
+    s.tilt   = { float(raw.tilt[0]), float(raw.tilt[1]), float(raw.tilt[2]) };
+    for (int d = 0; d < 3; ++d)
+    {
+        const std::string edge = s.tilt.any() ? std::string(1, "abc"[d]) + "xyz"[d] + " of the box, " + std::to_string(raw.box[d]) + " nm," : "a box edge of " + std::to_string(raw.box[d]) + " nm";
+        aaNeed(raw.box[d] > 2.0 * run.rc, edge + " is shorter than twice the cutoff");
+        aaNeed(std::abs(raw.tilt[d]) < 0.501, "the box is too skewed: b and c may lean over by at most half an edge (gmx editconf writes such boxes)");
+    }
     for (int n : run.mesh) aaNeed(n > 0, "no PME mesh is given");
     // the pair forces have a polynomial for beta * rc up to 3.46; the margin is for the FP32 number in a .tpr
     aaNeed(run.ewaldRtol > 0.999e-6, "ewald-rtol is below 1e-6; there the forces would get less exact, not more (the default is 1e-5)");
@@ -361,7 +367,13 @@ inline AaSystem aaBuildSystem(const RawSystem& raw)
     };
     const auto beside = [&](int64_t a, int64_t o) { // the image of a that lies nearest to o
         std::array<double, 3> x = raw.x[size_t(a)];
-        for (int d = 0; d < 3; ++d) x[d] -= raw.box[d] * std::rint((x[d] - raw.x[size_t(o)][d]) / raw.box[d]);
+        for (size_t d = 3; d-- > 0;)
+        {
+            const double k = std::rint((x[d] - raw.x[size_t(o)][d]) / raw.box[d]);
+            x[d] -= k * raw.box[d];
+            if (d == 2) x[1] -= k * raw.tilt[2] * raw.box[1], x[0] -= k * raw.tilt[1] * raw.box[0];
+            if (d == 1) x[0] -= k * raw.tilt[0] * raw.box[0];
+        }
         return make_float4(float(x[0]), float(x[1]), float(x[2]), 0.0f);
     };
     const auto tcOf  = [&](int64_t a) { return run.tc.empty() ? uint8_t(0) : run.tc[size_t(a)]; };
@@ -578,6 +590,7 @@ inline void aaWriteJson(const AaSystem& s, std::ostream& out)
     j.value("contractVersion", kContractVersion);
     j.value("nSolute", s.nSolute), j.value("nWaters", s.nWaters), j.value("sites", w.sites);
     j.key("box"), j.row(s.box.box.x, s.box.box.y, s.box.box.z);
+    if (s.tilt.any()) j.key("tilt"), j.row(s.tilt.xy, s.tilt.xz, s.tilt.yz);
     j.value("nsteps", r.nsteps), j.value("initStep", r.initStep), j.value("ldSeed", r.ldSeed), j.value("dt", r.dt), j.value("initTime", r.initTime);
     j.value("nstlist", r.nstlist), j.value("nstcalcenergy", r.nstcalcenergy), j.value("nstenergy", r.nstenergy), j.value("nstlog", r.nstlog);
     j.value("nsttcouple", r.nsttcouple), j.value("nstpcouple", r.nstpcouple), j.value("nstcomm", r.nstcomm), j.value("nstxout", r.nstxout);

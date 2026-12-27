@@ -18,7 +18,7 @@ def write(path, frames):
     with open(path, "wb") as h:
         for k, q in enumerate(frames):
             n = len(q["x"]); f = lambda a: np.asarray(a, ">f8").tobytes()
-            h.write(struct.pack(">3i", 1993, len(s) + 1, len(s)) + s + struct.pack(">13i", 0, 0, 72, 0, 0, 0, 0, 24 * n, 0, 0, n, k, 0) + struct.pack(">2d", float(k), 0.0) + f(np.diag(q["box"])) + f(q["x"]))
+            h.write(struct.pack(">3i", 1993, len(s) + 1, len(s)) + s + struct.pack(">13i", 0, 0, 72, 0, 0, 0, 0, 24 * n, 0, 0, n, k, 0) + struct.pack(">2d", float(k), 0.0) + f(q["cell"] if np.ndim(q["cell"]) == 2 else np.diag(q["cell"])) + f(q["x"]))
 
 
 def rerun(system, frames, note=""):

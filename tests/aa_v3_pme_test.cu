@@ -4,8 +4,8 @@
 //   aa_v3_pme_test OUT sites waters solute bx by bz nx ny nz way seed      way: 0 planes, 1 beams, 2 cuFFT, 3 automatic
 //   aa_v3_pme_test OUT FILE.tpr way                                        a real system with its own mesh
 //
-// Environment: SYSTEM=FILE positions and charges from aa_v3_pme_system.py | SHARED=BYTES shared memory per block | OTHER_BOX=1 a step in another
-// box comes first | OVERFLOW=1 only the tests that must stop a run | STEPS=N time N steps on a GPU | SORTED=1 waters in spatial order, as in a run
+// Environment: JOINT=1 the step without energies in one launch, as inside that of the pair forces: it has to give the same bits | SYSTEM=FILE positions and charges from aa_v3_pme_system.py | SHARED=BYTES shared memory per block | OTHER_BOX=1 a step in another
+// box comes first | TILT="xy xz yz" ratios of a tilted box, for a random system | OVERFLOW=1 only the tests that must stop a run | STEPS=N time N steps on a GPU | SORTED=1 waters in spatial order, as in a run
 #include "aa_v3_pme_scalable.cuh"
 #include "aa_v3_topology_loader.hpp"
 
@@ -16,6 +16,13 @@
 
 using namespace gmx5x::aa;
 using namespace gmx5x::aa::v3;
+
+// Forward, lines and backward in one launch, see AaPmePhases. Here they have the launch for themselves.
+template<class Phases>
+__global__ void __launch_bounds__(2 * fft::lineThreads) phasesKernel(const Phases g)
+{
+    g.template place<0>(int(blockIdx.x));
+}
 
 static void check(cudaError_t e, int line)
 {
@@ -59,10 +66,11 @@ struct BehindTheBlock
     static constexpr size_t   all  = 1 << 16; // tests/cuda_on_cpu/build.sh
     static constexpr uint32_t mark = 0x7fc01234U; // not a number
     size_t                    mesh = 0, line = 0;
-    explicit BehindTheBlock(const AaPmeSizes& s)
+    explicit BehindTheBlock(const AaPmeSizes& s, const fft::Plan& one)
     {
         if (s.mode == AaMeshMode::CuFft) mesh = line = all;
-        else mesh = (std::max(fft::planeBytes(s.f), fft::planeBytes(fft::planBack(s.f))) + 7) / 8, line = (std::max(fft::lineBytes(s.f, s.f.nx, 2), fft::lineBytes(s.f, s.f.ny, 1)) + 7) / 8;
+        else mesh = (std::max({ fft::planeBytes(s.f), fft::planeBytes(fft::planBack(s.f)), fft::planeBytes(one) }) + 7) / 8,
+             line = (std::max({ fft::lineBytes(s.f, s.f.nx, 2), fft::lineBytes(s.f, s.f.ny, 1), fft::lineBytes(one, one.nx, 2) }) + 7) / 8;
         visit([](uint32_t& v) { v = mark; });
     }
     bool untouched()
@@ -84,7 +92,7 @@ struct BehindTheBlock
 #else
 struct BehindTheBlock // a GPU stops by itself
 {
-    explicit BehindTheBlock(const AaPmeSizes&) {}
+    BehindTheBlock(const AaPmeSizes&, const fft::Plan&) {}
     bool untouched() { return true; }
 };
 #endif
@@ -110,6 +118,10 @@ int main(int argc, char** argv)
         sys.params       = makeDefaultDdaoParams(nw);
         sys.params.pmeNx = nx, sys.params.pmeNy = ny, sys.params.pmeNz = nz;
         sys.box          = makeAaBoxState(bx, by, bz);
+        if (const char* tilt = std::getenv("TILT"))
+        {
+            if (std::sscanf(tilt, "%f %f %f", &sys.tilt.xy, &sys.tilt.xz, &sys.tilt.yz) != 3) return 2;
+        }
         sys.water.sites  = sites;
         sys.water.a      = sites == 4 ? 0.1477224f : 0.0f; // OPC or TIP3P
         sys.water.qH     = sites == 4 ? 0.679142f : 0.417f;
@@ -220,14 +232,18 @@ int main(int argc, char** argv)
     AaBoxState*       d_box = up(std::vector<AaBoxState>{ sys.box });
     AaAccumulatorsV3* d_acc = up(std::vector<AaAccumulatorsV3>(1));
     const AaPmeSizes& size  = mesh.sizes();
-    BehindTheBlock    behind(size);
+    const bool        joint = std::getenv("JOINT") && mesh.fitsInto(2 * fft::lineThreads, card.sharedBytes);
+    const auto        one   = mesh.phases<false>(joint, d_box, d_acc, 0, 0); // only for its sizes, which are the same for both kinds of boxes
+    BehindTheBlock    behind(size, joint ? one.p.f : size.f);
     const AaPmeDev&   dev   = mesh.device();
-    const auto        locate = [&](const AaPmeLocate& guest) { aaPmeLocateKernel<<<guest.blocks(), kMeshGuestBlock, 0, stream>>>(guest); };
+    const auto        locate = [&] { mesh.locate(W, S, d_box, [&](const auto& guest) { aaPmeLocateKernel<<<guest.blocks(), kMeshGuestBlock, 0, stream>>>(guest); }); };
     const auto        step   = [&](bool energies) {
         AaStepV3 k;
         k.energies = energies;
-        locate(mesh.locate(W, S, d_box));
-        mesh.enqueue(k, W, S, d_box, d_acc, stream);
+        locate();
+        if (joint && !energies)
+            mesh.phases(true, d_box, d_acc, 0, 0, [&](const auto& all) { phasesKernel<<<all.blocks(), 2 * fft::lineThreads, card.sharedBytes, stream>>>(all); });
+        else mesh.enqueue(k, W, S, d_box, d_acc, stream);
         if (!energies) aaPmeStoreKernel<<<(nw + ns + 127) / 128, 128, 0, stream>>>(mesh.forces(), W, S);
     };
     const auto clear = [&] {
@@ -245,7 +261,7 @@ int main(int argc, char** argv)
             clear();
             CHECK(cudaMemset(dev.d_flags, 0, 4));
             if (dev.d_count && !before.empty()) put(before);
-            locate(mesh.locate(W, S, d_box));
+            locate();
             CHECK(cudaStreamSynchronize(stream));
             if (dev.d_count && !after.empty()) put(after);
             AaStepV3 k;
@@ -328,7 +344,7 @@ int main(int argc, char** argv)
         bad = 1;
     }
     static const char* names[] = { "planes", "beams", "cuFFT" };
-    std::printf("%s, mesh %d x %d x %d, %d lists of %d, %.1f MB, energy %.4f\n", names[int(size.mode)], nx, ny, nz, size.lists, size.capacity, double(mesh.deviceBytes()) / 1048576, energy);
+    std::printf("%s%s, mesh %d x %d x %d, %d lists of %d, %.1f MB, energy %.4f\n", names[int(size.mode)], joint ? " in one launch" : "", nx, ny, nz, size.lists, size.capacity, double(mesh.deviceBytes()) / 1048576, energy);
     if (FILE* out = std::fopen(argv[1], "wb"))
     {
         const int   head[6] = { sites, nw, ns, nx, ny, nz };
@@ -364,8 +380,7 @@ int main(int argc, char** argv)
             return t;
         };
         AaStepV3     k;
-        const auto   guest = mesh.locate(W, S, d_box);
-        const double both  = time([&] { locate(guest), mesh.enqueue(k, W, S, d_box, d_acc, stream); });
+        const double both  = time([&] { locate(), mesh.enqueue(k, W, S, d_box, d_acc, stream); });
         const double all   = time([&] { step(false); });
         const double full  = time([&] { step(true); });
         std::printf("%d steps on %s: lists and mesh %.2f us, with the forces per atom %.2f us, with energies %.2f us\n", steps, prop.name, both, all, full);

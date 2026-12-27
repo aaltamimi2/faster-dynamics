@@ -9,6 +9,7 @@
 #ifndef GMX5X_AA_V3_TYPES_HPP
 #define GMX5X_AA_V3_TYPES_HPP
 
+#include "aa_v3_tilt.hpp"
 #include "aa_bonded.cuh"
 #include "aa_types.cuh"
 
@@ -200,6 +201,7 @@ struct AaSystem
     AaPhysicsParams params{}; // sealed block; with 4 sites qO is 0 and everybody reads the water from `water`
     AaWaterModel    water{};
     AaBoxState      box{};
+    AaTilt          tilt; // of the box, see aa_v3_tilt.hpp
     AaGroups        groups{};
     AaDispCorr      dispCorr{};
 

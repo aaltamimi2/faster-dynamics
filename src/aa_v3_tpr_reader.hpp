@@ -699,8 +699,10 @@ inline RawSystem read(const std::string& path)
         {
             const auto row = b.vec();
             if (part) continue;
-            for (int c = 0; c < 3; ++c) aaNeed(c == d || row[c] == 0.0, "its box isn't rectangular");
+            for (int c = d + 1; c < 3; ++c) aaNeed(row[c] == 0.0, "its box vectors aren't written as GROMACS does it");
             s.box[d] = row[d];
+            if (d == 1) s.tilt[0] = row[0] / s.box[0];
+            if (d == 2) s.tilt[1] = row[0] / s.box[0], s.tilt[2] = row[1] / s.box[1];
         }
     for (int k = 0; k < h.tcGroups; ++k) b.real();
     Groups g;

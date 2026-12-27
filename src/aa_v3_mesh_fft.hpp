@@ -536,7 +536,8 @@ template<int Sign,Place From,Place To>
 constexpr bool onePart=From==sums || To==spilled || (Sign<0 ? From==memory : To==memory);
 template<int Sign,Place From,Place To>
 constexpr bool onePoint=Sign<0 ? To==memory : From==memory;
-// 'Tight': no register to spare around the transform. The limit of the loop and the addresses for the results are found again behind it.
+// 'Tight': no register to spare around the transform. The limit of the loop and the addresses for the results are found again behind it,
+// the turns in front of it: they lie behind the points. Not on sm_75, where that is what would need too many (12 bytes went to the stack).
 template<int Sign,Place From,Place To,int Most=largest<Sign,From,To>,bool Tight=false>
 AA_HD void pass(const Pass p,const Layout l,float2* s,const float2* in,float2* out,int memoryStep,
                            const float2* table,int thread,int threads,[[maybe_unused]] unsigned* high=nullptr)
@@ -554,6 +555,11 @@ AA_HD void pass(const Pass p,const Layout l,float2* s,const float2* in,float2* o
             const int first=i+group*(R-1)*part;
             float2* at=s+line*l.lineStep+first*l.pointStep;
             const int step=part*l.pointStep,far=part*memoryStep;
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__==750
+            [[maybe_unused]] const float2* turns=table;
+#else
+            [[maybe_unused]] const float2* turns=late ? s+again(l.lines)*p.count*R : table;
+#endif
             float2 v[R];
             AA_FFT_UNROLL
             for(int j=0;j<R;++j)
@@ -572,7 +578,7 @@ AA_HD void pass(const Pass p,const Layout l,float2* s,const float2* in,float2* o
                     v[j]=make_float2(float(int(even))*chargeUnit,float(int(odd))*chargeUnit);
                 }
                 // never the last pass, so that the turns are needed, and one by one: see dftTo()
-                if constexpr(Sign>0 && R>mostLast) if(j) v[j]=timesConj(v[j],table[j*offset*p.step]);
+                if constexpr(Sign>0 && R>mostLast) if(j) v[j]=timesConj(v[j],turns[j*offset*p.step]);
             }
             const auto put=[&](int j,float2 a) {
                 if constexpr(To==memory) out[line+first*memoryStep+j*far]=a;

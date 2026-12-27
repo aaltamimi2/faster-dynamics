@@ -1,7 +1,7 @@
 """Readers for the files of a run, written from the formats of GROMACS (fileio/enxio.cpp, trrio.cpp, xtcio.cpp). They share no code with the engine's writers or the other lanes' readers.
 
   edr(path)          dict of arrays: 'time' (ps), 'step', one per energy term; 'units'. Single and double precision, frames of any size.
-  trr(path)          generator of dicts: step, time, box (3 edges), x, v, f (float32 arrays or None)
+  trr(path)          generator of dicts: step, time, box (3 edges, the diagonal), cell (the same, or the whole matrix of a tilted box), x, v, f (float32 arrays or None)
   xtc(path)          generator of (step, time, box, x)
 """
 import struct
@@ -66,6 +66,13 @@ def edr(path, last=None):
     return out
 
 
+def nearest(d, cell):
+    """Differences d [n, 3] without whole box vectors. cell: 3 edges or, in a tilted box, the rows a, b, c. Right for everything shorter than half the smallest diagonal element."""
+    if np.ndim(cell) == 1: return d - cell * np.round(d / cell)
+    for k in (2, 1, 0): d = d - np.round(d[:, k:k + 1] / cell[k, k]) * cell[k]
+    return d
+
+
 def trr(path, want="xvf"):
     with open(path, "rb") as f:
         while True:
@@ -89,8 +96,8 @@ def trr(path, want="xvf"):
                     a[c] = np.frombuffer(d, r).reshape(-1, 3).astype(np.float32 if real == 4 else np.float64)
                 else:
                     f.seek(n, 1); a[c] = None
-            if box is not None and np.abs(box - np.diag(np.diag(box))).max() > 0: raise ValueError(f"{path}: the box isn't rectangular")
-            yield {"step": step, "time": float(t[0]), "box": None if box is None else np.diag(box).copy(), "atoms": natoms, **a}
+            edges = None if box is None else np.diag(box).copy(); tilted = box is not None and np.abs(box - np.diag(edges)).max() > 0
+            yield {"step": step, "time": float(t[0]), "box": edges, "cell": box if tilted else edges, "atoms": natoms, **a}
 
 
 def xtc(path):
@@ -99,7 +106,10 @@ def xtc(path):
     sys.modules.setdefault("rdkit", None)
     from MDAnalysis.lib.formats.libmdaxdr import XTCFile
     with XTCFile(str(path)) as f:
-        for q in f: yield int(q.step), float(q.time), np.diag(np.asarray(q.box, float)).copy(), q.x
+        for q in f:
+            b = np.asarray(q.box, float); L = np.diag(b).copy()
+            if np.abs(b - np.diag(L)).max() > 0: raise ValueError(f"{path}: a tilted box; g(O-O) and the shape of the bilayer are only for rectangular ones")
+            yield int(q.step), float(q.time), L, q.x
 
 
 def last_state(path):

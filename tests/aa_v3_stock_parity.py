@@ -33,6 +33,7 @@ SHIFT = {"rcoulomb": "1.0", "rvdw": "1.0", "vdw-modifier": "Potential-shift", "r
 NVE = {"tcoupl": "no", "pcoupl": "no", "comm-mode": "none"}
 PRESS = {"ref-p": "10000", "tau-p": "0.2"}
 HEAVY = {"dt": "0.004", "lincs-order": "6", "lincs-iter": "2"}
+CUBE = {"fourier-nx": "40", "fourier-ny": "40", "fourier-nz": "40"}
 CASES = {  # name: (system, changes)
     "charmm": ("c27", {}),
     "amber-tip4p-tail": ("a99", {**SHIFT, "DispCorr": "EnerPres"}),
@@ -69,6 +70,13 @@ CASES = {  # name: (system, changes)
     "water-opc": ("opc", {**SHIFT, "DispCorr": "EnerPres"}),
     "water-tip4p-2005": ("tip4p2005", {**SHIFT, "DispCorr": "EnerPres"}),
     "no-water": ("dry", SHIFT),
+    # boxes that lean over; tilted.sh in .work/aa_v3/orion/ref makes the systems
+    "dodecahedron": ("dode", CUBE),
+    "dodecahedron-all": ("dode", {**CUBE, "define": "-DPOSRES", "refcoord-scaling": "all", **PRESS}),
+    "octahedron": ("octa", {**CUBE, **SHIFT, "DispCorr": "EnerPres"}),
+    "octahedron-nve": ("octa", {**CUBE, **SHIFT, **NVE}),
+    "prism-semi": ("hexa", {**CUBE, **SHIFT, "DispCorr": "EnerPres", "define": "-DPOSRES", "refcoord-scaling": "com", **PRESS, "pcoupltype": "semiisotropic", "compressibility": "4.5e-5 3e-5",
+                            "ref-p": "10000 5000"}),
     # hydrogens with three times their mass, water too (.work/aa_v3/orion/ref/heavy_h.py makes these systems)
     "4-fs-amber": ("a99h", {**SHIFT, "DispCorr": "EnerPres", **HEAVY}),
     "4-fs-charmm": ("c27h", HEAVY),
@@ -88,19 +96,26 @@ def run(out, name, *cmd, **kw):
         raise RuntimeError(f"{name} failed: " + " | ".join((out / f"{name}.txt").read_text().strip().splitlines()[-6:])[:600])
 
 
+def nearest(d, box):
+    """d without whole box vectors (the rows of box, as GROMACS writes them): along z, then y, then x"""
+    for k in (2, 1, 0):
+        d = d - np.outer(np.rint(d[:, k] / box[k, k]), box[k])
+    return d
+
+
 def differences(a, b, x, v, f):
     """Largest differences of two .trr of the same steps (nm, nm/ps, of the rms force) that are above the given limits"""
     a, b, out = oracle.read_trr(a), oracle.read_trr(b), []
     if [p["step"] for p in a] != [q["step"] for q in b]:
         return ["other frames"]
     for p, q in zip(a, b):
-        L = np.diag(np.asarray(q["box"], float).reshape(3, 3))
+        box = np.asarray(q["box"], float).reshape(3, 3)
         for c, limit in (("x", x), ("v", v), ("f", f)):
             if (p.get(c) is None) != (q.get(c) is None):
                 out.append(f"{c} of step {p['step']} is only in one file")
             elif q.get(c) is not None:
                 d = np.asarray(p[c], float) - np.asarray(q[c], float)
-                d -= L * np.rint(d / L) if c == "x" else 0.0
+                d = nearest(d, box) if c == "x" else d
                 scale = np.sqrt((np.asarray(q[c], float) ** 2).sum(1).mean()) if c == "f" else 1.0
                 worst = np.linalg.norm(d, axis=1).max() / scale
                 if not worst <= limit:
@@ -158,13 +173,13 @@ def case(program, systems, root, name):
         raise RuntimeError(f"frames {[f['step'] for f in a]}, stock has {[f['step'] for f in b]}")
     shorter = max(1.0, 0.002 / float((out / "ours.txt").read_text().split("time step ")[1].split()[0]))
     larger = max(1.0, np.asarray(b[0]["box"], float).max() / 4.0)
-    limit = {**LIMIT, "x": LIMIT["x"] * larger, "v": LIMIT["v"] * shorter * larger, "p": LIMIT["p"] * shorter ** 2}
+    limit = {**LIMIT, "x": LIMIT["x"] * larger, "v": LIMIT["v"] * shorter * larger, "p": LIMIT["p"] * shorter ** 2, "box": LIMIT["box"] * larger}
     sites = a[0]["x"].shape[0]
     # M sites of water: no velocity and no own force; stock writes their position before the last constraint
     virtual = np.array([l[10:15].strip() in ("MW", "EPW", "OM") for l in (out / "us.gro").read_text().splitlines()[2:2 + sites]])
     for f, g in zip(a, b):
-        L = np.diag(np.asarray(g["box"], float).reshape(3, 3))
-        take("box", abs(np.diag(np.asarray(f["box"], float).reshape(3, 3)) - L).max(), f"box, step {g['step']}")
+        box = np.asarray(g["box"], float).reshape(3, 3)
+        take("box", abs(np.asarray(f["box"], float).reshape(3, 3) - box).max(), f"box, step {g['step']}")
         for c in "xvf":
             if (f.get(c) is None) != (g.get(c) is None):
                 bad.append(f"{c} of step {g['step']} is only in one file")
@@ -172,7 +187,7 @@ def case(program, systems, root, name):
                 p, q = np.asarray(f[c], float)[~virtual], np.asarray(g[c], float)[~virtual]
                 d = p - q
                 if c == "x":
-                    d -= L * np.rint(d / L)
+                    d = nearest(d, box)
                 rms = np.sqrt((q ** 2).sum(1).mean()) if c == "f" else 1.0
                 take(c, np.linalg.norm(d, axis=1).max() / rms, f"{c}, step {g['step']}")
     e, s = oracle.read_xvg(out / "us.xvg"), oracle.read_xvg(out / "st.xvg")
@@ -203,13 +218,16 @@ def case(program, systems, root, name):
         # From .mdp, .gro and .top instead of the .tpr. Both have their parameters in double precision, so only the last bit of some forces may differ. NEW is in
         # mixed precision: C6 and C12 in its .tpr are good to 4e-7. That changes the last bit of forces, then of positions (2e-7 nm: 1e-4 nm/ps, and up to
         # 1e-4 of the rms force from stiff bonds one step later). A centre that is wrong by 2e-4 nm is still found.
+        # Tilted boxes get the same limits: the program reads the box of a .gro in FP32, as NEW does it, GMX in double precision. So a ratio of the tilt can differ by
+        # one unit in the last place, and an atom that is put across a face lands one unit of its coordinate (4.8e-7 nm between 4 and 8 nm) away.
+        tilted = np.count_nonzero(np.asarray(b[0]["box"], float)) > 3
         (out / "text.mdp").write_text("".join(f"{k} = {v}\n" for k, v in {**BASE, **change, "gen-vel": "no"}.items()))
         if recent and not NEW.exists():
             return worst, bad, time.time() - t
         run(out, "grompp2", NEW if recent else GMX, *grompp[1:], "-f", "text.mdp", "-c", "st.gro", "-o", "text.tpr", "-po", "out2.mdp")
         run(out, "ours_tpr", program, "-s", "text.tpr", "-deffnm", "a")
         run(out, "ours_text", program, "-f", "text.mdp", "-c", "st.gro", *files, "-deffnm", "b")
-        bad += [f"started from text files: {line}" for line in differences(out / "a.trr", out / "b.trr", *((1e-6, 5e-4, 1e-4) if recent else (5e-7, 1e-5, 1e-6)))]
+        bad += [f"started from text files: {line}" for line in differences(out / "a.trr", out / "b.trr", *((1e-6, 5e-4, 1e-4) if recent or tilted else (5e-7, 1e-5, 1e-6)))]
     return worst, bad, time.time() - t
 
 

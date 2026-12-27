@@ -95,11 +95,9 @@ CASES = {
     "aquaporin": Case("aquaporin", **LARGE),                                             # 109,992 atoms: four channels in POPC, hexagonal as published
     "contact": Case("mix", {**LONG, **NVE, "dt": 1e-6}, warm=0, steps=None, energies=1, restart=0, every=0, make="contacts", only="forces in the file"),    # up to 3e7 kJ/mol/nm
 }
-CARD = ["dhfr", "mix4", "opc4", "popc", "crambin4", "squeeze", "tip4p-semi", "contact", "dhfr4", "opls", "slab", "gbp", "peptide-held", "restraints-com", "bonds",
-        "stretch", "water", "restraints-all", "restraints", "porin", "porin-held", "egfr"]                                                   # --short, most important first
-
-
-TILTED = ("dodecahedron", "octahedron", "prism", "aquaporin")                            # only by name, until the program can run them
+CARD = ["dhfr", "mix4", "opc4", "popc", "crambin4", "dodecahedron", "prism", "squeeze", "tip4p-semi", "contact", "dhfr4", "octahedron", "opls", "slab", "gbp", "peptide-held", "restraints-com",
+        "bonds", "stretch", "water", "restraints-all", "restraints", "aquaporin", "porin", "porin-held", "egfr"]                             # --short, most important first
+OPTIONAL = ("dodecahedron", "octahedron", "prism", "aquaporin")                          # make_inputs.sh needs more than the 2026 line of GROMACS for them
 
 
 def slab(t):
@@ -404,7 +402,11 @@ def main():
             table(Path(k))
         return 0
     if len(a) >= 2 and a[0] == "prepare" and all(k in CASES for k in a[2:]):
-        prepare(Path(a[1]), a[2:] or (CARD if flags["--short"] else [k for k in CASES if k not in ("egfr4", *TILTED)]), flags["--short"], warm)
+        names = a[2:] or (CARD if flags["--short"] else [k for k in CASES if k != "egfr4"])
+        without = [k for k in names if not a[2:] and k in OPTIONAL and not (INPUTS / f"{CASES[k].file}.tpr").exists()]
+        if without:
+            print(f"WITHOUT {' '.join(without)}: no inputs, see make_inputs.sh")
+        prepare(Path(a[1]), [k for k in names if k not in without], flags["--short"], warm)
         return 0
     if len(a) >= 3 and a[0] == "judge" and all(k in CASES for k in a[3:]):
         out, kit = Path(a[1]), Path(a[2])

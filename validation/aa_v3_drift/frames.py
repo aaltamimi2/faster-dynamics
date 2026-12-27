@@ -5,6 +5,7 @@ the velocities at t, v + dt/2 (f + constraint forces)/m, are too cold; to second
 with constrained hydrogens looks 3.5 K (2 fs) or 10 K (4 fs) hotter than it is (SOLIS, 2026-12-23), in stock as well."""
 import numpy as np
 import scipy.sparse as sp
+from gmxfiles import nearest
 import scipy.sparse.linalg as spl
 
 KB = 0.00831446261815324
@@ -27,11 +28,13 @@ class System:
         tot = frac + fw; self.dof = {"solute": frac * (1 - lost / tot), "water": fw * (1 - lost / tot)}
 
     def shift(self, d, L):
-        return d - L * np.round(d / L)
+        return nearest(d, L)
 
     def frame(self, q):
         """q: frame of gmxfiles.trr. Returns a dict of numbers."""
-        x, v, f, L, m = q["x"].astype(float), q["v"], q["f"], q["box"], self.m; r = {"step": int(q["step"]), "time": q["time"]}
+        x, v, f, L, m = q["x"].astype(float), q["v"], q["f"], q["cell"], self.m; r = {"step": int(q["step"]), "time": q["time"]}
+        if np.ndim(L) == 2:                                                           # how far the box vectors b and c have left the tilt of the input, in rounding units of the edges
+            a = self.t.box; r["tilt_units"] = float(max(abs(L[i, k] - a[i, k] / a[k, k] * L[k, k]) for i, k in ((1, 0), (2, 0), (2, 1))) / np.spacing(np.float32(np.diag(L).max())))
         if len(self.con):
             d = self.shift(x[self.con[:, 0]] - x[self.con[:, 1]], L); e = np.sqrt((d ** 2).sum(1)) / self.d0 - 1; r["constraint_rms"], r["constraint_max"] = float(np.sqrt(np.mean(e ** 2))), float(np.abs(e).max())
         if len(self.wat):

@@ -25,6 +25,7 @@
 #define GMX5X_AA_V3_SHD_LIST_CUH
 
 #include "aa_v2_shd_list.cuh"
+#include "aa_v3_tilt.hpp"
 #include "aa_v3_types.hpp"
 
 #include <algorithm>
@@ -46,6 +47,51 @@ namespace v3
 
 constexpr int kNbCheckSteps   = 5;  // most steps from one check of the inner list to the next
 constexpr int kNbRebuildSteps = 10; // the same for the outer list
+
+// Tilted boxes (aa_v3_tilt.hpp): the bricks cut the block ax * by * cz, and only what lies across a face of it is shifted. Without a tilt all formulas give
+// the bits that they gave without these functions.
+//
+// A slot of a list: number of the unit or water, and above it the image in which the brick sees it, as box vectors to be added: up to two along x, one along
+// y and z.
+constexpr int      kNbImageBit = 26;
+constexpr uint32_t kNbIdMask   = (1u << kNbImageBit) - 1u;
+AA_HD uint32_t aaNbImage(int kx, int ky, int kz) { return uint32_t((kx + 2) + 5 * (ky + 1) + 15 * (kz + 1)) << kNbImageBit; }
+template<class Tilt> // AaTilt, or AaNoTilt
+AA_HD float3 aaNbShift(uint32_t slot, const float3& box, const Tilt& tilt)
+{
+    const int code = int(slot >> kNbImageBit);
+    return aaTiltShift(make_float3(float(code % 5 - 2), float(code / 5 % 3 - 1), float(code / 15 - 1)), box, tilt);
+}
+// What the rounding took from a - b: `rounded` + this is the difference.
+AA_HD float aaNbLost(float a, float b, float rounded)
+{
+    const float back = rounded - a;
+    return (a - (rounded - back)) - (b + back);
+}
+// The same for the middle of a brick minus a shift. In a tilted box shifts are half an edge, too, and all atoms beyond a face would be up to 5e-7 nm off. In a rectangular one the difference
+// is exact until the box changes; then this would help as well (largest single force error of `mix` in a box 1 % larger: 0.8e-5 instead of 1.5e-5), but Commit 2 has other last bits there.
+AA_HD float3 aaNbLost(const float3& mid, const float3& shift, const float3& rounded, const AaTilt& tilt)
+{
+    if (!tilt.any()) return make_float3(0.0f, 0.0f, 0.0f);
+    return make_float3(aaNbLost(mid.x, shift.x, rounded.x), aaNbLost(mid.y, shift.y, rounded.y), aaNbLost(mid.z, shift.z, rounded.z));
+}
+AA_HD float3 aaNbLost(const float3&, const float3&, const float3&, AaNoTilt) { return make_float3(0.0f, 0.0f, 0.0f); }
+// What has to be taken from a point at the distance d of another one to get its nearest image,
+AA_HD float3 aaNbTurn(const float3& d, const float3& box, const float3& inv, const AaTilt& tilt)
+{
+    float3 k;
+    aaTiltImage(d, box, inv, tilt, k);
+    return aaTiltShift(k, box, tilt);
+}
+// and what has to be taken from a point to put it into the block.
+AA_HD float3 aaNbOutside(const float3& x, const float3& box, const float3& inv, const AaTilt& tilt)
+{
+    float3 k;
+    k.z = floorf(x.z * inv.z);
+    k.y = floorf((x.y - k.z * (tilt.yz * box.y)) * inv.y);
+    k.x = floorf((x.x - k.z * (tilt.xz * box.x) - k.y * (tilt.xy * box.x)) * inv.x);
+    return aaTiltShift(k, box, tilt);
+}
 
 // ------------------------------------------------------------------------------------------------ units, made once on the host
 struct AaNbPartner
@@ -281,7 +327,7 @@ inline AaNbUnits aaNbMakeUnits(const AaSystem& s, bool join = true)
 }
 
 // Middle of the anchors of a unit, beside its first one, and the radius of a sphere that holds all its atoms.
-AA_HD float4 aaNbSphere(const float4* xq, const int4& anchor, const float4& reach, const float3& box, const float3& inv)
+AA_HD float4 aaNbSphere(const float4* xq, const int4& anchor, const float4& reach, const float3& box, const float3& inv, const AaTilt& tilt)
 {
     const int   id[4] = {anchor.x, anchor.y, anchor.z, anchor.w};
     const float far[4] = {reach.x, reach.y, reach.z, reach.w};
@@ -291,8 +337,8 @@ AA_HD float4 aaNbSphere(const float4* xq, const int4& anchor, const float4& reac
     for (; n < 4 && id[n] >= 0; ++n)
     {
         const float4 q = xq[id[n]];
-        d[n][0] = q.x - p.x, d[n][1] = q.y - p.y, d[n][2] = q.z - p.z;
-        d[n][0] -= aaRintf(d[n][0] * inv.x) * box.x, d[n][1] -= aaRintf(d[n][1] * inv.y) * box.y, d[n][2] -= aaRintf(d[n][2] * inv.z) * box.z;
+        const float3 way = aaTiltImage(make_float3(q.x - p.x, q.y - p.y, q.z - p.z), box, inv, tilt);
+        d[n][0] = way.x, d[n][1] = way.y, d[n][2] = way.z;
         c[0] += d[n][0], c[1] += d[n][1], c[2] += d[n][2];
     }
     if (n > 1) c[0] *= 1.0f / float(n), c[1] *= 1.0f / float(n), c[2] *= 1.0f / float(n);
@@ -375,6 +421,8 @@ struct AaNbView // what the kernels get
     float   rMost, dOH;                      // largest radius of a unit or water
     float   skinOuter, skinInner, dt;
     float   slack[3];                        // how far a plane may leave its place in an even grid, in widths of a brick
+    AaTilt     tilt;                         // of the box
+    AaTiltBins tiltBins;                     // the same for positions as 32-bit fractions
     // topology
     const int4*        atom;
     const int4*        anchor;
@@ -400,7 +448,7 @@ struct AaNbView // what the kernels get
     int32_t*  tmpId;
     // outer list
     int4*     outer;     // [nBricks] slots with units | cells of units << 12, slots at all (waters begin at the next multiple of 32), all cells, special pairs
-    uint32_t* slot;      // [nBricks][capSlots] unit or water, image above kShdImageBit
+    uint32_t* slot;      // [nBricks][capSlots] unit or water, image above kNbImageBit
     uint4*    cell;      // [nBricks][capCells] eight 16-bit places: i, then seven partners (capSlots: none)
     uint2*    special;   // [nBricks][capSpecial] places i | j << 16; excluded pairs | pairs to be skipped << 16
     // inner list
@@ -504,6 +552,9 @@ AA_D U aaNbScan(U& x, U* __restrict__ s_warp)
     return __shfl_sync(0xffffffffu, all, 31);
 }
 
+// Place along an edge as a 32-bit fraction. In a tilted box x has to lie in the block already.
+AA_D uint32_t aaNbFraction(float x, float inv, const AaTilt& tilt) { return tilt.any() ? aaTiltFraction32(x, inv) : aaShdFraction(x, inv); }
+
 // Puts every unit and every water into a brick. Before that the planes move to where all bricks count the same, by what the last prune has written to
 // AaNbView::cost. In a large system that is what a brick holds, so that all fill the shared memory alike; in a small one it is their time in the force
 // kernel, because the slowest brick decides (a membrane costs more than twice as much per volume as water). Every block finds the same planes; the last
@@ -542,10 +593,15 @@ __global__ void aaNbPlanKernel(AaWaterArrays W, AaSoluteArrays S, AaNbView v, co
     const int w = int(blockIdx.x) * T + t, u = w - v.nWaters;
     if (u < v.nUnits)
     {
-        const float4   o  = u < 0 ? W.wO[w] : aaNbSphere(S.xq, v.anchor[u], v.reach[u], b.box, b.invBox);
-        const int      i  = aaNbPart(aaShdFraction(o.x, b.invBox.x) >> kShdBinShift, s_plane, v.nx);
-        const int      j  = i * v.ny + aaNbPart(aaShdFraction(o.y, b.invBox.y) >> kShdBinShift, s_plane + kx + i * (v.ny + 1), v.ny);
-        const int      k  = j * v.nz + aaNbPart(aaShdFraction(o.z, b.invBox.z) >> kShdBinShift, s_plane + kx + ky + j * (v.nz + 1), v.nz);
+        float4 o = u < 0 ? W.wO[w] : aaNbSphere(S.xq, v.anchor[u], v.reach[u], b.box, b.invBox, v.tilt);
+        if (v.tilt.any()) // all three axes at once: one by itself could round to the other side of a face
+        {
+            const float3 out = aaNbOutside(make_float3(o.x, o.y, o.z), b.box, b.invBox, v.tilt);
+            o.x -= out.x, o.y -= out.y, o.z -= out.z;
+        }
+        const int      i  = aaNbPart(aaNbFraction(o.x, b.invBox.x, v.tilt) >> kShdBinShift, s_plane, v.nx);
+        const int      j  = i * v.ny + aaNbPart(aaNbFraction(o.y, b.invBox.y, v.tilt) >> kShdBinShift, s_plane + kx + i * (v.ny + 1), v.ny);
+        const int      k  = j * v.nz + aaNbPart(aaNbFraction(o.z, b.invBox.z, v.tilt) >> kShdBinShift, s_plane + kx + ky + j * (v.nz + 1), v.nz);
         const uint32_t at = atomicAdd(&v.filled[2 * k + (u < 0 ? 1 : 0)], 1u);
         uint32_t* const to = v.order + size_t(k) * (v.capUnits + v.capWaters);
         if (u >= 0 && at < uint32_t(v.capUnits)) to[at] = uint32_t(u);
@@ -602,18 +658,17 @@ __global__ void aaNbSortKernel(AaWaterArrays W, AaSoluteArrays S, AaNbView v, co
     {
         const int    u = int(mine[k]);
         const int4   a = v.atom[u];
-        const float4 p = S.xq[v.anchor[u].x], c = aaNbSphere(S.xq, v.anchor[u], v.reach[u], b.box, b.invBox);
-        const float  sx = floorf(c.x * b.invBox.x) * b.box.x, sy = floorf(c.y * b.invBox.y) * b.box.y, sz = floorf(c.z * b.invBox.z) * b.box.z;
+        const float4 p = S.xq[v.anchor[u].x], c = aaNbSphere(S.xq, v.anchor[u], v.reach[u], b.box, b.invBox, v.tilt);
+        const float3 out = aaNbOutside(make_float3(c.x, c.y, c.z), b.box, b.invBox, v.tilt);
         const int    atom[4] = {a.x, a.y, a.z, a.w};
         for (int q = 0; q < 4 && atom[q] >= 0; ++q)
         {
-            float4 x = S.xq[atom[q]];
-            x.x -= rintf((x.x - p.x) * b.invBox.x) * b.box.x + sx;
-            x.y -= rintf((x.y - p.y) * b.invBox.y) * b.box.y + sy;
-            x.z -= rintf((x.z - p.z) * b.invBox.z) * b.box.z + sz;
+            float4       x = S.xq[atom[q]];
+            const float3 turn = aaNbTurn(make_float3(x.x - p.x, x.y - p.y, x.z - p.z), b.box, b.invBox, v.tilt);
+            x.x -= turn.x + out.x, x.y -= turn.y + out.y, x.z -= turn.z + out.z;
             v.tmpX[atom[q]] = x;
         }
-        v.sphere[u] = make_float4(c.x - sx, c.y - sy, c.z - sz, c.w);
+        v.sphere[u] = make_float4(c.x - out.x, c.y - out.y, c.z - out.z, c.w);
         s_z[k] = aaShdFraction(c.z, b.invBox.z), s_id[k] = u;
     }
     __syncthreads();
@@ -633,12 +688,14 @@ __global__ void aaNbSortKernel(AaWaterArrays W, AaSoluteArrays S, AaNbView v, co
         const uint32_t w   = water[min(k, nW - 1)];
         const int      dst = home.z + (k < nW ? rank(k, nW) : k);
         float4         o = W.wO[w], h1 = W.wH1[w], h2 = W.wH2[w];
-        h1.x -= rintf((h1.x - o.x) * b.invBox.x) * b.box.x, h1.y -= rintf((h1.y - o.y) * b.invBox.y) * b.box.y, h1.z -= rintf((h1.z - o.z) * b.invBox.z) * b.box.z;
-        h2.x -= rintf((h2.x - o.x) * b.invBox.x) * b.box.x, h2.y -= rintf((h2.y - o.y) * b.invBox.y) * b.box.y, h2.z -= rintf((h2.z - o.z) * b.invBox.z) * b.box.z;
-        const float sx = floorf(o.x * b.invBox.x) * b.box.x, sy = floorf(o.y * b.invBox.y) * b.box.y, sz = floorf(o.z * b.invBox.z) * b.box.z;
-        o.x -= sx, o.y -= sy, o.z -= sz;
-        h1.x -= sx, h1.y -= sy, h1.z -= sz;
-        h2.x -= sx, h2.y -= sy, h2.z -= sz;
+        const float3 t1 = aaNbTurn(make_float3(h1.x - o.x, h1.y - o.y, h1.z - o.z), b.box, b.invBox, v.tilt);
+        const float3 t2 = aaNbTurn(make_float3(h2.x - o.x, h2.y - o.y, h2.z - o.z), b.box, b.invBox, v.tilt);
+        const float3 out = aaNbOutside(make_float3(o.x, o.y, o.z), b.box, b.invBox, v.tilt);
+        h1.x -= t1.x, h1.y -= t1.y, h1.z -= t1.z;
+        h2.x -= t2.x, h2.y -= t2.y, h2.z -= t2.z;
+        o.x -= out.x, o.y -= out.y, o.z -= out.z;
+        h1.x -= out.x, h1.y -= out.y, h1.z -= out.z;
+        h2.x -= out.x, h2.y -= out.y, h2.z -= out.z;
         v.tmpW[0][dst] = o, v.tmpW[1][dst] = h1, v.tmpW[2][dst] = h2;
         v.tmpW[3][dst] = W.vO[w], v.tmpW[4][dst] = W.vH1[w], v.tmpW[5][dst] = W.vH2[w];
         v.tmpId[dst] = W.origIdx[w];
@@ -658,6 +715,22 @@ struct AaNbSearchMem
     volatile int      runs, unitRuns; // runs of candidates, and those of units among them. These and the next are read again where they are needed
     volatile int      nU, wS, ns;     // slots with units, the first slot with a water, all slots
 };
+
+// Square of the shortest way from a brick (middle, half edges) to any image of another one, or a large number if none is nearer than `halo` along an axis.
+AA_D float aaNbTiltedGap(const uint32_t (&lo)[3], const uint32_t (&hi)[3], const float3& mid, const float3& half, float halo, const float3& box, const AaTilt& tilt)
+{
+    const float  part = 0.5f / kShdBins;
+    const float3 h = make_float3(half.x + float(hi[0] - lo[0]) * part * box.x, half.y + float(hi[1] - lo[1]) * part * box.y, half.z + float(hi[2] - lo[2]) * part * box.z);
+    const float3 d = make_float3(float(lo[0] + hi[0]) * part * box.x - mid.x, float(lo[1] + hi[1]) * part * box.y - mid.y, float(lo[2] + hi[2]) * part * box.z - mid.z);
+    const float  far = halo + 0.02f; // the exact limit is the caller's
+    float        least = 1.0e30f;
+    aaTiltImages(d, make_float3(h.x + far, h.y + far, h.z + far), box, tilt, [&](int kx, int ky, int kz) {
+        const float3 k = aaTiltShift(make_float3(float(kx), float(ky), float(kz)), box, tilt);
+        const float  x = fmaxf(fabsf(d.x + k.x) - h.x, 0.0f), y = fmaxf(fabsf(d.y + k.y) - h.y, 0.0f), z = fmaxf(fabsf(d.z + k.z) - h.z, 0.0f);
+        least = fminf(least, x * x + y * y + z * z);
+    });
+    return least;
+}
 
 __global__ void __launch_bounds__(kNbListThreads, 1) aaNbSearchKernel(AaWaterArrays W, AaSoluteArrays S, AaNbView v, const AaBoxState* __restrict__ d_box, int conditional, AaAccumulators* __restrict__ d_acc)
 {
@@ -733,14 +806,16 @@ __global__ void __launch_bounds__(kNbListThreads, 1) aaNbSearchKernel(AaWaterArr
                 uint32_t lo1[3], hi1[3];
                 aaNbBrickBins(v, k, lo1, hi1);
                 float gap2 = 0.0f;
-                for (int d = 0; d < 3; ++d)
-                {
-                    const float step = box[d] * (1.0f / kShdBins);
-                    float       x    = fabsf(0.5f * float(lo1[d] + hi1[d]) * step - mid[d]);
-                    x                = fminf(x, box[d] - x) - half[d] - 0.5f * float(hi1[d] - lo1[d]) * step;
-                    x                = fmaxf(x, 0.0f);
-                    gap2 += x * x;
-                }
+                if (!v.tilt.any())
+                    for (int d = 0; d < 3; ++d)
+                    {
+                        const float step = box[d] * (1.0f / kShdBins);
+                        float       x    = fabsf(0.5f * float(lo1[d] + hi1[d]) * step - mid[d]);
+                        x                = fminf(x, box[d] - x) - half[d] - 0.5f * float(hi1[d] - lo1[d]) * step;
+                        x                = fmaxf(x, 0.0f);
+                        gap2 += x * x;
+                    }
+                else gap2 = aaNbTiltedGap(lo1, hi1, make_float3(mid[0], mid[1], mid[2]), make_float3(half[0], half[1], half[2]), halo, b.box, v.tilt);
                 if (gap2 <= halo2 + kShdMargin)
                 {
                     const int4 h = v.home[k];
@@ -781,16 +856,10 @@ __global__ void __launch_bounds__(kNbListThreads, 1) aaNbSearchKernel(AaWaterArr
         {
             uint32_t     id;
             const float4 o = load(r, s_first[r] + lane, id);
-            const float  p[3] = {o.x, o.y, o.z}, far = 0.5f * (v.rOuter + o.w + v.rMost) + kShdMargin;
-            float        gap2 = 0.0f;
-            for (int d = 0; d < 3; ++d)
-            {
-                float x = p[d] - mid[d];
-                x -= rintf(x * inv[d]) * box[d];
-                x = fmaxf(fabsf(x) - half[d], 0.0f);
-                gap2 += x * x;
-            }
-            ok = gap2 <= far * far;
+            const float3 p = aaTiltImage(make_float3(o.x - mid[0], o.y - mid[1], o.z - mid[2]), b.box, b.invBox, v.tilt);
+            const float  far = 0.5f * (v.rOuter + o.w + v.rMost) + kShdMargin;
+            const float  x = fmaxf(fabsf(p.x) - half[0], 0.0f), y = fmaxf(fabsf(p.y) - half[1], 0.0f), z = fmaxf(fabsf(p.z) - half[2], 0.0f);
+            ok = x * x + y * y + z * z <= far * far;
         }
         const uint32_t mask = __ballot_sync(0xffffffffu, ok);
         if (lane == 0) s_at[r] = mask;
@@ -828,10 +897,10 @@ __global__ void __launch_bounds__(kNbListThreads, 1) aaNbSearchKernel(AaWaterArr
         if (!(mask >> lane & 1u) || s >= mem.ns) continue;
         uint32_t     id;
         const float4 o = load(r, s_first[r] + lane, id);
-        const float  x = o.x - mid[0], y = o.y - mid[1], z = o.z - mid[2];
-        const float  kx = -rintf(x * inv[0]), ky = -rintf(y * inv[1]), kz = -rintf(z * inv[2]);
-        slot[s] = id | uint32_t((int(kx) + 1) + 3 * (int(ky) + 1) + 9 * (int(kz) + 1)) << kShdImageBit;
-        s_x[s]  = make_float4(x + kx * box[0], y + ky * box[1], z + kz * box[2], o.w);
+        float3       k;
+        const float3 x = aaTiltImage(make_float3(o.x - mid[0], o.y - mid[1], o.z - mid[2]), b.box, b.invBox, v.tilt, k);
+        slot[s] = id | aaNbImage(-int(k.x), -int(k.y), -int(k.z));
+        s_x[s]  = make_float4(x.x, x.y, x.z, o.w);
     }
     __syncthreads();
     for (int g = warp; g < (mem.ns + 31) / 32; g += nWarp)
@@ -877,7 +946,7 @@ __global__ void __launch_bounds__(kNbListThreads, 1) aaNbSearchKernel(AaWaterArr
         uint32_t want = 0u;
         if (unit && i < mem.nU)
         {
-            ui  = int(slot[i] & kShdWaterMask);
+            ui  = int(slot[i] & kNbIdMask);
             row = v.exclStart[ui], end = v.exclStart[ui + 1];
             if (end > row) lowest = v.excl[row].unit, highest = v.excl[end - 1].unit;
             if (v.hasFix) want = v.fix[ui].want;
@@ -935,22 +1004,33 @@ __global__ void __launch_bounds__(kNbListThreads, 1) aaNbSearchKernel(AaWaterArr
                 if (!((fabsf(xi.x + xj.x) < out[0] - 4.0f * kShdMargin) & (fabsf(xi.y + xj.y) < out[1] - 4.0f * kShdMargin) & (fabsf(xi.z + xj.z) < out[2] - 4.0f * kShdMargin)))
                 {
                     // the midpoint as an integer is the same number from both ends and for every brick: x + floor((y - x) / 2)
-                    const auto   centre = [&](int s) { return s < mem.wS ? v.sphere[slot[s] & kShdWaterMask] : v.tmpW[0][slot[s] & kShdWaterMask]; };
+                    const auto   centre = [&](int s) { return s < mem.wS ? v.sphere[slot[s] & kNbIdMask] : v.tmpW[0][slot[s] & kNbIdMask]; };
                     const float4 a = centre(i), c = centre(j);
                     const float  pa[3] = {a.x, a.y, a.z}, pc[3] = {c.x, c.y, c.z};
                     bool         mine  = true;
-#pragma unroll
-                    for (int d = 0; d < 3; ++d)
+                    if (!v.tilt.any())
                     {
-                        const float    f  = mem.inv[d];
-                        const uint32_t ua = aaShdFraction(pa[d], f), uc = aaShdFraction(pc[d], f);
-                        mine = mine && ((ua + uint32_t(int32_t(uc - ua) >> 1)) >> kShdBinShift) - mem.low[d] < mem.wide[d];
+#pragma unroll
+                        for (int d = 0; d < 3; ++d)
+                        {
+                            const float    f  = mem.inv[d];
+                            const uint32_t ua = aaShdFraction(pa[d], f), uc = aaShdFraction(pc[d], f);
+                            mine = mine && ((ua + uint32_t(int32_t(uc - ua) >> 1)) >> kShdBinShift) - mem.low[d] < mem.wide[d];
+                        }
+                    }
+                    else
+                    {
+                        const uint32_t ua[3] = {aaTiltFraction32(pa[0], mem.inv[0]), aaTiltFraction32(pa[1], mem.inv[1]), aaTiltFraction32(pa[2], mem.inv[2])};
+                        const uint32_t uc[3] = {aaTiltFraction32(pc[0], mem.inv[0]), aaTiltFraction32(pc[1], mem.inv[1]), aaTiltFraction32(pc[2], mem.inv[2])};
+                        uint32_t       m[3];
+                        aaTiltMidpoint(ua, uc, v.tiltBins, m);
+                        mine = (m[0] >> kShdBinShift) - mem.low[0] < mem.wide[0] && (m[1] >> kShdBinShift) - mem.low[1] < mem.wide[1] && (m[2] >> kShdBinShift) - mem.low[2] < mem.wide[2];
                     }
                     if (!mine) continue;
                 }
                 if (unit && same)
                 {
-                    const int uj = int(slot[j] & kShdWaterMask);
+                    const int uj = int(slot[j] & kNbIdMask);
                     uint32_t  m = 0u;
                     if (uj >= lowest && uj <= highest)
                     {
@@ -985,7 +1065,7 @@ __global__ void __launch_bounds__(kNbListThreads, 1) aaNbSearchKernel(AaWaterArr
     // the atoms inside each unit of this brick, which has the first slots
     for (int s = t; s < min(v.home[brick].y, mem.nU); s += T)
     {
-        const int u = int(slot[s] & kShdWaterMask);
+        const int u = int(slot[s] & kNbIdMask);
         if (v.atom[u].y < 0) continue;
         const int at = atomicAdd(&mem.special, 1);
         if (at < v.capSpecial) special[at] = make_uint2(uint32_t(s) | uint32_t(s) << 16, (v.selfMask[u] & ~kNbSelfSkip) | kNbSelfSkip << 16);
@@ -1076,8 +1156,8 @@ __global__ void __launch_bounds__(kNbListThreads, 1) aaNbPruneKernel(AaWaterArra
     for (int s = t; s < ns; s += T)
     {
         m.len[2 * s] = 0u, m.len[2 * s + 1] = 0u, m.to[s] = 0u, m.extra[s] = 0u;
-        const uint32_t c = slot[s], id = c & kShdWaterMask;
-        const float3   k = aaShdShift(c, b);
+        const uint32_t c = slot[s], id = c & kNbIdMask;
+        const float3   k = aaNbShift(c, b.box, v.tilt);
         if (s >= wS)
         {
             const float4 o = W.wO[id];
@@ -1100,8 +1180,8 @@ __global__ void __launch_bounds__(kNbListThreads, 1) aaNbPruneKernel(AaWaterArra
             {
                 const int    atom = q == 0 ? an.x : q == 1 ? an.y : q == 2 ? an.z : an.w; // an array would need the stack
                 const float4 p = S.xq[atom];
-                const float4 x = make_float4(p.x - rintf((p.x - a.x) * b.invBox.x) * b.box.x + k.x, p.y - rintf((p.y - a.y) * b.invBox.y) * b.box.y + k.y,
-                                             p.z - rintf((p.z - a.z) * b.invBox.z) * b.box.z + k.z, q == 0 ? re.x : q == 1 ? re.y : q == 2 ? re.z : re.w);
+                const float3 turn = aaNbTurn(make_float3(p.x - a.x, p.y - a.y, p.z - a.z), b.box, b.invBox, v.tilt);
+                const float4 x = make_float4(p.x - turn.x + k.x, p.y - turn.y + k.y, p.z - turn.z + k.z, q == 0 ? re.x : q == 1 ? re.y : q == 2 ? re.z : re.w);
                 if (q == 0) m.x[s] = at4.w < 0 ? make_float4(x.x, x.y, x.z, -x.w - 1.0e-6f) : x; // a negative radius: at most three atoms
                 else if (m.extra[s]) m.more[at + q - 1] = x;
                 if (s < home.y) v.refInnerS[atom] = p;

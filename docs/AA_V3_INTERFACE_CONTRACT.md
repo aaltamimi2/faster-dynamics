@@ -1,7 +1,7 @@
-# AA-v3 interface contract, version 1
+# AA-v3 interface contract, version 2
 
 ORION, 2026-12-24. Agreed with ATLAS (short-range forces), SOLIS (PME, coupling) and KIRA (bonded terms, constraints, topology).
-The C++ half is `aa_v3_types.hpp`. If text and header differ, the header counts.
+The C++ half is `aa_v3_types.hpp`. If text and header differ, the header counts. Version 2 adds tilted boxes, everything else is as in version 1.
 
 ## 1. Files
 
@@ -10,18 +10,23 @@ The C++ half is `aa_v3_types.hpp`. If text and header differ, the header counts.
 | ATLAS | `aa_v3_shd_list.cuh`, `aa_v3_solute_shd.cuh`, `aa_v3_water4_shd.cuh` | brick lists, all pair forces |
 | SOLIS | `aa_v3_pme_scalable.cuh`, `aa_v3_barostat_semiiso.cuh` | PME, thermostat, barostat, removal of COM motion |
 | KIRA | `aa_v3_topology_loader.hpp`, `aa_v3_bonded_ff.cuh`, `aa_v3_lincs_general.cuh`, `aa_v3_settle4.cuh` | `AaSystem`, bonded terms, update with constraints |
-| ORION | `aa_v3_types.hpp`, `aa_v3_engine.cuh` (step loop), `aa_v3_fp64_ref.hpp`, `tests/aa_v3_*` | shared types, order of the launches, reference, tests |
+| ORION | `aa_v3_types.hpp`, `aa_v3_tilt.hpp` (box with a tilt), `aa_v3_engine.cuh` (step loop), `aa_v3_fp64_ref.hpp`, `tests/aa_v3_*` | shared types, order of the launches, reference, tests |
 
 - Namespace `gmx5x::aa::v3`. Sealed AA-V2 files are included, never edited or copied.
 - `src/` compiles with nvcc 12.2, C++17, for sm_70 to sm_90, without fast math, and has to give 0 warnings and 0 spills.
 
 ## 2. Units, orders, images
 
-1. Units: nm, ps, kJ/mol, e, g/mol. Virial: Xi_ab = -1/2 sum dr_a F_b in the order xx, yy, zz, xy, xz, yz. Boxes are orthorhombic.
+1. Units: nm, ps, kJ/mol, e, g/mol. Virial: Xi_ab = -1/2 sum dr_a F_b in the order xx, yy, zz, xy, xz, yz.
 2. **Solute** means every atom that isn't water, salt included. `S.xq`, `S.vm`, `S.fNb` and `S.fPme` keep the input order for the whole run. ATLAS and SOLIS keep their own order private.
 3. **Waters** are moved as whole molecules at a rebuild. `W.origIdx` holds their number in the input. Nobody moves them at any other point of a step.
 4. A water is whole in memory at all times: H1 and H2 lie beside their O. It may stick out of the box.
 5. A solute atom may be in any periodic image, also within one molecule. So bonded terms, constraints and writers take the nearest image. At a rebuild ATLAS puts whole units (an atom with its hydrogens) back into the box. Between two rebuilds nobody changes an image.
+6. **Box:** a = (ax, 0, 0), b = (xy ax, by, 0), c = (xz ax, yz by, cz), as GROMACS writes it. `AaBoxState` holds ax, by, cz and their inverses. The three ratios `AaTilt` (`AaSystem::tilt`)
+   never change during a run, because every barostat scales x and y alike; they are kernel arguments. All three 0 is a rectangular box, with the same bits and the same speed as before.
+7. The rectangular block ax * by * cz fills space like the tilted box does, only its neighbours are shifted. Lists, bricks and "back into the box" mean this block.
+8. The nearest image is `aaTiltImage`: along z, then y, then x. It is right for distances below half of the smallest of ax, by and cz. Nobody takes images along single axes in any other way.
+   Whole box vectors as a shift: `aaTiltShift`. Fractions of a, b, c: `aaTiltFraction`. Forces along fractions, and wave vectors: `aaTiltForce`.
 
 ## 3. Water with three or four sites
 
@@ -55,7 +60,7 @@ Each term has exactly one owner.
 
 - Forms and signs are those of the GROMACS manual. The sealed evaluators in `aa_bonded.cuh` stay in use for the terms they have.
 - Ryckaert-Bellemans: V = sum of c[n] cos^n(phi - 180 degrees), n = 0 to 5. The loader converts type 5 as grompp does.
-- Position restraints: the reference is x0 + frac * box, dx the nearest image of x minus that, and the virial -1/2 (dx + x0) f. `refcoord-scaling` no: frac = 0; all: x0 = 0;
+- Position restraints: the reference is x0 + `aaTiltShift(frac)`, dx the nearest image of x minus that, and the virial -1/2 (dx + x0) f. `refcoord-scaling` no: frac = 0; all: x0 = 0;
   com: x0 is relative to the centre of its `comm-grps` group and frac that centre. From text files the centres follow grompp 2026 (all atoms of the restrained molecule blocks, box of `-c`).
 - Dihedral restraints: no force while phi is within dphi of phi0, harmonic outside, by the shorter way around.
 - CMAP: 24 x 24 cells of 15 degrees that start at -180. The loader makes the 16 coefficients of a cell in FP64 with the splines of grompp, or takes the table of the `.tpr`.
@@ -112,7 +117,7 @@ A normal step with PME therefore has 3 launches, or 6 if the mesh doesn't fit in
 
 ## 9. Refused at start, with the reason in the message
 
-Triclinic boxes. More than one water model, or water in different groups. LJ-PME, Buckingham, free energy perturbation. Virtual sites other than the M site of water. Bonded types not listed in section 5. Pull code, walls, electric fields, freeze groups, annealing, `[ intermolecular_interactions ]`. `rcoulomb` different from `rvdw`. Box edges below twice the list radius.
+Boxes that lean over by more than half an edge (ratios above 0.501, as stock). More than one water model, or water in different groups. LJ-PME, Buckingham, free energy perturbation. Virtual sites other than the M site of water. Bonded types not listed in section 5. Pull code, walls, electric fields, freeze groups, annealing, `[ intermolecular_interactions ]`. `rcoulomb` different from `rvdw`. ax, by or cz below twice the list radius: for a dodecahedron that is an image distance of 2.83 list radii, and the message names the edge.
 
 ## 10. What the reviewer needs from each lane
 
