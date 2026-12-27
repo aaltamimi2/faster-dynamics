@@ -116,25 +116,34 @@ The C++ half is `src/v79/orion_v79_system.hpp` (host) and `src/v79/orion_v79_sta
      with more of them launches of its own are faster. All that add to `f` there use atomics. Bits: `GMX5X_MESH_ADDS=0` gives those of separate launches, otherwise the last bits differ, and every run and restart has the same ones.
      On steps with virial the direct sum has a launch of its own with blocks of the same kind (`unitsKernel`, `virial=` in `GMX5X_PATH`). It is divided in its own way, and each block rounds its part of a force
      to the grid once. `GMX5X_MESH_VIRIAL=0` is a test: the kernel of the second state, with one rounding for all.
+     Since V79.2 that is so for the direct sum only with `GMX5X_WAVES_PIECES=0`, on plain steps of a small box on an H100 (`piecesPay()`; its steps with the virial are in pieces), and for `unitsKernel` on steps
+     with energies. All other steps: see the pieces below.
    - Since V79.1, with a reaction field, on steps without virial and energies (`Pairs::inPieces`): launch 4 also takes the excluded pairs and, if the charges have no lists, the forces between them.
      Every sum is on the grid, so the bits are those of launches of their own. Without lists the force of a charge is the sum over 32 ranges of partners; here each range is rounded for itself, because blocks and launches share the ranges out (`directRange`), and with Lennard-Jones or Ewald only the total is. `GMX5X_FIELD_JOINT=0`, for
      measurements, takes the charges out of launch 4 again.
    - Since V79.1, few charges with Ewald and without lists: up to 8 blocks share the partners of 32 charges (`split=` in `GMX5X_PATH`), and each rounds its sum to the grid. The number is part of the plan and
      so of the checkpoint, and a restart has the same bits.
-   - Since V79.2, a direct Ewald sum on all steps without energies (`sumsInPieces()`): the waves in pieces of 128 threads (`WaveWork`, SOLIS), the pairs of charges, each calculated once
-     (`HalfWork`), and the excluded pairs all ride in launch 4. If the charges have lists, those pairs get a launch of their own behind it. A step with the virial has one launch there instead of up to four. Each piece rounds its sum to the grid once; how many there are depends on the number of
-     charges and is in the path line (`pieces=`). `GMX5X_WAVES_PIECES=0`: the blocks of V79.1. `GMX5X_PIECES=plain`: launches of their own on steps with the virial.
-   - Beside these pieces the bonded terms stay in launch 4, up to 512 bundles of 32, also on steps with the virial if no pull forces ride there (`besidePieces()`, KIRA). `GMX5X_TERMS=ride`: in launch 10, as far as they can;
-     `GMX5X_VIRIAL_TERMS=apart`: a launch of their own on steps with the virial.
-   - The pieces write the forces on charges to a dense table, `State::handed`, and launch 10 takes them from there and **leaves zeros** (`handsOver()`, SOLIS). Not on steps with output, bias or `scaled`, and not with pulling:
-     there somebody reads `f` before. Whoever writes `p` calls `placeCharge()`, because the pieces read the charges from `State::pointOfCharge`. The loop only takes an update with `kTakesHanded` and `kPlacesCharges`.
-     `GMX5X_HAND=0`: everything goes to `f`.
+   - Since V79.2, a direct Ewald sum on all steps without energies (`sumsInPieces()`; exception: `canGather()` below): the waves in pieces of 128 threads (`WaveWork`, SOLIS), the pairs of charges, each calculated once
+     (`HalfWork`), and the excluded pairs all ride in launch 4. A step with the virial has one launch there instead of up to four. Beside a direct sum `planPairs()` always takes all pairs of the charges; only
+     `GMX5X_CHARGES=bricks` gives them lists, and then a launch of their own behind it. A piece of the waves rounds its part of a force to the grid once; how many pieces there are depends on the box and beta of the plan
+     (`pieces=` in the path line). Of the pairs each warp rounds by itself: its own charges once, the partners once for each row that it meets. The most parts of the force on one charge are in the path line, too (`split=`),
+     and depend only on the number of charges. `GMX5X_WAVES_PIECES=0`: the blocks of V79.1, but with the plans of V79.2. `GMX5X_PIECES=plain`: launches of their own on steps with the virial.
+   - Beside these pieces the bonded terms stay in launch 4, up to 512 bundles of 32 (`besidePieces()`, KIRA), also on steps with the virial, unless launch 4 also does launch 6 (`pull forces ride`, see 8). Since V79.1 they
+     also stay there beside a mesh on sm_70, 75, 86 and 90, up to 512 bundles (`besideMesh()`), and on every card up to 256 bundles if launch 4 is needed for other terms anyway. `GMX5X_TERMS=ride`: in launch 10, as far
+     as they can; `GMX5X_VIRIAL_TERMS=apart`: a launch of their own on steps with the virial.
+   - Waves and pairs add the forces on charges to a dense table, the excluded pairs add to `f`. Launch 10 takes the table along (`State::handed`, `handsOver()`, SOLIS, `handed` in the path) and **leaves zeros** there. On steps
+     with output, bias or `scaled`, with pulling, and if a virtual site has a charge, somebody needs all of `f` before: then the last piece gives the sums to `f` and leaves the zeros; `GMX5X_HAND=0`: always. Whoever writes `p`
+     calls `placeCharge()`, because the pieces read positions and charges from `State::pointOfCharge`. The loop only takes an update with `kPlacesCharges`; without `kTakesHanded` the last piece always gives the sums to `f`.
+   - Since V79.2, launch 3 may begin with the sums for PLUMED (`SumsInFront`, `Pairs::forcesBehind()`): on steps with bias, without a new order, energies and pressure, not in a common launch (`gathers()`), not while steps
+     are repeated, and not with a force switch or with lists and more than 32 types (`Pairs::canCarry()`). They read positions and write nothing that the pair forces read. `GMX5X_PLUMED_SUMS=apart`: always in front of
+     launch 1, with the same bits.
    - All pair forces in one launch behind launch 4 (`canGather()`, `together` in the path): only up to `kFewBeads` beads, and not beside pieces, which are faster. The exception is a small box on an H100 (`piecesPay()`: less
      than 3,000 beads, rectangular, no force switch, at most 32 types). Launch 10 leaves zeros in `f` for it. `GMX5X_TOGETHER=0`: never, `1`: wherever possible.
-   - Launches 12 and 13 are one (`solis_v79_move.cuh`): a warp owns nonlinear sites with all their parents, scales the parents and builds the sites from them. If a bundle would need more than 32 beads, there are two launches as
-     before. `GMX5X_MOVE=apart`: always two.
-   - Launch 10 puts at most 32 lanes of constraints and sites into a block on cards where that was measured to be faster (`fewHeld()`, KIRA), otherwise as many as fit. That changes the last bits. `GMX5X_BLOCK_HELD=N`; 0: no limit.
-   - All these switches are for measurements and tests. They can change the last bits, so a run and its restart need the same ones.
+   - Launches 12 and 13 are one (`solis_v79_move.cuh`): a warp owns nonlinear sites with all their parents, scales the parents and builds the sites from them. Two launches as before if a bundle would need more than 32 beads,
+     a site has more than four parents or a chain more than 255 levels (`planMove()`); without nonlinear sites or a barostat only launch 12. `GMX5X_MOVE=apart`: always two. The same bits both ways.
+   - Launch 10 puts at most 32 lanes of constraints and sites into a block on cards where that was measured to be faster (`fewHeld()`, KIRA), otherwise as many as fit. The limit is doubled, more than once if needed, where
+     the card couldn't run all blocks at once. It depends on the type of the card and its number of multiprocessors, so **another card gives other last bits**. `GMX5X_BLOCK_HELD=N`; 0: no limit.
+   - All these switches are for measurements and tests. Unless its line says that the bits are the same, a switch can change the last bits, so a run and its restart need the same ones.
    - A block may wait for blocks **with smaller numbers** of its own launch, never for others: cards start blocks in this order, so those run already or have finished. No wait may last forever: it ends after
      about a second with `kLaunchOrder`, and soon if any other flag of the first two rows is up, because hundreds of steps may be on their way.
 8. What launch 10 may take over (KIRA). On steps without `output`: the part of 8 for the sites that it builds itself. On steps without `output` and `energies`, and if no bias acts on the potential energy (`scaled`, launch 7 then multiplies all forces): also the part of 4 for the terms of
@@ -265,7 +274,8 @@ std::vector<Limit> limits() const;                      // used / limit of every
    - Both sides share a table of functions, `gmx5x_plumed_card` in `orion_v79_cv.hpp` and in PLUMED's `CardVariables.h`. `checkAction GMX5X_CARD` tells whether PLUMED knows it; `setCardVariables` hands it
      over after `init`. PLUMED offers every variable once and gets a number, or -1: then it calculates that one itself, as before. In a step: `need` while PLUMED prepares, `value` and `force` while it computes.
    - Same definitions as in PLUMED: beads are made whole in the order of the list, a pair counts in its nearest image, lists of pairs are renewed in the same steps with the same cutoff.
-   - The sums run in front of launch 1, in the launch that takes the positions for PLUMED (point 2): one launch for all that PLUMED needs, apart from new lists of pairs. The virial still comes from PLUMED.
+   - The sums run in front of launch 1, in the launch that takes the positions for PLUMED (point 2): one launch for all that PLUMED needs, apart from new lists of pairs. Since V79.2 this work is on most steps at the
+     beginning of launch 3 instead (`SumsInFront`, section 6, point 7). The virial still comes from PLUMED.
      Its blocks leave their numbers in the memory of the card. Each one counts itself when it is ready, and the last one sends all numbers to the host, in whole lines of 128 bytes (`Parcel`). Many blocks that
      write into the same lines of the host's memory take longer than the sums themselves. With the parcel comes the number of the launch, and without it the run ends. `GMX5X_PLUMED_SEND=apart` is a test: each
      block sends its own. The bits are the same.

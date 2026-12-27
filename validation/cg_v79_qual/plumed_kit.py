@@ -191,6 +191,7 @@ ON_CARD = {"metad_2d": (3, 3696, 4), "wt_metad_walkers": (3, 3696, 0), "ml_cv_wa
 AS_BEFORE = {"GMX5X_PLUMED_CARD": "0", "GMX5X_PLUMED_MODEL": "0"}
 CASES.update({f"{name}.cpu": CASES[name] for name in ON_CARD})
 LEAVES, ALONE = "PLUMED leaves to the card: {} centres or gyration tensors of {} beads together, {} sums over contacts", "PLUMED calculates all its variables on the CPU"
+NATIVE = {"GMX5X_REQUIRE_NATIVE": "1"}                 # for every start of the launcher, stronger than ENGINE: from V79.2 on it would hand what the engine refuses to GROMACS's own code, slowly and with exit code 0
 ENGINE = "GMX5X_NATIVE=graph GMX5X_FULL=1 GMX_DD_SINGLE_RANK=0"
 FLAG_STEP, LENGTH = 1500, {"stop": 50000, "flag": 5000}
 
@@ -439,7 +440,7 @@ def run(folder):
         else:
             args = [os.environ.get("GMX", "gmx"), "-quiet", "mdrun", *args, *(["-cpi", "run.cpt"] if begin else [])]
         with open(w / f"out.{len(parts)}", "w") as log:
-            p = subprocess.Popen([*map(str, args)], cwd=w, env=env, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+            p = subprocess.Popen([*map(str, args)], cwd=w, env={**env, **NATIVE}, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
             if until == "stop":                                                                      # let it write 20 frames, then ask it to stop
                 target, limit = 20 * 36 * json.load(open(folder / "case.json"))["beads"], time.time() + 600
                 while p.poll() is None and time.time() < limit and (not (w / "run.trr").exists() or (w / "run.trr").stat().st_size < target):

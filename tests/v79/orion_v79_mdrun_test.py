@@ -337,6 +337,11 @@ def part_groups(gmx, root):
     other = same_files(one, many, ["md.trr", "md.edr", "md.xtc", "md.gro"])
     note = "GMX5X_V79 energygrps: "
     yield not other and note in (many / "md.log").read_text() and note not in (one / "md.log").read_text(), "energygrps: the same files as without, and a line in the log", f"different: {other}" if other else ""
+    # The launcher always passes -nb gpu. GROMACS ends a run with several energy groups there, before our loop sees it. Only a program with CUDA can show that; one without refused -nb gpu in any case until RC1
+    asked = fresh(root, "groups_launcher")
+    code, text = mdrun(gmx, asked, "log", "-s", "../groups_many/md.tpr", "-deffnm", "md", "-ntomp", "1", *RELEASE, ok=False)
+    other = same_files(one, asked, ["md.trr", "md.edr", "md.xtc", "md.gro"]) if code == 0 else ["all"]
+    yield code == 0 and not other, "energygrps with the options of the launcher (-nb gpu): the same files", f"exit {code}, different: {other}"
     halves = fresh(root, "groups_halves")
     common = ("-s", "../groups_many/md.tpr", "-deffnm", "md", "-ntomp", "1", "-cpt", "0")
     mdrun(gmx, halves, "first", *common, "-maxh", "1e-7")
@@ -356,6 +361,11 @@ def part_refusals(gmx, root):
         code, text = mdrun(gmx, there, "log", "-s", "../md.tpr", "-deffnm", "md", env=env, ok=False)
         files = sorted(f.name for f in there.iterdir() if f.name != "log.txt")
         yield code == 1 and f"GMX5X_V79 REFUSE code={word} " in text and not files, f"refused: {word}", f"exit {code}, files {files}"
+    # Refused in simulatorbuilder.cpp, not by our loop: until RC1 the exit code was 1 whatever the launcher asked for, so it stopped instead of handing the input to GROMACS
+    there = fresh(verlet, "own_code")
+    code, text = mdrun(gmx, there, "log", "-s", "../md.tpr", "-deffnm", "md", env={"GMX5X_REFUSE_EXIT": "85"}, ok=False)
+    files = sorted(f.name for f in there.iterdir() if f.name != "log.txt")
+    yield code == 85 and "GMX5X_V79 REFUSE code=integrator " in text and "Fatal error" not in text and not files, "md-vv, refused with the exit code that the launcher asks for", f"exit {code}, files {files}"
     # For a launcher that goes on with GROMACS itself: an exit code that nothing else has, and a folder in which GROMACS can begin
     there = fresh(out, "own_code")
     code, text = mdrun(gmx, there, "log", "-s", "../md.tpr", "-deffnm", "md", env={"GMX5X_REFUSE_EXIT": "85"}, ok=False)

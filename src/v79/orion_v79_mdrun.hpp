@@ -230,12 +230,6 @@ public:
         universalRun() = true;
     }
 
-    static int exitCode(const char* name) // that a launcher asks for: 2 to 125, or 0 for none
-    {
-        const char* const own = std::getenv(name);
-        const int         n   = own ? std::atoi(own) : 0;
-        return n > 1 && n < 126 ? n : 0;
-    }
     [[noreturn]] static void refuse(const std::exception& e) // no file has been touched
     {
         const auto*       r    = dynamic_cast<const Refusal*>(&e);

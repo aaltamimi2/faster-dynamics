@@ -158,7 +158,7 @@
  
  class DeviceContext;
  class DeviceStream;
-@@ -917,6 +921,22 @@
+@@ -917,6 +921,27 @@
           */
          applyGlobalSimulationState(
                  *inputHolder_.get(), partialDeserializedTpr.get(), globalState.get(), inputrec.get(), &mtop);
@@ -172,6 +172,11 @@
 +            // Our loops do all this on the card. What stock does in front of its first step needs neither a card nor several ranks.
 +            nonbondedFeTarget = pmeTarget = pmeFftTarget = bondedTarget = updateTarget = TaskTarget::Cpu;
 +            mdrunOptions.tunePme = FALSE;
++            // Stock stops at -nb gpu with several energy groups or some multiple time stepping. Our loop takes the first and gives a reason for the second
++            if (!canUseGpusForNonbonded(*inputrec, false, nullptr))
++            {
++                nonbondedTarget = TaskTarget::Cpu;
++            }
 +            if (hw_opt.nthreads_tmpi < 1)
 +            {
 +                hw_opt.nthreads_tmpi = 1;
@@ -181,7 +186,7 @@
  
          static_assert(sc_trrMaxAtomCount == sc_checkpointMaxAtomCount);
          if (mtop.natoms > sc_checkpointMaxAtomCount)
-@@ -1101,6 +1121,12 @@
+@@ -1101,6 +1126,12 @@
      {
          useDDWithSingleRank = std::strtol(ddSingleRankEnv, nullptr, 10);
      }
@@ -194,7 +199,7 @@
  
      // The overhead of DD partitioning is only compensated when we have both non-bondeds and PME on the CPU
      const bool useDomainDecomposition =
-@@ -1537,6 +1563,12 @@
+@@ -1537,6 +1568,12 @@
      // Get the device handle for the modules on this rank, nullptr
      // when no task is assigned.
      DeviceInformation* deviceInfo = gpuTaskAssignments.initDevice();
@@ -217,15 +222,18 @@
  #include <cstdlib>
  
  #include <memory>
-@@ -57,6 +58,7 @@
+@@ -57,6 +58,10 @@
  #include "gromacs/modularsimulator/modularsimulator.h"
  #include "gromacs/topology/topology.h"
  #include "gromacs/utility/exceptions.h"
 +#include "gromacs/utility/fatalerror.h"
++#ifdef GMX5X_V79
++#    include "gromacs/gmx5x/v79/orion_v79_hooks.hpp"
++#endif
  
  #include "legacysimulator.h"
  #include "membedholder.h"
-@@ -139,9 +141,16 @@
+@@ -139,9 +144,18 @@
          // It would bypass the native engine and all of its input checks.
          if (std::getenv("GMX5X_NATIVE"))
          {
@@ -233,6 +241,8 @@
 +            // No exception: on its way out stock's buffers on the card can't be freed, and the program aborts without a reason (found by LYRA).
 +            constexpr const char* why = "integrator: the integrator has to be md. Velocity Verlet and other runs of GROMACS's modular simulator can't run here";
 +            std::fprintf(stderr, "\nGMX5X_V79 REFUSE code=integrator %s\n", why);
++            std::fflush(stderr);
++            if (const int exit = gmx5x::v79::exitCode("GMX5X_REFUSE_EXIT")) gmx_exit_on_fatal_error(ExitType_Abort, exit); // for a launcher that goes on with GROMACS itself
 +            gmx_fatal(FARGS, "GMX5X_START_REFUSED before any output: %s", why);
 +#else
              GMX_THROW(InconsistentInputError(

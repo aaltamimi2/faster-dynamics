@@ -8,6 +8,8 @@
 #   - Verifies non-empty state.cpt on preemption (even when mdrun returns rc=1 after SIGTERM with no final GRO)
 #   - Auto-resumes standard MD from existing state.cpt (-cpi); refuses raw -cpo (use --cpt-file)
 #   - Passes GMX5X_LOOP (auto/classic/universal) and -plumed FILE straight through; sets PLUMED_KERNEL & plumed PATH
+#   - Every input finds its engine: V79 runs it, or hands all-atom inputs over to AA-v3 (exit code 86), and what neither can run (85) goes to GROMACS's own code.
+#     Each says so before it has written anything, and the checkpoint remembers who has the run
 #   - Portable mode: runs identically via container or tarball unpack with GMX5X_ROOT
 
 set -euo pipefail
@@ -33,6 +35,7 @@ else
     DEFAULT_SERIES="v79"
 fi
 export GMX5X_BIN="${GMX5X_INSTALL}/bin/gmx"
+AA_V3_BIN="${GMX5X_ROOT}/aa_v3/bin/aa_v3_md" # for all-atom inputs; takes the options of gmx mdrun after the word mdrun
 export GMXDATA="${GMX5X_INSTALL}/share/gromacs"
 
 # Locate bundled PLUMED 2.9.0 + CPU libtorch (container /opt/{plumed,libtorch} or portable ${GMX5X_ROOT}/{plumed,libtorch})
@@ -147,6 +150,7 @@ case "${cmd}" in
         export GMX5X_NATIVE="${GMX5X_NATIVE:-graph}"
         export GMX5X_FULL="${GMX5X_FULL:-1}"
         export GMX_DD_SINGLE_RANK="${GMX_DD_SINGLE_RANK:-0}"
+        USER_THREADS="${OMP_NUM_THREADS:-}"
         export OMP_NUM_THREADS="${OMP_NUM_THREADS:-1}"
 
         CPT_FILE="state.cpt"
@@ -223,6 +227,7 @@ case "${cmd}" in
                     exit 83
                 fi
             done
+            case "$(awk -F= '$1=="engine"{print $2}' "${meta}" 2>/dev/null || true)" in stock|aa_v3) return 0 ;; esac # these two go on from their checkpoints on any card
             local prev_sm prev_lib prev_spme
             prev_sm="$(awk -F= '$1=="sm"{print $2}' "${meta}" 2>/dev/null || true)"
             prev_lib="$(awk -F= '$1=="libgromacs"{print $2}' "${meta}" 2>/dev/null || true)"
@@ -247,13 +252,14 @@ case "${cmd}" in
         fi
 
         EXTRA=()
+        NATIVE_EXTRA=()
         (( has_ntmpi == 0 ))   && EXTRA+=(-ntmpi 1)
-        (( has_ntomp == 0 ))   && EXTRA+=(-ntomp "${OMP_NUM_THREADS}")
-        (( has_nb == 0 ))      && EXTRA+=(-nb gpu)
-        (( has_bonded == 0 ))  && EXTRA+=(-bonded cpu)
-        (( has_update == 0 ))  && EXTRA+=(-update cpu)
-        (( has_pme == 0 ))     && EXTRA+=(-pme cpu)
-        (( has_tunepme == 0 )) && EXTRA+=(-notunepme)
+        (( has_ntomp == 0 ))   && NATIVE_EXTRA+=(-ntomp "${OMP_NUM_THREADS}")
+        (( has_nb == 0 ))      && NATIVE_EXTRA+=(-nb gpu)
+        (( has_bonded == 0 ))  && NATIVE_EXTRA+=(-bonded cpu)
+        (( has_update == 0 ))  && NATIVE_EXTRA+=(-update cpu)
+        (( has_pme == 0 ))     && NATIVE_EXTRA+=(-pme cpu)
+        (( has_tunepme == 0 )) && NATIVE_EXTRA+=(-notunepme)
         (( has_cpt == 0 ))     && EXTRA+=(-cpt "${CPT_MIN}")
         (( has_cpo == 0 ))     && EXTRA+=(-cpo "${CPT_FILE}")
         if [[ -n "${MAXH_ARG}" && "${has_maxh}" -eq 0 ]]; then
@@ -279,10 +285,32 @@ case "${cmd}" in
             fi
         fi
 
+        # Who has the run? A checkpoint says who began it, and there it stays: v79 (the engine inside gmx mdrun), aa_v3 or stock (GROMACS's own code)
+        WHO="${GMX5X_ENGINE_SERIES}"
+        BEGUN=0
+        if [[ " ${EXTRA[*]} ${MDRUN_ARGS[*]} " == *" -cpi "* && -s "${local_cpi:-${CPT_FILE}}" ]]; then
+            BEGUN=1
+            case "$(awk -F= '$1=="engine"{print $2}' "${local_cpi:-${CPT_FILE}}.meta" 2>/dev/null || true)" in
+                stock) WHO=stock ;;
+                aa_v3) WHO=aa_v3 ;;
+            esac
+        fi
+        if [[ "${WHO}" == stock && "${GMX5X_REQUIRE_NATIVE:-0}" == 1 ]]; then
+            log "FAIL-CLOSED (exit 85): '${local_cpi:-${CPT_FILE}}' comes from a run with GROMACS's own code, and GMX5X_REQUIRE_NATIVE=1 doesn't allow that."
+            exit 85
+        fi
+        if [[ "${WHO}" == aa_v3 && ! -x "${AA_V3_BIN}" ]]; then
+            log "FAIL-CLOSED (exit 84): '${local_cpi:-${CPT_FILE}}' comes from the all-atom engine, and ${AA_V3_BIN} isn't here."
+            exit 84
+        fi
+
         # Record active SM architecture, libgromacs hash, and engine series stamp beside checkpoint
-        printf 'sm=%s\nlibgromacs=%s\nengine=%s\nspme_max_radius=%s\ngpu=%s\ndriver=%s\nts=%s\n' \
-            "${CUR_SM}" "${CUR_LIB_SHA}" "${GMX5X_ENGINE_SERIES}" "${GMX5X_SPME_MAX_RADIUS}" "${CUR_GPU_NAME}" "${CUR_DRIVER}" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "${CPT_META}.tmp" \
-            && mv -f "${CPT_META}.tmp" "${CPT_META}"
+        write_meta() {
+            printf 'sm=%s\nlibgromacs=%s\nengine=%s\nspme_max_radius=%s\ngpu=%s\ndriver=%s\nts=%s\n' \
+                "${CUR_SM}" "${CUR_LIB_SHA}" "$1" "${GMX5X_SPME_MAX_RADIUS}" "${CUR_GPU_NAME}" "${CUR_DRIVER}" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "${CPT_META}.tmp" \
+                && mv -f "${CPT_META}.tmp" "${CPT_META}"
+        }
+        write_meta "${WHO}"
 
         PREEMPTED=0
         TERM_SENT=0
@@ -305,23 +333,64 @@ case "${cmd}" in
         trap 'handle_preempt SIGUSR1' USR1
         trap 'handle_preempt SIGINT'  INT
 
-        log "Launching: ${GMX5X_BIN} mdrun ${EXTRA[*]} ${MDRUN_ARGS[*]}"
-        "${GMX5X_BIN}" mdrun "${EXTRA[@]}" "${MDRUN_ARGS[@]}" &
-        CHILD_PID=$!
+        run_mdrun() { # PROGRAM ARGUMENTS...    sets RC
+            local program="$1"; shift
+            log "Launching: ${program} mdrun $*"
+            "${program}" mdrun "$@" &
+            CHILD_PID=$!
+            set +e
+            while true; do
+                wait "${CHILD_PID}"
+                RC=$?
+                if kill -0 "${CHILD_PID}" 2>/dev/null; then
+                    continue
+                fi
+                break
+            done
+            set -e
+        }
 
-        set +e
-        while true; do
-            wait "${CHILD_PID}"
-            RC=$?
-            if kill -0 "${CHILD_PID}" 2>/dev/null; then
-                continue
+        # Each engine looks at the input before it writes a file. V79 hands an all-atom input over with exit code 86, if there is somebody to take it. An engine that can't run the input ends with
+        # 85, and the next one gets it; the last one is GROMACS's own code, with its own choice of what runs on the card. GMX5X_REQUIRE_NATIVE=1: stop in front of that instead.
+        # A run that has begun stays with its engine: if V79 refuses its own checkpoint, that is an error and no reason to go on with another program in the middle of a trajectory (NOVA)
+        LAST_NATIVE=85 # what V79 says when it refuses
+        if [[ "${GMX5X_REQUIRE_NATIVE:-0}" == 1 ]] || (( BEGUN == 1 )); then LAST_NATIVE=1; fi
+        RC=85
+        if [[ "${WHO}" == "${GMX5X_ENGINE_SERIES}" ]]; then
+            if (( BEGUN == 0 )) && [[ -x "${AA_V3_BIN}" ]] && "${AA_V3_BIN}" mdrun -h > /dev/null 2>&1; then export GMX5X_ALL_ATOM_EXIT=86; fi # the program of V79.1's image doesn't know this word
+            GMX5X_REFUSE_EXIT="${LAST_NATIVE}" run_mdrun "${GMX5X_BIN}" "${EXTRA[@]}" ${NATIVE_EXTRA[@]+"${NATIVE_EXTRA[@]}"} "${MDRUN_ARGS[@]}"
+            unset GMX5X_ALL_ATOM_EXIT
+            if (( RC == 86 && PREEMPTED == 0 )); then WHO=aa_v3; write_meta aa_v3; fi
+        fi
+        if [[ "${WHO}" == aa_v3 ]] && (( PREEMPTED == 0 )); then
+            if (( BEGUN == 0 )); then log "NOTICE: an all-atom input. The all-atom engine AA-v3 runs it."; fi
+            GMX5X_REFUSE_EXIT=$(( BEGUN == 0 ? 85 : 1 )) run_mdrun "${AA_V3_BIN}" "${EXTRA[@]}" "${MDRUN_ARGS[@]}" # nobody else can go on from its checkpoint
+            if (( RC == 85 && BEGUN == 0 && PREEMPTED == 0 )); then
+                log "NOTICE: AA-v3 can't run this input, for the reason in the line above. ${GMX5X_ENGINE_SERIES} tries it."
+                WHO="${GMX5X_ENGINE_SERIES}"; write_meta "${WHO}"
+                GMX5X_REFUSE_EXIT="${LAST_NATIVE}" run_mdrun "${GMX5X_BIN}" "${EXTRA[@]}" ${NATIVE_EXTRA[@]+"${NATIVE_EXTRA[@]}"} "${MDRUN_ARGS[@]}"
             fi
-            break
-        done
-        set -e
+        fi
+        if (( RC == 85 && PREEMPTED == 0 )); then
+            if (( has_ntomp == 0 )) && [[ "${USER_THREADS}" == "" ]]; then # all processors of the job, at most 64: GROMACS ends with an error above that. nproc shows the whole node where Slurm doesn't bind the job (NOVA)
+                OMP_NUM_THREADS="$(env -u OMP_NUM_THREADS nproc)"
+                for most in "${SLURM_CPUS_PER_TASK:-}" 64; do
+                    if [[ "${most}" =~ ^[1-9][0-9]*$ ]] && (( most < OMP_NUM_THREADS )); then OMP_NUM_THREADS="${most}"; fi
+                done
+            fi
+            (( has_ntomp == 0 )) && EXTRA+=(-ntomp "${OMP_NUM_THREADS}")
+            if [[ "${WHO}" == stock ]]; then
+                log "NOTICE: this run began with GROMACS's own code and stays there (${OMP_NUM_THREADS} CPU threads)."
+            else
+                log "NOTICE: the native engine can't run this input, for the reason in the line 'GMX5X_V79 REFUSE' above. GROMACS's own code runs it now, slower, with ${OMP_NUM_THREADS} CPU threads. GMX5X_REQUIRE_NATIVE=1 stops instead."
+            fi
+            WHO=stock; write_meta stock
+            unset GMX5X_NATIVE
+            run_mdrun "${GMX5X_BIN}" "${EXTRA[@]}" "${MDRUN_ARGS[@]}"
+        fi
 
         if (( PREEMPTED == 1 )); then
-            sync 2>/dev/null || true
+            timeout 10 sync "${CPT_FILE}" 2>/dev/null || true # this file only: a plain sync waits for all file systems of the node, a busy network share among them (110 s seen)
             if [[ -s "${CPT_FILE}" ]]; then
                 cpt_sz="$(stat -c%s "${CPT_FILE}")"
                 log "PREEMPT_CLEAN_CPT: checkpoint '${CPT_FILE}' verified (${cpt_sz} B, mdrun_rc=${RC}). Exiting 99 for clean requeue/resume."
@@ -341,6 +410,7 @@ case "${cmd}" in
 gmx5x_hpc_run.sh — Unified Faster Dynamics V79 HPC Container Entrypoint
   probe                 Verify GPU/SM >= sm_70 (refuses CPU-only slots) and print build + PLUMED info
   mdrun [opts] -- ...   Run GPU-resident V79 mdrun (-plumed & GMX5X_LOOP supported) with SIGTERM flush & auto -cpi resume
+                        All-atom inputs go to AA-v3. What no engine can run goes to GROMACS's own code, with a NOTICE; GMX5X_REQUIRE_NATIVE=1 stops instead
   gmx [args...]         Run any GROMACS tool (grompp, energy, dump, etc.)
   plumed [args...]      Run bundled PLUMED 2.9.0 CLI (driver, sum_hills, config, etc.)
   swarmcg [cmd...]      Run inside the bundled py39 + V79 Swarm-CG environment (no mid-fit -cpi)

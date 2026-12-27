@@ -42,15 +42,28 @@ V79 has V78's loop ("classic") and a new one ("universal"). Every log says which
 | Pulling | umbrella, constant force, flat-bottomed; all geometries except `transformation`; no constraint pulling, no AWH, no cosine weighting |
 | PLUMED | 2.9, everything that works without MPI |
 
-Everything else is refused before a file is written, with the reason: `GMX5X_V79 REFUSE code=tcoupl ...`, exit code 1. There is no slow way through the CPU. The list is in section 11 of the contract.
+Everything else is refused before a file is written, with the reason: `GMX5X_V79 REFUSE code=tcoupl ...`. `gmx mdrun` then ends with exit code 1, the launcher goes on as in the next section. The list is in section 11 of the contract.
 
 Energy minimization (`steep`, `cg`, `l-bfgs`) and `-rerun` run with stock's code, as in V78. A rerun also gives the energies between groups that `energygrps` asks for: a run itself doesn't calculate them, says so in the log and leaves their columns out of the `.edr` file.
+
+## Inputs that V79 can't run (new in V79.2)
+
+`gmx5x_hpc_run.sh mdrun` tries up to three programs. Each one looks at the input before it writes a file:
+
+1. **V79** runs what the table above says.
+2. **AA-v3**, the all-atom engine, gets all-atom inputs from V79 if it is in the image. What AA-v3 refuses goes back to V79, which can run many all-atom inputs, too, only slower.
+3. **GROMACS's own code** gets what both refuse, for example `integrator = md-vv` or a Nosé-Hoover thermostat. That is much slower. It takes all processors of the job, at most 64; `OMP_NUM_THREADS=N` or `-ntomp N` sets another number.
+
+- Each step is a line with `NOTICE` in the output, and `state.cpt.meta` says which program has the run: `engine=v79`, `aa_v3` or `stock`. At a restart it stays with that one. If V79 or AA-v3 refuses its own checkpoint, that is an error, and nobody else goes on.
+- **`GMX5X_REQUIRE_NATIVE=1` forbids step 3:** the run ends with exit code 1 instead. All templates for clusters set it, so that no job spends its days on a slow run by mistake. With `--cleanenv` it has to be in `--env`; an `export` outside
+  doesn't reach the container.
+- There is no next program for inputs that GROMACS can't run either, for wrong settings of ours (`GMX5X_EWALD=fast`), or for a run that ends with an error later.
 
 ## PLUMED
 
 - PLUMED computes on the CPU while the GPU computes the forces, and only the beads that it asks for are copied. Steps without work for PLUMED cost nothing extra, so a `STRIDE` for biases helps where the method allows one.
 - PLUMED takes as many threads as `-ntomp` says. The launcher's default is 1; `OMP_NUM_THREADS=4` in front of it gives four.
-  `-ntomp 4` alone ends with an error, because the launcher has set `OMP_NUM_THREADS` to 1 by then. With one thread a restarted run has the same bits as one that never stopped, also in tilted boxes (new in V79.1). This is about runs that were interrupted. If a run has reached its last step and gets more steps, the last bits can differ from a run that was long from the start, unless that step is a multiple of `search=` in the log's line `GMX5X_PATH`. While the box changes by more than 2 %, as in an equilibration, the last bits also depend on the steps at which checkpoints are written: a resumed run then has the bits of a run with the same checkpoints. With hills (METAD, OPES) the last bits can differ, because PLUMED reads its hills back from files with rounded digits; both runs are equally right.
+  `-ntomp 4` does the same. With one thread a restarted run has the same bits as one that never stopped, also in tilted boxes (new in V79.1). This is about runs that were interrupted. If a run has reached its last step and gets more steps, the last bits can differ from a run that was long from the start, unless that step is a multiple of `search=` in the log's line `GMX5X_PATH`. While the box changes by more than 2 %, as in an equilibration, the last bits also depend on the steps at which checkpoints are written: a resumed run then has the bits of a run with the same checkpoints. With hills (METAD, OPES) the last bits can differ, because PLUMED reads its hills back from files with rounded digits; both runs are equally right.
   With more threads the last digits differ, which is harmless.
 - **Sums over many beads run on the GPU** (V79.1): `COM`, `CENTER`, `GYRATION`, and `COORDINATION` with a rational switching function. Nothing has to be changed in the script. PLUMED's log names them:
   `The engine calculates on its card: ...`. In the first step PLUMED calculates each of them itself, too, and compares; if they differ by more than 1e-6, the run ends with a message.
@@ -182,6 +195,6 @@ doesn't have it: `GMX5X_LOOP=universal` tests a card with any input.
 | `GMX5X_V79 step N: new plans for a box of ...` | the box has changed. No action needed |
 | `GMX5X_V79 PLUMED wants to stop: step N is the last one` | a regular end |
 | `GMX5X_PATH_END ... flags=0x0 ... new_plans=N new_boxes=M ... fallbacks=0 card_faults=0` | the end of a good run. N: how often a list was full, M: how often the box had changed so much that new plans were made; both are harmless. `card_faults=1` or `2`: see `CARD FAULT` above |
-| `GMX5X_V79 REFUSE code=...`, exit code 1 | the input isn't supported; nothing was written. With `GMX5X_REFUSE_EXIT=N` the exit code is N if GROMACS itself could run the input, so that a script can go on with it |
+| `GMX5X_V79 REFUSE code=...`, exit code 1 | the input isn't supported; nothing was written. With `GMX5X_REFUSE_EXIT=N` the exit code is N if GROMACS itself could run the input; the launcher uses that to go on with it |
 | `GMX5X_V79 REFUSE code=all-atom ...` | an all-atom input: light particles, and most of them carry a charge. Only if `GMX5X_ALL_ATOM_EXIT=N` asks for it, with exit code N: a launcher then starts the all-atom engine of the image |
 | `GMX5X_V79 STOP step=... failure_flags=...`, exit code 1 | the run can't go on, for example because the system has blown up; the reason follows, and `NAME_stop.trr` has the last good state |

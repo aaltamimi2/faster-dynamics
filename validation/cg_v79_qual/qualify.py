@@ -38,7 +38,7 @@ HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import census  # noqa: E402
 from cg_v79_release_qual_gate import older_lists  # noqa: E402
-from plumed_kit import closing, repeats, step_of  # noqa: E402
+from plumed_kit import NATIVE, closing, repeats, step_of  # noqa: E402
 
 EXTRA = 200                                            # ps of the extension
 UNTIL = {"TINY_1": 200000, "TINY_2": 200000}           # ps instead of stock's 10 ns: in a box this small V78 stopped at one list in about 80,000, which a short run rarely shows
@@ -61,7 +61,7 @@ def gmx(*args):
 def start(w, tpr, seconds, first):
     """One start of the launcher, with SIGTERM after some seconds, counted from the first frame of a new run: exit code, whether it was stopped, the lines of closing()."""
     n = len(list(w.glob("out.*")))
-    env = {**os.environ, "GMX_MAXBACKUP": "-1", **dict(q.split("=", 1) for q in os.environ.get("ENGINE", "").split())}
+    env = {**os.environ, "GMX_MAXBACKUP": "-1", **dict(q.split("=", 1) for q in os.environ.get("ENGINE", "").split()), **NATIVE}
     env.pop("GMX", None)
     with open(os.environ.get("LOCK", w / "lock"), "a") as lock, open(w / f"out.{n:02d}", "w") as log:
         fcntl.flock(lock, fcntl.LOCK_EX)
@@ -315,12 +315,14 @@ def selftest(folder, out):
                         (say + "classic", False), (say + "classic code=low-box GMX5X_NB=shd, 5.35 nm now", False), ("GMX5X_ROUTE asked=classic loop=classic", False), ("", False)):
         tell(no_bricks(route) == want, f"{'without' if want else 'maybe with'} V78's bricks: {route[12:70] or 'no line'}")
     fake.write_text(f"""#!/bin/bash
+[ "$GMX5X_REQUIRE_NATIVE" = 1 ] || {{ echo "NOTICE: GROMACS's own code runs it now"; echo > run.xtc; exit 0; }}
+[ -e {shlex.quote(str(out / "refuse"))} ] && {{ echo "GMX5X_V79 REFUSE code=test"; exit 1; }}
 n=$(ls out.* | wc -l); f={shlex.quote(str(folder.resolve()))}
 [ "$n" = 1 ] && {{ echo > run.xtc; trap 'cp "$f/eq.cpt" run.cpt; echo GMX5X_PATH_END flags=0x0; exit 99' TERM; for i in $(seq 100); do sleep 0.1; done; }}
 for q in edr xtc cpt log; do cp "$f/md.$q" run.$q; done; echo "GMX5X_PATH_END flags=0x0"
 """)
     fake.chmod(0o755)
-    os.environ.update(LAUNCHER=str(fake), FIRST="1", SLICE="20")
+    os.environ.update(LAUNCHER=str(fake), FIRST="1", SLICE="20", ENGINE="GMX5X_REQUIRE_NATIVE=0")       # from outside nobody can allow GROMACS's own code
     stock = out / "stock"
     (stock / "BOX").mkdir(parents=True)
     for q in "tpr", "edr":
@@ -336,6 +338,12 @@ for q in edr xtc cpt log; do cp "$f/md.$q" run.$q; done; echo "GMX5X_PATH_END fl
     tell(run(stock, out, "BOX") == 0 and (out / "BOX" / "stages.json").read_bytes() == before and not (out / "BOX.cut3").exists(), "a finished box isn't repeated")
     stages = json.load(open(out / "BOX" / "stages.json"))
     tell(code == 0 and [(s["name"], s["exit_code"]) for s in stages] == [("start", 99), ("resume", 0), ("extend", 0)], "stopped, resumed, extended")
+    (out / "refuse").touch()
+    (stock / "REFUSED").mkdir()
+    (stock / "REFUSED" / "run.tpr").write_bytes((folder / "md.tpr").read_bytes())
+    code = run(stock, out, "REFUSED")
+    tell(code == 1 and [(s["exit_code"], s["path_end"]) for s in json.load(open(out / "REFUSED" / "stages.json"))] == [(1, "")], "found: a box that the engine refuses, after one start and without GROMACS's own code")
+    (out / "refuse").unlink()
     base = energies(stock / "BOX" / "run.edr")
     facts = lambda: {k for k, v in read(base, out / "BOX", 11)[0].items() if not v}
     tell(facts() == {"steps_reached", "energies_complete"} | ({"trajectory_complete"} if EXTRA >= 20 else set()), "found: the extension wrote nothing")

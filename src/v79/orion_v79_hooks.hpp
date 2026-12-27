@@ -21,6 +21,12 @@ namespace v79
 {
 
 inline bool nativeRun() { return std::getenv("GMX5X_NATIVE") != nullptr; }
+inline int  exitCode(const char* name) // that a launcher asks for: 2 to 125, or 0 for none
+{
+    const char* const own = std::getenv(name);
+    const int         n   = own ? std::atoi(own) : 0;
+    return n > 1 && n < 126 ? n : 0;
+}
 
 enum class LoopChoice
 {

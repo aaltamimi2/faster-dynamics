@@ -10,6 +10,7 @@
 set -uo pipefail
 [ $# -ge 3 ] || { sed -n '2,8p' "$0"; exit 2; }
 : "${LAUNCHER:?}" "${GMX:?}" "${IMAGE_SHA256:?}"
+export GMX5X_REQUIRE_NATIVE=1    # from V79.2 on the launcher hands what the engine refuses to GROMACS's own code. Here it has to stop instead. Only the launcher reads this, not gmx
 here=$(dirname "$(readlink -f "$0")"); kit=$(readlink -f "$1"); mkdir -p "$2"; out=$(readlink -f "$2"); card=$3; shift 3
 to=$out/receipts; mkdir -p "$to"/{census,refusals,workflow,plumed}
 [ $# -gt 0 ] || set -- census refusals workflow plumed
