@@ -99,6 +99,14 @@ Energy minimization (`steep`, `cg`, `l-bfgs`) and `-rerun` run with stock's code
   without the inner list (`GMX_DISABLE_DYNAMICPRUNING=1`) -78.27 bar.
 - With the geometry `dihedral` a moving reference may turn as often as you like. GROMACS itself takes back only one turn, so beyond 720 degrees its force has a wrong size and sign; the first release of V79 has the same error.
 
+## Known limits of V79.1
+
+- Boxes with about 1,400 charges or more, nearly all in one aggregate, can stop with `0x80000` under `auto`. Use `GMX5X_LOOP=universal` for them.
+- All-atom boxes belong to AA-v3. If you run one with rigid water (`[ settles ]`) here, set `lincs-order = 8` and `lincs-iter = 3`.
+- While the box changes by more than 2 %, as in an equilibration, the last bits also depend on where checkpoints are written and on restarts.
+- A run that stops before its first output leaves no log: start it again with the output on the screen saved to a file.
+- For low boxes with few beads, V79.1 enables `GMX5X_NB=i16` automatically in the classic loop so the box cannot hit brick-list stops. On smaller cards (RTX 4000 SFF Ada, RTX A4500), those safe lists run at about 0.77–0.79× V78's default brick lists (and 0.999–1.000× V78 with `GMX5X_NB=i16`); on RTX 4080, V100, A100 and H100, V79.0's slowdown in such boxes is gone (0.998–1.003×).
+
 ## When a run stops
 
 `GMX5X_V79 STOP step=N failure_flags=0x...` and the sentence after it say what has happened. The last checkpoint is good, and energies and pull rows are in the files up to step N.
@@ -120,6 +128,7 @@ The last frames show which molecule goes wrong. If the short run doesn't stop, t
 | `0x10` | the card has made errors three times in this run, or PLUMED had already used a wrong position | Go on from the last checkpoint on another card, and report the node. If it happens there, too, please send us the log |
 | `0x20` | the order of the beads or charges in the card's memory is wrong, also after the steps were repeated twice, constraints have let go of a pair of charges, or the random numbers of the coupling belong to another step | Alone: as for `0x10`. Together with `0x1` or `0x2` it only means that the system has blown up |
 | only `0x100` to `0x800` | the lists don't fit, even with more room | Together with one of the flags above it only means that the system has blown up: then the lists overflow, too. Alone: look for a spot where beads have collapsed onto each other. A bead has about 50 others within 1.1 nm in a normal liquid; tests with up to 500 passed, and a denser spot can stop the run. A normal system shouldn't get there, so please send us the log and the run input |
+| `0x80000` (classic loop) | a charge list in the classic loop exceeded its 4,095-entry limit | Boxes with about 1,400 charges or more, nearly all in one aggregate, can hit this when the aggregate straddles periodic faces under `auto`. No wrong forces reach any output file. Restart from the checkpoint with `GMX5X_LOOP=universal` |
 
 What makes a system blow up although it ran fine at first:
 
