@@ -149,8 +149,7 @@ def _moltype(b, sym, names, ver):
     a = b.arr(d, nr)
     m.nr, m.mass, m.charge, m.type = nr, a["m"].astype(float), a["q"].astype(float), a["type"].astype(np.int64)
     m.ptype, m.resind, m.Z = a["ptype"].astype(int), a["resind"].astype(int), a["Z"].astype(int)
-    if (a["m"] != a["mB"]).any() or (a["q"] != a["qB"]).any() or (a["type"] != a["typeB"]).any():
-        raise TprError(f"molecule {m.name} has a B state (free energy perturbation)")
+    m.b_state = bool((a["m"] != a["mB"]).any() or (a["q"] != a["qB"]).any() or (a["type"] != a["typeB"]).any())      # counts only with free-energy = yes
     m.atomname = [sym[k] for k in b.ints(nr)]
     m.atomtype = [sym[k] for k in b.ints(nr)]
     b.ints(nr)
@@ -247,7 +246,7 @@ def _inputrec(b, ver):
     r.refcoord_scaling = g("refcoord-scaling", "i")
     n = b.i() if ver >= 135 else 1                                 # centres of the reference positions: one, or one for each group of comm-grps
     r.posres_com, _ = b.vecs(n), b.vecs(n)
-    b.r()                                                          # shake-tol
+    r.shake_tol = g("shake-tol", "r")
     r.efep = b.i()
     b.i(), b.f8(), b.f8()
     if b.i() > 0:
@@ -304,6 +303,15 @@ def _inputrec(b, ver):
         raise TprError("QM/MM is not supported")
     r.tree = _tree(b)
     r.tree_internal = _tree(b)
+    if r.deform.any():
+        r.extras.append("deform")
+    if r.cos_accel:
+        r.extras.append("cos-acceleration")
+    for name, m in r.tree.get("applied-forces", {}).items():       # forces from modules of GROMACS. One that this judge doesn't know stops it, too
+        if any(k["E0"] for k in m.values()) if name == "electric-field" else m.get("active", True):
+            r.extras.append(name)
+    if r.use_mts:
+        r.extras.append("multiple time steps")
     if ver >= 139:
         o = r.tree.get("output-control", {})
         out = {k: o[k] for k in ("nstcalcenergy", "nstlog", "nstxout", "nstvout", "nstfout", "nstenergy", "nstxout-compressed", "x-compression-precision") if k in o}
@@ -381,8 +389,7 @@ def read(path):
         t.blocks.append(SimpleNamespace(type=k, n=nmol, posres=ra))
     if b.i() != t.natoms or sum(t.moltypes[k.type].nr * k.n for k in t.blocks) != t.natoms:
         raise TprError("the number of atoms in the topology and in the header differ")
-    if b.b():
-        raise TprError("[ intermolecular_interactions ] is not supported")
+    t.between = _ilists(b, names) if b.b() else {}                 # [ intermolecular_interactions ]: numbers of the whole system, and they exclude nothing
     if ver < 128:
         b.ints(b.i())                                              # atomic numbers of the types
     ng, ext = b.i(), b.i()
@@ -401,6 +408,8 @@ def read(path):
     t.pbc = b.i()
     t.periodic_mols = b.b()
     t.ir = _inputrec(b, ver)
+    if t.ir.efep and any(m.b_state for m in t.moltypes):
+        raise TprError("free energy perturbation is not supported")
     if b.at != body:
         raise TprError(f"{body - b.at} bytes are left at the end of the file: the format is not what this reader expects")
     return t
@@ -526,6 +535,14 @@ def flatten(t):
         ec.append(c), ei.append(x)
         off += m.nr * blk.n
         nm += blk.n
+    for kind, il in t.between.items():
+        if kind not in KNOWN or kind in reference or kind in SITES or kind.startswith("CONSTR") or kind == "SETTLE":
+            raise TprError(f"interactions of type {kind} between molecules are not supported")
+        il = il.reshape(-1, NATOMS[kind] + 1)
+        if any(t.ftype[p] != kind for p in np.unique(il[:, 0])):
+            raise TprError(f"between molecules: parameters of {kind} have another type")
+        a = atoms.setdefault(kind, ([], []))
+        a[0].append(il[:, 1:]), a[1].append(il[:, 0])
     for k in per:
         S[k] = np.concatenate(per[k])
     S["molid"], S["atomname"], S["resname"], S["resid"] = np.concatenate(molid), names, resn, np.concatenate(resid)

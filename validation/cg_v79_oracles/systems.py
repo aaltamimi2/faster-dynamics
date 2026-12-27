@@ -253,7 +253,7 @@ class System:
             "coulombtype": "Reaction-Field", "epsilon-r": 15, "epsilon-rf": 0, "nstxout": 1, "nstvout": 1, "nstfout": 1, "nstenergy": 1, "nstcalcenergy": 1, "nstlog": 0, "tcoupl": "v-rescale", "tc-grps": "System",
             "tau-t": 1.0, "ref-t": 300, "nsttcouple": 10, "pcoupl": "no", "gen-vel": "yes", "gen-temp": 300, "gen-seed": 1379, "ld-seed": 2468, "constraint-algorithm": "lincs", "lincs-order": 8, "lincs-iter": 2, "table-extension": 2}
 
-    def __init__(self, name, box, parts, types, fill="T0", mdp=None, seed=7, density=8.2, matrix="mixed", groups=None, gen_pairs="no", fudge=(0.6, 0.75), ions=0, comb=2, charges=(), plumed=None, start=None, where=None, keep_types=False, late=None, fold=None, swell=1.0, expect=None, shape=None, refs=None, env="", boxv=None):
+    def __init__(self, name, box, parts, types, fill="T0", mdp=None, seed=7, density=8.2, matrix="mixed", groups=None, gen_pairs="no", fudge=(0.6, 0.75), ions=0, comb=2, charges=(), plumed=None, start=None, where=None, keep_types=False, late=None, fold=None, swell=1.0, expect=None, shape=None, refs=None, env="", boxv=None, between=None):
         self.name, self.parts, self.types, self.mdp, self.matrix, self.gen_pairs, self.fudge, self.comb = name, list(parts), types, {**self.BASE, **(mdp or {})}, matrix, gen_pairs, fudge, comb
         self.rng, self.H, self.groups = np.random.default_rng(seed), np.asarray(box, float), dict(groups or {})
         self.hollow, self.keep_types = where is not None, keep_types                             # keep_types: grompp leaves equal bead types apart (-norenum)
@@ -263,6 +263,7 @@ class System:
         self.late, self.fold, self.swell = late or {}, fold, swell                               # settings that come after the system has settled; molecule to fold up for grompp; factor by which the settled box is blown up
         self.shape = shape                                                                       # function (spans, x, v) that changes positions and velocities of the settled system
         self.env = env                                                                           # switches for the engine, in all runs of this system: "GMX5X_SEARCH=10"
+        self.between = between                                                                   # function (spans, x, box) that gives the lines of [ intermolecular_interactions ]: section -> [(atoms and parameters), ...]
         self.boxv = boxv                                                                         # nm/ps, how fast the edges are changing in the input, as after grompp -t -e
         self.refs = refs                                                                         # function (spans, x, box) that gives the references of the restraints, if they aren't the start
         self.expect = expect                                                                     # "loud": may stop with a word about it, but nothing it writes may be wrong (suite.py)
@@ -278,7 +279,7 @@ class System:
         for m, k in self.parts:                                                                  # each molecule wherever it fits, the parts in the order given
             for copy in range(k):
                 for _ in range(20000):
-                    turn = rotation(rng) if len(m.x) < 200 and m.name != "SLAB_1" else np.eye(3)
+                    turn = rotation(rng) if len(m.x) < 200 and not m.name.startswith(("SLAB_", "LOOP_")) else np.eye(3)      # LOOP: goes through the whole box
                     middle = rng.random(3) if len(big) or not where(np.full((1, 3), 0.5))[0] else np.full(3, 0.5)
                     if not where(middle[None])[0]:
                         continue
@@ -329,6 +330,10 @@ class System:
                 seen.add(m.name)
                 out.append(m.text(self.comb))
         out.append(f"[ system ]\n{self.name}\n[ molecules ]\n" + "\n".join(f"{m.name} {k}" for m, k in self.parts))
+        if self.between:
+            out.append("[ intermolecular_interactions ]")
+            for section, lines in self.between(self.spans(), self.x, self.H).items():
+                out.append(f"[ {section} ]\n" + "\n".join(" ".join(f"{v:.9g}" if isinstance(v, float) else str(v) for v in w) for w in lines))
         return "\n".join(out) + "\n"
 
     def spans(self):

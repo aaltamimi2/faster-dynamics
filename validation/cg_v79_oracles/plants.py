@@ -1664,3 +1664,84 @@ def _(e, s, rec):
     d = -e.P["fel"] * (b - e.P["beta"]) / math.sqrt(math.pi) * float((e.S["charge"] ** 2).sum())
     for k in ("Coulomb (SR)", "Potential", "Total Energy", "Conserved En."):
         rec[k] += d
+
+
+# ---------------------------------------------------------------------------------------------------------------- what V79 runs since version 79.2
+def not_in_a_molecule(S, kind):
+    """Rows of the terms that come from [ intermolecular_interactions ]: they stand at the end of the list of their kind."""
+    n = S["tpr"].between[kind].reshape(-1, S[kind].shape[1] + 1).shape[0]
+    return np.arange(len(S[kind]) - n, len(S[kind]))
+
+
+def left_out(S, kind, rows_):
+    S[kind], S[kind + "_p"] = np.delete(S[kind], rows_, 0), np.delete(S[kind + "_p"], rows_, 0)
+
+
+for _k in ("HARMONIC", "RESTRBONDS", "ANGLES", "G96ANGLES", "RESTRANGLES", "PDIHS", "IDIHS"):
+    plant(f"{_k} between molecules: the last one is left out", "between", "input", 3)(lambda e, k=_k: left_out(e.S, k, not_in_a_molecule(e.S, k)[-1:]))
+
+
+@plant("a bond between molecules keeps its two beads from seeing each other", "between", "force", 3)
+def _(e, s, x, L, r):
+    pr = e.S["HARMONIC"][not_in_a_molecule(e.S, "HARMONIC")]
+    pairs(e, r, x, L, pr[:1], -1.0)
+
+
+def around(S, kind):
+    """Rows of the terms of endless chains whose beads lie on both sides of the edge where the molecule begins."""
+    k = S[kind]
+    return np.flatnonzero((np.ptp(k, axis=1) >= 12) & (S["molid"][k[:, 0]] < 6))
+
+
+for _k in ("BONDS", "ANGLES", "G96ANGLES", "PDIHS"):
+    plant(f"{_k} of an endless chain: one across its beginning is left out", "endless", "input", 3)(lambda e, k=_k: left_out(e.S, k, around(e.S, k)[:1]))
+
+
+@plant("neighbours across the beginning of an endless chain see each other", "endless", "force", 3)
+def _(e, s, x, L, r):
+    pr = e.S["excl"]
+    pr = pr[(np.abs(pr[:, 0] - pr[:, 1]) == 15) & (e.S["molid"][pr[:, 0]] < 6)]
+    pairs(e, r, x, L, pr[:1], 1.0)
+
+
+@plant("SHAKE at the start stops at five times shake-tol", "shaken", "step", 3)
+def _(e):
+    e.q.shake.tol *= 5
+
+
+@plant("SHAKE at the start takes one bead for twice as light as it is", "shaken", "step", 3)
+def _(e):
+    e.q.shake.im = e.q.shake.im.copy()
+    e.q.shake.im[e.q.shake.i[7]] *= 2
+
+
+@plant("nothing puts the start onto its constraints", "shaken", "step", 3)
+def _(e):
+    wrap(e.q, "prepare", lambda f, x, v, L: (x, f(x, v, L)[1]))
+
+
+@plant("the start is put onto its constraints, but its velocities aren't", "shaken", "step", 3)
+def _(e):
+    wrap(e.q, "prepare", lambda f, x, v, L: (f(x, v, L)[0], v - e.q.drift(v)[1]))
+
+
+@plant("SHAKE replaced by LINCS that is no finer than the input's settings for LINCS", "shaken", "step", 3)
+def _(e):
+    e.q.lincs.order, e.q.lincs.iter = e.q.r.lincs_order, e.q.r.lincs_iter
+
+
+@plant("constraints solved exactly instead of with LINCS", "shaken", "step", 12, where=ALLOWED)
+def _(e):
+    e.q.lincs.order, e.q.lincs.iter = 8, 12
+
+
+@plant("energy groups: the pairs between them are missing in the sums", "teams", "record")
+def _(e, s, rec):
+    x, L, P = e.x.astype(float), e.L.astype(float), e.P
+    pr = pairs_between(e.S, x, L, 0.0, P["rc"])
+    g = e.S["tpr"].group["energy"]
+    pr = pr[g[pr[:, 0]] != g[pr[:, 1]]]
+    t, r = e.S["type"][pr], np.linalg.norm(near(x[pr[:, 0]] - x[pr[:, 1]], L), axis=1)
+    lj = (e.S["c12"][t[:, 0], t[:, 1]] / r ** 12 - e.S["c6"][t[:, 0], t[:, 1]] / r ** 6).sum()
+    for k in ("LJ (SR)", "Potential", "Total Energy", "Conserved En."):
+        rec[k] -= lj

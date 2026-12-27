@@ -121,7 +121,7 @@ def run_params(t, real=np.float32, ewald="exact", net=None):
         raise PhysicsError("not supported: " + ", ".join(r.extras))
     if r.nwall:
         raise PhysicsError("walls")
-    if r.coulombtype in (3, 4):                                    # PME, and the plain sum over all waves
+    if r.coulombtype in (3, 4, 5):                                 # PME, the plain sum over all waves, and P3M-AD: PME with another influence function
         P["kind"], P["beta"] = "ewald", ewald_beta(P["rq"], r.ewald_rtol, real)
         P["rtol"] = r.ewald_rtol
         if r.epsilon_surface != 0 or r.ewald_geometry != 0:
@@ -131,6 +131,8 @@ def run_params(t, real=np.float32, ewald="exact", net=None):
         P["K"], P["order"] = tuple(r.nk), r.pme_order
         if ewald == "input" and r.coulombtype == 4:                # all waves: a mesh so fine and smooth that it can't be told from them
             P["K"], P["order"] = tuple(k + k % 2 for k in (max(44, int(math.ceil(3.32 * P["beta"] * a)) + 1) for a in np.linalg.norm(rows(np.asarray(t.box, float)), axis=1))), 12
+        elif ewald == "input" and r.coulombtype == 5:
+            raise PhysicsError("P3M-AD with GROMACS's own mesh: this judge only knows the influence function of PME")
         elif ewald == "input" and min(r.nk) < 4 * (r.pme_order - 1):
             raise PhysicsError(f"mesh {r.nk}")
         if r.coulomb_modifier not in (1, 2):                       # shift, none

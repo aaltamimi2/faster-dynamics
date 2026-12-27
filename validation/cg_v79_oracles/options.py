@@ -210,7 +210,9 @@ def file_for_mdrun(name):
 EXTRA = {"colvars": ("colvars.dat", "colvar {\n  name d\n  distance {\n    group1 { atomNumbers 1 }\n    group2 { atomNumbers 20 }\n  }\n}\nharmonic {\n  colvars d\n  centers 1.0\n  forceConstant 100\n}\n")}
 
 
-def write(source, out, names=()):
+def write(source, out, names=(), say=print):
+    """Returns what grompp itself didn't take."""
+    lost = []
     for name in names or OPTIONS:
         base, mdp, edit, expect = OPTIONS[name]
         s, d = Path(source) / base, Path(out) / f"opt_{name}"
@@ -238,13 +240,15 @@ def write(source, out, names=()):
         except SystemExit as err:
             text = str(err)
             shutil.rmtree(d)
-            print(f"{name}: grompp refuses it: {' '.join(re.sub(r'-{5,}', '', text[text.rfind('ERROR') if 'ERROR' in text else -500:]).split())[:260]}", flush=True)
+            lost.append(f"{name}: {' '.join(re.sub(r'-{5,}', '', text[text.rfind('ERROR') if 'ERROR' in text else -500:]).split())[:260]}")
+            say(f"{name}: grompp refuses it: {lost[-1].split(': ', 1)[1]}", flush=True)
             continue
         (d / "expect").write_text(expect + "\n")
         if name in RUN_FILES:
             (d / "files").mkdir()
             (d / "files" / RUN_FILES[name]).write_bytes(file_for_mdrun(RUN_FILES[name]))
-        print(f"{name}: written", flush=True)
+        say(f"{name}: written", flush=True)
+    return lost
 
 
 if __name__ == "__main__":

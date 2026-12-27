@@ -10,7 +10,8 @@ FP64 physics for everything the universal loop takes, written from the formulas 
 | `scripts.py` | random PLUMED scripts for run inputs that exist: centres, gyration tensors and contacts of many beads, printed and biased at all kinds of steps |
 | `against_stock.py` | is the judge right? Against GROMACS 2021.7 in double and the 2026 line in single precision, at most two steps on the CPU, with and without energies |
 | `selftest.py`, `plants.py` | does it pass a perfect engine, and does it find planted errors? Also in a run that has to stop |
-| `suite.py`, `refused.py` | runs V79 on all systems and judges it; also inputs that V79 has to refuse |
+| `suite.py` | runs V79 on all systems and judges it |
+| `refused.py` | inputs that V79 has to refuse. As a command: does the judge itself stop at each of them, and at each one in `options.py` that has to be refused, unless GROMACS's own run has shown that it knows the physics? |
 | `handover.py` | V79 goes on from a checkpoint of GROMACS, and GROMACS from one of V79: is what the thermostat, the barostat and the pulling remember read rightly in both directions? |
 | `diagnose.py` | a run that stopped: which step was the first wrong one, which bead, which force? For a trajectory with x, v and f of every step up to the stop |
 | `options.py` | 109 inputs, each with one setting or one line of the topology changed: V79 has to refuse it with the reason or to be right at every step. Nothing may be left out silently. Five of them need a file besides the run input (a table or a density map); it is written, too, otherwise mdrun itself stops before it asks V79 |
@@ -22,6 +23,7 @@ FP64 physics for everything the universal loop takes, written from the formulas 
 export GMX_D=.../2021.7-double/bin/gmx_d GMX=.../2026/bin/gmx BEAD_PLUMED=.../libplumed.so BEAD_BUILD=folder/for/the/library
 python3 -B systems.py SYSTEMS                       # about 1 minute each
 python3 -B against_stock.py SYSTEMS
+python3 -B refused.py SYSTEMS                       # 3 s
 python3 -B selftest.py SYSTEMS                      # SYSTEMS plants --json FILE: the planted errors, for the gate; SYSTEMS perfect --seed 2: other roundings
 python3 -B options.py SYSTEMS OPTIONS               # OPTIONS is a folder of systems, too
 python3 -B scripts.py SYSTEMS SCRIPTS 1-40          # and so is SCRIPTS
@@ -170,6 +172,17 @@ bead with two and with three. In `one_way` a bead has only one: GROMACS stops th
 bead has a thermostat of its own while the common motion is taken away. There GROMACS stops on purpose and no right answer exists, so the engine has to refuse them. The second state of V79.1 took the nearest whole number and
 said nothing; the bead of `ten_beads` then had 339 +- 7 K instead of 300 K.
 
+**What V79 runs since version 79.2.** Interactions between molecules (`between`; they exclude nothing, so the beads keep all their other forces), molecules without an end (`endless`, `periodic-molecules = yes`),
+SHAKE (`shaken`), energy groups (`teams`), P3M-AD and a second state with `free-energy = no` (both in `options.py`). The engine has no SHAKE: it takes LINCS, of order 8 and with three corrections at least, and so does
+the judge. Against GROMACS in double precision the judge solves the constraints exactly, as SHAKE does with a tolerance of 1e-12: they agree within 3e-13 nm. In the self-test exactly solved constraints pass, too, and LINCS
+that is no finer than the input's own settings (order 4, one correction) is found. The engine writes no energies between groups; the sums are compared. Still refused: interactions between molecules in tilted boxes, and
+SHAKE where a constraint is a side of two triangles (`refused.py`).
+The program's line `GMX5X_PATH` says how fine its LINCS really is (`lincs=8/3`: order 8, three corrections). The judge calculates with these numbers, and a run fails if they are below what the input needs: its own settings,
+with SHAKE or `[ settles ]` also 8 and 3. In the self-test (`rods`, `shaken`, `triangles`) other numbers than those that ran are found, and so is a program that leaves the input's settings without a word.
+Only the start of such a run is SHAKE's work, because GROMACS's own code makes it, and that is only as exact as `shake-tol` (STOCK_FACTS.md, 41). So the judge asks two things of the first frame: every length is within
+`shake-tol`, and the frame, put onto the constraints of the input to the end, is what the input itself becomes in the same way. `shaken` begins like a file with three decimals and new velocities. The judge's copy of SHAKE
+agrees with GROMACS in double precision to 1e-15 nm (`against_stock.py ... begin`). Four planted errors at the start are found: five times the tolerance, a wrong mass, positions or velocities left as they were.
+
 Four systems are far denser than any real one, because V79 once lost pairs there without a flag (25 December 2026: the number of partners that two beads share was kept in 8 bits). Beads of normal size have
 75 partners, in `dense` 200, in the grain of `grain_2` 430, where every bead has a site at its own place. `grain_3` (645) and `grain_4` (860) are more than the lists can hold. They may stop, but only with a
 word about it, and everything they have written until then has to be right.
@@ -272,6 +285,12 @@ direct part of an Ewald sum may also be shared among up to 8 blocks. The error s
   plans aren't seen any more in `plain` (3.0 times the farthest run), 0.04 nm are (7.7 times); if every step is written, 0.03 nm still is. Beads of a pair that passes the cutoff
   within 4e-6 nm get one step of that pair's force as extra room, because rounding decides there whether the force acts. If that isn't enough, two more FP64 paths, with the cutoff 4e-6 nm farther out and
   farther in, show what these beads hand on to their neighbours. If old lists may lack a pair, every bead gets half more than what that changes in FP64.
+- **The box of such a frame** has to be next to one of these paths, FP64 or a run in single precision: within three units in the last place, and as far more as two such runs are from each other. Each coupling rounds
+  the box, and GROMACS rounds the factors by which it is scaled, too, while V79 keeps them in double precision. Every second of the ten runs does it in V79's way. All programs that round alike make the
+  same errors as long as their pressures agree, so their boxes lie next to each other, but not next to FP64: with a coupling in every step they are up to ten units away from it after 100 steps. Up to version 16 the
+  box had to be next to FP64, within three times the distance of a run that didn't round the factors; 3 of 23 right runs that do would have failed there (`every_step` with other `tau-p`). Three times the
+  distance of a run that does round them would be a limit that hides errors. Now a pressure that is 0.1 bar too high is found after 100 couplings. The boxes of two runs of the same input are compared
+  in the same way.
 
 The engine may split an Ewald sum at a cutoff of its own. The judge finds the split from "Coul. recip." of the first record and then holds all others to it.
 

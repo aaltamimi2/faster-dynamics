@@ -451,6 +451,75 @@ def triangles():
     return System("triangles", np.array([7.0, 7.4, 7.8]), [(chain_a(T12), 2), (triangle(t(4, 1)), 120)], types(12), fill=["T0", "T3"], mdp={**MESH, "pme-order": 5, "lincs-iter": 3, "pcoupl": "C-rescale", **ISO})
 
 
+# ---- what V79 runs since version 79.2
+def links(sp, x, H):
+    """Bonds, angles and dihedrals that no molecule holds, among beads of different molecules that lie next to each other at the start. They exclude nothing, so all pairs keep their other forces."""
+    from scipy.spatial import cKDTree
+    L, free = np.diag(H), np.concatenate([np.arange(a, b) for k, (a, b, _) in sp.items() if k.startswith(("BEAD_", "ION_"))])
+    tree, out, used = cKDTree(np.mod(x[free], L), boxsize=L), {}, set()
+
+    def row(n, k):
+        """n beads one after the other, each about 0.5 nm from the one before, none of them used already."""
+        r = [free[(37 * k) % len(free)]]
+        while len(r) < n:
+            r.append(next(free[j] for j in tree.query(np.mod(x[r[-1]], L), 40)[1] if free[j] not in used and free[j] not in r))
+        used.update(r)
+        return [int(i) + 1 for i in r]
+    chain, size = sp["CHAIN_A"][0], sp["CHAIN_A"][2]
+    out["bonds"] = [(*row(2, k), 6, 0.55 + 0.02 * k, 400.0 + 50.0 * k) for k in range(12)]
+    out["bonds"] += [(chain + 1 + size * k, chain + 1 + size * (k + 1), 10, 0.5, 2.5, 3.0, 40.0) for k in range(4)]      # molecule to molecule, flat up to 2.5 nm
+    out["angles"] = [(*row(3, 100 + k), (1, 2, 10)[k % 3], 110.0 + k, 60.0) for k in range(9)]
+    out["dihedrals"] = [(*row(4, 200 + k), 1, 30.0 * k, 4.0, 1 + k % 3) for k in range(6)] + [(*row(4, 300 + k), 2, 10.0 * k, 50.0) for k in range(4)]
+    return out
+
+
+@system
+def between():
+    """[ intermolecular_interactions ], with a mesh and all barostats' virial."""
+    return base("between", {**MESH, "pcoupl": "C-rescale", **ISO}, between=links)
+
+
+def loop(kinds, edge, axis, name, n=16, wave=0.12):
+    """A chain that goes once through the whole box and is bonded to its own image: bonds, angles and dihedrals reach over the edge."""
+    step, u = edge / n, np.eye(3)[axis]
+    x = np.outer((np.arange(n) + 0.5) * step, u) + wave * np.outer(np.arange(n) % 2 - 0.5, np.eye(3)[(axis + 1) % 3]) + 0.5 * wave * np.outer(np.arange(n) // 2 % 2 - 0.5, np.eye(3)[(axis + 2) % 3])
+    m = Molecule(name, [(kinds[k % len(kinds)], (0.0, 0.5, 0.0, -0.5)[k % 4], MASS[k % 3]) for k in range(n)], x)
+    at = lambda *k: [1 + j % n for j in k]                                                      # noqa: E731
+    for k in range(n):
+        m.add("bonds", *at(k, k + 1), (1, 6)[k % 5 == 4], step * 1.02, 3000.0)
+        if k % 5 == 4:                                                                           # function 6 makes no exclusion
+            m.add("exclusions", *at(k, k + 1))
+        m.add("angles", *at(k, k + 1, k + 2), (2, 10, 1)[k % 3], 150.0, 40.0)
+        m.add("dihedrals", *at(k, k + 1, k + 2, k + 3), 1, 25.0 * k, 1.5, 1 + k % 3)
+    return m
+
+
+@system
+def endless():
+    """periodic-molecules = yes: chains without an end, along all three axes, beside ordinary molecules."""
+    box = np.array([7.0, 7.4, 7.8])
+    parts = [*((loop(T12[k:], box[k], k, f"LOOP_{k + 1}"), 2) for k in range(3)), (chain_a(T12), 4), (sites_1(T12), 3), (rod_1(T12), 4)]
+    return System("endless", box, parts, types(12), fill=["T0", "T3"], ions=(20, 20), mdp={**TWO, **MESH, "periodic-molecules": "yes", "pcoupl": "C-rescale", **SEMI}, groups={"Rest": rest("CHAIN_A")})
+
+
+def fresh(spans, x, v):
+    """A start as from a file with three decimals and with new velocities: GROMACS has something to do before the first step."""
+    x[:] = np.round(x, 3)
+    v += 0.05 * np.random.default_rng(8).normal(size=v.shape)
+
+
+@system
+def shaken():
+    """constraint-algorithm = SHAKE: the engine solves the constraints with LINCS, of at least order 8 and with at least 3 iterations. Only the start of the run is SHAKE's work, with the usual shake-tol (1e-4)."""
+    return System("shaken", np.array([7.0, 7.4, 7.8]), [(rod_1(T12, 5), 40), (ring_1(T12), 30), (star(T12, 4), 10)], types(12), fill=["T0", "T3"], mdp={"constraint-algorithm": "shake", "lincs-order": 4, "lincs-iter": 1}, shape=fresh)
+
+
+@system
+def teams():
+    """energygrps: the same forces and sums as without them; the energies between the groups aren't written."""
+    return base("teams", {"energygrps": "CHAIN_A Rest"})
+
+
 def ring_2(kinds, side=0.3):
     """A rigid triangle with a tail, and two half charges on one of its edges."""
     h = side * np.sqrt(3) / 2

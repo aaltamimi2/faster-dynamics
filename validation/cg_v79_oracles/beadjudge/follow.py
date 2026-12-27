@@ -1,8 +1,13 @@
 """Whole stretches of a run between two frames, the way production runs (graphs of many steps, nothing written in between), against FP64.
 
 Rounding errors grow along a trajectory, so the yardstick are twins: the same FP64 steps with state and forces rounded to single precision after every step (fake.py).
-A run passes if it is at most three times as far from the FP64 path as the farthest twin, in the rms and in the largest distance of positions and of velocities, and if its box is where
-the FP64 path has it. Two runs of the same input may be 3 sqrt(2) times as far from each other.
+A run passes if it is at most three times as far from the FP64 path as the farthest twin, in the rms and in the largest distance of positions and of velocities. Two runs of the same input may be
+3 sqrt(2) times as far from each other.
+Its box has to be where one of these paths has it, FP64 or a twin. The barostat's factors are close to one, where single precision has steps of 6e-8 or 1.2e-7, up to two units in the last place of an
+edge, and all programs that round them, as GROMACS does, make the same error as long as their pressures agree: after ten couplings such boxes lie several units away from FP64, but next to each other. The
+same holds for the box itself, which every program rounds after each coupling. So the box is held against the nearest path, and the distance of the twins from FP64 doesn't widen its limit, only the
+distance of twins from each other that round in the same way. V79 keeps the factors in double precision; the twins take turns, the first one rounds them. The boxes of two runs of the same input are held
+against each other in the same way.
 There are up to ten twins, but more than one only if one isn't enough. The largest distance often belongs to a single pair of beads that just met, whose error grows along one direction;
 then one twin would fail a perfect program in 20 % of all cases, ten twins fail it in 0.03 %.
 Where the force jumps at the cutoff, rounding decides whether a pair that sits on it (within EDGE) counts in that step. Its beads may be as much farther away as one such step makes. If that isn't enough, the
@@ -96,7 +101,7 @@ class Stretch:
             self.spare = 1.5 * np.abs(L)
         self.slip = sys_.held_pressure(volume(start["box"])) if q.p_stored(self.start) else 0.0          # bar: what the first step leaves open in the pressure
         self.pushed = self.again(start, least, slip=self.slip) if self.slip > 1e-3 and self.moves_the_box() else None
-        self.two, self.box = (0.0,) * 4, np.zeros_like(self.exact[2])
+        self.two, self.boxes = (0.0,) * 4, [self.exact[2]]                              # boxes: where these paths have the box, FP64 first
         self.another()
 
     def again(self, start, least, **how):
@@ -112,11 +117,12 @@ class Stretch:
             p.seen = a
         return near(x - self.exact[0], self.exact[2]), v - self.exact[1], L - self.exact[2]
 
-    def fitting(self, box):
-        """The end of the FP64 path with that pressure in its first step, within the limit, that fits the box of the frame best: one number for each part of the box that is coupled by itself."""
-        x, v, L = self.exact
+    def fitting(self, box, place=None):
+        """The end of the FP64 path with that pressure in its first step, within the limit, that fits the box of the frame best: one number for each part of the box that is coupled by itself. place: another
+        box to start from than the one of the FP64 path, that of a twin."""
+        x, v, L = *self.exact[:2], self.exact[2] if place is None else place
         if self.pushed is None:
-            return self.exact, None
+            return (x, v, L), None
         dx, dv, dL = self.pushed
         d, off = np.diag(rows(L + dL) - rows(L)), np.diag(rows(np.asarray(box, float)) - rows(L))
         t = np.zeros(3)
@@ -185,15 +191,17 @@ class Stretch:
         return x, v, L
 
     def another(self):
-        """One more twin."""
+        """One more twin. Every second one keeps the barostat's factors in double precision."""
         self.twins += 1
         e = Engine(self.sys, seed=self.twins, cpt=self.cpt, plumed=(lambda *_: self.sys.step.plumed) if self.sys.step.plumed else None)       # only a plumed.Heard comes here
         e.q.soft = self.soft
+        if self.twins % 2 == 0:
+            e.q.rounded = lambda x, single=e.q.rounded: x if x.shape == (3, 3) else single(x)
         for _ in range(self.start, self.end):
             e.step()
             e.frames, e.before, e.o = [], None, None                                     # only its last state counts; two million beads have no room for all of its steps
         self.two = tuple(map(max, self.two, self.distance((e.x.astype(float), e.v.astype(float)), self.exact)))
-        self.box = np.maximum(self.box, np.abs(e.L.astype(float) - self.exact[2]))
+        self.boxes.append(e.L.astype(float))
 
     def distance(self, a, b):
         m = self.sys.step.has
@@ -249,15 +257,30 @@ class Stretch:
     def own_check(self, b):
         exact, open_ = self.fitting(b["box"])
         c = self.compare(lambda: self.distance((b["x"], b["v"]), exact), FACTOR, "from FP64 by", b)
-        off = np.abs(np.asarray(b["box"], float) - exact[2])
-        part = lambda: most((off / (1.5 * box_ulp(self.exact[2]) + FACTOR * self.box + self.spare)).ravel())
-        while part() > 1 and self.twins < TWINS and np.isfinite(off).all():
-            self.another()
-        share = part()
+        share, k = self.box_fits(b["box"], self.boxes)
+        off = [np.abs(np.asarray(b["box"], float) - self.fitting(b["box"], self.boxes[n])[0][2]) / ulp(np.maximum(np.abs(self.exact[2]), 1.0)) for n in (0, k)]
         most_open = 0.0 if open_ is None else float(open_[np.abs(open_).argmax()])
-        return c._replace(text=c.text + (f"; pressure of the first step {most_open:+.2f} bar (rounding of the constraints leaves {self.slip:.2f} open)" if abs(most_open) > 0.005 else "") + f"; box {(off / ulp(np.maximum(np.abs(self.exact[2]), 1.0))).max():.1f} units in the last place" + ("" if share <= 1 else " TOO FAR"),
+        return c._replace(text=c.text + (f"; pressure of the first step {most_open:+.2f} bar (rounding of the constraints leaves {self.slip:.2f} open)" if abs(most_open) > 0.005 else "") + f"; box {off[0].max():.1f} units in the last place from FP64" + (f", {off[1].max():.1f} from a twin" if k else "") + ("" if share <= 1 else " TOO FAR"),
                           numbers={**c.numbers, "box, share of the limit": (share, 1)})
+
+    def box_fits(self, box, places, room=1):
+        """How much of its limit does the distance of this box from the nearest of these places take: three units in the last place, and as far more as two twins of one kind are from each other at most? And the
+        number of that place. room: how many times what pairs at the end of a list or on the cutoff may do."""
+        box = np.asarray(box, float)
+        while True:
+            apart = np.max([np.ptp(k, axis=0) for k in (self.boxes[1::2], self.boxes[2::2]) if k], axis=0)
+            limit = 1.5 * box_ulp(self.exact[2]) + apart + room * self.spare
+            share = [most((np.abs(box - self.fitting(box, k)[0][2]) / limit).ravel()) for k in places]
+            k = int(np.argmin(share))
+            if share[k] <= 1 or self.twins == TWINS or not np.isfinite(box).all():
+                return share[k], k
+            self.another()                                                             # places may be self.boxes, which gets longer then
 
     def pair(self, b, c):
         """Two runs of the same input against each other."""
-        return self.every_way(lambda s: s.compare(lambda: s.distance((b["x"], b["v"]), (c["x"], c["v"])), FACTOR * math.sqrt(2.0), "apart by", b), one_run=False)
+        return self.every_way(lambda s: s.own_pair(b, c), one_run=False)
+
+    def own_pair(self, b, c):
+        k = self.compare(lambda: self.distance((b["x"], b["v"]), (c["x"], c["v"])), FACTOR * math.sqrt(2.0), "apart by", b)
+        share, off = self.box_fits(b["box"], [np.asarray(c["box"], float)], room=2)[0], np.abs(np.asarray(b["box"], float) - c["box"]) / ulp(np.maximum(np.abs(self.exact[2]), 1.0))
+        return k._replace(text=k.text + (f"; boxes {off.max():.1f} units in the last place apart" if off.max() > 0 else "") + ("" if share <= 1 else " TOO FAR"), numbers={**k.numbers, "boxes, share of the limit": (share, 1)})

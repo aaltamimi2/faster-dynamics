@@ -92,3 +92,15 @@ Checked by numbers against 2021.7 in double precision and our own line (`05a553d
    `checkpoint.cpp`). In a loose group beads may drift more than half a box away from `pbcatom`; then no frame of the trajectory tells where the centre is, only the checkpoint does.
 40. A checkpoint holds the history of the energies only if there is a sum in it (`nsum > 0 || nsum_sim > 0` in `checkpoint.cpp`). If it was written before the first multiple of `nstcalcenergy`, the run that goes on counts its
    steps anew: the first energy record after it and the line above the averages in the log name too few steps. The sums and averages themselves are right.
+41. `constraint-algorithm = SHAKE`: the start of a run (`do_constrain_first`) is only as exact as `shake-tol` (default 1e-4, relative). SHAKE takes the constraints in the order of their lower, then their higher atom
+   number and moves both beads of each along the direction that the constraint had at the beginning, until in a whole round every |d^2 - r^2| is at most 2 `shake-tol` d^2 (`shake.cpp`). `step.Shake` repeats this to 1e-15 nm.
+   After 1,000 rounds without an end GROMACS writes `step*.pdb` files and a line in the log, and goes on. That happens in single precision with `shake-tol = 1e-6`: bonds of 0.3 nm in a box of 7 nm are rounded by more than that.
+   An engine that solves the steps with LINCS therefore begins with a frame whose lengths are off by up to `shake-tol`, and so are the virial and the pressure of its first step. In GROMACS it is every step.
+42. The matrix by which Berendsen, C-rescale and Parrinello-Rahman scale the box and the positions is made of `real` (`Matrix3x3`, `matrix.h`; 2021.7: `matrix`), and so is the box. In single precision its numbers,
+   which are close to one, have steps of 6e-8 below one and 1.2e-7 above. One coupling therefore moves an edge by up to two units in the last place, and always in the same way if the pressure is the same.
+43. The force of an electric field has no virial and no energy. Its time is a `real` (`electricfield.cpp`, `evaluate(real t)`), and so is the time of simulated annealing (`computeAnnealingTargetTemperature` in `coupling.cpp`). In
+   single precision times beyond 0.52 microseconds have steps of 0.0625 ps: a fast wave then has a wrong phase (read, not measured).
+44. A run has no conserved energy in its files with `integrator = sd` or `bd`, without any coupling, with Andersen's thermostat, or with Parrinello-Rahman and a shear stress in `ref-p` (`integratorHasConservedEnergyQuantity` in
+   `inputrec.cpp`). With an electric field, `accelerate`, `cos-acceleration` or `deform` there is one, but nobody has added the work of these forces to it.
+45. `mdrun` moves the beads on the CPU as soon as there is one virtual site or a triangle of constraints, unless `GMX_GPU_VSITES` or `GMX_GPU_TRIANGLE_CONSTRAINTS` is set (`decidegpuusage.cpp`).
+46. If the compressibility can tilt the box, a box that begins without a tilt gets one in its first coupling, and from then on the frames hold a whole matrix. This judge stops at such an input.

@@ -27,14 +27,16 @@ from beadjudge import bonded, files, forces as fo, plumed as pl, pull, step, tpr
 from beadjudge.bonded import near, rows, volume  # noqa: E402
 from beadjudge.judge import MAY_LACK, energy_limit, energy_terms  # noqa: E402
 
-KINDS = ("step0", "start10", "every", "plain")
+KINDS = ("step0", "start10", "every", "plain", "begin")                      # begin: only what SHAKE makes of the start, with the shake-tol of the input
 SUMS = ("Coulomb (SR)", "Coul. recip.", "Potential", "Total Energy")
+OF_GROUPS = ("LJ-SR:", "Coul-SR:", "LJ-14:", "Coul-14:")                      # energygrps: parts of sums that are compared as a whole; the engine doesn't write them
 # energies, conserved (its change from step to step): share of the potential energy; temperature: of 300 K; virial, pressure: share of the kinetic part; forces: share of their rms; noise: worst error of a force over what single precision explains; nm, nm/ps
 LIMITS = {"double": {"energies": 2e-9, "conserved": 4e-9, "temperature": 1e-9, "virial": 1e-6, "pressure": 1e-6, "forces": 1e-6, "noise": 0.01, "x": 1e-9, "v": 1e-7, "box": 2e-9},
           "single": {"energies": 3e-6, "conserved": 6e-6, "temperature": 3e-6, "virial": 3e-5, "pressure": 3e-5, "forces": 1e-3, "noise": 15.0, "x": 5e-6, "v": 5e-4, "box": 5e-6}}
 ALL = {k: 1 for k in ("nstxout", "nstvout", "nstfout", "nstenergy", "nstcalcenergy", "nstlog")}
 CHANGES = {"step0": {"nsteps": 0, "continuation": 1}, "start10": {"nsteps": 2, "init-step": 10, "continuation": 1},
            "every": {"nsteps": 2, "nsttcouple": 1, "nstpcouple": 1, "nstcomm": 1, "continuation": 0},
+           "begin": {"nsteps": 0, "continuation": 0},
            "plain": {"nsteps": 2, "nsttcouple": 10, "nstpcouple": 10, "nstcomm": 10, "continuation": 0, "nstenergy": 100, "nstcalcenergy": 100, "nstlog": 100}}
 NOT_STOCK = {"pull_relative": "GROMACS adds a force to the reference groups that was never set (pull.cpp, calculateVectorForces: force23)",
              "pull_origin": "a fixed point is taken for the start of the second and third distance, too (pull.cpp, low_get_pull_coord_dr); a cylinder along -z (pullutil.cpp, cyl_dev)",
@@ -82,7 +84,7 @@ def energies(q, o, r, e, L):
             continue
         worst[kind] = worse(worst.get(kind, (0.0, "", 0.0)), (max(abs(e[k] - y) / size[kind] - (chains if kind in ("virial", "pressure") else sums if k in SUMS else 0.0), 0.0), k, e[k] - y))
     known = set(mine) | {"Conserved En.", "Temperature", "Constr. rmsd", "Box-X", "Box-Y", "Box-Z", "Volume", "Density", "pV", "Enthalpy", "#Surf*SurfTen", "Position Rest.", "step", "t"}
-    known |= {k for k in e if k[:2] in ("T-", "La", "Bo", "Mu", "Co", "Pc") and k not in ("Coulomb (SR)", "Coul. recip.", "Coulomb-14", "COM Pull En.")}
+    known |= {k for k in e if k.startswith(OF_GROUPS) or k[:2] in ("T-", "La", "Bo", "Mu", "Co", "Pc") and k not in ("Coulomb (SR)", "Coul. recip.", "Coulomb-14", "COM Pull En.")}
     return worst, missing, [k for k in e if k not in known and e[k] != 0]
 
 
@@ -119,7 +121,7 @@ def by_mistake(S, P, r, L, left):
 
 
 def compare(d, kind, gmx, precision="double"):
-    name, lim, single = {"step0": "p0", "start10": "p10", "every": "p1", "plain": "p2"}[kind], LIMITS[precision], precision == "single"
+    name, lim, single = {"step0": "p0", "start10": "p10", "every": "p1", "plain": "p2", "begin": "p3"}[kind], LIMITS[precision], precision == "single"
     d = d.resolve()
     lim = {**lim, "energies": ROUGH[d.name]} if single and d.name in ROUGH else lim
     source, biased = d / ("run.tpr" if single else "double.tpr"), (d / "plumed.dat").exists()
@@ -129,10 +131,14 @@ def compare(d, kind, gmx, precision="double"):
     if S["n"] > 5000 and (kind != "step0" or single):              # GROMACS adds up energies in single precision: the sums of large systems are off
         return None
     x = S["sites"].place(S["x"].astype(float), S["box"])
+    if kind == "begin" and (S["tpr"].ir.constr_alg != step.SHAKE or "CONSTR" not in S):
+        return None
     r = S["tpr"].ir                                                # a list with a fixed, wide buffer: with a tolerance GROMACS prunes it to 0.001 nm beyond the cutoff and loses pairs
     change = {**ALL, **CHANGES[kind], "verlet-buffer-tolerance": -1, "rlist": max(r.rvdw, r.rcoulomb) + 0.25}
     if kind == "every" and r.epc == 2 and single:                  # a push at the very first step that single precision can show
         change["tau-p"] = r.tau_p / 20
+    if r.constr_alg == step.SHAKE and not single and kind != "begin":     # then it solves the constraints exactly, and LINCS with many iterations does, too
+        change["shake-tol"] = 1e-12
     t = tpr.edit(source, d / f"{name}.tpr", change, x=x)
     here = [d / f"{name}_plumed_{k}" for k in ("stock", "judge")] if biased else [None, None]
     for k in here:
@@ -150,15 +156,19 @@ def compare(d, kind, gmx, precision="double"):
             w["Per. Imp. Dih."] = w.pop("Improper Dih.")
     q = step.Stepper(S, fo.run_params(t, np.float32 if single else float, "input"), extras=pull.attach(S), real=np.float32 if single else np.float64, old=not single,
                      plumed=pl.Plumed(S, d / "plumed.dat", here[1]) if biased else None)
+    if r.constr_alg == step.SHAKE and q.lincs is not None:
+        q.lincs.order, q.lincs.iter = 8, 12
     bonded.SOFT, bonded.HARD = (2.0 ** -22, 2.0 ** -23) if single else (2.0 ** -51, 2.0 ** -52)                        # the limits near the axis of a dihedral are roundings of the precision
     q.soft = lambda s: bonded.SIMD if q.plain(s) else ()
     t0, bad, text = time.time(), [], []
     worst, ek, before = {}, None, 0.0
-    if kind in ("every", "plain"):                                            # what a new run does before its first step
+    if kind in ("every", "plain", "begin"):                                   # what a new run does before its first step
         px, pv = q.prepare(S["x"].astype(float), S["v"].astype(float), S["box"])
         worst["start x"] = (np.abs(near(px - fr[0]["x"], S["box"]))[q.has].max(), lim["x"])
         worst["start v"] = (np.abs(pv - fr[0]["v"])[q.has].max(), lim["v"])
-    for k, a in enumerate(fr):
+    if kind == "begin":
+        text.append(f"moved by up to {np.abs(near(fr[0]['x'] - S['x'], S['box'])).max():.1e} nm, the last bead {q.shake.moved.max()} times")
+    for k, a in enumerate(fr if kind != "begin" else ()):
         s, x, v, L = a["step"], a["x"], a["v"], a["box"]
         e = book.get(s)                                            # None: a step without energies
         r = q.forces(s, x, L, edge=3e-6 if single else 0.0, noise=True)     # edge: a pair that close to the cutoff may fall on either side

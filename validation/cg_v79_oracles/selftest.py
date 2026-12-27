@@ -335,6 +335,82 @@ def own(d, perfect, plants):
         shutil.rmtree(work)
 
 
+def as_told(d, perfect, plants):
+    """LINCS as fine as the line GMX5X_PATH says (lincs=ORDER/ITERATIONS, since version 79.2). The judge calculates with these numbers, so it also has to look whether they are fine enough. Yields as stops does."""
+    name, work = d.name, d / f"trial_told_{perfect:d}{plants:d}"
+    case, out = work / "kit/cases" / name, work / "out" / name
+    shutil.rmtree(work, ignore_errors=True)
+    try:
+        case.mkdir(parents=True)
+        judge.tpr.edit(d / "run.tpr", case / "energies.tpr", {"nstxout": 1, "nstvout": 1, "nstfout": 1, "nsteps": 8, "nstenergy": 1, "nstcalcenergy": 1})
+        (case / "half").write_text("0\n")
+        q = judge.System(case / "energies.tpr").step
+        asked, least, more = (q.r.lincs_order, q.r.lincs_iter), q.least, (q.least[0] + 4, q.least[1] + 1)
+        seen = q.lincs is not None                                 # rigid triangles are compared with the exact solution, whatever the line says
+
+        def judged(does, says):
+            shutil.rmtree(out, ignore_errors=True)
+            (out / "energies").mkdir(parents=True)
+            e = Engine(judge.System(case / "energies.tpr", order=does[0], iterations=does[1]))
+            e.go(8)
+            e.write(out / "energies/run")
+            said = f" lincs={says[0]}/{says[1]}" if says else ""
+            (out / "energies/run.log").write_text(f"GMX5X_PATH loop=universal pairs=all chargebricks=none ewald=none update=some constraints{said} epoch=100\nGMX5X_PATH_END loop=universal flags=0x0 searches=1 new_plans=0 new_boxes=0 fallbacks=0 card_faults=0 constraint_warnings=0\n")
+            return suite.one_run(name, work / "kit", out, "energies")
+        word = lambda k: f"{k[0]}/{k[1]}"
+        if perfect:
+            yield f"{word(least)}, as it has to be, and the program says so", True, judged(least, least)
+            yield f"{word(more)}, finer than it has to be, and the program says so", True, judged(more, more)
+        if plants:
+            if least != asked:
+                yield f"{word(asked)} from the input, though {word(least)} is needed, and the program says so", False, judged(asked, asked)
+            if seen and least != asked:
+                yield f"{word(asked)}, but the program says {word(least)}", False, judged(asked, least)
+            if seen and least == asked:
+                yield f"{word(more)}, but the program says nothing about it", False, judged(more, None)
+                yield f"{word(more)}, but the program says {word(least)}", False, judged(more, least)
+                yield f"{word(least)}, but the program says {word(more)}", False, judged(least, more)
+            coarse = (least[0], least[1] - 1) if least[1] > 1 else (least[0] - 1, least[1])
+            yield f"{word(coarse)}, a little too coarse, and the program says so", False, judged(coarse, coarse)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def coupled(d, perfect, plants):
+    """A barostat that acts in every step, over 100 steps without output. A program that rounds its factors, as GROMACS does, has a box ten units in the last place away from FP64 then, next to the twins; one
+    that keeps them in double precision, as V79 does, has it next to FP64. Up to version 16 the twins didn't round them, and the first of these runs failed. Yields as stops does."""
+    p = d / f"trial_coupled_{perfect:d}{plants:d}.tpr"
+    judge.tpr.edit(d / "run.tpr", p, {"tau-p": 8.0})
+
+    def run(exact=False, more=0.0):
+        e = Engine(judge.System(p))
+        if exact:
+            e.q.rounded = lambda x, old=e.q.rounded: x if x.shape == (3, 3) else old(x)
+        e.q.mu = lambda s, pressure, *a, old=e.q.mu: old(s, pressure + more * np.eye(3), *a)
+        e.go(100)
+        w = follow.Stretch(judge.System(p), e.frames[0], 100)
+        c = [w.check(e.frames[100])]
+        if not exact and not more and not OTHER[0]:                # it says something only if FP64 is farther away than the limit
+            far = float((np.abs(e.frames[100]["box"].astype(float) - w.exact[2]) / judge.ulp(w.exact[2])).max())
+            c.append(judge.Check("this test", f"the box is {far:.1f} units in the last place from FP64", judge.yes(far > 6)))
+        return judge.Result(d.name, "one stretch of 100 steps", c)
+    try:
+        if perfect:
+            yield "factors in single precision, as in GROMACS", True, run()
+            yield "factors in double precision, as in V79", True, run(exact=True)
+        if plants:
+            yield "it reads a pressure that is 0.1 bar too high", False, run(more=0.1)
+    finally:
+        p.unlink(missing_ok=True)
+
+
+def alone(work, name, same):
+    """The verdict on a run that was killed, as if nothing had been judged before it. Up to version 16 the steps of far_ahead were negative numbers then: they begin at 2^31 - 1."""
+    files.FIRST = 0
+    suite.first_step.cache_clear()                                 # the self-test writes other run inputs with the same name
+    return suite.by_mode(name, work / "kit", work / "out" / name, "cut", same, None)
+
+
 def cuts(d, perfect, plants):
     """The logs of a run that was killed after its step 10 and has gone on from there, as they have to be, and with errors in them. Yields as stops does."""
     name, work = d.name, d / f"trial_cut_{perfect:d}{plants:d}"
@@ -366,7 +442,7 @@ def cuts(d, perfect, plants):
                 (r / "ended.txt").write_text(ended[0] if ended else "")
             (r / "run.log").write_text(log)
             (r / "other.txt").write_text("edr\n")
-            yield what, fits, suite.cut_off(name, work / "kit", work / "out" / name, bits)
+            yield what, fits, alone(work, name, bits)
         # the same with V78's loop, whose bits may part: the run that was killed rounds in another way
         (work / "kit/cases" / name / "takeover").write_text("universal\n")
         e2 = Engine(judge.System(work / "kit/cases" / name / "cut.tpr"), None, 2)
@@ -383,7 +459,7 @@ def cuts(d, perfect, plants):
             log = (r / "run.log").read_text().replace("loop=universal ", w.get("loop", ""))
             k = [m.start() for m in re.finditer(r"\n +Step +Time\n", log)]
             (r / "run.log").write_text(log[: k[2]] + stop(S + 10) + log[k[2] :])
-            yield what, fits, suite.cut_off(name, work / "kit", work / "out" / name, "other")
+            yield what, fits, alone(work, name, "other")
         # a checkpoint of step S + 4, before the first step whose energies count, S + 5: it holds no history of the energies, so the number of steps begins anew (suite.counted_anew)
         (work / "kit/cases" / name / "takeover").unlink()
         rare = {"nstcalcenergy": 12, "beads": slice(0, 5)}
@@ -405,21 +481,21 @@ def cuts(d, perfect, plants):
             (r / "run.log").write_text((log[: k[1]] + stop(S + back) + log[k[1] :]).replace("Statistics over 24 steps", f"Statistics over {24 - less} steps"))
             (r / "ended.txt").write_text("")
             (r / "other.txt").write_text("edr\n")
-            yield what, fits, suite.cut_off(name, work / "kit", work / "out" / name, "other")
+            yield what, fits, alone(work, name, "other")
     finally:
         shutil.rmtree(work)
 
 
 def others(d, perfect, plants):
     """A run at changing box that was killed has made new plans in other steps than the one that went through, since these also depend on the steps with checkpoints (suite.other_plans): from there on it rounds in another
-    way. Yields as stops does."""
-    name, work = d.name, d / f"trial_plans_{perfect:d}{plants:d}"
+    way. The steps lie beyond 2^31, where .trr and .xtc begin again with negative numbers, but not the log. Yields as stops does."""
+    name, work, own_ = d.name, d / f"trial_plans_{perfect:d}{plants:d}", {**suite.OWN, "init-step": 852177 * 2520}          # a multiple of all intervals
     shutil.rmtree(work, ignore_errors=True)
     try:
         r, case = work / "out" / name / "cut", work / "kit/cases" / name
         (r / "through").mkdir(parents=True)
         case.mkdir(parents=True)
-        ir = judge.tpr.edit(d / "run.tpr", case / "cut.tpr", suite.OWN).ir
+        ir = judge.tpr.edit(d / "run.tpr", case / "cut.tpr", own_).ir
         e, S = Engine(judge.System(case / "cut.tpr")), ir.init_step
         cpt = e.go(12)
         e.go(11)
@@ -432,7 +508,7 @@ def others(d, perfect, plants):
                 ("new plans in other steps, and a frame is missing", False, (12,), (17,), False, {"no frame": S + 20}), ("new plans in other steps, and a record is missing", False, (12,), (17,), False, {"no record": S + 12}),
                 ("new plans in other steps, and the 300 kJ/mol that the thermostat has taken are forgotten", False, (12,), (17,), False, {"jump": -300.0}),
                 ("other plans in a box that doesn't change", False, (12,), (17,), True, {})] * plants:
-            judge.tpr.edit(d / "run.tpr", case / "cut.tpr", {**suite.OWN, **({"pcoupl": 0} if same else {})})
+            judge.tpr.edit(d / "run.tpr", case / "cut.tpr", {**own_, **({"pcoupl": 0} if same else {})})
             own_files(name, e.frames, e.records, {"beads": slice(0, 5)}, r / "through")
             own_files(name, mixed[0], [{**k, "Conserved En.": k["Conserved En."] + more.get("jump", 0.0) * (k["step"] > S + 10)} for k in mixed[1]], {"beads": slice(0, 5), "cpt": end, **more}, r)
             for k, steps in ((r / "through", A), (r, B)):
@@ -443,7 +519,7 @@ def others(d, perfect, plants):
                 (k / "run.log").write_text(log if k != r else log[: at[2]] + f"Writing checkpoint, step {S + 10} at Sat\n\n\nRestarting from checkpoint, appending to previous log file.\n\n\n" + log[at[2] :])
             (r / "ended.txt").write_text("")
             (r / "other.txt").write_text("trr edr xtc gro\n")
-            yield what, fits, suite.cut_off(name, work / "kit", work / "out" / name, "other")
+            yield what, fits, alone(work, name, "other")
     finally:
         shutil.rmtree(work)
 
@@ -1042,7 +1118,9 @@ def gone_back(work):
     got = [round(p.at(n).radius + 5.1e-4, 6) for n in (0, 149, 150, 299, 300, 349, 350, 400, 1000)], [(round(p.written(n)[1].radius + 5.1e-4, 6), p.shares(n)) for n in (0, 149, 150, 300, 351, 352, 360, 361, 1000)]
     forms = [judge.shares(w) for w in ("ewald=direct(columns=169)", f"ewald={planes.format('')}", "charges=154,field chargebricks=none", "charges=154,field chargebricks=none,with-terms", "ewald=mesh(64x64x64,beams=4x4)",
                                       f"charges=700,ewald chargebricks=none,split=4 ewald={waves.format(55)}", f"chargebricks=none split=8 ewald={planes.format(',inside+join')}", f"{lists} ewald={planes.format(',inside')} rcoulomb=2.200 beta=1.55455",
-                                      "chargebricks=none,split=4 ewald=direct(columns=335,inside=56x8x1,virial=74x6x2)", "ewald=direct(columns=335,inside=56x8x1,virial=old)")]
+                                      "chargebricks=none,split=4 ewald=direct(columns=335,inside=56x8x1,virial=74x6x2)", "ewald=direct(columns=335,inside=56x8x1,virial=old)",
+                                      "charges=154,field chargebricks=none,together mesh=none", "charges=154,ewald chargebricks=none split=3,together ewald=direct(columns=130,inside=47x3x4,virial=71x2x4)",
+                                      "charges=30,ewald chargebricks=none,together ewald=direct(columns=130,inside=47x3x4,virial=71x2x4)")]
     ends = judge.Lists.read(f"loop=universal {lists} ewald={planes.format(',inside')} rcoulomb=2.200 beta=1.55455")
     got += ([p.mesh(n) for n in (0, 351, 352, 1000)], judge.own_mesh("charges=700,ewald ewald=direct(columns=335,inside=56x8x1,virial=74x6x2) rcoulomb=2.200 beta=1.55455"))
     want = [1.40, 1.40, 1.41, 1.41, 1.43, 1.43, 1.44, 1.44, 1.44], [*2 * [(1.40, (55, 0))], *3 * [(1.41, (60, 0))], *2 * [(1.43, (6, 0))], *2 * [(1.44, (0, 0))]], [None, None, *2 * [((96, 100, 100), 1.2, 2.9)]], None
@@ -1050,7 +1128,7 @@ def gone_back(work):
     often = [judge.Lists.read(w).search for w in (first, f"{first} GMX5X_SEARCH=20 epoch=100")]
     often += [judge.Lists.read(judge.told_plans(f"GMX5X_PATH {first} GMX5X_SEARCH={n} epoch=100\nGMX5X_V79 GMX5X_PLANS step=100 {first.replace('every=10 search=50', w)}\n")[100]).search
               for n, w in ((20, "every=10 search=50"), (20, "every=18 search=90"), (40, "every=15 search=30"))]
-    return (got == want and p.again() == 361 and forms == [(0, 0), (0, 0), (0, 0), (31, 31), (0, 0), (58, 3), (7, 7), (6, 0), (59, 77), (56, 0)] and ends.charges[:2] == (2.309 - 5.1e-4, 50) and often == [50, 20, 20, 36, 30],
+    return (got == want and p.again() == 361 and forms == [(0, 0), (0, 0), (0, 0), (31, 31), (0, 0), (58, 3), (7, 7), (6, 0), (59, 77), (56, 0), (31, 31), (49, 73), (47, 71)] and ends.charges[:2] == (2.309 - 5.1e-4, 50) and often == [50, 20, 20, 36, 30],
             str((got, forms, ends, often)))
 
 
@@ -1128,6 +1206,7 @@ def asked(have, work):
 
 def looked_up(d):
     """diagnose.py on a run with one wrong force and with new plans on the way: does it name the step, the bead and the plans?"""
+    d = d.resolve()                                                 # diagnose.py runs in another folder
     work, bead, step = d / "trial_diagnose", 100, 4
     shutil.rmtree(work, ignore_errors=True)
     work.mkdir()
@@ -1210,7 +1289,8 @@ def main():
                               ("umbrella", "started again by the launcher", pulled), ("chains", "steps that were repeated", repeated), ("tug", "steps without output", unseen),
                               ("tug_bias", "steps without output", unseen), ("tug_sites", "steps without output", unseen), ("bias_stiff", "steps without output", unseen), ("neutral", "steps without output, by V78's loop", other_loop),
                               ("pr_semi", "killed on the way, other plans", others), ("pr_always", "the last step, from the last checkpoint", last), ("every_bath", "the last step, from the last checkpoint", last), ("pull_origin", "goes on from its checkpoint", goes_on), ("bias_card", "a system that comes apart", comes_apart),
-                              ("lone_chain", "a pair on the cutoff", on_the_edge), ("waves_1300", "pairs close to the cutoff", close_by), ("plain", "PLUMED's files", digits))):
+                              ("lone_chain", "a pair on the cutoff", on_the_edge), ("waves_1300", "pairs close to the cutoff", close_by), ("plain", "PLUMED's files", digits),
+                              ("rods", "LINCS as the program tells it", as_told), ("shaken", "LINCS as the program tells it", as_told), ("triangles", "LINCS as the program tells it", as_told), ("every_step", "a barostat that acts in every step", coupled))):
         if k % n != i - 1 or name not in have or (names and name not in names):
             continue
         t = time.time()

@@ -41,6 +41,7 @@ A step that writes x, v or f normally gets new lists. Where every step is writte
 And inputs that have to be refused (refused.py): with an exit code, a reason, and no frame written.
 Environment: GMX a gmx of the 2026 line (its dump reads the .xtc files), BEAD_PLUMED libplumed.so for the systems with a bias, BEAD_BUILD folder of the judge's library, BEAD_THREADS its threads, RUNS="energies steps" only these runs."""
 import contextlib
+import functools
 import hashlib
 import json
 import os
@@ -197,7 +198,7 @@ def switches(name, t, seed):
         if k < odds:
             line.append(a[i])
     radius, order = g.uniform(0.25, 0.42) * height, g.integers(1, 1000)
-    ewald = charges > 0 and t.ir.coulombtype in (3, 4)
+    ewald = charges > 0 and t.ir.coulombtype in (3, 4, 5)
     some(0.75 * ewald, "GMX5X_EWALD=mesh", "GMX5X_EWALD=mesh", "GMX5X_EWALD=direct" if charges < 1000 else "GMX5X_EWALD=mesh")
     some(0.25 * ewald, f"GMX5X_EWALD_RC={radius:.3f}")
     some(0.75 * (charges > 0), "GMX5X_CHARGES=bricks", "GMX5X_CHARGES=bricks", "GMX5X_CHARGES=all")
@@ -244,7 +245,7 @@ def prepare(kit, source, names, seed=None):
         env += [switches(name, t, seed)] if seed is not None else []
         if any(env):
             (c / "env").write_text(" ".join(env) + "\n")
-        size, ewald = t.natoms, t.ir.coulombtype in (3, 4) and any((m.charge != 0).any() for m in t.moltypes)
+        size, ewald = t.natoms, t.ir.coulombtype in (3, 4, 5) and any((m.charge != 0).any() for m in t.moltypes)
         edge = min(np.diag(np.reshape(t.box, (3, 3))) if np.size(t.box) == 9 else t.box)
         charges = sum(b.n * np.count_nonzero(t.moltypes[b.type].charge) for b in t.blocks)
         ways = [m for m in WAYS if seed is None and run.name == "run.tpr" and (name in PATCHED if m == "patches" else ewald and size < HUGE) and (m != "bricks" or edge > 4 and charges > GROUP)]     # a plain .tpr goes the way that the program chooses
@@ -371,7 +372,7 @@ def silent_part(s, tpr_, steps_, first, lists, biased, v78=""):
     if w is None:
         return Check(what, f"step {at}, {good}", yes(True)), 0.0, 0.0
     apart = np.abs(near(first["x"].astype(float) - same["x"], rows(np.asarray(first["box"], float)))).max(1)
-    t = system(None, tpr_, v78) if v78 else judge.System(tpr_)
+    t = system(None, tpr_, v78) if v78 else judge.System(tpr_, order=s.step.order, iterations=s.step.iterations)
     t.axis = t.axis if v78 else s.axis                              # the same run
     k = follow.Stretch(t, zero, at, judge.Lists.read(v78) if v78 else lists)
     if not (v78 or biased or s.P["kind"] == "ewald" or s.step.extras or tilted or s.step.epc != "no" or k.lost):
@@ -535,6 +536,8 @@ def one_run(name, kit, folder, mode, until=None):
     said = path_line(d)
     if mdrun:                                                      # was it the engine at all?
         extra.append(Check("the engine did the run", said[:160] or "no line GMX5X_PATH in the log: GROMACS itself did it", yes("loop=" in said)))
+    if own := judge.own_lincs(said):
+        extra.append(Check("LINCS as fine as it has to be", f"order {own[0]}, {own[1]} iterations; the input needs {s.step.least[0]} and {s.step.least[1]}", yes(own[0] >= s.step.least[0] and own[1] >= s.step.least[1])))
     if mdrun and not until:
         end = path_line(d, "GMX5X_PATH_END ", last=True)
         n, more = re.search(r"searches=(\d+)", end), sum(map(int, re.findall(r"new_(?:plans|boxes)=(\d+)", end)))      # new plans come with a search of their own
@@ -586,9 +589,11 @@ UNIVERSAL = ["cut", "soft"]                                        # --dihedrals
 
 def system(d, tpr_, said=None, **more):
     """judge.System for the run in folder d, or for one whose line GMX5X_PATH is said. What it may do with dihedrals that have an end on their axis (judge.AXIS) depends on the loop: the universal loop cuts them off
-    in every step (V79.0) or has the soft limit in every step (V79.1); V78's loop, which V79 calls classic, does as GROMACS on a CPU."""
-    s = judge.System(tpr_, **more)
-    s.axis[:] = UNIVERSAL if "loop=universal" in (path_line(d) if said is None else said) else ["stock"]
+    in every step (V79.0) or has the soft limit in every step (V79.1); V78's loop, which V79 calls classic, does as GROMACS on a CPU. LINCS is as fine as that line says."""
+    said = path_line(d) if said is None else said
+    order, iterations = judge.own_lincs(said) or (None, None)      # whether that is fine enough: one_run
+    s = judge.System(tpr_, order=order, iterations=iterations, **more)
+    s.axis[:] = UNIVERSAL if "loop=universal" in said else ["stock"]
     return s
 
 
@@ -668,7 +673,7 @@ def done_again(s, tpr_, parts, plans, recs):
     for r in (k for k in recs if "seam" in k):
         end = r["step"] + 1
         path, k = next((p, k) for p, k in zip(parts, plans) if k.written(end) is not k.written(end - 1) and k.written(end)[0] < end)
-        begin, t = k.written(end)[0], judge.System(tpr_)
+        begin, t = k.written(end)[0], judge.System(tpr_, order=s.step.order, iterations=s.step.iterations)
         t.axis = s.axis                                            # the same run
         t.step.plumed = pl.Heard(t.S["sites"], s.biases, s.step.plumed.scaled) if s.step.plumed is not None else None
         fr = {f["step"]: f for f in files.read_trr(path) if f["step"] <= end}
@@ -1145,8 +1150,14 @@ def why_other_bits(case, d):
                      + ["PLUMED makes its lists of contacts anew after the stop"] * ("NL_STRIDE" in script))
 
 
+@functools.lru_cache(maxsize=32)
+def first_step(path):
+    return tpr.read(path).ir.init_step
+
+
 def by_mode(name, kit, folder, m, same, expect):
     """The verdict on one run. same: what run.sh found when it compared the files with those of the run called steps."""
+    files.FIRST = first_step(kit / "cases" / name / f"{MODES.get(m, 'energies')}.tpr")            # frames are read before a System is made, or without any. Up to version 16 the runs before had to set it
     if m in ("quiet", "aged", "later"):
         if not (folder / m / "run.trr").exists():
             return lost(name, m, "no trajectory")

@@ -293,9 +293,10 @@ def shares(line):
     """V79.1 lets several blocks of a launch add up the force on a charge, and each block rounds its share to the grid. Into how many more parts than one that force falls, in steps with neither energies nor a
     virial and in all others, from the line GMX5X_PATH. Direct Ewald sum: one for each block of waves, the first number of inside=. In steps with energies or a virial it is the first number of virial=, from the
     third state of V79.1 on; without that number, or with virial=old, one sum. A mesh inside of that launch: one for each of 6 planes, none if they are joined (inside+join). So SOLIS, who has written these sums.
-    Reaction field without lists: 32 ranges of partners in place of one sum (contract, section 6). Ewald without lists of charges: split=N means that N blocks share the partners of a charge, in all steps (ATLAS).
+    Reaction field without lists: 32 ranges of partners in place of one sum (contract, section 6); version 79.2 calls it "together". Ewald without lists of charges: split=N means that N blocks share the partners of a
+    charge, in all steps (ATLAS), or in version 79.2 N at most: "together" adds nothing there (ORION).
     With lists nothing is added: ",excluded-with-terms" at their end only says which launch takes off the excluded pairs (ORION)."""
-    if "chargebricks=none,with-terms" in line:
+    if "chargebricks=none,with-terms" in line or "field chargebricks=none,together" in line:
         return 31, 31
     m, v = (re.search(rf"\bewald=direct\([^)]*\b{what}=(\d+)x", line) for what in ("inside", "virial"))
     waves = int(m[1]) if m else 6 if re.search(r"\bewald=mesh\([^)]*,inside\)", line) else 0
@@ -309,6 +310,12 @@ def own_mesh(line):
     The order of its splines doesn't stand there; in all plans in checkpoints so far it is 6 (forces.mesh_error)."""
     m = re.search(r"\bewald=mesh\((\d+)x(\d+)x(\d+)\b.* rcoulomb=([\d.]+) beta=([\d.]+)", line)
     return (tuple(map(int, m.groups()[:3])), float(m[5]), float(m[4])) if m else None
+
+
+def own_lincs(line):
+    """Order and iterations of LINCS as the program says it has done them (GMX5X_PATH ... lincs=8/3, since version 79.2, if there are constraints). None: it says nothing, so it has to do what the input asks for."""
+    m = re.search(r"\blincs=(\d+)/(\d+)", line)
+    return (int(m[1]), int(m[2])) if m else None
 
 
 def in_order(lines):
@@ -910,29 +917,36 @@ def length(sys_, recs, steps_):
 
 def start(sys_, fr, mdrun=True):
     """The first frame of a run against the input: the same state, or what has to be made of it if the run is no continuation.
-    The constraints may be as good as LINCS with the settings of the run makes them, or better. mdrun: False for ORION's program orion_v79_md, which leaves
+    The constraints may be as good as LINCS with the settings of the run makes them, or better; with SHAKE as good as shake-tol, for this is GROMACS's own work. mdrun: False for ORION's program orion_v79_md, which leaves
     the constraints and sites of the input as they are (in mdrun GROMACS itself does this) and only takes away frozen velocities and the drift."""
     q, S = sys_.step, sys_.S
     x, v, L, has = S["x"].astype(float), np.where(q.has[:, None], S["v"], 0.0), np.asarray(S["box"], float), q.has
-    more = np.zeros(2)
+    more, X, V, lengths, words = np.zeros(2), fr["x"].astype(float), fr["v"].astype(float), {}, ""
+    ux = float(ulp(max(0.999 * np.max(L), np.abs(fr["x"]).max(), np.abs(S["x"]).max())))
     if not q.r.continuation and not mdrun:
         v = v * q.free
         v = np.where(has[:, None], v - q.drift(v)[1] if q.r.comm_mode == 0 else v, 0.0)
+    elif not q.r.continuation and q.shake:
+        q.shake.moved[:] = 0
+        q.prepare(x, v, L)
+        add = 6 * math.sqrt(q.shake.moved.max() / 12) * ux                                # a program in single precision rounds a bead each time SHAKE moves it
+        (X, x), (V, v), a, b = q.to_the_end(x, v, X, V, L)
+        a, b = [float((k / (q.shake.tol + (3 * ux + m) / q.shake.d)).max()) for k, m in ((a, 0.0), (b, 1.5 * add))]
+        more, lengths, words = np.outer((add, add / q.dt), np.ones(S["n"])), {"lengths": (max(a, b), 1)}, f" by SHAKE, lengths off by up to {100 * a:.0f} % of what shake-tol allows, a step earlier by {100 * b:.0f} %; put on them to the end"
     elif not q.r.continuation:
         a, b = q.prepare(x, v, L), q.prepare(x, v, L, converged=True)
         more, (x, v) = [2 * np.abs(c - d).max(1) for c, d in zip(a, b)], b
     x = S["sites"].place(x, L) if mdrun else x
-    ux = float(ulp(max(0.999 * np.max(L), np.abs(fr["x"]).max(), np.abs(S["x"]).max())))
-    dx, dv = np.abs(near(fr["x"] - x, L)).max(1), np.abs(fr["v"] - v)[has].max(1)
+    dx, dv = np.abs(near(X - x, L)).max(1), np.abs(V - v)[has].max(1)
     held = q.held & (not q.r.continuation)
     lim = (np.where(held, 5.0 * ux / q.dt, 4.0 * ulp(np.abs(v).max())) + more[1])[has]
     room = 0.5 * sys_.rounds * ux + more[0]
     if sys_.reach is not None:
         room = room + 2.5 * ux * sys_.reach * S["sites"].is_site + more[0].max() * S["sites"].is_site
     a, b, c = float((dx / room).max()), float((dv / lim).max()), float(np.abs(fr["box"] - L).max())
-    return Check("start", f"{'continuation' if q.r.continuation else 'put on the constraints' if mdrun else 'as in the input'}: positions off by {dx.max():.1e} nm ({100 * a:.0f} % of the limit), "
+    return Check("start", f"{'continuation' if q.r.continuation else 'put on the constraints' + words if mdrun else 'as in the input'}: positions off by {dx.max():.1e} nm ({100 * a:.0f} % of the limit), "
                  f"velocities by {dv.max():.1e} nm/ps ({100 * b:.0f} %), box by {c:.1e}; input moved by {np.abs(near(S['x'] - x, L))[has].max():.1e} nm",
-                 {"positions": (a, 1), "velocities": (b, 1), "box": (c, float(ulp(np.max(L))))})
+                 {"positions": (a, 1), "velocities": (b, 1), **lengths, "box": (c, float(ulp(np.max(L))))})
 
 
 def energy_terms(q, o, r, L):
