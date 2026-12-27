@@ -133,6 +133,9 @@ limit just where a block of steps ends, this state is the one of the very step t
 after some hundred steps each card has a path of its own: `no_atom_reference`, one of the inputs that V78 refused, ended in step 571 on one card and in step 2,599 on another, and FP64 ended in the same two
 steps. What the engine has written until then has to be right.
 
+The same can happen to a pulled system that isn't in that list, and on one card only: `pull_turns` ended in step 4,341 with V79.2 RC1 on a V100, FP64 ended in the same step, and the run of V79.1 had got
+as far as 96 % of that distance. So a long run that stops for this reason is judged in the same way (`suite.ends_early`), and no frame and no energy may be missing until then. A stop that FP64 doesn't confirm fails.
+
 **Systems that come apart.** A script of `scripts.py` may tear its system apart: in `cv_72` a stiff `ABMD` pulls at a variable that jumps when a bead changes its image. Then the engine stops because a number isn't finite.
 That is no error if every step until then was right and FP64, from the last good state on and with the same hills, comes apart within 10 steps as well (`suite.came_apart`); without frames (`silent`) the run has to stop
 within 10 steps of the one that writes them. Such a verdict is called `stops ...` and doesn't count as a run in the receipt. A wrong force of the engine that tears a system apart is found by the steps before.
@@ -182,7 +185,7 @@ The program's line `GMX5X_PATH` says how fine its LINCS really is (`lincs=8/3`: 
 with SHAKE or `[ settles ]` also 8 and 3. In the self-test (`rods`, `shaken`, `triangles`) other numbers than those that ran are found, and so is a program that leaves the input's settings without a word.
 Only the start of such a run is SHAKE's work, because GROMACS's own code makes it, and that is only as exact as `shake-tol` (STOCK_FACTS.md, 41). So the judge asks two things of the first frame: every length is within
 `shake-tol`, and the frame, put onto the constraints of the input to the end, is what the input itself becomes in the same way. `shaken` begins like a file with three decimals and new velocities. The judge's copy of SHAKE
-agrees with GROMACS in double precision to 1e-15 nm (`against_stock.py ... begin`). Four planted errors at the start are found: five times the tolerance, a wrong mass, positions or velocities left as they were.
+agrees with GROMACS in double precision to 1e-15 nm (`against_stock.py ... begin`). In a long run (`later`) its first frame is held to `shake-tol` as well, and every other one to what LINCS makes. Four planted errors at the start are found: five times the tolerance, a wrong mass, positions or velocities left as they were.
 
 Four systems are far denser than any real one, because V79 once lost pairs there without a flag (25 December 2026: the number of partners that two beads share was kept in 8 bits). Beads of normal size have
 75 partners, in `dense` 200, in the grain of `grain_2` 430, where every bead has a site at its own place. `grain_3` (645) and `grain_4` (860) are more than the lists can hold. They may stop, but only with a

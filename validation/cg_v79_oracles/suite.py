@@ -773,10 +773,14 @@ def fp64_ends(sys_, state, stop, why):
 
 
 def ends_early(folder, mode, codes):
-    """The stop of a run that isn't in STOPS, if the judge can look into its reason: the system has come apart, or both runs of the mode cut have ended by themselves."""
+    """The stop of a run that isn't in STOPS, if the judge can look into its reason: the system has come apart, or both runs of the mode cut have ended by themselves, or in a long run the pull groups are too far
+    apart. The last can happen to any system that is pulled and to one card only, since each has a path of its own after some hundred steps (pull_turns with V79.2 RC1 on a V100: step 4341; FP64 ends in the same step
+    from the last good state, and the run of V79.1 got as far as 0.96 of that distance). stopped() asks for all of this."""
     stop = gave_up(folder / mode) if any(codes) else None
     if stop and mode == "cut":
         return stop if codes == [1, 0, 1] and gave_up(folder / "cut/through") else None
+    if stop and mode == "later" and follow.PULL in stop.why:
+        return stop
     return stop if stop and codes in ([1], [0, 1]) and follow.APART in stop.why and mode in ("energies", "steps", "repeat", "restart", "silent", *WAYS) else None
 
 
@@ -809,16 +813,29 @@ def came_apart(name, kit, folder, mode, same, stop):
     return Result(f"{name} {mode}", f"stops after step {stop.last}, without a frame", out + unseen(case, folder, stop.last, room, apart, stopped=True))
 
 
+def reach_of(path, frame):
+    """How far apart the pull groups are in a frame, as shares of the distance at which GROMACS ends the run."""
+    s = judge.System(path)
+    judge.frame(s, frame)
+    return [k for p in s.step.extras for k in getattr(p, "reach", ())]
+
+
+def ends_before(state, ir):
+    """The steps of the frames that a run has to have written before it stops with this last good state. One of the very step of this state may be there or not: it needs forces that perhaps can't be calculated."""
+    return list(range(ir.init_step, state["step"], ir.out["nstxout"])) if state else []
+
+
 def stopped(name, kit, folder, mode, codes):
     """A run that has to stop (STOPS): for that reason and no other, with exit code 1, and with its last good state on the disk. FP64 goes on from this state and has to end within 10 steps of the program and
     for the same reason. A fixed step won't do: after some hundred steps each card has a path of its own (no_atom_reference on 25 December 2026: step 571 on one card, 2599 on another, and FP64 ends in the
     same two steps from their states). The state may be the one of the very step that can't be made, but then the limit was not passed one step earlier (follow.late).
     What the program wrote until then is judged as usual, and in none of these frames the pull groups may be too far apart already."""
-    d, (why, allowed), at = folder / mode, STOPS[name, mode], gave_up(folder / mode)
+    d, (why, allowed), at = folder / mode, STOPS.get((name, mode), FAR), gave_up(folder / mode)
     checks = [Check("stops for the reason that it has to", f"in step {at.step}: {at.why}; exit code {codes}, flags 0x{at.flags:x}" if at else f"no reason given, exit code {codes}", yes(at and why in at.why and codes == [1] and at.flags in allowed))]
     s = system(d, kit / "cases" / name / f"{MODES[mode]}.tpr")
     s.planned(pair_lists(d))
     fr = [f for f in files.read_trr(d / "run.trr") if f["x"] is not None] if (d / "run.trr").exists() else []
+    en = {int(e["step"]): e for e in files.read_edr(d / "run.edr")} if (d / "run.edr").exists() else {}
     end = last_good(d)
     over = follow.late(judge.System(kit / "cases" / name / f"{MODES[mode]}.tpr"), end) if end else ""
     checks.append(Check("last good state", f"step {end['step']}" + (f"; the run should have ended before: {over}" if over else "") if end else "none written", yes(end and not over)))
@@ -827,8 +844,11 @@ def stopped(name, kit, folder, mode, codes):
     if not fr:
         return Result(f"{name} {mode}", "stops", [*checks, Check("frames until then", "none", yes(False))])
     recs, reach = [], [0.0]
+    if (name, mode) not in STOPS:                                  # a run that should have gone on: nothing may be missing until then
+        n, want, got = s.t.ir.out["nstxout"], ends_before(end, s.t.ir), [f["step"] for f in fr]
+        checks.append(Check("all frames until then", f"{sum(k in want for k in got)} of {len(want)}, each {n} steps, and energies for {sum(k in en for k in want)}", yes(bool(want) and [k for k in got if k != end["step"]] == want and all(k in en for k in want))))
     for f in fr:
-        recs.append(judge.frame(s, f))
+        recs.append(judge.frame(s, f, energies=en.get(f["step"])))
         reach += [k for p in s.step.extras for k in getattr(p, "reach", ())]
     if len(reach) > 1:
         checks.append(Check("pull groups in the frames", f"at most {max(reach):.3f} of the distance at which GROMACS ends the run", {"distance": (max(reach), 1.0)}))
@@ -1367,7 +1387,7 @@ def judge_all(out, kit, names, part, verbose, like=None):
                     results.append((True, text, {**old, "text": text, "path_end": path_line(folder / m, "GMX5X_PATH_END "), "same_bits_as": Path(like).name}))
                     continue
                 try:
-                    r = came_apart(name, kit, folder, m, same.get(m), early) if early and m != "cut" else by_mode(name, kit, folder, m, same.get(m), expect)
+                    r = stopped(name, kit, folder, m, mine) if early and m == "later" else came_apart(name, kit, folder, m, same.get(m), early) if early and m != "cut" else by_mode(name, kit, folder, m, same.get(m), expect)
                 except (tpr.TprError, PhysicsError, judge.JudgeError, files.FileError) as err:
                     r = lost(name, m, f"runs, and the judge doesn't know this physics: {err}" if expect and isinstance(err, (tpr.TprError, PhysicsError)) else str(err))
                 except Exception as err:                           # one run that the judge can't take doesn't keep it from the others

@@ -191,15 +191,68 @@ STOPPED = (                                                        # what is wro
     ("a force in its files is wrong by 1 kJ/(mol nm)", lambda d: files.write_trr(d / "run.trr", [dict(f, f=f["f"] + np.float32(1) * (np.arange(len(f["f"])) == 7)[:, None]) for f in files.read_trr(d / "run.trr")]), 1))
 
 
-def stops(d, perfect, plants):
+def energies_of(do):
+    """Other records in run.edr."""
+    def change(d):
+        r = do([dict(k) for k in files.read_edr(d / "run.edr")])
+        files.write_edr(d / "run.edr", [k for k in r[0] if k not in ("step", "t")], r)
+    return change
+
+
+UNFORESEEN = (                                                     # what else is wrong with a long run that stops although its input could have been simulated to the end
+    ("a frame is missing", lambda d: files.write_trr(d / "run.trr", [f for i, f in enumerate(files.read_trr(d / "run.trr")) if i != 1]), 1),
+    ("its last two frames are missing", lambda d: files.write_trr(d / "run.trr", list(files.read_trr(d / "run.trr"))[:-2]), 1),
+    ("the energies of a frame are missing", energies_of(lambda r: r[:1] + r[2:]), 1), ("there are no energies", lambda d: (d / "run.edr").unlink(), 1),
+    ("an energy is wrong by 5 kJ/mol", energies_of(lambda r: r[:1] + [dict(r[1], Potential=r[1]["Potential"] + 5.0)] + r[2:]), 1))
+
+
+def unforeseen(d, perfect, plants):
+    """As stops, for an input that isn't in suite.STOPS: a pulled system that is too far apart on one card only (suite.ends_early). Then a frame or an energy may not be missing until then, either."""
+    for what, fits, r in stops(d, perfect, plants, "unforeseen", UNFORESEEN):
+        if not what.startswith("cut: "):
+            yield what, fits, r
+
+
+def shake_begins(d, perfect, plants):
+    """The first frame of a run whose constraints GROMACS's own SHAKE has made: as good as shake-tol. All later frames are LINCS's work and have to be as good as that. Frames 0 and 20, each by itself."""
+    s = judge.System(d / "run.tpr")
+    e, tol = Engine(s, None, 1), s.step.shake.tol
+    e.go(24)
+    book, l = {k["step"]: k for k in e.records}, s.step.lincs
+
+    def off(k, by):
+        """Frame k with one constraint longer by this share, of a molecule that has no other one if there is any."""
+        f, x = e.frames[k], e.frames[k]["x"].astype(float)
+        n = np.bincount(np.concatenate([l.i, l.j]), minlength=len(x))
+        c = int(np.argmin(n[l.i] + n[l.j]))
+        r = near(x[l.i[c]] - x[l.j[c]], np.asarray(f["box"], float))
+        x[l.i[c]] += r / np.linalg.norm(r) * (l.d[c] * (1 + by) - np.linalg.norm(r))
+        return dict(f, x=x.astype(np.float32))
+
+    def loose(k):
+        """Frame k with all lengths off by up to shake-tol, as SHAKE would leave them: no single one, but their rms is what the check of the later frames looks at."""
+        f, x, rng = e.frames[k], e.frames[k]["x"].astype(float), np.random.default_rng(5)
+        r = near(x[l.i] - x[l.j], np.asarray(f["box"], float))
+        np.add.at(x, l.i, r * rng.uniform(-tol, tol, len(r))[:, None])
+        return dict(f, x=x.astype(np.float32))
+    for what, fits, a, b in [("a perfect engine", True, e.frames[0], e.frames[20]), ("a length of the first frame that is off by 0.8 of shake-tol", True, off(0, 0.8 * tol), e.frames[20])] * perfect + [
+            ("a length of the first frame that is off by twice shake-tol", False, off(0, 2 * tol), e.frames[20]), ("the same, too short", False, off(0, -2 * tol), e.frames[20]),
+            ("a later frame whose lengths are only as good as shake-tol", False, e.frames[0], loose(20)), ("a length of the first frame that is off by 1 %", False, off(0, 0.01), e.frames[20])] * plants:
+        # only the lengths: what such a shift does to forces and energies is found by other checks, which would hide whether these ones work
+        t = judge.System(d / "run.tpr")
+        r = judge.verdict(t, [judge.frame(t, f, energies=book[f["step"]]) for f in (a, b)])
+        yield what, fits, suite.Result(f"{d.name} later", "", [c for c in r if c.name.startswith("constraints")])
+
+
+def stops(d, perfect, plants, called=None, wrong=()):
     """A run that can't come to its end: the engine pulls two molecules apart until they are too far apart, and writes what V79 writes then, with the last state 1 to 99 steps before the stop.
     Then the same with the state of the very step that can't be made, and with one that is three steps later. Yields (what, has to pass?, result) for these and for copies with an error."""
-    name, work = d.name, d / f"trial_stop_{perfect:d}{plants:d}"
+    name, work = called or d.name, d / f"trial_stop_{called or ''}{perfect:d}{plants:d}"
     shutil.rmtree(work, ignore_errors=True)
     try:
         for k in ("kit/cases", "good", "bad"):
             (work / k / name).mkdir(parents=True)
-        shutil.copyfile(d / "run.tpr", work / "kit/cases" / name / "later.tpr")
+        judge.tpr.edit(d / "run.tpr", work / "kit/cases" / name / "later.tpr", {"nstxout": 100})
         e = Engine(judge.System(d / "run.tpr"))
         e.step()
         while max(e.q.extras[0].reach) <= 1 and e.s < 1000:
@@ -207,6 +260,8 @@ def stops(d, perfect, plants):
         last, good = e.s - 1, work / "good" / name / "later"
         good.mkdir()
         files.write_trr(good / "run.trr", e.frames[:last:100])
+        files.write_edr(good / "run.edr", [k for k in e.records[0] if k not in ("step", "t")], [{k: v if k in ("step", "t") else float(np.float32(v)) for k, v in e.records[s].items()} for s in range(0, last, 100)])
+        early = max(k for k in range(0, last, 10) if last - k > 80 and max(np.ravel(suite.reach_of(d / "run.tpr", e.frames[k]))) < 0.98)          # a state that is good for many more steps
         files.write_trr(good / "run_stop.trr", [e.frames[last // 100 * 100]])
         (good / "out.txt").write_text(f"GMX5X_V79 STOP step={last // 100 * 100} failure_flags=0x4\nFatal error:\nThe run can't go on: a virtual site has no defined position, {follow.PULL}, or a FENE bond is\n"
                                       f"longer than it can be in step {last} (after step {last // 100 * 100})\n")
@@ -219,11 +274,15 @@ def stops(d, perfect, plants):
                 (d / "out.txt").write_text((good / "out.txt").read_text().replace(f"STOP step={last // 100 * 100} ", f"STOP step={k} ").replace(f"in step {last} (after step {last // 100 * 100})", f"in step {k} (after step {k})"))
             return do
         for what, fits, do, code in ([("a perfect engine", True, None, 1), ("a perfect engine, in the first step after its last state", True, at(last), 1)] if perfect else []) + \
-                ([(w, False, do, code) for w, do, code in (*STOPPED, ("it stops 3 steps too late, and its last state is the one of that step", at(last + 3), 1))] if plants else []):
+                ([(w, False, do, code) for w, do, code in (*STOPPED, *wrong, ("it stops 3 steps too late, and its last state is the one of that step", at(last + 3), 1),
+                                                   ("it stops though the pull groups are near enough", at(early), 1))] if plants else []):
             shutil.rmtree(work / "bad" / name / "later", ignore_errors=True)
             shutil.copytree(good, work / "bad" / name / "later")
             if do:
                 do(work / "bad" / name / "later")
+            if called and fits and not suite.ends_early(work / "bad" / name, "later", [code]):
+                yield what, fits, suite.Result(f"{name} later", "", [suite.Check("a stop that can be judged", "no", suite.yes(False))])
+                continue
             yield what, fits, suite.stopped(name, work / "kit", work / "bad" / name, "later", [code])
         # the same in the mode cut: the run that went through and the one that was killed on the way both end there (suite.both_stopped)
         shutil.copyfile(d / "run.tpr", work / "kit/cases" / name / "cut.tpr")
@@ -1327,7 +1386,7 @@ def main():
         print(f"{'ok  ' if right else 'BAD '} {name}: {title}: " + ("PASS" if ok else "ERROR" if ok is None else f"found by {len(fails)} checks: " + " | ".join(f[:110] for f in fails[:3])) + f" ({time.time() - t:.0f} s)", flush=True)
         if not right:
             print("     " + "\n     ".join(lines[-12:] if ok is None else lines), flush=True)
-    for k, (name, what_, tries) in enumerate((("pull_prints", "a run that has to stop", stops), ("far_ahead", "every kind of output at an interval of its own", own), ("far_ahead", "killed on the way", cuts),
+    for k, (name, what_, tries) in enumerate((("pull_prints", "a run that has to stop", stops), ("pull_prints", "a long run that stops on this card only", unforeseen), ("shaken", "a run that GROMACS's SHAKE begins", shake_begins), ("far_ahead", "every kind of output at an interval of its own", own), ("far_ahead", "killed on the way", cuts),
                               ("umbrella", "started again by the launcher", pulled), ("chains", "steps that were repeated", repeated), ("tug", "steps without output", unseen),
                               ("tug_bias", "steps without output", unseen), ("tug_sites", "steps without output", unseen), ("bias_stiff", "steps without output", unseen), ("neutral", "steps without output, by V78's loop", other_loop),
                               ("pr_semi", "killed on the way, other plans", others), ("pr_always", "the last step, from the last checkpoint", last), ("every_bath", "the last step, from the last checkpoint", last), ("pull_origin", "goes on from its checkpoint", goes_on), ("bias_card", "a system that comes apart", comes_apart),

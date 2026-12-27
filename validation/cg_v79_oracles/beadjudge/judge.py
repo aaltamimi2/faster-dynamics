@@ -608,7 +608,10 @@ def frame(sys_, fr, made=None, lists=None, edge_ulps=3.0, energies=None, ek=None
             back = np.linalg.inv(o["mu"]) if o.get("mu") is not None and q.p_step(s) else np.eye(3)
             partly = q.free.any(1) & ~q.free.all(1)                                      # LINCS knows nothing of frozen axes: those lengths go their own way, another one in every step
             keep = ~(sys_.sum(partly.astype(float)) > 0)[sys_.body][q.lincs.i]
-            if keep.any() and (s > q.r.init_step or not q.r.continuation):               # the first frame of a continuation is the input: another program has made those lengths
+            if s == q.r.init_step and q.shake and not q.r.continuation:                  # GROMACS's own SHAKE has made these lengths, in any program: as good as shake-tol, not as LINCS (measured as in shake.cpp)
+                h = np.linalg.norm(near(x[q.lincs.i] - x[q.lincs.j], L), axis=1) / q.lincs.d
+                rec["shaken"] = float((np.abs(h * h - 1) / 2 / (q.shake.tol + 3 * ux / q.lincs.d)).max())
+            elif keep.any() and (s > q.r.init_step or not q.r.continuation):               # the first frame of a continuation is the input: another program has made those lengths
                 rec["bonds"] = lengths(q.lincs, *relaxed(q, s, x, L, keep), {"x": o["x"] @ back, "L": rows(o["L"]) @ back}, keep)
         if not no_history(q, s, ek):
             rec["energy"] = judge_energies(sys_, o, r, energies, L, *sys_.limits(volume(L)))
@@ -1141,6 +1144,8 @@ def verdict(sys_, recs, cycle=10):
         ux = float(ulp(np.max(sys_.S["box"]) * 0.999))
         add("constraints", f"rms deviation {max(r['bonds'][0] for r in held):.1e}, of the same LINCS in FP64 {max(r['bonds'][1] for r in held):.1e}; largest difference {max(r['bonds'][2] for r in held):.1e}",
             most(r["bonds"][0] / (1.1 * r["bonds"][1] + 6 * ux / sys_.step.lincs.d.min()) for r in held))
+    if first := [r["shaken"] for r in recs if "shaken" in r]:
+        add("constraints of the first frame", f"made by GROMACS's SHAKE, off by up to {100 * max(first):.0f} % of what shake-tol allows", max(first))
     known = [r for r in recs if whole and not r["missing_history"]]
     if known:
         lam = [abs(e) for r in known for e in r["lambda_error"]]
