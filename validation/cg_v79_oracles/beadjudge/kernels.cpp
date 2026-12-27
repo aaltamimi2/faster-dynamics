@@ -316,7 +316,8 @@ int bead_pairs(int32_t n, const double* x, const double* box, const double* par,
             const bool      el = std::abs(r - s.rc) < edge, ec = std::abs(r - s.rq) < edge;
             if (el || ec)
             {
-                const double f = std::abs((el ? p.lj : 0.0) + (ec ? p.coul : 0.0)) * r;
+                // Whatever hangs on it: a program may decide for the two forces one by one, or end that of the charges somewhere else. Between two oxygens of water at 0.9 nm they are 0.031 and -0.026 kJ/mol/nm.
+                const double l = el ? p.lj : 0.0, c = ec ? p.coul : 0.0, f = std::max({ std::abs(l), std::abs(c), std::abs(l + c) }) * r;
                 ed[i] += f, ed[j] += f;
                 u.edgeE[0] += el ? std::abs(p.vlj) : 0.0, u.edgeE[1] += ec ? std::abs(p.vcoul) : 0.0;
                 ++u.edgePairs;
