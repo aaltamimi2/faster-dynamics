@@ -434,6 +434,7 @@ inline gmx5x::CouplingState aaStartCoupling(const AaSystem& s)
 struct AaFrame
 {
     int64_t            step = 0;
+    int                flags = 0; // that the kernels have raised up to this state, see AaEngine::stopOn()
     float              box[3] = {};
     AaTilt             tilt;
     std::vector<float> x, v, f; // [3 * atoms]; v and f only if asked for
@@ -734,6 +735,8 @@ public:
         if (nw) AA_V3_CHECK(cudaMemcpyAsync(h.order.p, W_.origIdx, nw * sizeof(int), cudaMemcpyDeviceToHost, stream_));
         pinned(h.box, sizeof(AaBoxState));
         AA_V3_CHECK(cudaMemcpyAsync(h.box.p, d_box_, sizeof(AaBoxState), cudaMemcpyDeviceToHost, stream_));
+        pinned(h.flags, sizeof(int));
+        AA_V3_CHECK(cudaMemcpyAsync(h.flags.p, &d_acc_->base.overflowFlags, sizeof(int), cudaMemcpyDeviceToHost, stream_));
         if (!h.done) AA_V3_CHECK(cudaEventCreateWithFlags(&h.done, cudaEventDisableTiming | cudaEventBlockingSync));
         AA_V3_CHECK(cudaEventRecord(h.done, stream_));
     }
@@ -749,7 +752,7 @@ public:
             const float4* q = static_cast<const float4*>(b.p);
             aaToInput(*sys_, q, q + ns, q + ns + nw, q + ns + 2 * nw, order, kind, out);
         };
-        f.step = h.step;
+        f.step = h.step, f.flags = *static_cast<const int*>(h.flags.p);
         const AaBoxState& b = *static_cast<const AaBoxState*>(h.box.p);
         f.box[0] = b.box.x, f.box[1] = b.box.y, f.box[2] = b.box.z, f.tilt = sys_->tilt;
         put(h.x, AaFrameKind::Positions, f.x);
@@ -913,7 +916,7 @@ public:
         owned_.clear();
         for (Slot& h : slots_)
         {
-            for (Pinned* b : { &h.x, &h.v, &h.fNb, &h.fPme, &h.order, &h.box })
+            for (Pinned* b : { &h.x, &h.v, &h.fNb, &h.fPme, &h.order, &h.box, &h.flags })
             {
                 if (b->p) cudaFreeHost(b->p);
             }
@@ -945,7 +948,7 @@ private:
     };
     struct Slot
     {
-        Pinned      x, v, fNb, fPme, order, box;
+        Pinned      x, v, fNb, fPme, order, box, flags;
         cudaEvent_t done = nullptr;
         int64_t     step = 0;
         bool        withV = false, withF = false;

@@ -760,9 +760,7 @@ private:
         a.type = t, a.element = type.element, a.site = type.site, a.name = w[4], a.residue = w[3];
         const bool letter = std::isalpha(static_cast<unsigned char>(w[2].back())); // insertion code
         a.residueNumber   = whole(letter ? w[2].substr(0, w[2].size() - 1) : w[2]);
-        if (w.size() > 8 && m.refused.empty()
-            && (typeOf(w[8]) != t || (w.size() > 9 ? value(w[9]) : types[size_t(typeOf(w[8]))].charge) != a.charge || (w.size() > 10 ? value(w[10]) : types[size_t(typeOf(w[8]))].mass) != a.mass))
-            m.refused = "perturbed atoms (state B)";
+        // The columns behind are state B, which doesn't matter without free energies
         m.raw.atoms.push_back(std::move(a));
         m.type.push_back(t);
     }

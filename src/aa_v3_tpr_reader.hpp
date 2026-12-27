@@ -165,7 +165,8 @@ inline Header readHeader(const std::vector<char>& file)
     return h;
 }
 
-// Parameters of one entry in the list of interaction types. State B is read too, any difference to A is refused.
+// Parameters of one entry in the list of interaction types: those of state A. State B is read over, here and in the atoms: without free energies, which are refused
+// below, stock takes state A, too.
 struct Param
 {
     int                   func = -1;
@@ -179,14 +180,13 @@ inline int currentFunc(int func, int version) // numbers of older files -> versi
     return func;
 }
 
-inline Param readParam(Bytes& b, int func, int version)
+inline Param readParam(Bytes& b, int func)
 {
     Param q;
     q.func           = func;
-    const auto same  = [&](double a, double other) { aaNeed(a == other, std::string("perturbed parameters (state B) of ") + funcName(func)); };
     const auto pairs = [&](int n) { // A values, then B values
         for (int k = 0; k < n; ++k) q.p[k] = b.real();
-        for (int k = 0; k < n; ++k) same(q.p[k], b.real());
+        for (int k = 0; k < n; ++k) b.real();
     };
     switch (func)
     {
@@ -205,7 +205,7 @@ inline Param readParam(Bytes& b, int func, int version)
         case fFourier: pairs(6); break;
         case fCmap:
             q.p[0] = b.integer();
-            if (const double other = b.integer(); version >= 140) same(q.p[0], other); // table of state B, only written since version 140
+            b.integer(); // table of state B, only filled in since version 140
             break;
         case fLj14: pairs(2); break;
         case fLjC14Q:
@@ -216,8 +216,10 @@ inline Param readParam(Bytes& b, int func, int version)
             break;
         case fPosRes:
         {
-            const auto xA = b.vec(), kA = b.vec(), xB = b.vec(), kB = b.vec();
-            for (int d = 0; d < 3; ++d) same(xA[d], xB[d]), same(kA[d], kB[d]), q.p[d] = kA[d];
+            b.vec(); // the place comes with the block of molecules
+            const auto k = b.vec();
+            b.vec(), b.vec();
+            for (int d = 0; d < 3; ++d) q.p[d] = k[d];
             break;
         }
         case fConstr:
@@ -299,7 +301,7 @@ inline void readTopology(Bytes& b, int version, RawSystem& s, Groups& g)
     s.fudgeQQ = b.real();
     std::vector<Param> param;
     param.reserve(func.size());
-    for (int f : func) param.push_back(readParam(b, currentFunc(f, version), version));
+    for (int f : func) param.push_back(readParam(b, currentFunc(f, version)));
     s.c6.resize(size_t(s.nTypes) * s.nTypes), s.c12.resize(s.c6.size());
     for (size_t k = 0; k < s.c6.size(); ++k)
     {
@@ -368,14 +370,13 @@ inline void readTopology(Bytes& b, int version, RawSystem& s, Groups& g)
         for (RawAtom& a : m.atoms)
         {
             a.mass = b.real(), a.charge = b.real();
-            const double massB = b.real(), chargeB = b.real();
+            b.real(), b.real(); // mass and charge in state B
             a.type           = b.get<uint16_t>();
-            const int typeB  = b.get<uint16_t>();
+            b.get<uint16_t>(); // type in state B
             const int kind   = b.integer(); // 0 atom, 1 nucleus, 2 shell, 3 bond, 4 virtual site
             a.residueNumber  = b.integer(); // index of the residue, its number follows below
             a.element        = std::max(0, b.integer());
             aaNeed(kind == 0 || kind == 4, "molecule " + m.name + " has shells or bond particles");
-            aaNeed(massB == a.mass && chargeB == a.charge && typeB == a.type, "molecule " + m.name + " has perturbed atoms (state B)");
             a.site = kind == 4;
             if (a.type >= s.nTypes) b.broken("atom type in " + m.name);
         }
@@ -418,12 +419,7 @@ inline void readTopology(Bytes& b, int version, RawSystem& s, Groups& g)
         if (k.molecule < 0 || size_t(k.molecule) >= s.molecules.size() || k.count < 0 || size_t(atoms) != s.molecules[k.molecule].atoms.size()) b.broken("block of molecules");
         k.posresX.resize(b.count(12));
         for (auto& x : k.posresX) x = b.vec();
-        const int nB = b.count(12);
-        for (int n = 0; n < nB; ++n)
-        {
-            const auto xB = b.vec();
-            aaNeed(size_t(n) < k.posresX.size() && xB == k.posresX[n], "position restraints with a state B");
-        }
+        for (int n = b.count(12); n > 0; --n) b.vec(); // places in state B
     }
     const int nAtoms = b.integer();
     if (nAtoms != s.atoms()) b.broken("number of atoms of the topology");
@@ -563,7 +559,7 @@ inline void readRun(Bytes& b, int version, const Groups& g, RawRun& r)
     const int reference  = b.integer(); // of position restraints: 0 fixed, 1 all scaled, 2 centre of mass scaled
     const int references = version >= 135 ? b.count(12) : 1;
     for (int k = 0; k < references; ++k) r.posresCom.push_back(b.vec());
-    for (int k = 0; k < references; ++k) b.vec(); // of state B, whose references are the same
+    for (int k = 0; k < references; ++k) b.vec(); // of state B
     if (reference != 2) r.posresCom.clear();
     b.real(); // shake-tol
     need(b.integer() == 0, "free energy perturbation");

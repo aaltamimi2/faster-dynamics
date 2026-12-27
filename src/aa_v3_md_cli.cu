@@ -1,14 +1,15 @@
 // AA-v3: the program (ORION). Runs a GROMACS run input file, or the files that gmx grompp makes one from, on one GPU. Options and files are those of
 // gmx mdrun and gmx grompp where they have them.
 #include "aa_trr_io.hpp"
+#include "aa_v3_command_line.hpp"
 #include "aa_v3_files.hpp"
 #include "aa_v3_parts.cuh"
-#include "aa_v3_topology_loader.hpp"
 #include "aa_xtc_io.hpp"
 
 #include <chrono>
 #include <csignal>
 #include <cstdarg>
+#include <ctime>
 #include <future>
 #include <memory>
 
@@ -20,6 +21,7 @@ static const char* const kUsage =
     "\n"
     "  aa_v3_md -s topol.tpr -deffnm md [-cpi] [-maxh 24]\n"
     "  aa_v3_md -f md.mdp -c conf.gro -p topol.top [-n index.ndx] [-r restraint.gro] -deffnm md ...\n"
+    "  aa_v3_md mdrun -deffnm md -cpi ...      the options of gmx mdrun, and files with the names that they have there\n"
     "\n"
     "  -s FILE        run input file from gmx grompp, GROMACS 2020 to 2026 [topol.tpr]\n"
     "  -f -c -p -n -r the files that gmx grompp reads, instead of -s. Force fields: $GMXLIB and $GMXDATA/top\n"
@@ -35,67 +37,8 @@ static const char* const kUsage =
     "  -keepplan      never plan the pair lists anew when the box has changed (for tests)\n"
     "  -listroom X    times the planned room for the pair lists. A list that is full gets more by itself (for tests)\n"
     "\n"
-    "Exit code 0: the run is complete. 99: it stopped at a checkpoint because of a signal or -maxh and goes on with -cpi. 1: error.\n";
-
-struct Options
-{
-    std::string tpr, name = "md", cpi;
-    TopInput    files; // instead of tpr
-    double      cptMinutes = 15.0, maxHours = 0.0;
-    int64_t     nsteps = -1;
-    int         nPme = 0;
-    bool        resetHalfway = false, graphs = true, keepPlan = false;
-    float       room = 1.0f; // AaEngine::listRoom
-    double      shrink = 0.0; // AaEngine::shrink
-    std::string why; // a second attempt: what happened to the first
-};
-
-static Options parse(int argc, char** argv)
-{
-    Options    o;
-    bool       goOn = false;
-    const auto number = [](const std::string& key, const std::string& text) {
-        size_t       used = 0;
-        const double v    = std::stod(text, &used);
-        if (used != text.size() || !(v >= 0.0)) throw std::runtime_error(key + " needs a number that isn't negative, not " + text);
-        return v;
-    };
-    for (int k = 1; k < argc; ++k)
-    {
-        const std::string key  = argv[k];
-        const bool        more = k + 1 < argc && argv[k + 1][0] != '-';
-        const auto        next = [&]() -> std::string {
-            if (!more) throw std::runtime_error(key + " needs a value");
-            return argv[++k];
-        };
-        if (key == "-s") o.tpr = next();
-        else if (key == "-f") o.files.mdp = next();
-        else if (key == "-c") o.files.gro = next();
-        else if (key == "-p") o.files.top = next();
-        else if (key == "-n") o.files.ndx = next();
-        else if (key == "-r") o.files.restraint = next();
-        else if (key == "-deffnm") o.name = next();
-        else if (key == "-cpi") goOn = true, o.cpi = more ? next() : "";
-        else if (key == "-cpt") o.cptMinutes = number(key, next());
-        else if (key == "-maxh") o.maxHours = number(key, next());
-        else if (key == "-nsteps") o.nsteps = int64_t(number(key, next()));
-        else if (key == "-npme") o.nPme = int(number(key, next()));
-        else if (key == "-resethway") o.resetHalfway = true;
-        else if (key == "-nograph") o.graphs = false;
-        else if (key == "-keepplan") o.keepPlan = true;
-        else if (key == "-listroom") o.room = float(number(key, next()));
-        else throw std::runtime_error("unknown option " + key + "; -h lists them all");
-    }
-    if (goOn && o.cpi.empty()) o.cpi = o.name + ".aacpt";
-    const TopInput& f = o.files;
-    if (!(f.mdp + f.gro + f.top + f.ndx + f.restraint).empty())
-    {
-        if (!o.tpr.empty()) throw std::runtime_error("either -s, or -f, -c and -p");
-        if (f.mdp.empty() || f.gro.empty() || f.top.empty()) throw std::runtime_error("-f, -c and -p belong together");
-    }
-    else if (o.tpr.empty()) o.tpr = "topol.tpr";
-    return o;
-}
+    "Exit code 0: the run is complete. 99: it stopped at a checkpoint because of a signal or -maxh and goes on with -cpi (0 for -maxh after the word mdrun, as in\n"
+    "GROMACS). 1: error. GMX5X_REFUSE_EXIT=N: N instead of 1 if this program can't run the input and has written nothing, so that a launcher can start GROMACS.\n";
 
 static volatile std::sig_atomic_t g_stop = 0;
 
@@ -133,8 +76,8 @@ class Trajectories
 {
 public:
     // `picked`: the atoms that the .xtc holds, empty for all
-    Trajectories(AaMd& md, const AaSystem& s, const std::vector<int32_t>& picked, const std::string& name, bool append) :
-        md_(md), s_(s), picked_(picked), xtcPath_(name + ".xtc"), trrPath_(name + ".trr"), atoms_(int(s.inputAtom.size()))
+    Trajectories(AaMd& md, const AaSystem& s, const std::vector<int32_t>& picked, const AaOptions& o, bool append) :
+        md_(md), s_(s), picked_(picked), xtcPath_(o.xtc), trrPath_(o.trr), atoms_(int(s.inputAtom.size()))
     {
         if (s.run.nstxoutCompressed > 0)
             xtc_ = std::make_unique<AaXtcWriter>(xtcPath_, picked_.empty() ? atoms_ : int(picked_.size()), s.run.xtcPrecision, append && aaLength(xtcPath_) >= 0);
@@ -155,6 +98,7 @@ public:
         wait(); // for the frame before this one
         job_ = std::async(std::launch::async, [=] {
             const AaFrame a = md_.frame(slot);
+            md_.stopOn(a.flags); // nothing of a broken state gets into the files, and wait() throws this where the run can go on with new lists
             const double  t = s_.run.initTime + double(step) * s_.run.dt;
             if (c)
             {
@@ -202,47 +146,78 @@ static int64_t syncedLength(const std::string& path)
 static const Clock::time_point g_started = Clock::now(); // -maxh counts from here
 static int64_t                 g_saved   = -1;           // step of the last checkpoint that this process wrote
 
-static int simulate(Options o)
+// The input is read before the first file is written. What this program can't run is refused here, and GROMACS may be able to
+template<class F>
+static auto input(F&& read) -> decltype(read())
+{
+    try
+    {
+        return read();
+    }
+    catch (const AaRefused&)
+    {
+        throw;
+    }
+    catch (const std::runtime_error& e)
+    {
+        throw AaRefused(e.what());
+    }
+}
+// GROMACS's checkpoints have the same ending as this program's after the word mdrun
+static bool ownCheckpoint(const std::string& path)
+{
+    const detail::CheckpointHead own{};
+    char                         magic[sizeof(own.magic)] = {};
+    return std::ifstream(path, std::ios::binary).read(magic, sizeof(magic)) && std::equal(magic, magic + sizeof(magic), own.magic);
+}
+
+static int simulate(AaOptions& o)
 {
     const Clock::time_point started = Clock::now();
     const bool              resuming = !o.cpi.empty() && aaLength(o.cpi) >= 0;
+    if (resuming && o.likeMdrun && !ownCheckpoint(o.cpi)) throw AaRefused(o.cpi + " isn't from this program");
     if (resuming) o.files.ldSeed = aaCheckpointSeed(o.cpi);
     std::vector<std::string> notes;
-    const RawSystem          raw = o.tpr.empty() ? top::read(o.files, notes) : tpr::read(o.tpr);
-    AaSystem                 s   = aaBuildSystem(raw);
+    if (!o.tpr.empty() && aaLength(o.tpr) < 0) throw std::runtime_error("can't open " + o.tpr);
+    const RawSystem raw = input([&] { return o.tpr.empty() ? top::read(o.files, notes) : tpr::read(o.tpr); });
+    AaSystem        s   = input([&] { return aaBuildSystem(raw); });
     s.notes.insert(s.notes.begin(), notes.begin(), notes.end());
+    s.notes.insert(s.notes.end(), o.notes.begin(), o.notes.end());
     if (!o.why.empty()) s.notes.insert(s.notes.begin(), o.why);
     if (o.nsteps >= 0) s.run.nsteps = o.nsteps;
     if (o.nPme > 0) s.run.nPme = o.nPme;
 
-    const checkpoint::WriterLock lock(o.name + ".lock");
-    const std::string            cpo = o.name + ".aacpt", gro = o.name + ".gro", edrPath = o.name + ".edr";
+    const checkpoint::WriterLock lock(o.lock);
+    const std::string &          cpo = o.cpt, &gro = o.gro, &edrPath = o.edr;
     const checkpoint::Digest     signature = aaSignature(s);
-    const int64_t                last = s.run.initStep + s.run.nsteps;
     AaCheckpoint                 from;
     if (resuming)
     {
         from = aaReadCheckpoint(o.cpi, signature, s.inputAtom.size());
+        if (o.last < 0) o.last = o.likeMdrun && o.nsteps >= 0 ? from.step + o.nsteps : s.run.initStep + s.run.nsteps;
+        const int64_t last = o.last;
         if (from.step > last) throw std::runtime_error("the checkpoint is at step " + std::to_string(from.step) + ", behind the last step " + std::to_string(last));
-        if (from.step == last && aaLength(gro) >= 0)
+        if (from.step == last && (!o.confout || aaLength(gro) >= 0))
         {
             std::printf("The run is complete (step %lld), nothing to do.\n", static_cast<long long>(last));
             return 0;
         }
         aaFromInput(from.x, from.v, s);
         s.box = makeAaBoxState(from.box[0], from.box[1], from.box[2]);
-        aaCutBack(o.name + ".xtc", from.length[0]), aaCutBack(o.name + ".trr", from.length[1]), aaCutBack(edrPath, from.length[2]);
-        aaBackUp(gro);
+        aaCutBack(o.xtc, from.length[0]), aaCutBack(o.trr, from.length[1]), aaCutBack(edrPath, from.length[2]);
+        if (o.confout) aaBackUp(gro);
     }
     else
     {
         if (o.why.empty()) // else they are from the attempt before this one
-            for (const char* e : { ".xtc", ".trr", ".edr", ".gro", ".log", ".aacpt" }) aaBackUp(o.name + e);
+            for (const std::string* f : { &o.xtc, &o.trr, &o.edr, &o.log, &o.cpt, &o.gro })
+                if (f != &o.gro || o.confout) aaBackUp(*f);
         if (!s.run.continuation) aaPrepareStart(s);
+        o.last = s.run.initStep + s.run.nsteps;
     }
-    const int64_t first = resuming ? from.step : s.run.initStep;
+    const int64_t first = resuming ? from.step : s.run.initStep, last = o.last;
 
-    Log          log(o.name + ".log", resuming);
+    Log          log(o.log, resuming);
     const AaCard card = aaThisCard();
     AaMd         md;
     md.capture   = o.graphs;
@@ -275,7 +250,7 @@ static int simulate(Options o)
         log("%12s %12s %16s %14s %16s %10s %12s %12s\n", "step", "time/ps", "potential", "kinetic", "conserved", "T/K", "p/bar", "density");
     }
 
-    Trajectories files(md, s, raw.run.xtcAtoms, o.name, resuming);
+    Trajectories files(md, s, raw.run.xtcAtoms, o, resuming);
     AaEnergyFile edr(edrPath, aaEnergyTerms(s, raw.run.tcNames), s.run.dt, resuming);
     const double mass     = aaTotalMass(s);
     int          warnings = 0, earlier = 0, pending = 0; // LINCS warnings since the last plan and before it; records to fetch
@@ -336,6 +311,7 @@ static int simulate(Options o)
     };
 
     Clock::time_point timer = Clock::now(), saved = timer, looked = timer;
+    std::clock_t      ticks = std::clock();
     double            wait  = std::min(1.0, o.cptMinutes); // minutes to the first checkpoint
     int64_t           timed = first;
     bool              reset = !o.resetHalfway, early = false;
@@ -360,7 +336,7 @@ static int simulate(Options o)
         if (!reset && step - first >= (last - first) / 2)
         {
             AA_V3_CHECK(cudaStreamSynchronize(md.stream()));
-            timer = Clock::now(), timed = step, reset = true;
+            timer = Clock::now(), ticks = std::clock(), timed = step, reset = true;
         }
     }
     if (!early) energies();
@@ -373,20 +349,35 @@ static int simulate(Options o)
     count();
     log("pair lists: %lld rebuilds and %lld prunes in these %lld steps\n", static_cast<long long>(rebuilds), static_cast<long long>(prunes),
         static_cast<long long>((early ? md.coupling().currentStep : last + 1) - first));
+    // The last lines of gmx mdrun, also when a run is stopped: scripts look for them
+    const auto finished = [&] {
+        if (!o.likeMdrun) return;
+        const double wall = std::max(seconds, 1e-9), core = double(std::clock() - ticks) / CLOCKS_PER_SEC, ns = 1e-3 * s.run.dt * double(std::max<int64_t>(done, 1));
+        log("\n%12s %12s %12s %10s\n%12s %12.3f %12.3f %10.1f\n", "", "Core t (s)", "Wall t (s)", "(%)", "Time:", core, wall, 100.0 * core / wall);
+        log("%12s %12s %12s\n%12s %12.3f %12.3f\n", "", "(ns/day)", "(hour/ns)", "Performance:", 86400.0 * ns / wall, wall / 3600.0 / ns);
+        const std::time_t now = std::time(nullptr);
+        log("Finished mdrun on rank 0 %s\n", std::ctime(&now));
+    };
     if (early)
     {
         log("Stopped in front of step %lld. Go on with -cpi.\n", static_cast<long long>(md.coupling().currentStep));
-        return 99;
+        finished();
+        return o.likeMdrun && !g_stop ? 0 : 99;
     }
-    aaMakeWhole(s, final.box, final.x);
-    aaWriteGro(gro, raw, final);
+    if (o.confout)
+    {
+        aaMakeWhole(s, final.box, final.x);
+        aaWriteGro(gro, raw, final);
+    }
     log("Complete.\n");
+    finished();
     return 0;
 }
 
 int main(int argc, char** argv)
 {
-    if (argc > 1 && (std::string(argv[1]) == "-h" || std::string(argv[1]) == "--help"))
+    const std::string help = argc > 1 ? argv[argc > 2 && std::string(argv[1]) == "mdrun" ? 2 : 1] : "";
+    if (help == "-h" || help == "--help")
     {
         std::fputs(kUsage, stdout);
         return 0;
@@ -395,7 +386,7 @@ int main(int argc, char** argv)
     try
     {
         int64_t before = -1; // the checkpoint that the last attempt started from
-        for (Options o = parse(argc, argv);;)
+        for (AaOptions o = aaOptions(argc, argv);;)
         {
             try
             {
@@ -410,11 +401,16 @@ int main(int argc, char** argv)
                 if (g_saved <= before && (smaller ? e.smallBox || (o.shrink = std::max(0.03, 2.0 * o.shrink)) > 0.13 : (o.room *= 1.5f) > 3.5f)) throw; // no new checkpoint
                 before     = g_saved;
                 o.keepPlan = false; // the box has to be followed now
-                if (g_saved >= 0) o.cpi = o.name + ".aacpt";
+                if (g_saved >= 0) o.cpi = o.cpt;
                 o.why = std::string(e.what()) + (o.cpi.empty() ? smaller ? ". Beginning again with lists for a smaller box." : ". Beginning again with larger pair lists."
                                                                  : ". Going on from the last checkpoint with new pair lists.");
             }
         }
+    }
+    catch (const AaRefused& e)
+    {
+        std::fprintf(stderr, "AA-v3 can't run this: %s\n", e.what());
+        return aaRefuseExit();
     }
     catch (const std::exception& e)
     {

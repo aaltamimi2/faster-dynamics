@@ -70,7 +70,7 @@ CASES = {  # name: (system, changes)
     "water-opc": ("opc", {**SHIFT, "DispCorr": "EnerPres"}),
     "water-tip4p-2005": ("tip4p2005", {**SHIFT, "DispCorr": "EnerPres"}),
     "no-water": ("dry", SHIFT),
-    # boxes that lean over; tilted.sh in .work/aa_v3/orion/ref makes the systems
+    # boxes that lean over; prep_tilted.sh in .work/aa_v3/orion/ref makes the systems
     "dodecahedron": ("dode", CUBE),
     "dodecahedron-all": ("dode", {**CUBE, "define": "-DPOSRES", "refcoord-scaling": "all", **PRESS}),
     "octahedron": ("octa", {**CUBE, **SHIFT, "DispCorr": "EnerPres"}),

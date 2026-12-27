@@ -10,6 +10,7 @@ aa_v3_program_test.py PROGRAM SYSTEMS PARITY OUT [CASE ...]
   squeezed  a box that loses about 3 % of its edges under 5000 bar: the program plans new lists on its way, and the trajectory stays the one of a run without them
   overflow  the same under 20,000 bar and without new plans, until the box is too small for its lists: the run goes on from its last checkpoint and gets to the end
   small     boxes that get smaller faster than their lists can be planned anew: the next attempt gets more room, or the message says why there is none
+  broken    a water that lies on another one: the message says what is wrong, and no broken frame is in the files
   crowded   pair lists with half the room they need: the program gives them more by itself, and the trajectory stays the one of a run with the usual room
   charmm_gui  the seven runs of a membrane from CHARMM-GUI (6.1 to 6.6 and 7), 20 steps each, every one from the .gro of the one before and only from text files
 """
@@ -19,6 +20,8 @@ import struct
 import subprocess
 import sys
 from pathlib import Path
+
+import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import aa_v3_stock_parity as parity  # noqa: E402
@@ -159,6 +162,28 @@ def small(new):
     return bad
 
 
+def broken(new):
+    c, bad = new("opc", "water-opc"), []
+    mdp = settings(c.of / "text.mdp", c.out / "broken.mdp", nstxout=1, nstvout=1, nstfout=0, nstenergy=100, nstlog=100, nstcalcenergy=100, gen_vel="no")
+    mdp.write_text(mdp.read_text() + "nstxout-compressed = 1\n")
+    lines = (c.of / "st.gro").read_text().splitlines()
+    for k in range(4):  # the last water gets the places of the first one, each atom 0.001 nm away
+        a, b = lines[2 + k], len(lines) - 5 + k
+        lines[b] = lines[b][:20] + f"{float(a[20:28]) + 0.001:8.3f}" + a[28:]
+    (c.out / "st.gro").write_text("\n".join(lines) + "\n")
+    c.of = c.out
+    code, text = c.run(mdp, "hit", "-nsteps", 40)
+    said, frames = text.strip().splitlines()[-1], oracle.read_trr(c.out / "hit.trr")
+    steps = [int(f["step"]) for f in frames]
+    wild = [n for n, f in zip(steps, frames) if not all(np.isfinite(f[k]).all() and np.abs(f[k]).max() < 1e4 for k in "xv")]
+    print(f"  broken: exit {code}, frames of the steps {steps} in the .trr; {said[:200]}")
+    if code != 1 or "is not finite" not in said:
+        bad.append(f"exit {code}, and the message doesn't name the reason")
+    if steps != [0] or wild:
+        bad.append(f"the .trr should have the start and nothing else; broken are the frames of the steps {wild}")
+    return bad
+
+
 def crowded(new):
     c, bad = new("c27", "charmm"), []
     usual, tight = (c.run(c.of / "text.mdp", name, "-nsteps", 12, *more)[0] for name, more in (("usual", ()), ("tight", ("-listroom", 0.4))))
@@ -257,7 +282,7 @@ def charmm_gui(new):
         if code:
             return bad + [f"{name}: exit {code}: {said.splitlines()[-1]}"]
         terms = open(c.out / f"{name}.edr", "rb").read()
-        if ((b"Position Rest." in terms), (b"Dih. Rest." in terms)) != (bool(bb), bool(dihedral)):  # restraints without a force constant are left out
+        if ((b"Position Rest." in terms), (b"Dih. Rest." in terms)) != (bb is not None,) * 2:  # both columns are there as long as the input has such restraints, also with force constants of 0
             bad.append(f"{name}: wrong terms in the .edr")
         boxes = [[float(f["box"][d][d]) for d in range(3)] for f in oracle.read_trr(c.out / f"{name}.trr")]
         if (boxes[0] != boxes[-1]) != npt or boxes[-1][0] != boxes[-1][1]:
@@ -275,7 +300,7 @@ def charmm_gui(new):
 
 def main():
     program, systems, results, out = (Path(a).resolve() for a in sys.argv[1:5])
-    cases = {f.__name__: f for f in (seed, backups, records, squeezed, overflow, small, crowded, charmm_gui)}
+    cases = {f.__name__: f for f in (seed, backups, records, squeezed, overflow, small, broken, crowded, charmm_gui)}
     failed = 0
     for name in sys.argv[5:] or cases:
         bad = cases[name](lambda system, of: Case(program, systems, results, out / name, system, of))

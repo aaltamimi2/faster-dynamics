@@ -480,7 +480,7 @@ inline AaSystem aaBuildSystem(const RawSystem& raw)
                 s.posres.push_back(p);
             }
             for (const RawTerm& t : m[Term::DihRes])
-                if (t.p[2] != 0.0) s.dihres.push_back({ at + t.atom[0], at + t.atom[1], at + t.atom[2], at + t.atom[3], f(t.p[0] * rad), f(t.p[1] * rad), f(t.p[2]) });
+                s.dihres.push_back({ at + t.atom[0], at + t.atom[1], at + t.atom[2], at + t.atom[3], f(t.p[0] * rad), f(t.p[1] * rad), f(t.p[2]) });
         }
     }
     aaNeed(s.exclAtom.size() < size_t(std::numeric_limits<int32_t>::max()), "too many exclusions");
