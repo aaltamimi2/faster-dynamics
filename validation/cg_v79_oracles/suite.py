@@ -1207,7 +1207,7 @@ def last_words(d):
 def refusals_in(d):
     """What a run said when it refused its input, each message in one line: mdrun breaks them into lines."""
     text = (d / "out.txt").read_text(errors="replace") if (d / "out.txt").exists() else ""
-    return [" ".join(text[m.start():].split("For more information")[0].split("\n\n")[0].split()) for m in re.finditer(r"(?mi)^.*refus", text)]
+    return [" ".join(text[m.start():].split("For more information")[0].split("\n\n")[0].split()) for m in re.finditer(r"(?mi)^.*refus.*$", text) if "refus" in re.sub(r"\S*/\S*", "", m[0]).lower()]      # not in the name of a file
 
 
 def written(d):
@@ -1219,14 +1219,14 @@ MINIMIZERS = ("steep",)      # refused by orion_v79_md; gmx mdrun hands them to 
 
 
 def refusal(out, name):
-    """An input that must be refused: an exit code other than 0, the reason, no trajectory and no checkpoint."""
+    """An input that must be refused: an exit code other than 0, the reason in a line of the engine, no trajectory and no checkpoint. If GROMACS breaks off by itself, nobody knows what the engine would have done."""
     d = out / "refused" / name
     line = [w for w in (out / "runs.txt").read_text().split("\n") if w.startswith(f"refused {name} exit ")]
     if not line or not (d / "out.txt").exists():
         return False, f"refused {name}: FAIL no such run", {"exit_code": None, "reason": "", "files_written": 0}
     code = int(line[-1].split(" exit ")[1].split()[0])
     left = written(d)
-    said = refusals_in(d) or [w.strip() for w in (d / "out.txt").read_text(errors="replace").split("\n") if "refus" in w.lower() or "GMX5X" in w or "V79" in w]
+    said = [w for w in refusals_in(d) or [w.strip() for w in (d / "out.txt").read_text(errors="replace").split("\n")] if re.search(r"\bGMX5X_", w)]
     crash = code in CRASH
     ok = code != 0 and not crash and not left and bool(said)
     return ok, f"refused {name}: {'PASS' if ok else 'FAIL'} exit {code}, {'files ' + ' '.join(left) if left else 'no files'}, says: {said[-1][:200] if said else 'nothing that names the reason'}", {

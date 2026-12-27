@@ -56,7 +56,7 @@ REFUSED = {
     "cross-bond": ("chains", {}, line("angles", 1, 2, 3, 3, 0.42, 0.43, 80.0)),
     "cross-angle": ("chains", {}, line("angles", 1, 2, 3, 4, 0.42, 0.43, 0.7, 80.0)),
     "quartic-angle": ("chains", {}, line("angles", 1, 2, 3, 6, 118.0, 1.0, 1.0, 1.0, 1.0, 1.0)),
-    "distance-restraint": ("chains", {"disre": "simple", "disre-fc": 500}, line("distance_restraints", 1, 5, 1, 0, 1, 0.5, 0.8, 1.2, 1.0)),
+    "distance-restraint": ("groups", {"disre": "simple", "disre-fc": 500}, line("distance_restraints", 1, 5, 1, 0, 1, 0.5, 0.8, 1.2, 1.0, molecule="SLAB_1")),       # in a molecule of which there is one: with more GROMACS itself stops
     "angle-restraint": ("chains", {}, line("angle_restraints", 1, 2, 3, 4, 1, 60.0, 50.0, 1)),
     "pull-start": ("pull_origin", {"pull-coord3-start": "yes"}, None),                       # grompp writes a wrong reference (STOCK_FACTS.md, 20)
     "shake-two-triangles": ("chains", {"constraint-algorithm": "shake"}, line("constraints", "1 2 1 0.4\n2 3 1 0.4\n1 3 1 0.4\n2 4 1 0.4\n3 4 1 0.4")),      # solved with LINCS since V79.2 (system shaken), but not this

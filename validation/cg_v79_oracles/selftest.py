@@ -1204,6 +1204,23 @@ def asked(have, work):
         shutil.rmtree(work)
 
 
+def turned_away(work):
+    """Runs with an input that has to be refused: which ones does suite.refusal() take for a refusal? Yields (what is wrong or None, taken?, text)."""
+    reason, path = "GMX5X_START_REFUSED before any output: interaction: molecule A has Morse bonds (3)\n", "Reading file /kit/refused/one.tpr, VERSION 2028.0-dev (single precision)\n"
+    for wrong, code, said, left in ((None, 1, path + "Fatal error:\n" + reason, ()), ("GROMACS itself breaks off, and only the name of the file says refused", 1, path + "Fatal error:\nToo few atoms in the group\n", ()),
+                                    ("no reason", 1, path, ()), ("it has run", 0, path + reason, ()), ("a crash", 139, path + reason, ()), ("a trajectory is there", 1, path + reason, ("run.trr",))):
+        d = Path(work) / "trial_refused"
+        shutil.rmtree(d, ignore_errors=True)
+        (d / "refused/one").mkdir(parents=True)
+        for k in left:
+            (d / "refused/one" / k).write_bytes(b"x")
+        (d / "refused/one/out.txt").write_text(said)
+        (d / "runs.txt").write_text(f"refused one exit {code} files\n")
+        ok, text = suite.refusal(d, "one")[:2]
+        shutil.rmtree(d)
+        yield wrong, ok, text
+
+
 def looked_up(d):
     """diagnose.py on a run with one wrong force and with new plans on the way: does it name the step, the bead and the plans?"""
     d = d.resolve()                                                 # diagnose.py runs in another folder
@@ -1310,6 +1327,10 @@ def main():
             right, text = asked(have, Path(a[0]))
             good, bad = good + right, bad + (not right)
             print(f"{'ok  ' if right else 'BAD '} random switches for a system, and for no other: " + ("PASS" if right else text), flush=True)
+            for wrong, fine, text in turned_away(a[0]):
+                right = fine == (wrong is None)
+                good, bad = good + right, bad + (not right)
+                print(f"{'ok  ' if right else 'BAD '} an input that has to be refused: {wrong or 'refused with a reason'}: " + ("PASS" if fine else f"found: {text}"), flush=True)
             right, text = looked_up(have["plain"])
             good, bad = good + right, bad + (not right)
             print(f"{'ok  ' if right else 'BAD '} diagnose.py names the step and the bead of a wrong force: " + ("PASS" if right else text), flush=True)
