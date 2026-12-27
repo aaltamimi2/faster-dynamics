@@ -1207,7 +1207,7 @@ def asked(have, work):
 def turned_away(work):
     """Runs with an input that has to be refused: which ones does suite.refusal() take for a refusal? Yields (what is wrong or None, taken?, text)."""
     reason, path = "GMX5X_START_REFUSED before any output: interaction: molecule A has Morse bonds (3)\n", "Reading file /kit/refused/one.tpr, VERSION 2028.0-dev (single precision)\n"
-    for wrong, code, said, left in ((None, 1, path + "Fatal error:\n" + reason, ()), ("GROMACS itself breaks off, and only the name of the file says refused", 1, path + "Fatal error:\nToo few atoms in the group\n", ()),
+    for wrong, code, said, left in ((None, 1, path + "Fatal error:\n" + reason, ()), (None, 3, "refused: integrator: the integrator has to be md\n", ()), ("GROMACS itself breaks off, and only the name of the file says refused", 1, path + "Fatal error:\nToo few atoms in the group\n", ()),
                                     ("no reason", 1, path, ()), ("it has run", 0, path + reason, ()), ("a crash", 139, path + reason, ()), ("a trajectory is there", 1, path + reason, ("run.trr",))):
         d = Path(work) / "trial_refused"
         shutil.rmtree(d, ignore_errors=True)

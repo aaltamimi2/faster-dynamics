@@ -1226,7 +1226,7 @@ def refusal(out, name):
         return False, f"refused {name}: FAIL no such run", {"exit_code": None, "reason": "", "files_written": 0}
     code = int(line[-1].split(" exit ")[1].split()[0])
     left = written(d)
-    said = [w for w in refusals_in(d) or [w.strip() for w in (d / "out.txt").read_text(errors="replace").split("\n")] if re.search(r"\bGMX5X_", w)]
+    said = [w for w in refusals_in(d) or [w.strip() for w in (d / "out.txt").read_text(errors="replace").split("\n")] if re.search(r"\bGMX5X_|^refused: ", w)]                 # mdrun; orion_v79_md
     crash = code in CRASH
     ok = code != 0 and not crash and not left and bool(said)
     return ok, f"refused {name}: {'PASS' if ok else 'FAIL'} exit {code}, {'files ' + ' '.join(left) if left else 'no files'}, says: {said[-1][:200] if said else 'nothing that names the reason'}", {
