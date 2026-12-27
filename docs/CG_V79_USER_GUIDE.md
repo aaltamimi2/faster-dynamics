@@ -108,6 +108,8 @@ Energy minimization (`steep`, `cg`, `l-bfgs`) and `-rerun` run with stock's code
   serves up to 2,300 charges in most boxes, on a card with 48 multiprocessors (RTX 4000 Ada) only up to about 1,700 if the box is flat. In V79.1 it was 900 there and 1,500 on a V100: V79.2 calculates this sum in
   small pieces, together with the bonded terms. So a box with 900 to 2,300 charges can take another way than in V79.1. All ways have the same accuracy, about a millionth of the force, so two kinds of cards differ by
   that much from the first step on. On one kind of card a run and its restarts stay the same bit for bit. For comparisons that need the same digits, use one kind of card; the line `GMX5X_PATH` says what was chosen.
+- If the force on a bead, or any part of it while it is added up (for example Lennard-Jones alone), passes 8,192 kJ/(mol nm), two equal runs may differ in the last bits. In V79.2 this is also true for
+  charges with a reaction field whose bricks are shared (`blocks=` in the line `GMX5X_PATH`), where V79.1 could still repeat; `GMX5X_DIVIDE=no` avoids it there. The forces are as good as before.
 - Checkpoints hold the plan of the lists, so large boxes lose no time with them. `GMX5X_PLAN_LIFE=0` makes a new plan at every checkpoint, which only helps if the structure changes quickly.
 
 ## Compared with stock GROMACS
@@ -144,7 +146,7 @@ The last frames show which molecule goes wrong. If the short run doesn't stop, t
 | `0x1`, `0x2` | the system has blown up, or a constraint can't be held | See the list below. If the message says `The system comes apart, with forces of up to ...` and the run uses PLUMED, look at the bias first: a wall or restraint that is too stiff, or one on an angle that jumps from 180 to -180 degrees |
 | `0x4` | a pull distance is longer than 0.49 of the box, a virtual site has no defined place, or a FENE bond is longer than it can be | A pull group that spans the box, like a membrane, has no defined centre in its plane. Leave these directions out (`pull-coord1-dim = N N Y`) or use the geometry `cylinder`. Stock stops at the same distance |
 | `0x8` | the pressure coupling would change the box by more than 10 % in one step | Equilibrate first, or use a longer `tau-p` |
-| `0x10` | the card has made errors three times in this run, or PLUMED had already used a wrong position | Go on from the last checkpoint on another card, and report the node. If it happens there, too, please send us the log |
+| `0x10` | the card has made errors three times in this run, or PLUMED had already used a wrong position. With `GMX5X_TWICE` it can also be a good card, see "Is this card all right?" | Go on from the last checkpoint on another card, and report the node. If it happens there, too, please send us the log |
 | `0x20` | the order of the beads or charges in the card's memory is wrong, also after the steps were repeated twice, constraints have let go of a pair of charges, or the random numbers of the coupling belong to another step | Alone: as for `0x10`. Together with `0x1` or `0x2` it only means that the system has blown up |
 | only `0x100` to `0x800` | the lists don't fit, even with more room | Together with one of the flags above it only means that the system has blown up: then the lists overflow, too. Alone: look for a spot where beads have collapsed onto each other. A bead has about 50 others within 1.1 nm in a normal liquid; tests with up to 500 passed, and a denser spot can stop the run. A normal system shouldn't get there, so please send us the log and the run input |
 | `0x80000` (classic loop) | a list of charges is longer than its 4,095 entries | V79.1 could stop like this with about 1,400 charges or more in one aggregate that reaches over the sides of the box. V79.2 divides such lists further, up to 32 parts instead of 4. If it still happens, no wrong forces are in any file: go on from the checkpoint with `GMX5X_LOOP=universal`, and please send us the log |
@@ -164,16 +166,20 @@ What makes a system blow up although it ran fine at first:
 
 ## Is this card all right?
 
-A card without error correction can calculate something wrong without any sign of it. The new loop can find that, because it gives the same bits whenever it does the same steps again:
+A card without error correction can calculate something wrong without any sign of it. The new loop can find that, because it gives the same bits whenever it does the same steps again, as long as no force on a bead, and no part of it while it is added up, passes 8,192 kJ/(mol nm):
 
 ```bash
 GMX5X_TWICE=1   gmx5x_hpc_run.sh mdrun -s run.tpr -deffnm md     # every step twice, at half the speed: a test for a card that you don't trust
 GMX5X_TWICE=100 gmx5x_hpc_run.sh mdrun -s run.tpr -deffnm md     # one of 100 stretches of up to 20,000 steps, the first one included: costs 1 %, but also sees only one of 100 errors
 ```
 
-If the two times end differently, a third time decides which one was right, the run goes on with that, and the log says `CARD FAULT`. After the third fault in one run it stops with `0x10`.
+If the two times end differently, a third time decides which one was right, the run goes on with that, and the log says `CARD FAULT`. After the third fault in one run it stops with `0x10`. If all three times end differently, it stops at once.
 `twice=N` in the last line of the log counts the steps that gave the same bits both times. It works for all inputs of the new loop except those with PLUMED. The `classic` loop
 doesn't have it: `GMX5X_LOOP=universal` tests a card with any input.
+
+**Test a card with an equilibrated system.** If a force, or any part of it while it is added up (for example Lennard-Jones alone), passes 8,192 kJ/(mol nm), the last bits depend on the order in which the card adds the forces. The two times may then differ although the card is fine, and the log says
+`CARD FAULT`, or the run stops with "this card makes errors". Such forces occur at the start from a rough structure, for example. With a reaction field and `blocks=` in the line `GMX5X_PATH`, set
+`GMX5X_DIVIDE=no` as well. V79.3 will tell the two cases apart.
 
 ## Messages
 
@@ -185,7 +191,7 @@ doesn't have it: `GMX5X_LOOP=universal` tests a card with any input.
 | `GMX5X_V79 step N: ... the same steps once more, to see whether it comes again` | something went wrong after step N: a full list, or numbers that can't be right. The run repeats up to 100 steps, one by one, and the next line says in which step it was and why. This line can name more reasons, because one error leads to others |
 | `GMX5X_V79 step N: ... didn't come again when the same steps were repeated, but there are forces of up to ...` | forces above 8,192 kJ/(mol nm) can't be added up in the same way twice, so this time the repeat says nothing about the card. The run goes on, but such forces mean that something in the system is close to blowing up |
 | `GMX5X_V79 CARD FAULT n of at most 2 in one run ...` | the error didn't come again, so most likely the card has made it. The run goes on with correct numbers. Once is harmless; if a node does it often, report it. If you see it on several cards, please send us the log |
-| `GMX5X_V79 CARD FAULT ... steps N to M have run twice, with different numbers at the end ...` | only with `GMX5X_TWICE`: the card has made an error that nothing else has noticed. The run goes on with the correct numbers. Don't trust other runs of this card |
+| `GMX5X_V79 CARD FAULT ... steps N to M have run twice, with different numbers at the end ...` | only with `GMX5X_TWICE`: most likely the card has made an error that nothing else has noticed, and the run goes on with the correct numbers. But forces above 8,192 kJ/(mol nm), also as a part of the sum, cause the same message on a good card, see "Is this card all right?". So before you blame the card, test it again with an equilibrated system. If the message comes again there, don't trust other runs of this card |
 | `GMX5X_V79 step N: it has come again in step M: ...; the same steps with all tables ...` | a second repeat, now with everything copied to the card anew. The next line says what comes of it |
 | `GMX5X_V79 CARD FAULT ... one of them was damaged, at an unknown time after step N ...` | the error was gone with new tables, so the card's memory had been damaged. **The steps that the line names may be wrong**: don't use them without a check, better go on from a checkpoint before step N on another card |
 | `GMX5X_V79 step N: ... back to this step with new plans` | a list was full; the run repeated a few steps with new ones. No action needed |

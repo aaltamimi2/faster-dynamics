@@ -246,8 +246,9 @@ std::vector<Limit> limits() const;                      // used / limit of every
    If plans are only made anew because of their age and there are none that fit the card, the old ones stay, a line says so, and the next checkpoint tries again (since V79.1; RC1 stopped there). The last
    checkpoint of a run holds its plans even if they are that old: the run that starts from it makes new ones, and has these if there are none.
    Sums that don't depend on the order of the threads make this possible: `addExactly()` for energies, virials and momenta, `onGrid()` for forces (multiples of 2^-11, exact as long as no component of the force on a
-   bead passes 2^13 = 8,192 kJ/(mol nm)). In a step with a larger force the last bit can depend on the order; the forces are as good as before.
-   So the loop looks for the largest force before it says that a card makes errors (`largestForce()`): a system that comes apart can't be repeated exactly.
+   bead, nor any part of it while it is added up, passes 2^13 = 8,192 kJ/(mol nm)). Beyond that the last bit can depend on the order; the forces are as good as before.
+   So the loop looks for the largest force before it says that a card makes errors (`largestForce()`): a system that comes apart can't be repeated exactly. It sees whole forces only, so this is a lower limit:
+   bead 785 of `no_charge_5` differed with a force of 7,601, of which Lennard-Jones alone was 9,189 (LYRA). `twice()` doesn't look at all. Both are for V79.3.
    Stock's checkpoint has floats: box, box velocity, last pressure and half-step kinetic energies are rounded to floats whenever `couplingKernel` writes them. The tilt comes from the `.tpr`, never from a checkpoint.
 
 ## 9. PLUMED
