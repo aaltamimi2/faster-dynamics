@@ -17,6 +17,7 @@ inline uint32_t bitsOf(float f) { uint32_t u; std::memcpy(&u, &f, 4); return u; 
 // some do not interact at all.
 //   rvdw=1.1 modifier=shift|none|switch rswitch=0.9 dispcorr=0   coulomb=rf|ewald|none rcoul=1.1 epsr=15 epsrf=0 (infinite) rtol=1e-5 (erfc(beta rc)) coulshift=1
 //   size=1 (factor for the sizes of all beads)
+//   direct=1: the plan has a direct sum instead of a mesh. The planner then takes all pairs of the charges, see planPairs()
 //   planrc=rcoul planalpha=3.42 (alpha rc of the plan, 0: that of the run input)   buffer=0.012 (nm per step) qbuffer=0.008   dt=0.02 nstcalcenergy=100 nstcomm=100
 inline Buffers buffersOf(const Options& o)
 {
@@ -84,9 +85,35 @@ inline ChargePlan chargePlanOf(const System& s, const Options& o)
 {
     ChargePlan c;
     c.form = s.el.form, c.rc = s.el.rc;
+    c.direct = c.form == Coulomb::Ewald && o.whole("direct", 0) != 0;
     if (c.form == Coulomb::Ewald) c.rc = o.num("planrc", s.el.rc), c.beta = o.num("planalpha", 3.42) > 0 ? o.num("planalpha", 3.42) / c.rc : s.el.beta;
     return c;
 }
+
+// What the loop keeps for a direct sum: position and charge of each charge side by side (State::pointOfCharge) and the table in which the pieces add up the forces
+// (ewald::ChargeSums). HalfWork reads the first, so without fill() it has no positions.
+struct ChargeTable
+{
+    Dev<uint4> point;
+    Dev<float> sum;
+    Dev<int>   finished;
+    // table: the forces go to the table, and the last piece gives them to the beads, or nobody if `leave`. Otherwise every piece adds to the beads.
+    template<class Work>
+    void fill(Work& w, const State& st, cudaStream_t stream, bool table = false, bool leave = false)
+    {
+        const size_t             n = size_t(w.d.n);
+        const auto               slot = down(w.d.of.own, n, stream);
+        const auto               p = down(st.p, size_t(st.n), stream);
+        const auto               charge = down(w.d.of.charge, size_t(st.n), stream);
+        std::vector<uint4>       at(n);
+        for (size_t i = 0; i < n; ++i) at[i] = p[size_t(slot[i])], at[i].w = bitsOf(charge[size_t(slot[i])]);
+        point.up(at, stream);
+        w.sums = {}, w.sums.d_point = point.d, w.sums.n = w.d.n;
+        if (!table) return;
+        sum.alloc(3 * size_t(w.sums.stride())), finished.alloc(1);
+        w.sums.d_sum = sum.d, w.sums.d_finished = finished.d, w.sums.d_slot = w.d.of.own, w.sums.leave = leave;
+    }
+};
 
 struct Terms // energies, virial -1/2 sum r f (xx yy zz xy xz yz), forces in the input order
 {

@@ -22,7 +22,8 @@ void shape(const std::vector<Desc>& desc, const std::vector<Meta>& meta, int sms
         for (size_t w = 0; w < 32; ++w)
         {
             int rows = 0;
-            for (const int code : { meta[b * 32 + w].y, meta[b * 32 + w].z })
+            const int two[] = { meta[b * 32 + w].y, meta[b * 32 + w].z }; // nvcc can't read this list inside of the for
+            for (const int code : two)
                 if (code)
                 {
                     const int nS = code & 255, nX = (code >> 8) & 255;

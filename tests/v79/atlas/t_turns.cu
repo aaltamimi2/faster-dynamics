@@ -222,10 +222,15 @@ int main(int argc, char** argv)
                         const auto kernel = nb::directFor(nb::Ewald, nb::Force);
                         kernel<<<(nQ + 31) / 32 * planned, nb::kThreads, nb::kDirectShared, stream>>>(d);
                     });
+                ChargeTable    table; // as in the loop: the pieces add to it, and the last one gives the forces to the beads
+                nb::HalfWork<> first = a.pairs.halfWork(a.st);
+                table.fill(first, a.st, stream, true);
+                const ewald::ChargeSums sums = first.sums;
                 for (const int perRow : { 1, 2, 4, 8, 16 })
-                    names.push_back("pieces " + std::to_string(perRow)), ways.push_back([&a, perRow, stream] {
+                    names.push_back("pieces " + std::to_string(perRow)), ways.push_back([&a, perRow, stream, sums] {
                         nb::HalfWork<> w = a.pairs.halfWork(a.st, perRow);
                         w.excluded     = 0;
+                        w.sums         = sums;
                         halfKernel<<<w.blocks(), 128, 0, stream>>>(w);
                     });
                 const auto t = turns(ways, reps, rounds, stream);

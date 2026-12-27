@@ -69,6 +69,13 @@ __global__ void __launch_bounds__(1024, 1) eightPiecesKernel(const Work w)
     const int piece = static_cast<int>(blockIdx.x) * 8 + static_cast<int>(threadIdx.x >> 7);
     if (piece < w.blocks()) w.run(piece, threadIdx.x & 127);
 }
+// Forces are multiples of 2^-11, sums of them exact up to 2^13 kJ/(mol nm). Beyond it, in start frames with beads on top of each other, the order of the additions shows in the last bit;
+// one of the summands can be larger than the sum.
+static bool sameForce(const float4& a, const float4& b)
+{
+    const auto same = [](float a, float b) { return a == b || (std::max(std::abs(a), std::abs(b)) > 4096.0f && std::abs(a - b) <= 0x1p-22f * std::max(std::abs(a), std::abs(b))); };
+    return same(a.x, b.x) && same(a.y, b.y) && same(a.z, b.z);
+}
 // How many of the ways to share the work give other bits than `f`, or -1 if this version or this system has no pieces. ways: how many were tried
 template<class P>
 static auto inPieces(P& pairs, cudaStream_t stream, const State& st, const Step& q, const std::vector<float4>& f, const std::vector<float4>& dirt, Dev<float4>& own, Dev<float4>& other, int& ways, int) -> decltype(pairs.chargeWork(st), 0)
@@ -96,10 +103,7 @@ static auto inPieces(P& pairs, cudaStream_t stream, const State& st, const Step&
             for (size_t i = 0; i < f.size(); ++i)
             {
                 h[i].x += g[i].x, h[i].y += g[i].y, h[i].z += g[i].z;
-                // Forces are multiples of 2^-11, sums of them exact up to 2^13 kJ/(mol nm). Beyond it, in start frames with beads on top of each other, the order of the
-                // additions shows in the last bit; one of the summands can be larger than the sum.
-                const auto same = [&](float a, float b) { return a == b || (std::max(std::abs(a), std::abs(b)) > 4096.0f && std::abs(a - b) <= 0x1p-22f * std::max(std::abs(a), std::abs(b))); };
-                differ += !(same(h[i].x, f[i].x) && same(h[i].y, f[i].y) && same(h[i].z, f[i].z));
+                differ += !sameForce(h[i], f[i]);
             }
             bad += differ != 0, ++ways;
         }
@@ -179,7 +183,8 @@ static int sharedRows(P&, cudaStream_t, State&, const Step&, bool, const std::ve
     return -1;
 }
 
-// Ewald without lists, each pair once (HalfWork): any number of pieces for a row, alone in a block or eight in one. All have to be right, and both blocks have to give the same bits.
+// Ewald without lists, each pair once (HalfWork): any number of pieces for a row, alone in a block or eight in one, which add to the beads; and alone in a block by way of the table of a direct sum,
+// which the last piece gives to the beads or leaves to the update. All have to be right, and all four ways have to give the same bits.
 // Returns failures, -1: nothing to test
 template<class P, class Judge>
 static auto halfRows(P& pairs, cudaStream_t stream, const State& st, const Step& q, const std::vector<float4>& dirt, Dev<float4>& own, Dev<Accumulators>& acc, const Judge& judge, std::string& text, int) -> decltype(pairs.halfWork(st), 0)
@@ -191,12 +196,15 @@ static auto halfRows(P& pairs, cudaStream_t stream, const State& st, const Step&
     for (const int perRow : { 0, 1, 2, 3, 5, 8, 16 })
     {
         std::vector<float4> before;
-        for (const bool eight : { false, true })
+        for (int way = 0; way < 4; ++way) // 1: eight in a block. 2: the table. 3: the table, and nobody empties it
         {
+            const bool  eight = way == 1;
+            ChargeTable table;
             State to = st;
             own.up(dirt, stream), acc.up({ Accumulators{} }, stream), to.f = own.d, to.acc = acc.d;
-            const auto go = [&](const auto& w) {
+            const auto go = [&](auto w) {
                 using W = std::decay_t<decltype(w)>;
+                table.fill(w, to, stream, way > 1, way == 3);
                 if (eight) eightPiecesKernel<W><<<(w.blocks() + 7) / 8, 1024, 0, stream>>>(w);
                 else onePieceKernel<W><<<w.blocks(), 128, 0, stream>>>(w);
             };
@@ -205,10 +213,19 @@ static auto halfRows(P& pairs, cudaStream_t stream, const State& st, const Step&
                 else if (q.couple.planar) go(pairs.template halfWork<nb::Planar>(to, perRow));
                 else go(pairs.template halfWork<nb::Virial>(to, perRow));
             });
-            const auto   h     = down(own.d, dirt.size(), stream);
-            const double share = judge(h, down(acc.d, 1, stream)[0]);
+            auto         h      = down(own.d, dirt.size(), stream);
             int          differ = 0;
-            for (size_t i = 0; eight && i < h.size(); ++i) differ += std::memcmp(&h[i], &before[i], 12) != 0;
+            if (way > 1) // the table and the counter are zero again, but for forces that stay there on purpose
+            {
+                const auto   sum = down(table.sum.d, table.sum.n, stream);
+                const auto   slot = down(pairs.own(), size_t(pairs.nQ_), stream);
+                const size_t each = sum.size() / 3;
+                differ += down(table.finished.d, 1, stream)[0] != 0;
+                for (size_t i = 0; i < sum.size(); ++i) differ += (way == 2 || i % each >= slot.size()) && sum[i] != 0;
+                for (size_t i = 0; way == 3 && i < slot.size(); ++i) h[size_t(slot[i])].x += sum[i], h[size_t(slot[i])].y += sum[each + i], h[size_t(slot[i])].z += sum[2 * each + i];
+            }
+            const double share = judge(h, down(acc.d, 1, stream)[0]);
+            for (size_t i = 0; way && i < h.size(); ++i) differ += !sameForce(h[i], before[i]);
             worst = std::max(worst, share), bad += !(share < 1) || differ, before = h, ++tried;
         }
     }
