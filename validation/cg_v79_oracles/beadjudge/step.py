@@ -429,9 +429,17 @@ class Stepper:
             return False
         return None if self.plumed is not None and self.plumed.scaled else True
 
+    def books(self, s):
+        """Which of the three numbers of judge.shares holds for step s: 0 a plain step, 2 one with a virial for the barostat and nothing else, 1 any other, also if nobody can tell."""
+        r = self.r
+        if self.plain(s):
+            return 0
+        only = self.epc != "no" and s % r.nstpcouple == 0 and s not in (r.init_step, r.init_step + r.nsteps) and not any(n > 0 and s % n == 0 for n in (r.out.get(k, 0) for k in ("nstcalcenergy", "nstenergy", "nstlog")))
+        return 2 if only and not (self.plumed is not None and self.plumed.scaled) else 1
+
     def forces(self, s, x, L, edge=0.0, noise=False, parts=False):
         fun = [lambda S, y, B, F, e=e: e.forces(s, y, B, F) for e in self.extras]
-        more = self.shares(s)[0 if self.plain(s) else 1] if noise and self.shares else 0
+        more = self.shares(s)[self.books(s)] if noise and self.shares else 0
         r = evaluate(self.S, x, L, self.P, edge=edge, noise=noise, extras=fun, place=not self.old, parts=parts, soft=self.soft and self.soft(s), shares=more)
         r["own_mesh"] = self.own_mesh(s) if noise and self.own_mesh else None
         return r if self.plumed is None else self.plumed.finish(s, x, L, r, lambda: gromacs_terms(r["E"])["Potential"])

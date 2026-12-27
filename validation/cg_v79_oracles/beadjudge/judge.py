@@ -291,18 +291,23 @@ def searches(line):
 
 def shares(line):
     """V79.1 lets several blocks of a launch add up the force on a charge, and each block rounds its share to the grid. Into how many more parts than one that force falls, in steps with neither energies nor a
-    virial and in all others, from the line GMX5X_PATH. Direct Ewald sum: one for each block of waves, the first number of inside=. In steps with energies or a virial it is the first number of virial=, from the
+    virial, in those with energies, and in those with a virial only, from the line GMX5X_PATH. Direct Ewald sum: one for each block of waves, the first number of inside=. In steps with energies or a virial it is the first number of virial=, from the
     third state of V79.1 on; without that number, or with virial=old, one sum. A mesh inside of that launch: one for each of 6 planes, none if they are joined (inside+join). So SOLIS, who has written these sums.
+    From version 79.2 on the waves are added up in small pieces, pieces=N, each of them rounded: N of them in plain steps and, if the line says virial=pieces, also in those with a virial but without energies.
+    How many there are in steps with energies isn't in the line, so nothing is allowed for there (SOLIS, 27 December 2026).
     Reaction field without lists: 32 ranges of partners in place of one sum (contract, section 6); version 79.2 calls it "together". Ewald without lists of charges: split=N means that N blocks share the partners of a
     charge, in all steps (ATLAS), or in version 79.2 N at most: "together" adds nothing there (ORION).
     With lists nothing is added: ",excluded-with-terms" at their end only says which launch takes off the excluded pairs (ORION)."""
     if "chargebricks=none,with-terms" in line or "field chargebricks=none,together" in line:
-        return 31, 31
+        return 31, 31, 31
     m, v = (re.search(rf"\bewald=direct\([^)]*\b{what}=(\d+)x", line) for what in ("inside", "virial"))
+    if n := re.search(r"\bewald=direct\([^)]*\bpieces=(\d+)", line):
+        m = n
     waves = int(m[1]) if m else 6 if re.search(r"\bewald=mesh\([^)]*,inside\)", line) else 0
     m = re.search(r"\bchargebricks=none[ ,]split=(\d+)", line)
     more = int(m[1]) - 1 if m else 0
-    return waves + more, (int(v[1]) if v else 0) + more
+    due = int(v[1]) if v else 0
+    return waves + more, due + more, (waves if re.search(r"\bewald=direct\([^)]*\bpieces=\d+[^)]*\bvirial=pieces\b", line) else due) + more
 
 
 def own_mesh(line):
@@ -351,7 +356,7 @@ class Plans:
     With GMX5X_OUTPUT_KEEPS_LISTS=1 it isn't: frames that were written before the list was full stay in the file, and they come from the old plan. The first one from the new plan is that of the step in which
     the list was full. So there are two questions: with which lists does the program calculate a step in the end (now, at, due), and from which plan is the frame that stands in the file (written)?"""
 
-    def __init__(self, lists, search=None, later=(), shares=(0, 0)):
+    def __init__(self, lists, search=None, later=(), shares=(0, 0, 0)):
         """later: (step, lists, search, shares) of each new plan, in the order in which the program made them: of two for the same step the second one holds. A fifth number: the first step whose frame comes from it,
         if that isn't its own one. shares: see above."""
         self.all = [(-math.inf, lists, search, shares, -math.inf), *sorted(((*k, k[0])[:5] for k in later), key=lambda k: k[0])]

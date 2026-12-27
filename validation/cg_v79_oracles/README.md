@@ -140,8 +140,10 @@ as far as 96 % of that distance. So a long run that stops for this reason is jud
 That is no error if every step until then was right and FP64, from the last good state on and with the same hills, comes apart within 10 steps as well (`suite.came_apart`); without frames (`silent`) the run has to stop
 within 10 steps of the one that writes them. Such a verdict is called `stops ...` and doesn't count as a run in the receipt. A wrong force of the engine that tears a system apart is found by the steps before.
 
-The engine works in stretches of 100 steps and makes new plans in between if the box has changed. Nine systems therefore run 130 steps. In `stretch` each edge grows by
-about 2 % at every coupling, in `squeeze` and `bias_squeeze` it shrinks by 2.6 % at the first one and by less later.
+The engine works in stretches of 100 steps and makes new plans in between if the box has changed. Eleven systems therefore run 130 steps. In `stretch` each edge grows by
+about 2 % at every coupling, in `squeeze`, `bias_squeeze`, `squeeze_energy` and `squeeze_tens` it shrinks by 2.6 % at the first one and by less later.
+The last three have PLUMED: there V79.2 RC1 began a step again after its launch and kept what the first try had added up (27 December 2026). With `bias_squeeze` the pair forces counted twice, with `squeeze_energy` (PLUMED reads
+the energy in every step) the energies, with `squeeze_tens` (a bias in the barostat's steps only) the virial. Only runs without output on the way show it, and only if the log says "the plans are right for it, too".
 
 **Lists that fill up on the way.** In `gather_beads`, `gather_waves` and `gather_bias` a thin gas flies together in the middle of the box, slower than its beads move anyway, so that each bead or ion soon has two to three
 times as many partners. The lists that were planned for the start overflow after some 150 steps. The engine then has to go back to the last search, plan anew and do the same steps again. No step may be missing,
@@ -249,7 +251,8 @@ times, and the product was never above 0.13 of that limit. A wrong sign just out
 **Forces in rounded shares (V79.1).** Each kernel rounds the force on a bead once to the grid of 2^-11 kJ/(mol nm). In V79.1 the waves of a direct Ewald sum are shared among up to 55 blocks of threads in steps with
 neither energies nor a virial, those of a mesh that works inside the launch of the bonded terms among 6, and a reaction field without lists among 32 in every step, each of them with a rounding of its own. Without lists the
 direct part of an Ewald sum may also be shared among up to 8 blocks. The error stays harmless, at most 1e-3 kJ/(mol nm) (rms of a component). The log names these numbers
-(`ewald=direct(columns=169,inside=55x4x2)`, `virial=74x6x2` for the steps with energies or a virial, `chargebricks=none,with-terms`, `chargebricks=none split=4`), and the judge counts them into the rounding that it expects
+(`ewald=direct(columns=169,inside=55x4x2)`, `virial=74x6x2` for the steps with energies or a virial, in V79.2 `pieces=237`
+for plain steps and, with `virial=pieces`, for those with a virial but without energies, `chargebricks=none,with-terms`, `chargebricks=none split=4`), and the judge counts them into the rounding that it expects
 (`judge.shares`). The limits are still 3 and 10 times what it expects. A single share that is missing on one charge in one step is found.
 
 ## What the judge looks at

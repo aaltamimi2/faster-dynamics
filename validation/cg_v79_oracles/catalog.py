@@ -1316,6 +1316,30 @@ def bias_squeeze():
     return biased("bias_squeeze", OPES, {"pcoupl": "C-rescale", **ISO}, late=SQUEEZE, swell=1.06)
 
 
+SQUEEZED = """UNITS LENGTH=nm ENERGY=kj/mol TIME=ps
+WHOLEMOLECULES ENTITY0={one} ENTITY1={two}
+c1: COM ATOMS={one}
+c2: COM ATOMS={two}
+d: DISTANCE ATOMS=c1,c2
+r: RESTRAINT ARG=d AT=2.0 KAPPA=100
+"""
+
+
+@system
+def squeeze_energy():
+    """The box of squeeze with a bias on the potential energy in every step. V79.2 RC1 gave a step up after its launch when the box had left the range of its plans, kept the plans and made the step again: what the
+    first try had added to the energies was still there, so PLUMED got twice the energy (found by SOLIS on 27 December 2026; in bias_squeeze and cv_56 the forces counted twice). Only runs without output on the way show it."""
+    return biased("squeeze_energy", SQUEEZED + "e: ENERGY\nq: RESTRAINT ARG=e AT={level} KAPPA=0.000001\nPRINT STRIDE=1 ARG=d,e,r.bias,q.bias FILE=COLVAR FMT=%14.8f\n", {"pcoupl": "C-rescale", **ISO}, late=SQUEEZE, swell=1.06,
+                  level=lambda sp: "-31000")
+
+
+@system
+def squeeze_tens():
+    """The same box with a bias in every tenth step, the steps of the barostat: there the virial of a step that is given up counted twice, and the box went wrong."""
+    return biased("squeeze_tens", SQUEEZED.replace("ENTITY1={two}", "ENTITY1={two} STRIDE=10").replace("KAPPA=100", "KAPPA=100 STRIDE=10") + "PRINT STRIDE=10 ARG=d,r.bias FILE=COLVAR FMT=%14.8f\n",
+                  {"pcoupl": "C-rescale", **ISO}, late=SQUEEZE, swell=1.06)
+
+
 @system
 def bias_nothing():
     """A script that only prints, every fourth step; the time on others, for which PLUMED needs no bead."""

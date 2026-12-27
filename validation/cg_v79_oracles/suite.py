@@ -73,9 +73,9 @@ OWN = {"nstxout": 10, "nstvout": 15, "nstfout": 8, "nstxout-compressed": 7, "nst
 REFUSED_BY_V79 = ("torsion10", "berendsen_t")                        # systems of the comparison with GROMACS that V79 doesn't take; refused.py asks for the reason
 # no long runs. squeeze and stretch change by 1 to 2 % in every coupling step. The others don't last 5,000 steps with GROMACS itself, either (its CPU code on all these systems, 2026-12-25): small_mesh, 233 beads
 # of a fluid whose shape drifts, gets narrower than two cutoffs; tension_pr evaporates (455 nm^3 become 1.8 million); the pulling moves a distance beyond 0.49 of the box or its reference below zero
-RUNS_AWAY = ("squeeze", "stretch", "small_mesh", "tension_pr", "pull_all", "pull_origin", "pull_plate", "pull_relative", "straight")
+RUNS_AWAY = ("squeeze", "squeeze_energy", "squeeze_tens", "stretch", "small_mesh", "tension_pr", "pull_all", "pull_origin", "pull_plate", "pull_relative", "straight")
 SIGNAL = ("chains", "sites_mesh", "pr_semi", "pr_aniso", "groups", "octahedron", "types512", "umbrella", "bias_metad", "bias_walkers", "bias_opes")
-ACROSS = ("chains", "sites_mesh", "pr_semi", "groups", "octahedron", "squeeze", "stretch", "bias_metad", "bias_squeeze")       # 130 steps: the engine works in stretches of 100, with new plans in between
+ACROSS = ("chains", "sites_mesh", "pr_semi", "groups", "octahedron", "squeeze", "stretch", "bias_metad", "bias_squeeze", "squeeze_energy", "squeeze_tens")       # 130 steps: the engine works in stretches of 100, with new plans in between
 BORDER = ("every_bath", "every_step")                                 # 330 steps, stopped after 300: coupling in every step, over the end of a set of 256 random numbers
 TAKEOVER = ("small_1375_65", "small_457_75", "small_c10s", "mem18_dope", "mem23_sc")         # from the tests of V78, unchanged
 OFF = 1000000

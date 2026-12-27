@@ -1179,15 +1179,16 @@ def gone_back(work):
                                       f"charges=700,ewald chargebricks=none,split=4 ewald={waves.format(55)}", f"chargebricks=none split=8 ewald={planes.format(',inside+join')}", f"{lists} ewald={planes.format(',inside')} rcoulomb=2.200 beta=1.55455",
                                       "chargebricks=none,split=4 ewald=direct(columns=335,inside=56x8x1,virial=74x6x2)", "ewald=direct(columns=335,inside=56x8x1,virial=old)",
                                       "charges=154,field chargebricks=none,together mesh=none", "charges=154,ewald chargebricks=none split=3,together ewald=direct(columns=130,inside=47x3x4,virial=71x2x4)",
-                                      "charges=30,ewald chargebricks=none,together ewald=direct(columns=130,inside=47x3x4,virial=71x2x4)")]
+                                      "charges=30,ewald chargebricks=none,together ewald=direct(columns=130,inside=47x3x4,virial=71x2x4)",
+                                      "charges=154,ewald chargebricks=none split=19 ewald=direct(columns=130,pieces=65,inside=47x3x4,virial=pieces)")]
     ends = judge.Lists.read(f"loop=universal {lists} ewald={planes.format(',inside')} rcoulomb=2.200 beta=1.55455")
     got += ([p.mesh(n) for n in (0, 351, 352, 1000)], judge.own_mesh("charges=700,ewald ewald=direct(columns=335,inside=56x8x1,virial=74x6x2) rcoulomb=2.200 beta=1.55455"))
-    want = [1.40, 1.40, 1.41, 1.41, 1.43, 1.43, 1.44, 1.44, 1.44], [*2 * [(1.40, (55, 0))], *3 * [(1.41, (60, 0))], *2 * [(1.43, (6, 0))], *2 * [(1.44, (0, 0))]], [None, None, *2 * [((96, 100, 100), 1.2, 2.9)]], None
+    want = [1.40, 1.40, 1.41, 1.41, 1.43, 1.43, 1.44, 1.44, 1.44], [*2 * [(1.40, (55, 0, 0))], *3 * [(1.41, (60, 0, 0))], *2 * [(1.43, (6, 0, 0))], *2 * [(1.44, (0, 0, 0))]], [None, None, *2 * [((96, 100, 100), 1.2, 2.9)]], None
     first = line.format(1.40, waves.format(55))
     often = [judge.Lists.read(w).search for w in (first, f"{first} GMX5X_SEARCH=20 epoch=100")]
     often += [judge.Lists.read(judge.told_plans(f"GMX5X_PATH {first} GMX5X_SEARCH={n} epoch=100\nGMX5X_V79 GMX5X_PLANS step=100 {first.replace('every=10 search=50', w)}\n")[100]).search
               for n, w in ((20, "every=10 search=50"), (20, "every=18 search=90"), (40, "every=15 search=30"))]
-    return (got == want and p.again() == 361 and forms == [(0, 0), (0, 0), (0, 0), (31, 31), (0, 0), (58, 3), (7, 7), (6, 0), (59, 77), (56, 0), (31, 31), (49, 73), (47, 71)] and ends.charges[:2] == (2.309 - 5.1e-4, 50) and often == [50, 20, 20, 36, 30],
+    return (got == want and p.again() == 361 and forms == [(0, 0, 0), (0, 0, 0), (0, 0, 0), (31, 31, 31), (0, 0, 0), (58, 3, 3), (7, 7, 7), (6, 0, 0), (59, 77, 77), (56, 0, 0), (31, 31, 31), (49, 73, 73), (47, 71, 71), (83, 18, 83)] and ends.charges[:2] == (2.309 - 5.1e-4, 50) and often == [50, 20, 20, 36, 30],
             str((got, forms, ends, often)))
 
 

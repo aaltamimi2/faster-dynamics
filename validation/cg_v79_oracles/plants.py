@@ -1050,6 +1050,24 @@ def _(e):
     wrap(e.q.plumed, "finish", finish)
 
 
+# What V79.2 RC1 did in a step that it had to begin again because the box had left the range of its plans: what the first try had added up was still there
+@plant("PLUMED is told twice the energy in one step after a change of the box", "squeeze_energy", "bias", 14)
+def _(e):
+    wrap(e.q.plumed, "finish", lambda f, s, x, L, r, energy: f(s, x, L, r, (lambda: 2 * energy()) if s == 11 else energy))
+
+
+@plant("the virial of one pressure step counts twice", "squeeze_tens", "force", 14)
+def _(e, s, x, L, r):
+    if s == 10:
+        r["vir"] = {k: 2 * np.asarray(w) for k, w in r["vir"].items()}
+
+
+@plant("the energies of one step count twice", "squeeze_energy", "record", 14)
+def _(e, s, rec):
+    if s == 11:
+        rec["Potential"] *= 2
+
+
 def network(name):
     """A script whose network is another one of data/ (make_model.py)."""
     return lambda text: text.replace("FILE=../model.ptc", f"FILE={Path(__file__).resolve().parent / 'data' / name}")
@@ -1223,16 +1241,22 @@ for _what, _how in (("soft limit at 0.001 nm", (1e-6, bonded.HARD)), ("cut off a
 
 
 # ---------------------------------------------------------------------------------------------------------------- sums that blocks of a launch share
-def in_shares(n, m=0):
-    """The force that a charge gets from the others falls into n more parts than one, each rounded to the grid, in steps with neither energies nor a virial, into m more in all others. The log says so (judge.shares)."""
+def in_shares(n, m=0, p=None, says=None):
+    """The force that a charge gets from the others falls into n more parts than one, each rounded to the grid, in steps with neither energies nor a virial, into p more in those with a virial only, into m more in all others.
+    The log says so (judge.shares), or something else: says."""
+    p = m if p is None else p
+
     def do(e, s, x, L, r):
-        e.shares, k = (n, m), np.flatnonzero((e.S["charge"] != 0) & e.q.has)
-        r["mesh"][k] += fo.GRID * e.rng.uniform(-0.5, 0.5, (n if e.q.plain(s) else m, len(k), 3)).sum(0)
+        e.shares, k = says or (n, m, p), np.flatnonzero((e.S["charge"] != 0) & e.q.has)
+        r["mesh"][k] += fo.GRID * e.rng.uniform(-0.5, 0.5, ((n, m, p)[e.q.books(s)], len(k), 3)).sum(0)
     return do
 
 
 plant("the waves of a direct Ewald sum in 55 rounded shares, as by V79.1", "triangles", "force", where=ALLOWED, every=4)(in_shares(55))
 plant("the same in 56 rounded shares, and in 74 in steps with a virial, as by the third state of V79.1", "triangles", "force", where=ALLOWED, every=4)(in_shares(56, 74))
+plant("the same in 237 small pieces, also in steps with a virial but without energies, as by V79.2", "triangles", "force", where=ALLOWED, every=4)(in_shares(237, 0, 237))
+plant("the waves in 237 rounded pieces in steps with energies, too, and the log doesn't say so", "triangles", "force", every=4)(in_shares(237, 237, 237, says=(237, 0, 237)))
+plant("the waves in 237 rounded pieces in steps with a virial, too, and the log doesn't say so", "triangles", "force", every=4)(in_shares(237, 0, 237, says=(237, 0, 0)))
 plant("a reaction field without lists in 32 rounded shares, as by V79.1", "chains", "force", where=ALLOWED)(in_shares(31, 31))
 
 

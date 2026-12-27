@@ -28,7 +28,7 @@ class Engine:
         self.sys, self.S, self.P, self.plant, self.rng, self.make = sys_, dict(sys_.S), dict(sys_.P), plant, np.random.default_rng(seed), plumed
         self.told, self.deaf, self.hasty = self.S, False, False                                            # what PLUMED is told; deaf: ignores its stop flag; hasty: ends at once
         self.dice = np.random.default_rng((seed, 1))
-        self.shares = (0, 0)                                                                                # what its log says (judge.shares); a plant that sets it has to round its forces like that
+        self.shares = (0, 0, 0)                                                                             # what its log says (judge.shares); a plant that sets it has to round its forces like that
         self.act("input")
         self.q = q = Stepper(self.S, self.P, sys_.step.order, sys_.step.iterations, extras=pull.attach(self.S), plumed=plumed(self.told, cpt is not None) if plumed else None)
         q.soft = lambda s: sys_.soft(s, "stock")                                                             # dihedrals with an end on their axis: as GROMACS on a CPU
