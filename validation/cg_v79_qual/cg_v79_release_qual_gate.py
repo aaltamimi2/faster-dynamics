@@ -16,12 +16,15 @@ RELEASE is a folder:
                               from the GMX5X_PATH_END lines
     long/CARD.json            long_runs.py: runs that only look for rare faults, cases with "tpr_sha256", "stops", and the lines GMX5X_PATH, GMX5X_PATH_END and
                               GMX5X_NATIVE complete of all starts as "path", "path_end" and "complete"
+    crowd/CARD.json           crowd.py: V78's loop with 1,734 charges in one droplet, cases with "tpr_sha256", "exit_code", "steps", "path_end" and "control", the same input with the last release
+                              ("exit_code", "steps", "path_end"); "control_image_sha256"
     speed/CARD.json           paired timing against the last release
     speed/CARD.repeats.json   boxes timed again because the rounds of one engine differed by more than 1 %
     workflow/CARD.json        qualify.py: whole workflows of all archetypes
     plumed/CARD.json          plumed_kit.py check: "plumed" {"version", "libtorch"}, cases with "script_sha256", "path_end" (one line per start) and "checks" {name: {"value", "limit"}}
                               "variables" is what the engine says about PLUMED, one line per start; the numbers on_card and network come from it and from PLUMED's own log
     refusals/*.json           inputs that the engine has to refuse: "tpr_sha256", "exit_code", "reason", "files_written"
+    taken/CARD.json           refusals.py take: inputs that the last release refused and this one takes, started with the launcher: "tpr_sha256", "exit_code", "path_end", "facts"
     mutations/*.json          planted errors: {name: {"detected": true}}
 
 Rules
@@ -29,6 +32,11 @@ Rules
   - Limits may not be wider than those in gate_spec.json.
   - What a test covers is read from the run input or the PLUMED script itself (census), not from its name. Every feature in support.json needs evidence.
   - Whatever the last release was tested with has to be there again on the same card (--previous), LYRA's parts on the same or another card of its architecture. An input that it had to refuse is refused again, or it is judged now, under its old name.
+    Another input will do instead if the census finds the reason in both: a feature that is still refused, and was tested, or one of those that this release takes for the first time (gate_spec.json: taken),
+    and was judged. For V79.2 LYRA's part h has a new list of refused inputs, which replaces the one in part a.
+  - Features that are taken for the first time also run through the launcher, on two cards. It gives mdrun more than the input: -nb gpu alone stopped several energy groups before the engine saw them (ORION, 2026-12-27).
+  - V78's lists of charges stopped with flag 0x80000 when four parts of a brick weren't enough. V79.2 makes up to 32. In real boxes this happens once in some ten million lists, so a run without a stop would
+    prove nothing. In the box of crowd.py it is one in some hundred, and the last release has to stop there, on the same card from the same start (crowd): only then does this release's run count.
   - A case without numbers, but with "bits", keeps the verdict of the last release if it has the same bits there, on the same card (NEON, 2026-12-25). The gate then compares the numbers of then with their limits.
   - Every part of LYRA's card kit has to be there from at least two cards. No other rule notices a part that never ran: part d has no feature of its own, but it is the only one with spots so dense that the
     lists of V79 once lost pairs there without a flag (2026-12-25).
@@ -306,18 +314,29 @@ class Gate:
             on = {k.split(".")[0] for k, r in got.items() if k.split(".")[1:] == [part, "lyra"] and cases(r)} & set(self.spec["cards"])
             self.tell(f"judge: part {part} of LYRA's card kit", len(on) >= want["cards"], f"from {len(on)} cards, {want['cards']} needed")
         self.known("judge", got, lambda r: {n for n, c in cases(r).items() if not must_be_refused(c)})
-        self.refused_before(got)
 
-    def refused_before(self, judged):
-        """Inputs that the last release had to refuse. If this one takes them, they are cases of any judge receipt of the same card: LYRA's judge for V79 calls W1B:no_charge_5 no_charge_5-energies."""
+    def refused_before(self):
+        """Inputs that the last release had to refuse. If this one takes them, they are cases of any judge receipt of the same card: LYRA's judge for V79 calls W1B:no_charge_5 no_charge_5-energies.
+        A refusal is a matter of the host alone, so those that are receipts of their own (refusals/) may come from any card."""
         if not self.old:
             return
         now = collections.defaultdict(set)
-        for k, r in [*judged.items(), *self.receipts("refusals").items()]:
-            now[k.split(".")[0]] |= {n.split(":")[-1].split("-")[0] for n in cases(r)}
-        for k, r in self.receipts("judge", self.old).items():
-            missing = sorted({n.split(":")[-1] for n, c in cases(r).items() if must_be_refused(c)} - now[k.split(".")[0]])
-            self.tell(f"judge/{k}: all inputs that the last release refused", not missing, f"neither refused nor judged: {', '.join(missing)}")
+        for k, r in [*self.receipts("judge").items(), *self.receipts("refusals").items()]:
+            for n in cases(r):
+                n = n.split(":")[-1]
+                for card in (k.split(".")[0], "any"):
+                    now[card] |= {n, n.split("-")[0]}
+        features = {**{c["sha256"]: c for f in self.receipts("census", self.old).values() for c in f.values()}, **self.features}
+        new, need = set(self.spec["taken"]["features"]), self.spec["coverage"]["cards"]
+
+        def instead(c):
+            has = set(features.get(c.get("tpr_sha256"), {}).get("features", []))
+            return any(set(f.split("+")) <= has for f in self.refused) or (has & new and all(len(self.covered[f]) >= need for f in has & new))
+        for kind in ("judge", "refusals"):
+            for k, r in self.receipts(kind, self.old).items():
+                there = now[k.split(".")[0] if kind == "judge" else "any"]
+                missing = sorted(n.split(":")[-1] for n, c in cases(r).items() if (kind == "refusals" or must_be_refused(c)) and n.split(":")[-1] not in there and not instead(c))
+                self.tell(f"{kind}/{k}: all inputs that the last release refused", not missing, f"neither refused nor judged: {', '.join(missing)}")
 
     def known(self, kind, got, names):
         """Everything that the last release was tested with has to be there again on the same card, in whichever receipt. If one of two cards is enough (A|B), they count as one here, too.
@@ -391,6 +410,54 @@ class Gate:
             self.lines.append(f"long runs  {card:9s} {len(r['cases'])} runs, {searches / 1e6:.1f} million searches with mesh and charge lists")
         if self.engine in want["engines"]:
             self.tell("long runs: searches", total >= want["searches"], f"{total} of {want['searches']} with mesh and charge lists, in boxes with {want['charges']} charges or more and constraints between two of them")
+
+    def crowd(self):
+        """This release has to get through where the last one stops. The control's steps until its stop say how many the run needs."""
+        want, got, total, cards = self.spec["crowd"], self.receipts("crowd"), 0, set()
+        if self.engine not in want["engines"]:
+            return
+        last = json.loads((self.old / "release.json").read_text())["image_sha256"] if self.old else None
+        for card, r in got.items():
+            before, steps, stops = len(self.bad), 0, []
+            self.image(f"crowd/{card}", r)
+            self.tell(f"crowd/{card}: control", r.get("control_image_sha256") == last, f"ran {str(r.get('control_image_sha256'))[:12]}, the last release is {str(last)[:12]}")
+            for name, c in cases(r).items():
+                where, p, box, old = f"crowd/{card}/{name}", path_line(c.get("path_end")), self.features.get(c.get("tpr_sha256"), {}), c.get("control", {})
+                self.chain(where, c.get("path_end"))
+                self.tell(f"{where}: loop", p.get("loop") != "universal" and int(p.get("charge_bricks", 0)) > 0 and int(p.get("bricks_max", 0)) > 0, "not V78's loop with its lists of charges")
+                self.tell(f"{where}: end", c.get("exit_code") == 0, f"exit code {c.get('exit_code')}")
+                self.tell(f"{where}: charges", box.get("charged", 0) >= want["charges"], f"{box.get('charged', 'unknown number of')} charges, {want['charges']} needed")
+                stopped = old.get("exit_code") and int(path_line(old.get("path_end")).get("flags", "0x0"), 16) & int(want["flag"], 16)
+                self.tell(f"{where}: the last release stops", stopped and old.get("steps", 0) > 0, f"exit code {old.get('exit_code')}, {old.get('path_end') or 'no closing line'}")
+                steps, stops = steps + c.get("steps", 0), stops + [old.get("steps", 0)]
+            mean = sum(stops) / len(stops) if stops else 0
+            self.tell(f"crowd/{card}: length", mean > 0 and steps >= want["times"] * mean, f"{steps} steps, {want['times']} times the {mean:.0f} until the last release stops are needed")
+            total += steps
+            if len(self.bad) == before:
+                cards.add(card)
+            self.lines.append(f"crowd      {card:9s} {len(cases(r))} starts, the last release stops after {mean:,.0f} steps, this one ran {steps:,d}")
+        self.tell("crowd: cards", len(cards) >= want["on_cards"], f"{len(cards)} without a fault, {want['on_cards']} needed")
+        self.tell("crowd: steps", total >= want["steps"], f"{total} of {want['steps']}")
+        self.known("crowd", got, lambda r: set(cases(r)))
+
+    def taken(self):
+        want, got = self.spec["taken"], self.receipts("taken")
+        if self.engine not in want["engines"]:
+            return
+        self.cards("taken", got)
+        for card, r in got.items():
+            self.image(f"taken/{card}", r)
+            seen = set()
+            for name, c in cases(r).items():
+                before = len(self.bad)
+                self.tell(f"taken/{card}/{name}", c.get("exit_code") == 0 and c.get("facts") and all(c["facts"].values()), f"exit code {c.get('exit_code')}, not true: {[k for k, v in c.get('facts', {'facts': 0}).items() if not v]}")
+                self.chain(f"taken/{card}/{name}", c.get("path_end"), c.get("route"))
+                if len(self.bad) == before:
+                    seen |= set(self.features.get(c.get("tpr_sha256"), {}).get("features", []))
+            missing = sorted(set(want["features"]) - seen)
+            self.tell(f"taken/{card}: all features", not missing, f"not through the launcher: {', '.join(missing)}")
+            self.lines.append(f"taken      {card:9s} {len(cases(r))} inputs through the launcher")
+        self.known("taken", got, lambda r: set(cases(r)))
 
     def timed(self, got, receipt, name, last):
         """How many times as fast as the last release this engine is in one box, and whether both ran the same code there: V78's loop with the same lists. None: nothing to compare."""
@@ -540,7 +607,7 @@ class Gate:
         self.lines.append(f"coverage   {done} of {len(self.support['accept'])} features judged on {need} or more cards, {len(self.refused & set(refuse))} of {len(refuse)} refusals tested")
 
     def run(self):
-        for part in (self.provenance, self.compiler, self.judge, self.drift, self.long_runs, self.speed, self.workflow, self.plumed, self.refusals, self.mutations, self.coverage):
+        for part in (self.provenance, self.compiler, self.judge, self.drift, self.long_runs, self.crowd, self.speed, self.workflow, self.taken, self.plumed, self.refusals, self.mutations, self.coverage, self.refused_before):
             part()
         rulings, open_, ruled = {r["check"]: r for r in self.release.get("rulings", [])}, [], []
         for name, why in self.bad:

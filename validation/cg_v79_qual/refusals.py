@@ -1,12 +1,16 @@
 #!/usr/bin/env python3
-"""Run inputs that the engine has to refuse, one for every feature on the refusal list of support.json and one for every pair that it doesn't take together.
+"""Run inputs that the engine has to refuse, one for every feature on the refusal list of support.json and one for every pair that it doesn't take together. And those that it takes only since V79.2.
 
     refusals.py make STATES OUT [NAME ...]      NAME.tpr: the box TERM_1 with exactly one thing that the engine doesn't support
     refusals.py run OUT RECEIPT.json            starts the engine on each of them (GMX, ENGINE as in plumed_kit.py)
+    refusals.py make-taken STATES OUT           the inputs that V79.1 still refused and V79.2 takes: again TERM_1 with exactly one thing more
+    refusals.py take OUT RECEIPT.json           starts the LAUNCHER of the release on each of them, for 1,000 steps (environment as for qualify.py)
     refusals.py importer PROGRAM OUT [TPR|FOLDER ...]   only the importer, on the CPU: these have to be refused, the others taken. PROGRAM: import_check.cu
 
 The engine has to stop before its first step with a reason and an exit code other than 0, and no trajectory, energy or checkpoint file may exist afterwards.
-An input that runs all the same would be computed wrongly without anybody noticing, so this list is as important as the one of the supported features."""
+An input that runs all the same would be computed wrongly without anybody noticing, so this list is as important as the one of the supported features.
+The launcher gives mdrun more than the input, such as -nb gpu, with which GROMACS itself stops some inputs before the engine sees them. So `take` goes through it: exit code 0, all steps, readable files, and
+the line in the log that tells the user what this run does in another way. Whether the forces are right is the matter of LYRA's judge."""
 import json
 import os
 import pathlib
@@ -22,6 +26,8 @@ sys.path.insert(0, str(HERE))
 import census  # noqa: E402
 from archetypes import settings  # noqa: E402
 from boxes import Kind, grompp, groups, index, retype, tile, write  # noqa: E402
+from qualify import energies, start, step_of  # noqa: E402
+from plumed_kit import repeats  # noqa: E402
 from suite import alone, load, pull, starts  # noqa: E402
 
 
@@ -66,7 +72,7 @@ def pulling(*coordinates, beads=3, n=2, **more):
     return f
 
 
-def large(n, terms, site=False):
+def large(n, terms, site=False, **changes):
     """The last n beads of the solvent become one molecule with these interactions, all close together."""
     def f(b):
         s = b.solvent()
@@ -84,7 +90,7 @@ def large(n, terms, site=False):
         b.x[-n:] = b.x[-n] + np.random.default_rng(1).uniform(-0.2, 0.2, (n, 3))
         b.kinds.append(kind)
         b.run = [[k, c - n if k == s else c] for k, c in b.run] + [[len(b.kinds) - 1, 1]]
-        return b, {}, "", ""
+        return b, {k.replace("_", "-"): v for k, v in changes.items()}, "", ""
     return f
 
 
@@ -122,6 +128,7 @@ def swap(b):
 
 
 NO_P = {"pcoupl": "no"}
+BETWEEN = "END[ intermolecular_interactions ]\n[ bonds ]\n1 7 6 1.0 10\n"
 ROWS = {
     "acceleration": mdp(acc_grps="SOLV", accelerate="0.01 0 0"),
     "angle_cross": term("angles", (0, 1, 2), "3 0.42 0.42 100"),
@@ -151,7 +158,6 @@ ROWS = {
     "dispcorr_allenerpres": mdp(DispCorr="AllEnerPres"),
     "disres": once("distance_restraints", [((0, 3), "1 0 1 0.8 1.0 1.2 1.0")], disre="simple"),
     "electric_field": mdp(electric_field_x="0.1 0 0 0"),
-    "energy_groups_over_1": mdp(energygrps="SOLV G96_A"),
     "epsilon_surface": mdp(coulombtype="PME", epsilon_surface=1),
     "ewald_geometry": mdp(coulombtype="PME", ewald_geometry="3dc"),
     "free_energy": mdp(free_energy="yes", couple_moltype="TRI_A", couple_lambda1="none", couple_intramol="yes", init_lambda=0.5, nstdhdl=100, calc_lambda_neighbors=0),
@@ -159,7 +165,7 @@ ROWS = {
     "integrator_bd": mdp(integrator="bd", bd_fric=1000, tcoupl="No", **NO_P),
     "integrator_md-vv": mdp(integrator="md-vv", **NO_P),
     "integrator_sd": mdp(integrator="sd", tcoupl="No"),
-    "intermolecular_interactions": lambda b: (b, {}, "", "END[ intermolecular_interactions ]\n[ bonds ]\n1 7 6 1.0 10\n"),
+    "intermolecular_interactions+box_tilted": lambda b: (*tilted(pcoupl="C-rescale")(b)[:3], BETWEEN),
     "lj_potential_switch": mdp(vdw_modifier="Potential-switch", rvdw_switch=0.9),
     "lincs_out_of_range": mdp(lincs_iter=9),
     "module_colvars": colvars,
@@ -169,7 +175,6 @@ ROWS = {
     "p_parrinello-rahman_anisotropic+box_tilted": tilted(pcoupltype="anisotropic", ref_p="1 1 1 0 0 0", compressibility="3e-4 3e-4 3e-4 0 0 0"),
     "p_parrinello-rahman_surface-tension+box_tilted": tilted(pcoupltype="surface-tension", ref_p="0 1", compressibility="3e-4 3e-4"),
     "parameter_not_finite": term("bonds", (0, 2), "6 nan 100"),
-    "periodic_molecules": mdp(periodic_molecules="yes"),
     "polarization": term("polarization", (0, 2), "1 0.001"),
     "pressure_off_diagonal": mdp(pcoupl="Berendsen", tau_p=5, pcoupltype="anisotropic", ref_p="1 1 1 0 0 0", compressibility="3e-4 3e-4 3e-4 1e-5 0 0"),
     "pull_constraint": pulling({"type": "constraint"}),
@@ -179,7 +184,7 @@ ROWS = {
     "pull_start_absolute_angle": lambda b: pulling({"geometry": "angle", "groups": (0, "G1", "G2", "G3"), "origin": " ".join(f"{q + 0.5:.3f}" for q in b.x[0])}, n=3)(b),
     "pull_transformation": pulling({}, {"geometry": "transformation", "expression": "2*x1", "groups": ()}),
     "rotation": mdp(rotation="yes", rot_ngroups=1, rot_group0="G96_A", rot_type0="iso", rot_vec0="0 0 1", rot_rate0=0.01, rot_k0=100),
-    "shake": mdp(constraint_algorithm="shake"),
+    "shake_shared_side": large(4, [("constraints", pair, "1 0.30") for pair in ((0, 1), (1, 2), (0, 2), (1, 3), (0, 3))], constraint_algorithm="shake"),
     "shells": shells,
     "swap": swap,
     "t_berendsen": mdp(tcoupl="berendsen"),
@@ -192,15 +197,27 @@ ROWS = {
     "walls": mdp(pbc="xy", nwall=2, wall_type="9-3", wall_r_linpot=0.5, wall_atomtype="T000 T000", wall_density="5 5", **NO_P),
 }
 
+# Taken since V79.2, and what the log has to say about it
+TAKEN = {
+    "coulomb_p3m": mdp(coulombtype="P3M-AD"),
+    "energy_groups_over_1": mdp(energygrps="SOLV G96_A"),
+    "intermolecular_interactions": lambda b: (b, {}, "", BETWEEN),
+    "periodic_molecules": mdp(periodic_molecules="yes"),
+    "shake": mdp(constraint_algorithm="shake"),
+    "state_b_unused": term("bonds", (0, 2), "6 0.7 100 0.5 300"),
+}
+SAYS = {"energy_groups_over_1": r"energygrps: this run doesn't calculate the energies between groups", "state_b_unused": r"the topology has a state B, and free-energy = no: the run uses state A",
+        "shake": r"SHAKE: the constraints are solved with LINCS, with lincs-order (?:[89]|\d\d) and lincs-iter (?:[3-9]|\d\d)$"}
+
 # The word in front of the engine's reason ("code: why", contract section 10): it never changes, so a crash or a stop for another reason doesn't count as a refusal.
 CODES = {"acceleration": "acceleration", "annealing": "annealing", "awh": "awh", "bead_constraints_over_12": "constraints", "bead_exclusions_over_1023": "exclusions", "beads_over_2M": "size",
          "com_angular": "comm-mode", "com_groups_over_4": "comm-grps", "com_linear-acceleration-correction": "comm-mode", "cos_acceleration": "cos-acceleration", "cutoff_out_of_range": "rvdw",
-         "deform": "deform", "dispcorr_allener": "dispcorr", "dispcorr_allenerpres": "dispcorr", "electric_field": "electric-field|module", "energy_groups_over_1": "energygrps",
+         "deform": "deform", "dispcorr_allener": "dispcorr", "dispcorr_allenerpres": "dispcorr", "electric_field": "electric-field|module", 
          "epsilon_surface": "ewald-geometry", "ewald_geometry": "ewald-geometry", "free_energy": "free-energy", "integrator_bd": "integrator", "integrator_md-vv": "integrator",
-         "integrator_sd": "integrator", "intermolecular_interactions": "intermolecular", "lj_potential_switch": "vdw-modifier", "lincs_out_of_range": "lincs", "mts": "mts",
+         "integrator_sd": "integrator", "intermolecular_interactions+box_tilted": "intermolecular", "lj_potential_switch": "vdw-modifier", "lincs_out_of_range": "lincs", "mts": "mts",
          "imd": "imd", "module_colvars": "module", "p_parrinello-rahman_anisotropic+box_tilted": "tilted-box", "p_parrinello-rahman_surface-tension+box_tilted": "tilted-box",
-         "pull_start_absolute_angle": "pull-start", "rotation": "rotation", "shells": "shells", "swap": "swap", "parameter_not_finite": "topology|free-energy", "periodic_molecules": "periodic-molecules", "pressure_off_diagonal": "pressure-tensor", "pull_constraint": "pull-constraint", "pull_coords_over_32": "pull",
-         "pull_cosine": "pull-cosine", "pull_groups_over_64": "pull", "pull_transformation": "pull-transformation", "shake": "constraint-algorithm", "site_parents_over_64": "sites",
+         "pull_start_absolute_angle": "pull-start", "rotation": "rotation", "shells": "shells", "swap": "swap", "parameter_not_finite": "topology|free-energy", "pressure_off_diagonal": "pressure-tensor", "pull_constraint": "pull-constraint", "pull_coords_over_32": "pull",
+         "pull_cosine": "pull-cosine", "pull_groups_over_64": "pull", "pull_transformation": "pull-transformation", "shake_shared_side": "constraint-algorithm", "site_parents_over_64": "sites",
          "t_berendsen": "tcoupl", "t_group_few_dof": "tc-grps", "t_groups_over_8": "tc-grps", "t_nose-hoover": "tcoupl", "types_over_2048": "types", "vdwtype_pme": "vdwtype", "walls": "pbc"}
 FORCE_FIELD = "interaction"                          # all others: an interaction of the topology that the engine doesn't have
 
@@ -211,13 +228,13 @@ def reason(name, text):
     return m.group(0).strip(" :\n")[:300] if m else ""
 
 
-def make(states, out, wanted):
+def make(states, out, wanted, rows=ROWS):
     out.mkdir(parents=True, exist_ok=True)
     os.chdir(out)                                                                                     # some features need or write another file here
     table, wrong = json.load(open(HERE / "support.json"))["engines"]["v79"], 0
     for name in wanted:
         b, changes, _ = load(states, "TERM_1")
-        b, more, groups_text, top = ROWS[name](b)
+        b, more, groups_text, top = rows[name](b)
         stem = out / name
         write(b, stem, settings(changes, {"nsteps": 1000, **more}), pairs=name != "types_over_2048")
         text = pathlib.Path(f"{stem}.top").read_text()
@@ -242,9 +259,12 @@ def make(states, out, wanted):
         c = census.census(f"{stem}.tpr")
         extra = [f for f in c["features"] if f not in table["accept"]] + ["+".join(g) for g in table["not_together"] if set(g) <= set(c["features"])]
         json.dump({"name": name, "tpr_sha256": c["sha256"], "features": sorted(c["features"]), "refused": extra}, open(f"{stem}.json", "w"), indent=1)
-        good = extra == [name]
+        good = extra == [name] if rows is ROWS else not extra and name in c["features"]
         wrong += not good
         print(f"{name:48s}{'ok' if good else 'has ' + ', '.join(extra)}", flush=True)
+    if rows is not ROWS:
+        print(f"{len(wanted) - wrong} of {len(wanted)} inputs that the engine takes only since V79.2")
+        return wrong
     left = sorted({*table["refuse"], *map("+".join, table["not_together"])} - set(ROWS))
     print(f"{len(wanted) - wrong} of {len(wanted)} inputs with exactly one unsupported feature. On the list without an input: {', '.join(left) or 'none'}. Never in a .tpr: {len(table['refuse_without_test'])}")
     return wrong + len(left)
@@ -281,6 +301,28 @@ def run(out, receipt):
     return bad
 
 
+def take(out, receipt):
+    cases, bad = {}, 0
+    for tpr in sorted(out.glob("*.tpr")):
+        info, steps = json.load(open(tpr.with_suffix(".json"))), int(census.Census(tpr).ir["nsteps"])
+        with tempfile.TemporaryDirectory() as d:
+            w = pathlib.Path(d)
+            code, _, path, route = start(w, tpr, 600, False)
+            log = "".join(f.read_text(errors="replace") for f in (w / "out.00", w / "run.log") if f.exists())
+            try:
+                e = energies(w / "run.edr")
+                facts = {"all_steps": step_of(w / "run.cpt") == steps == int(e.steps[-1]), "energies_finite": bool(np.isfinite(e.value).all())}
+            except (Exception, SystemExit) as why:         # a file is missing or can't be read
+                facts, log = {"files_readable": False}, f"{log}\n{type(why).__name__}: {why}"
+        facts.update(nothing_repeated=repeats(path) == 0, says_so=bool(re.search(SAYS.get(info["name"], ""), log, re.M)))
+        cases[info["name"]] = {"tpr_sha256": info["tpr_sha256"], "exit_code": code, "path_end": path, "route": route, "facts": facts}
+        good = code == 0 and all(facts.values()) and " flags=0x0 " in path
+        bad += not good
+        print(f"{info['name']:48s}{'taken' if good else 'WRONG'}  code {code}, not true: {', '.join(k for k, v in facts.items() if not v) or 'nothing'} | {path[:160]}" + ("" if good else f"\n{log[-1500:]}"), flush=True)
+    json.dump({"image_sha256": os.environ.get("IMAGE_SHA256", ""), "cases": cases}, open(receipt, "w"), indent=1)
+    return bad + (set(cases) != set(TAKEN))
+
+
 def importer(program, out, accepted):
     """The host part of the engine alone (import_check.cu): every input of this file has to be refused with its code, every other .tpr has to be taken."""
     bad = 0
@@ -297,6 +339,10 @@ def importer(program, out, accepted):
 if __name__ == "__main__":
     if sys.argv[1:2] == ["make"] and len(sys.argv) > 3:
         sys.exit(make(pathlib.Path(sys.argv[2]).resolve(), pathlib.Path(sys.argv[3]).resolve(), sys.argv[4:] or list(ROWS)))
+    if sys.argv[1:2] == ["make-taken"] and len(sys.argv) == 4:
+        sys.exit(make(pathlib.Path(sys.argv[2]).resolve(), pathlib.Path(sys.argv[3]).resolve(), list(TAKEN), TAKEN))
+    if sys.argv[1:2] == ["take"] and len(sys.argv) == 4:
+        sys.exit(take(pathlib.Path(sys.argv[2]).resolve(), sys.argv[3]))
     if sys.argv[1:2] == ["run"] and len(sys.argv) == 4:
         sys.exit(run(pathlib.Path(sys.argv[2]).resolve(), sys.argv[3]))
     if sys.argv[1:2] == ["importer"] and len(sys.argv) > 3:

@@ -1,5 +1,5 @@
 {
- "_about": "What an engine takes. Feature names come from census.py; a feature that is missing in `accept` means: refuse. `refuse`: features with an input in refusals.py. The entries for v79 follow docs/CG_V79_INTERFACE_CONTRACT.md, version 1, and the importer in src/v79.",
+ "_about": "What an engine takes. Feature names come from census.py; a feature that is missing in `accept` means: refuse. `refuse`: features with an input in refusals.py. The entries for v79 follow docs/CG_V79_INTERFACE_CONTRACT.md, version 1 with the changes for V79.2, and the importer in src/v79.",
  "engines": {
   "v78": {
    "accept": [
@@ -135,6 +135,7 @@
     "coulomb_cutoff",
     "coulomb_ewald",
     "coulomb_modifier_none",
+    "coulomb_p3m",
     "cutoff_other",
     "cutoffs_differ",
     "dih_cbt",
@@ -147,10 +148,12 @@
     "dihres",
     "dispcorr_ener",
     "dispcorr_enerpres",
+    "energy_groups_over_1",
     "epsilon_r_other",
     "excluded_charges_loose",
     "fbposres",
     "freeze",
+    "intermolecular_interactions",
     "large_molecule",
     "lincs_other",
     "lincs_unusual",
@@ -174,6 +177,7 @@
     "p_parrinello-rahman_surface-tension",
     "pairs_lj14",
     "pairs_ljc14",
+    "periodic_molecules",
     "pme",
     "pme_order_other",
     "posres",
@@ -201,6 +205,8 @@
     "rf",
     "rf_finite_epsilon",
     "settle",
+    "shake",
+    "state_b_unused",
     "t_group_uncoupled",
     "t_groups_4_to_8",
     "t_none",
@@ -229,6 +235,10 @@
     ],
     [
      "p_parrinello-rahman_surface-tension",
+     "box_tilted"
+    ],
+    [
+     "intermolecular_interactions",
      "box_tilted"
     ]
    ],
@@ -261,7 +271,6 @@
     "dispcorr_allenerpres",
     "disres",
     "electric_field",
-    "energy_groups_over_1",
     "epsilon_surface",
     "ewald_geometry",
     "free_energy",
@@ -269,7 +278,6 @@
     "integrator_bd",
     "integrator_md-vv",
     "integrator_sd",
-    "intermolecular_interactions",
     "lincs_out_of_range",
     "lj_potential_switch",
     "module_colvars",
@@ -277,7 +285,6 @@
     "orires",
     "pairs_ljc_nb",
     "parameter_not_finite",
-    "periodic_molecules",
     "polarization",
     "pressure_off_diagonal",
     "pull_constraint",
@@ -287,7 +294,7 @@
     "pull_start_absolute_angle",
     "pull_transformation",
     "rotation",
-    "shake",
+    "shake_shared_side",
     "shells",
     "site_parents_over_64",
     "swap",
@@ -313,7 +320,8 @@
     "energygrp_excl": "grompp stops: not available with Verlet lists",
     "qmmm": "grompp stops: the old QM/MM interface is gone",
     "tempering": "comes only with md-vv and free energy, which have their own tests",
-    "module_density-guided-simulation": "the same switch as module_colvars; without a density map stock's mdrun stops before the engine sees the input"
+    "module_density-guided-simulation": "the same switch as module_colvars; without a density map stock's mdrun stops before the engine sees the input",
+    "intermolecular_no_potential": "grompp stops: between molecules it takes only potentials of two beads or more"
    }
   }
  }

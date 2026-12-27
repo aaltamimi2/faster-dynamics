@@ -25,6 +25,9 @@ IMAGE, OTHER = "1" * 64, "2" * 64
 END = "GMX5X_PATH_END loop=universal flags=0x0 searches=13 new_plans=0 new_boxes=0 graphs=2 graph_nodes=133 graph_edges=132 all_serial=1 fallbacks=0 card_faults=0 card_MB=62 constraint_warnings=0"
 CLASSIC = "GMX5X_PATH_END renewals=5 bricks_max=48 flags=0x0 graph_nodes=133 graph_edges=132 all_serial=1 reimports=0 fallbacks=0"             # V78's loop
 I16 = CLASSIC.replace("bricks_max=48", "bricks_max=0").replace("fallbacks=0", "fallbacks=1")                        # with its older lists, as a real run writes it
+BRICKS = CLASSIC + " tier=spme mesh=42x42x42 order=6 charge_bricks=48"
+STOPPED = BRICKS.replace("flags=0x0", "flags=0x80002")
+TAKEN = SPEC["taken"]["features"]
 AUTO, BY_HAND, V78S = "GMX5X_ROUTE asked=auto loop=universal code=charges many", "GMX5X_ROUTE asked=classic loop=classic", "GMX5X_ROUTE asked=auto loop=classic"
 HEIGHT = "8.34 nm now and 8.34 nm in the run input; the bricks of V78 need 10.00 nm on a card with 48 SMs, and 2 % more with pressure coupling"
 LOW, TOO_LOW = f"GMX5X_ROUTE asked=auto loop=classic code=low-box GMX5X_NB=i16, {HEIGHT}", f"GMX5X_ROUTE asked=auto loop=universal code=box-height {HEIGHT}"
@@ -53,10 +56,16 @@ def boxes(**bits):
 
 
 def last_release():
-    return {**release(parts=()), **{f"judge/{c}.old.json": old_kit("s1", "no_a", "no_b", "r_c", "r_d") for c in CARDS}, **{f"judge/{c}.boxes.json": boxes(judged=True) for c in CARDS}}
+    r = release(parts=(), last=True)
+    del r["taken/v100.json"], r["taken/rtx4080.json"], r["crowd/v100.json"], r["crowd/rtx4080.json"]                       # V79.1 had neither, and it refused what V79.2 takes
+    r["release.json"]["image_sha256"] = OTHER
+    r["refusals/options.json"]["cases"].update({f"old_{f}": {"tpr_sha256": tpr(f"o{i}"), "exit_code": 1, "reason": f, "files_written": 0} for i, f in enumerate([*TAKEN, REFUSE[0], REFUSE[-1]])})
+    r["refusals/options.json"]["cases"]["between-two"] = {"exit_code": 1, "reason": "two", "files_written": 0}
+    r["census/old.json"] = {f"o{i}.tpr": {"sha256": tpr(f"o{i}"), "features": ["types_32", *f.split("+")]} for i, f in enumerate([*TAKEN, REFUSE[0], REFUSE[-1]])}
+    return {**r, **{f"judge/{c}.old.json": old_kit("s1", "no_a", "no_b", "r_c", "r_d") for c in CARDS}, **{f"judge/{c}.boxes.json": boxes(judged=True) for c in CARDS}}
 
 
-def release(parts=SPEC["judge"]["parts"]["names"]):
+def release(parts=SPEC["judge"]["parts"]["names"], last=False):
     """All receipts of a good release, as {file: content}."""
     r = {"release.json": {"engine": "v79", "previous_engine": "v78", "patch": "engine.patch", "patch_sha256": hashlib.sha256(b"patch").hexdigest(), "image_sha256": IMAGE,
                           "gmx_sha256": "3" * 64, "libgromacs_sha256": "4" * 64, "rulings": []}}
@@ -64,14 +73,15 @@ def release(parts=SPEC["judge"]["parts"]["names"]):
     r["compiler/report.json"] = {"patch_sha256": r["release.json"]["patch_sha256"], "fast_math": "OFF", "fuzz0_clean": True, "targets": {"engine.cu": {a: dict(unit) for a in ARCHES}}}
     r["census/kit.json"] = {**{f"a{i}.tpr": {"sha256": tpr(f"a{i}"), "features": V79["accept"][i::4]} for i in range(4)},
                             **{f"r{i}.tpr": {"sha256": tpr(f"r{i}"), "features": ["types_32", *f.split("+")]} for i, f in enumerate(REFUSE)},
-                            **{f"{n}.tpr": {"sha256": tpr(n), "features": ["types_32"], "charged": 2049, "charged_constraints": 200} for n in ("long", "long2")}}
+                            **{f"{n}.tpr": {"sha256": tpr(n), "features": ["types_32"], "charged": 2049, "charged_constraints": 200} for n in ("long", "long2")},
+                            "crowd.tpr": {"sha256": tpr("crowd"), "features": ["pme"], "charged": 1740, "charged_constraints": 0}, **{f"t{i}.tpr": {"sha256": tpr(f"t{i}"), "features": ["types_32", f]} for i, f in enumerate(TAKEN)}}
     for c in CARDS:
         r[f"judge/{c}.json"] = {"engine": {"libgromacs_sha256": "4" * 64}, "cases": {
             f"a{i}": {"tpr_sha256": tpr(f"a{i}"), "pass": True, "path_end": END, "checks": {"relF": {"value": 2e-6, "limit": 1e-5, "pass": True}, "energy": {"value": -0.2, "limit": 0.5, "pass": True}}} for i in range(4)}}
         r[f"judge/{c}.lyra.json"] = {"image_sha256": IMAGE, "cases": {f"b{i}": {"tpr_sha256": tpr(f"a{i}"), "path_end": END, "checks": {"forces": {"relF": {"value": 2e-6, "limit": 1e-5}}}} for i in range(2)}}
         r[f"judge/{c}.kits.json"], r[f"judge/{c}.boxes.json"] = old_kit("s1", "r_d"), boxes()
         r[f"judge/{c}.lyra.json"]["cases"]["no_a-energies"] = {"path_end": END, "checks": {"forces": {"relF": {"value": 2e-6, "limit": 1e-5}}}}
-        r[f"refusals/{c}.lyra.json"] = {"image_sha256": IMAGE, "cases": {n: {"exit_code": 1, "reason": n, "files_written": 0} for n in ("no_b", "r_c")}}
+        r[f"refusals/{c}.lyra.json"] = {"image_sha256": IMAGE, "cases": {n: {"exit_code": 1, "reason": n, "files_written": 0} for n in ("no_b", "r_c", "between-two")}}
         r[f"speed/{c}.json"] = {"sifs": {"v79": {"sha256": IMAGE}, "v78": {"sha256": OTHER}}, "rows": [
             {"id": f"R{i:02d}", "variants": {"v79": {"us_per_step_med": 20.0, "leg_metas": [{"round": 0, "leg": "long", "path_end": END, "route_line": AUTO}]}, "v78": {"us_per_step_med": 20.4, "leg_metas": []}}} for i in range(12)]}
     for c in CARDS[-SPEC["judge"]["parts"]["cards"]:]:
@@ -88,6 +98,11 @@ def release(parts=SPEC["judge"]["parts"]["names"]):
     r["long/v100.json"] = {"image_sha256": IMAGE, "cases": {"a": {"tpr_sha256": tpr("long"), "stops": 0, "path": [PATH], "path_end": [MANY], "complete": [DONE]}}}
     for c in (q.split("|")[0] for q in SPEC["workflow"]["cards"]):
         r[f"workflow/{c}.json"] = {"image_sha256": IMAGE, "cases": {n: {"stages": [{"name": "run", "exit_code": 0, "facts": {"steps": True, "census": True}, "path_end": END, "steps": 1000}]} for n in SPEC["workflow"]["archetypes"]}}
+    for c in (q.split("|")[0] for q in SPEC["taken"]["cards"]):
+        r[f"taken/{c}.json"] = {"image_sha256": IMAGE, "cases": {f: {"tpr_sha256": tpr(f"t{i}"), "exit_code": 0, "path_end": END, "route": AUTO, "facts": {"all_steps": True, "says_so": True}} for i, f in enumerate(TAKEN)}}
+    for c in ("rtx4080", "v100"):
+        r[f"crowd/{c}.json"] = {"image_sha256": IMAGE, "control_image_sha256": IMAGE if last else OTHER, "cases": {f"c{i}": {
+            "tpr_sha256": tpr("crowd"), "exit_code": 0, "steps": 2000000, "path_end": BRICKS, "route": BY_HAND, "control": {"exit_code": 1, "steps": 20000 * (i + 1), "path_end": STOPPED}} for i in range(3)}}
     r["refusals/options.json"] = {"image_sha256": IMAGE, "cases": {f: {"tpr_sha256": tpr(f"r{i}"), "exit_code": 1, "reason": f, "files_written": 0} for i, f in enumerate(REFUSE)}}
     r["census/scripts.json"] = {f"s{i}.dat": {"sha256": tpr(f"s{i}"), "features": SPEC["plumed"]["features"][i::len(SPEC["plumed"]["cases"])]} for i in range(len(SPEC["plumed"]["cases"]))}
     for c in (q.split("|")[0] for q in SPEC["plumed"]["cards"]):
@@ -215,6 +230,24 @@ PLANTED = [      # what is wrong, file, place in it, new value (None = delete), 
     ("workflow stage failed", "workflow/v100.json", ("cases", "SLAB_1", "stages", 0, "exit_code"), 1, "workflow/v100/SLAB_1/run"),
     ("interactions lost at the import", "workflow/v100.json", ("cases", "SLAB_1", "stages", 0, "facts", "census"), False, "workflow/v100/SLAB_1/run"),
     ("archetype missing", "workflow/v100.json", ("cases", "SLAB_1"), None, "workflow/v100: all archetypes"),
+    ("old input with a feature that is refused, and nobody has tested that now", "refusals/options.json", ("cases", REFUSE[0]), None, f"refusals/options: all inputs that the last release refused: neither refused nor judged: {REFUSE[0]}, old_{REFUSE[0]}"),
+    ("new feature not through the launcher", "taken/v100.json", ("cases", TAKEN[1]), None, "taken/v100: all features"),
+    ("GROMACS stops a new feature because of -nb gpu", "taken/v100.json", ("cases", TAKEN[1], "exit_code"), 1, f"taken/v100/{TAKEN[1]}"),
+    ("the run doesn't say that it calculates no group energies", "taken/v100.json", ("cases", TAKEN[1], "facts", "says_so"), False, f"taken/v100/{TAKEN[1]}"),
+    ("the launcher handed a new feature to GROMACS's own code", "taken/v100.json", ("cases", TAKEN[4], "path_end"), "", f"taken/v100/{TAKEN[4]}: path"),
+    ("launcher test on one card only", "taken/v100.json", ("cases",), {}, "taken/v100: all features"),
+    ("new feature on one card only", "census/kit.json", ("a0.tpr", "features"), [], "coverage: "),
+    ("charge lists too long in the droplet", "crowd/v100.json", ("cases", "c1", "path_end"), STOPPED, "crowd/v100/c1: path"),
+    ("droplet run not finished", "crowd/v100.json", ("cases", "c1", "exit_code"), 99, "crowd/v100/c1: end"),
+    ("droplet run in V79's own loop", "crowd/v100.json", ("cases", "c1", "path_end"), END, "crowd/v100/c1: loop"),
+    ("droplet run with V78's older lists", "crowd/v100.json", ("cases", "c1", "path_end"), BRICKS.replace("bricks_max=48", "bricks_max=0"), "crowd/v100/c1: loop"),
+    ("droplet run with the direct sum", "crowd/v100.json", ("cases", "c1", "path_end"), CLASSIC, "crowd/v100/c1: loop"),
+    ("the last release gets through, too", "crowd/v100.json", ("cases", "c1", "control"), {"exit_code": 0, "steps": 2000000, "path_end": BRICKS}, "crowd/v100/c1: the last release stops"),
+    ("the last release stops for another reason", "crowd/v100.json", ("cases", "c1", "control", "path_end"), BRICKS.replace("flags=0x0", "flags=0x2"), "crowd/v100/c1: the last release stops"),
+    ("no control", "crowd/v100.json", ("cases", "c1", "control"), None, "crowd/v100/c1: the last release stops"),
+    ("control with another image", "crowd/v100.json", ("control_image_sha256",), IMAGE, "crowd/v100: control"),
+    ("droplet run too short for this control", "crowd/v100.json", ("cases", "c1", "control", "steps"), 900000, "crowd/v100: length"),
+    ("too few charges in the droplet", "census/kit.json", ("crowd.tpr", "charged"), 1156, "crowd/v100/c0: charges"),
     ("unsupported input accepted", "refusals/options.json", ("cases", V79["refuse"][0], "exit_code"), 0, f"coverage: {V79['refuse'][0]} is refused"),
     ("unsupported combination accepted", "refusals/options.json", ("cases", REFUSE[-1], "exit_code"), 0, f"coverage: {REFUSE[-1]} is refused"),
     ("refused after writing files", "refusals/options.json", ("cases", V79["refuse"][1], "files_written"), 2, f"refusals/options/{V79['refuse'][1]}"),
@@ -264,7 +297,7 @@ def main():
             node[last] = value
         code, text = gate(r)
         test(name, code == 1 and any(line.startswith("FAIL") and need in line for line in text.splitlines()), text)
-    for name, drop, need in (("card missing", f"judge/{CARDS[1]}.", f"judge/{CARDS[1]}: receipts"), ("no drift receipt", "drift/v100.json", "drift/v100: receipt"), ("no long runs", "long/", "long runs: searches"), ("no timing", "speed/h100.json", "speed/h100: receipt"), ("no PLUMED runs", "plumed/rtx4080.json", "plumed/rtx4080|sff_ada: receipt"),
+    for name, drop, need in (("card missing", f"judge/{CARDS[1]}.", f"judge/{CARDS[1]}: receipts"), ("no drift receipt", "drift/v100.json", "drift/v100: receipt"), ("no long runs", "long/", "long runs: searches"), ("no droplet runs", "crowd/", "crowd: steps"), ("droplet runs on one card", "crowd/v100", "crowd: cards"), ("no launcher test", "taken/v100", "taken/v100: receipt"), ("part h of LYRA's kit on one card", "judge/h100.h.", "judge: part h of LYRA's card kit"), ("no timing", "speed/h100.json", "speed/h100: receipt"), ("no PLUMED runs", "plumed/rtx4080.json", "plumed/rtx4080|sff_ada: receipt"),
                              ("no compiler report", "compiler/report.json", "compiler: report"), ("no mutation tests", "mutations/judge.json", "mutations: receipts"), ("no census", "census/kit.json", "coverage: ")):
         r = {k: v for k, v in release().items() if not k.startswith(drop)}
         code, text = gate(r)
@@ -413,6 +446,14 @@ def main():
     r["judge/a100.lyra.json"]["cases"]["no_z-energies"] = r["judge/v100.lyra.json"]["cases"].pop("no_a-energies")
     code, text = gate(r)
     test("input that the last release refused, judged on other cards only", code == 1 and "judge/v100.old: all inputs that the last release refused: neither refused nor judged: no_a" in text, text)
+    r = release()                                                                     # a refusal of the last release in a receipt of its own: one card is enough, none is not
+    for c in CARDS[1:]:
+        del r[f"refusals/{c}.lyra.json"]["cases"]["between-two"]
+    code, text = gate(r)
+    test("old refusal in a receipt of its own, tested again on one card", code == 0, text)
+    del r[f"refusals/{CARDS[0]}.lyra.json"]["cases"]["between-two"]
+    code, text = gate(r)
+    test("the same, tested on no card", code == 1 and "refusals/options: all inputs that the last release refused: neither refused nor judged: between-two" in text, text)
     r = release()                                                                     # what the last release could run is refused now
     del r["judge/v100.kits.json"]["body"]["items"][0]
     r["refusals/v100.lyra.json"]["cases"]["s1"] = r["refusals/v100.lyra.json"]["cases"]["no_b"]

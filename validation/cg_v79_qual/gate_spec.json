@@ -19,7 +19,7 @@
   ]
  },
  "judge": {
-  "_about": "whole_program: receipts whose cases are all runs of mdrun (LYRA's judge for V79). Each of them needs the engine's closing line. parts: the parts of LYRA's card kit, judge/CARD.PART.lyra.json, each on at least so many cards. may_move: what the last release had of these parts may come from another card of the same architecture now (NEON). Part d has the very dense spots, part f what V79.1 does in another way than V79.0, part g what came with its third state: lists that fill up on the way, sums for PLUMED on the card, small boxes that go the ways of large ones",
+  "_about": "whole_program: receipts whose cases are all runs of mdrun (LYRA's judge for V79). Each of them needs the engine's closing line. parts: the parts of LYRA's card kit, judge/CARD.PART.lyra.json, each on at least so many cards. may_move: what the last release had of these parts may come from another card of the same architecture now (NEON). Part d has the very dense spots, part f what V79.1 does in another way than V79.0, part g what came with its third state: lists that fill up on the way, sums for PLUMED on the card, small boxes that go the ways of large ones. Part h has what V79.2 takes for the first time, and the inputs that it has to refuse",
   "ceilings": {
    "relF": 1e-05
   },
@@ -34,7 +34,8 @@
     "d",
     "e",
     "f",
-    "g"
+    "g",
+    "h"
    ],
    "names": [
     "a",
@@ -42,7 +43,8 @@
     "c_2",
     "d",
     "f",
-    "g"
+    "g",
+    "h"
    ],
    "cards": 2
   }
@@ -69,6 +71,21 @@
   "engines": ["v79"],
   "charges": 1700,
   "searches": 5000000
+ },
+ "crowd": {
+  "_about": "V79.2 divides a brick of charges into up to 32 parts, V78 to V79.1 stop with this flag if four aren't enough. Inputs and control come from crowd.py. times: the runs on a card together, compared with the mean of the steps after which the last release stops there. With 20 an engine without the cure would get through once in 500 million. steps: all cards together",
+  "engines": ["v79"],
+  "charges": 1700,
+  "flag": "0x80000",
+  "times": 20,
+  "steps": 6000000,
+  "on_cards": 2
+ },
+ "taken": {
+  "_about": "What V79.2 takes and V79.1 still refused. Each of these features also has to run through the launcher. cards as for the workflow",
+  "engines": ["v79"],
+  "cards": ["rtx4080|sff_ada", "v100"],
+  "features": ["coulomb_p3m", "energy_groups_over_1", "intermolecular_interactions", "periodic_molecules", "shake", "state_b_unused"]
  },
  "speed": {
   "_about": "systems that the last release can run, too: speed new/old. Repeats differ by 1 to 2 %. Limits by NEON on 2026-12-25, before any timing of V79's RC1, for the 12 boxes of the V78 benchmark. Where this engine runs the same code as the last release (V78's loop with the same lists), 1/limit is the highest value: a timing that shows more is noise, and noise can also hide a loss. card_mean: at 1.00 an equally fast engine would fail on every second card. A box that ran other code (this engine's own loop, or V78's loop with other lists) counts as 1.00 at most in this mean (since V79.1): a gain there must not hide a loss in the others. V78 may be timed with its older lists, GMX5X_NB=i16, only where this engine says that the box is too low for V78's bricks. names_loop: engines whose receipts have to show the GMX5X_ROUTE line",

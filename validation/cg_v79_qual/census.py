@@ -48,7 +48,7 @@ DEFAULT = {"mts": "false", "mass-repartition-factor": "1", "pbc": "xyz", "period
            "cutoff-scheme": "Verlet", "constraint-algorithm": "Lincs", "nwall": "0", "pull": "false", "implicit-solvent": "false"}
 
 
-NAMED = {"free-energy": "free_energy", "cos-acceleration": "cos_acceleration", "constraint-algorithm": "shake", "mts": "mts", "periodic-molecules": "periodic_molecules", "awh": "awh", "rotation": "rotation", "swapcoords": "swap", "simulated-tempering": "tempering",
+NAMED = {"free-energy": "free_energy", "cos-acceleration": "cos_acceleration", "mts": "mts", "periodic-molecules": "periodic_molecules", "awh": "awh", "rotation": "rotation", "swapcoords": "swap", "simulated-tempering": "tempering",
          "QMMM": "qmmm", "ewald-geometry": "ewald_geometry", "epsilon-surface": "epsilon_surface", "interactiveMD": "imd"}
 
 
@@ -83,7 +83,8 @@ class Census:
         self.ir, self.matrix = {}, collections.defaultdict(dict)       # run parameters by their full name; 3x3 tables
         self.opts, self.groups, self.blocks, self.types = {}, {}, [], {}
         self.pull, self.pull_groups, self.pull_centres, self.in_pull = [], [], [], False      # one dict per pull coordinate; beads and reference bead of each pull group
-        self.nan = False
+        self.nan = self.state_b = False                    # state_b: the topology has a second state that differs from the first
+        self.between = collections.Counter()               # terms of [ intermolecular_interactions ]
         self.com_none, com = 0, False                      # beads outside of all comm-grps; whether the file has a group number for every bead
         self.bead = None                                   # whose list of exclusions is being read
         kind, where, mol = None, [], None
@@ -151,8 +152,13 @@ class Census:
             self.atnr = int(text[5:])
         elif text.startswith("functype["):
             self.nan |= bool(re.search(r"=\s*[-+]?(nan|inf)", text))
+            self.states(text, "=POSRES," in text)          # reference positions of a pressure coupling aren't a second state
+        elif text.startswith(("rbcA[", "rbcB[")):          # Ryckaert-Bellemans: each state has its own line
+            self.states(text)
         elif text.startswith("bIntermolecularInteractions"):
             self.intermolecular = text.endswith("true")
+        elif mol is None and (m := re.match(r"\d+ type=\d+ \((\w+)\)", text)):     # between that line and the first molecule
+            self.between[m.group(1)] += 1
         elif re.match(r"moltype \(\d+\):", text):
             mol = self.types[int(text[9:-2])] = {"beads": 0, "q": 0.0, "charged": 0, "qmax": 0.0, "massless": 0, "terms": collections.Counter(), "used": set(), "sites": set(), "parents": set(), "early": set(),
                                                 "excluded": 0, "held": collections.Counter(), "built": collections.Counter(), "tied": [], "other": 0,
@@ -160,6 +166,8 @@ class Census:
         elif mol is not None:
             if text.startswith("atom[") and "ptype=" in text:
                 q, m0 = float(re.search(r" q=\s*([-+\d.eE]+)", text).group(1)), float(re.search(r" m=\s*([-+\d.eE]+)", text).group(1))
+                b = {k: re.search(rf"[ {{]{k}=\s*([-+\d.eE]+)", text) for k in ("type", "typeB", "m", "mB", "q", "qB")}
+                self.state_b |= any(b[k + "B"] and b[k + "B"].group(1) != b[k].group(1) for k in ("type", "m", "q"))
                 mol["beads"] += 1
                 mol["q"] += q
                 mol["charged"] += q != 0
@@ -194,6 +202,23 @@ class Census:
                         mol["sites"].add(atoms[0])
                         mol["parents"].update(atoms[1:])
         return mol
+
+    def states(self, text, restraint=False):
+        """Compares the two states of an interaction: xiA= 0.0, cxA= 80.0, xiB= 0.0, cxB= 80.0, or rbcA[0]=... in one line and rbcB[0]=... in the next."""
+        a, b = ({k + n: v for k, s, n, v in re.findall(r"(\w*?)([AB])(\[\d+\])?=\s*([^\s,]+)", text) if s == state} for state in "AB")
+        if text.startswith("rbcA["):
+            self.first = a
+            return
+        self.state_b |= not restraint and any(v != b[k] for k, v in (self.first if text.startswith("rbcB[") else a).items() if k in b)
+
+    @staticmethod
+    def shared_side(pairs):
+        """Whether a constraint is a side of two triangles of constraints: LINCS, which V79.2 takes for SHAKE, doesn't converge there."""
+        near = collections.defaultdict(set)
+        for a, b in pairs:
+            near[a].add(b)
+            near[b].add(a)
+        return any(len(near[a] & near[b]) > 1 for a, b in pairs)
 
     @staticmethod
     def coupled(pairs):
@@ -243,7 +268,7 @@ class Census:
             "largest_molecule": {"beads": max(self.types[t]["beads"] for t in n), "terms": sum(self.types[big]["terms"].values())},
             "coupled_constraints": max(self.coupled(self.types[t]["tied"]) for t in n),
             "charged_constraints": sum(len({tuple(sorted(map(int, q[:2]))) for q in self.types[t]["tied"]} & set(self.types[t]["apart"])) * c for t, c in n.items()),      # between two excluded charges
-            "terms": dict(sorted(terms.items())), "box": box, "dt": float(ir["dt"]), "integrator": ir["integrator"],
+            "terms": dict(sorted(terms.items())), "between": dict(sorted(self.between.items())), "box": box, "dt": float(ir["dt"]), "integrator": ir["integrator"],
             "rvdw": float(ir["rvdw"]), "rcoulomb": float(ir["rcoulomb"]), "epsilon_r": float(ir["epsilon-r"]), "epsilon_rf": float(ir["epsilon-rf"]),
             "grid": [int(ir[f"fourier-n{d}"]) for d in "xyz"], "lincs": [int(ir["lincs-order"]), int(ir["lincs-iter"]), float(ir["lincs-warnangle"])],
             "t_groups": len(self.opts["ref-t"]), "com_groups": len(self.groups.get("VCM", [])), "features": sorted(self.features(n, terms, box)),
@@ -271,14 +296,14 @@ class Census:
         q = sum(self.types[t]["charged"] * c for t, c in n.items())
         net = sum(self.types[t]["q"] * c for t, c in n.items())
         if q:
-            f.add({"Reaction-Field": "rf", "PME": "pme", "Cut-off": "coulomb_cutoff"}.get(g("coulombtype"), f"coulomb_{g('coulombtype').lower()}"))
+            f.add({"Reaction-Field": "rf", "PME": "pme", "P3M-AD": "coulomb_p3m", "Cut-off": "coulomb_cutoff"}.get(g("coulombtype"), f"coulomb_{g('coulombtype').lower()}"))
             if g("coulombtype") == "Reaction-Field" and float(g("epsilon-rf")) not in (0.0, float("inf")):
                 f.add("rf_finite_epsilon")
             if g("coulomb-modifier") != "Potential-shift":
                 f.add(f"coulomb_modifier_{g('coulomb-modifier').lower()}")
             if float(g("epsilon-r")) != 15:
                 f.add("epsilon_r_other")
-            if g("coulombtype") == "PME" and g("pme-order") != "4":
+            if g("coulombtype") in ("PME", "P3M-AD") and g("pme-order") != "4":
                 f.add("pme_order_other")
             if q > 16384:
                 f.add("charges_over_16384")
@@ -286,7 +311,7 @@ class Census:
                 f.add("net_charge")
             if max(self.types[t]["qmax"] for t in n) > 4:
                 f.add("charge_over_4e")
-            if g("coulombtype") in ("PME", "Ewald") and any(self.loose(self.types[t]) for t in n):
+            if g("coulombtype") in ("PME", "P3M-AD", "Ewald") and any(self.loose(self.types[t]) for t in n):
                 f.add("excluded_charges_loose")
         else:
             f.add("no_charges")
@@ -306,7 +331,7 @@ class Census:
             if value > limit:
                 f.add(f"{name}_over_{limit}")
         # interactions
-        used = {TERMS.get(k, f"term:{k}") for k in terms}
+        used = {TERMS.get(k, f"term:{k}") for k in (*terms, *self.between)}
         f |= used
         if any(self.types[t]["sites"] & self.types[t]["parents"] for t in n):
             f.add("vsite_nested")
@@ -318,6 +343,8 @@ class Census:
             f.add("dih_three_kinds")
         if self.intermolecular:
             f.add("intermolecular_interactions")
+            if {"POSRES", "FBPOSRES", "SETTLE", "CONSTR", "CONSTRNC"} & set(self.between):
+                f.add("intermolecular_no_potential")
         if any(self.types[t]["beads"] > 128 or sum(self.types[t]["terms"].values()) > 512 for t in n):
             f.add("large_molecule")
         if used & {"constraints", "constraints_nc"} and [int(g("lincs-order")), int(g("lincs-iter"))] != [8, 2]:
@@ -388,6 +415,12 @@ class Census:
             f.add("pull_reference_bead")
         if g("free-energy") != "no":
             f.add("free_energy")
+        elif self.state_b:
+            f.add("state_b_unused")
+        if g("constraint-algorithm") == "Shake" and used & {"constraints", "constraints_nc"}:
+            f.add("shake")
+            if any(self.shared_side(self.types[t]["tied"]) for t in n):
+                f.add("shake_shared_side")
         # everything else has to be at its default
         for key, value in ir.items():
             leaf = key.split(".")[-1]
@@ -402,7 +435,7 @@ class Census:
                 elif key.endswith("fmm.backend") and value != "inactive":
                     f.add(f"unknown:{key}={value}")
             elif key in DEFAULT:
-                if value != DEFAULT[key] and key not in ("nwall", "pbc", "pull"):
+                if value != DEFAULT[key] and key not in ("nwall", "pbc", "pull") and (key, value) != ("constraint-algorithm", "Shake"):
                     f.add(NAMED.get(key, f"unknown:{key}={value}"))
             elif key not in QUIET and not re.match(r"user(int|real)\d$|(coulomb|vdw)-?|pme-order$|DispCorr|integrator|tcoupl|pcoupl|comm-mode|refcoord-scaling|lincs-(order|iter)|pull-", key):
                 f.add(f"unknown:{key}={value}")
