@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """CG-V79: gmx mdrun around the universal loop (ORION)
 
-  orion_v79_mdrun_test.py GMX OUT [PART ...]      parts: parity plumed plumedends restart restartpull signal pull lists stock files refusals route, all of them if none is given
+  orion_v79_mdrun_test.py GMX OUT [PART ...]      parts: parity between plumed plumedends restart restartpull signal pull lists stock files groups refusals route, all of them if none is given
   orion_v79_mdrun_test.py --as-program ARGS       one run of the program in GMX5X_GMX, with the options, words and exit codes of orion_v79_md.cu
 
 GMX       a gmx with the loop, for a card or for the CPU (orion_v79_cpu_gmx.sh)
@@ -13,6 +13,7 @@ pull      pullx and pullf against stock, also their averages; a stop keeps the r
 lists     frames from old lists, a switch for tests
 stock     minimisation and -rerun with GMX5X_NATIVE set: nothing but stock
 files     names and lines that other scripts look for, -noappend, -nsteps, -c
+groups    energygrps: the run is the one without them, bit for bit, and says so; a rerun gives the energies between the groups
 refusals  exit code, code word, and not a single file
 route     which loop GMX5X_LOOP=auto takes, and that a run stays there; V79_SUITE, V79_STRESS, V79_HELD: folders with VERA's boxes, the stress suite, and the boxes of orion_v79_held.py
 """
@@ -61,6 +62,9 @@ RELEASE = ("-nb", "gpu", "-pme", "cpu", "-bonded", "cpu", "-update", "cpu", "-no
 
 def mdrun(gmx, out, name, *options, env=None, ok=True, native=True):
     old = dict(ENV)
+    if not native:  # nothing of ours, whatever the shell has exported
+        for k in [k for k in ENV if k.startswith("GMX5X_")]:
+            del ENV[k]
     ENV.update({"GMX5X_NATIVE": "graph", "GMX5X_LOOP": "universal", **(env or {})} if native else (env or {}))
     try:
         code, text = run(out, name, gmx, "-quiet", "-nobackup", "mdrun", *options, ok=ok), (out / f"{name}.txt").read_text()
@@ -311,6 +315,37 @@ def part_files(gmx, root):
     yield code == 0 and len(read_trr(out / "zero/md.trr")) == 1, "-nsteps 0: one frame", f"exit {code}"
     code, text = mdrun(gmx, fresh(out, "auto"), "log", "-s", "../md.tpr", "-deffnm", "md", env={"GMX5X_LOOP": "auto"}, ok=False)
     yield code == 0 and "loop=universal" in (out / "auto/md.log").read_text(), "GMX5X_LOOP=auto: an input that V78 doesn't take goes to the universal loop", f"exit {code}"
+    # Two beads almost in the same place: the run stops before its first output. The log with the reason has to stay, and the file that the message names (LYRA)
+    bad = fresh(root, "files_bad")
+    make_system(bad, "cube", True)
+    lines = (bad / "start.gro").read_text().splitlines()
+    x, y, z = map(float, lines[2][20:].split()[:3])
+    lines[3] = lines[3][:20] + f"{x + 0.2:12.7f}{y:12.7f}{z:12.7f}"
+    (bad / "start.gro").write_text("\n".join(lines) + "\n")
+    grompp(bad, {**RUN, **{k: "0" for k in ("nstxout", "nstvout", "nstfout", "nstxout-compressed")}})
+    code, text = mdrun(gmx, bad, "log", "-s", "md.tpr", "-deffnm", "md", ok=False)
+    log, kept = (bad / "md.log").read_text() if (bad / "md.log").exists() else "", read_trr(bad / "md_stop.trr") if (bad / "md_stop.trr").exists() else []
+    stop, said = re.search(r"GMX5X_V79 STOP step=(\d+)", text), "md_stop.trr has the positions and velocities of step" in text
+    yield code == 1 and stop and said and len(kept) == 1 and "GMX5X_V79 STOP step=" in log and "GMX5X_PATH loop=universal" in log, "a stop before the first output: the log and the last good state stay", \
+          f"exit {code}, stop after step {stop.group(1) if stop else '?'}, {len(log.splitlines())} lines in the log, {len(kept)} frame of the last good state"
+
+
+def part_groups(gmx, root):
+    one, many = (system(root, f"groups_{n}", change={"nsteps": "60", **more}) for n, more in (("one", {}), ("many", {"energygrps": "NET_1 POLY_1 ION_1 ION_2"})))
+    for out in one, many:
+        mdrun(gmx, out, "log", "-s", "md.tpr", "-deffnm", "md", "-ntomp", "1")
+    other = same_files(one, many, ["md.trr", "md.edr", "md.xtc", "md.gro"])
+    note = "GMX5X_V79 energygrps: "
+    yield not other and note in (many / "md.log").read_text() and note not in (one / "md.log").read_text(), "energygrps: the same files as without, and a line in the log", f"different: {other}" if other else ""
+    halves = fresh(root, "groups_halves")
+    common = ("-s", "../groups_many/md.tpr", "-deffnm", "md", "-ntomp", "1", "-cpt", "0")
+    mdrun(gmx, halves, "first", *common, "-maxh", "1e-7")
+    mdrun(gmx, halves, "second", *common, "-cpi", "md.cpt", "-append")
+    names = lambda f: sp.run(f.parent, f"terms_{f.stem}", NEW, "-quiet", "energy", "-f", f.name, "-o", "none.xvg", stdin=b"0\n", ok=False) and None or (f.parent / f"terms_{f.stem}.txt").read_text()
+    last = lambda text: re.findall(r"LJ-SR:|LJ-\(SR\)", text)
+    yield last(names(halves / "md.edr")) == ["LJ-(SR)"] == last(names(many / "md.edr")), "  no columns for the groups, also after a restart that appends", ""
+    mdrun(gmx, many, "rerun", "-s", "md.tpr", "-rerun", "md.trr", "-deffnm", "again", "-ntomp", "1", "-nb", "cpu", "-ntmpi", "1")
+    yield names(many / "again.edr").count("LJ-SR:") == 10, "  -rerun gives the energies between the four groups", f"{names(many / 'again.edr').count('LJ-SR:')} pairs of groups"
 
 
 def part_refusals(gmx, root):
@@ -321,7 +356,38 @@ def part_refusals(gmx, root):
         code, text = mdrun(gmx, there, "log", "-s", "../md.tpr", "-deffnm", "md", env=env, ok=False)
         files = sorted(f.name for f in there.iterdir() if f.name != "log.txt")
         yield code == 1 and f"GMX5X_V79 REFUSE code={word} " in text and not files, f"refused: {word}", f"exit {code}, files {files}"
-    # One bead with a thermostat of its own has not quite 3 degrees of freedom. GROMACS stops there; the loop of V78 would round the number, and the bead gets too warm
+    # For a launcher that goes on with GROMACS itself: an exit code that nothing else has, and a folder in which GROMACS can begin
+    there = fresh(out, "own_code")
+    code, text = mdrun(gmx, there, "log", "-s", "../md.tpr", "-deffnm", "md", env={"GMX5X_REFUSE_EXIT": "85"}, ok=False)
+    files = sorted(f.name for f in there.iterdir() if f.name != "log.txt")
+    yield code == 85 and "GMX5X_V79 REFUSE code=tcoupl " in text and "Fatal error" not in text and not files, "refused with the exit code that the launcher asks for (GMX5X_REFUSE_EXIT=85)", f"exit {code}, files {files}"
+    code, text = mdrun(gmx, there, "stock", "-s", "../md.tpr", "-deffnm", "md", "-nsteps", "2", native=False, ok=False)
+    log = (there / "md.log").read_text() if (there / "md.log").exists() else ""
+    yield code == 0 and "Finished mdrun" in log and "GMX5X_" not in log, "  and then GROMACS runs in the same folder, with the same program", f"exit {code}"
+    for what, env in ("a loop that doesn't exist", {"GMX5X_LOOP": "fast"}), ("a wrong switch", {"GMX5X_EWALD": "fast"}):
+        there = fresh(system(root, "refused_switch", change={"coulombtype": "PME"}), "own_code")
+        code, text = mdrun(gmx, there, "log", "-s", "../md.tpr", "-deffnm", "md", env={"GMX5X_REFUSE_EXIT": "85", **env}, ok=False)
+        yield code == 1 and "GMX5X_V79 REFUSE code=" in text, f"  {what}: exit code 1 all the same", f"exit {code}"
+    # An all-atom input (light particles, most of them charged) belongs to another program, if the launcher has it
+    light = fresh(root, "refused_all_atom")
+    make_system(light, "cube", True)
+    top = (light / "topol.top").read_text()
+    count = {name: int(n) for name, n in re.findall(r"(?m)^(NET_1|POLY_1) (\d{2,})$", top)}
+    for name, old, new in ("NET_1", "0.0 72.0", "0.1 1.0"), ("POLY_1", "0.0 54.0", f"{-0.1 * count['NET_1'] / count['POLY_1']:.6f} 12.0"):
+        top = re.sub(rf"(?m)^(1 [AB] 1 {name[:5]} B 1) {re.escape(old)}$", rf"\1 {new}", top)
+    (light / "topol.top").write_text(top)
+    grompp(light, {**RUN, "dt": "0.0005", "coulombtype": "PME", "epsilon-r": "15", "nsteps": "2"})
+    auto = {"GMX5X_LOOP": "auto"}  # mdrun() above asks for the universal loop, and a loop that somebody asks for is never left
+    ask, usual = {"GMX5X_ALL_ATOM_EXIT": "86", "GMX5X_REFUSE_EXIT": "85", **auto}, system(root, "not_all_atom")
+    for what, folder, env, want in ("the launcher asks", light, ask, 86), ("nobody asks", light, auto, 0), ("GMX5X_LOOP=universal", light, {**ask, "GMX5X_LOOP": "universal"}, 0), ("an ordinary input", usual, ask, 0):
+        there = fresh(folder, "asked")
+        code, text = mdrun(gmx, there, "log", "-s", "../md.tpr", "-deffnm", "md", "-nsteps", "2", env=env, ok=False)
+        files = sorted(f.name for f in there.iterdir() if f.name != "log.txt")
+        yield code == want and ("GMX5X_V79 REFUSE code=all-atom " in text) == (want == 86) and bool(files) == (want == 0), f"an all-atom input, {what}: {'handed over' if want else 'runs here'}", f"exit {code}, files {files}"
+    code, text = mdrun(gmx, light / "asked", "again", "-s", "../md.tpr", "-deffnm", "md", "-cpi", "md.cpt", "-nsteps", "2", env=ask, ok=False)
+    yield code == 0 and "code=all-atom" not in text, "  a run that has begun here stays here", f"exit {code}"
+    # One bead with a thermostat of its own has not quite 3 degrees of freedom. GROMACS stops there, so the exit code is 1 in any case; the loop of V78 would round the number, and the
+    # bead gets too warm
     few = fresh(root, "refused_few")
     make_system(few, "cube", True)
     beads = len((few / "start.gro").read_text().splitlines()) - 3
@@ -331,7 +397,7 @@ def part_refusals(gmx, root):
     loops = ["auto", "universal", "classic"]
     for loop in loops:
         there = fresh(few, loop)
-        code, text = mdrun(gmx, there, "log", "-s", "../md.tpr", "-deffnm", "md", *(RELEASE if loop == "classic" else ()), env={"GMX5X_LOOP": loop}, ok=False)
+        code, text = mdrun(gmx, there, "log", "-s", "../md.tpr", "-deffnm", "md", *(RELEASE if loop == "classic" else ()), env={"GMX5X_LOOP": loop, "GMX5X_REFUSE_EXIT": "85"}, ok=False)
         if loop == "auto" and "code=program " in text:
             loops.remove("classic")  # this program doesn't have the loop of V78
         files = sorted(f.name for f in there.iterdir() if f.name != "log.txt")
@@ -393,7 +459,7 @@ def main():
     if len(sys.argv) < 3:
         raise SystemExit(__doc__)
     gmx, root = (pathlib.Path(a).resolve() for a in sys.argv[1:3])
-    parts, failed, count = sys.argv[3:] or ["parity", "plumed", "plumedends", "restart", "restartpull", "signal", "pull", "lists", "stock", "files", "refusals", "route"], 0, 0
+    parts, failed, count = sys.argv[3:] or ["parity", "between", "plumed", "plumedends", "restart", "restartpull", "signal", "pull", "lists", "stock", "files", "groups", "refusals", "route"], 0, 0
     root.mkdir(parents=True, exist_ok=True)
     os.environ.setdefault("PLUMED_KERNEL", str(pathlib.Path.home() / "plumed/lib/libplumedKernel.so"))
     ENV.update({"PLUMED_KERNEL": os.environ["PLUMED_KERNEL"], "PLUMED_NUM_THREADS": "1", "GMX5X_GMX": str(gmx)})
@@ -401,9 +467,10 @@ def main():
     program.write_text(f'#!/bin/sh\nexec {sys.executable} -B {HERE} --as-program "$@"\n')
     program.chmod(0o755)
     for part in parts:
-        if part in ("parity", "plumed"):
-            script = {"parity": "orion_v79_stock_parity.py", "plumed": "orion_v79_plumed_test.py"}[part]
-            cases = [] if part == "parity" else ["walls", "tilted", "skewed", "metad", "walkers", "opes", "pytorch", "distances", "volume", "time", "stride"]
+        if part in ("parity", "between", "plumed"):
+            script = {"parity": "orion_v79_stock_parity.py", "between": "orion_v79_between_test.py", "plumed": "orion_v79_plumed_test.py"}[part]
+            cases = {"parity": [], "between": ["between", "between-brick", "periodic", "periodic-hexagonal", "periodic-constraints", "shake", "shake-skewed", "shake-start", "state-b", "p3m", "refused"],
+                     "plumed": ["walls", "tilted", "skewed", "metad", "walkers", "opes", "pytorch", "distances", "volume", "time", "stride"]}[part]
             r = subprocess.run([sys.executable, "-B", str(HERE.with_name(script)), str(program), str(root / part), *cases], env=ENV)
             failed, count = failed + (r.returncode != 0), count + 1
             continue

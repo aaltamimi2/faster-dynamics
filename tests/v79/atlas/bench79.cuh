@@ -507,13 +507,16 @@ inline Verdict decode(const Mix& m, const lists::Builder& l, const std::vector<u
         }
         r.slotMax = std::max(r.slotMax, end - low + P + 2), r.rawMax = std::max(r.rawMax, P + 2);
         local[size_t(P)] = -1, local[size_t(P + 1)] = -2;
-        int nG = 0;
+        int  nG = 0;
+        bool alone = true, pairs = d.groupCount > lists::kAlone;
         for (int w = 0; w < 32; ++w)
         {
             const int4 g       = meta[size_t(b) * 32 + size_t(w)];
             size_t     row     = size_t(g.x) - size_t(b) * perBrick;
             const int  code[2] = { g.y, g.y ? g.z : 0 };
-            if ((g.y != 0) != (w < d.groupCount) || (g.z != 0) != (w + 32 < d.groupCount)) r.no("warps are not filled in order"); // warp w has groups w and w + 32
+            // Warp w has groups 2 w and 2 w + 1 or, in bricks with few groups, w and w + 32. The kernel decides by the number before dense tiles are divided.
+            alone = alone && (g.y != 0) == (w < d.groupCount) && (g.z != 0) == (w + 32 < d.groupCount);
+            pairs = pairs && (g.y != 0) == (2 * w < d.groupCount) && (g.z != 0) == (2 * w + 1 < d.groupCount);
             for (int t = 0; t < 2 && code[t]; ++t)
             {
                 const int  nS = code[t] & 255, nX = (code[t] >> 8) & 255;
@@ -564,6 +567,7 @@ inline Verdict decode(const Mix& m, const lists::Builder& l, const std::vector<u
             }
         }
         if (nG != d.groupCount) r.no("number of groups");
+        if (!alone && !pairs) r.no("warps are not filled in order");
     }
     if (seen != n) r.no("number of beads");
     for (int w : written) if (w != 1) { r.no("bead not in exactly one cluster"); break; }

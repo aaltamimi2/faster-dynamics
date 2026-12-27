@@ -6,12 +6,14 @@
 if (v79.active())
 {
     bool                                begun = false; // the first steps are done: from here on the files of the run are its own
+    bool                                started = false; // the engine has taken the first state
     const bool                          fresh = startingBehavior_ == StartingBehavior::NewSimulation;
     const gmx5x::v79::MdrunLoop::Output out{ ir, energyOutput, outf, enerd_, ekind_, state_, fr_->fcdata.get(), constr_, pullWork_, mdAtoms_->tmass, fresh };
     try
     {
         if (fresh && virtualSites_) virtualSites_->construct(state_->x, state_->v, state_->box, VSiteOperation::Positions); // those of a checkpoint are in place
         v79.start(*state_, *ekind_, hasReadEkinState, step, fresh);
+        started = true;
 
         gmx5x::v79::Engine& engine = v79.engine();
         const auto    multiple = [](int64_t from, int64_t period) { return period > 0 ? (from + period - 1) / period * period : INT64_MAX; }; // the first one that isn't smaller
@@ -76,8 +78,21 @@ if (v79.active())
     }
     catch (const gmx5x::v79::Stop& e)
     {
+        // A run that stops before its first output has files, too: the log with the reason and the last good state (LYRA). But a restart that can't even start leaves those of before alone
+        if (!begun && (fresh || started))
+        {
+            try
+            {
+                gmx5x::restart::acceptOutputs();
+                begun = true;
+            }
+            catch (const std::exception& why)
+            {
+                v79.say(stderr, std::string("GMX5X_V79 no files of this run: ") + why.what());
+            }
+        }
         if (begun) v79.writeLast(e.step, out);
-        v79.fail(e, ftp2fn(efLOG, nFile_, fnm_), *ir);
+        v79.fail(e, begun ? ftp2fn(efLOG, nFile_, fnm_) : nullptr, *ir);
     }
     catch (const std::exception& e)
     {

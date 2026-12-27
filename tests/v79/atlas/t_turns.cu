@@ -2,6 +2,7 @@
 // limit changes from run to run by up to 10 %, a ratio of neighbours doesn't notice.
 //   chains: warp w of the force kernel works off groups w and w + 32 (now) or 2 w and 2 w + 1 (before). The rows are the same, moved on the host; so are the bits of the forces.
 //   split:  forces between all pairs of the charges, Ewald, in `k` blocks for 32 charges
+//   half:   the same as planned, against each pair once in 1 to 16 pieces of 128 threads for 32 charges (HalfWork), without the excluded pairs
 //   t_turns CASES [name part]   or   t_turns - "name tpr=FILE part=chains"      keys: rounds=40 reps=200, those of a mixture, ask=bricks (GMX5X_CHARGES for the plan)
 #include "bench79.cuh"
 #define private public // the arguments of the kernels belong to Pairs
@@ -143,6 +144,8 @@ struct Side
     }
 };
 
+__global__ void __launch_bounds__(128, 4) halfKernel(const nb::HalfWork<> w) { w.run(blockIdx.x); }
+
 int main(int argc, char** argv)
 {
     std::vector<std::string> cases;
@@ -203,6 +206,36 @@ int main(int argc, char** argv)
                 for (size_t q = 0; q < k.size(); ++q)
                     if (q == 0 || k[q] > 1) std::printf(" %d: %.0f", k[q], directCycles(nQ, c.sms, c.arch, k[q]));
                 std::printf(" cycles\n");
+                flags = a.flags(stream);
+            }
+            else if (part == "half")
+            {
+                if (!plan.directCharges || plan.charge.form != Coulomb::Ewald) throw std::runtime_error("the plan has no all pairs with Ewald");
+                Side                               a(s, plan, stream);
+                const int                          planned = std::max(1, plan.charges.kx);
+                std::vector<std::function<void()>> ways;
+                std::vector<std::string>           names;
+                for (int again = 0; again < 2; ++again)
+                    names.push_back("blocks " + std::to_string(planned)), ways.push_back([&a, planned, nQ, stream] {
+                        nb::DirectArgs d = a.pairs.chargeWork(a.st).d;
+                        d.split          = planned;
+                        const auto kernel = nb::directFor(nb::Ewald, nb::Force);
+                        kernel<<<(nQ + 31) / 32 * planned, nb::kThreads, nb::kDirectShared, stream>>>(d);
+                    });
+                for (const int perRow : { 1, 2, 4, 8, 16 })
+                    names.push_back("pieces " + std::to_string(perRow)), ways.push_back([&a, perRow, stream] {
+                        nb::HalfWork<> w = a.pairs.halfWork(a.st, perRow);
+                        w.excluded     = 0;
+                        halfKernel<<<w.blocks(), 128, 0, stream>>>(w);
+                    });
+                const auto t = turns(ways, reps, rounds, stream);
+                std::printf("%-10s half   %5d charges, usually %d pieces:", name.c_str(), nQ, a.pairs.halfWork(a.st).perRow);
+                for (size_t q = 0; q < ways.size(); ++q)
+                {
+                    const auto r = against(t[0], t[q]);
+                    std::printf("%s %s: %.2f (%.3f +- %.3f)", q ? "," : "", names[q].c_str(), middle(t[q]), r[0], r[1]);
+                }
+                std::printf("\n");
                 flags = a.flags(stream);
             }
             else

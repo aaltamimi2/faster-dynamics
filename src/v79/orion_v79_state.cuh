@@ -6,6 +6,8 @@
 #include "orion_v79_system.hpp"
 
 #include <cuda_runtime.h>
+#include <stdexcept>
+#include <string>
 
 #define V79_HD __host__ __device__ __forceinline__
 
@@ -184,9 +186,29 @@ struct State
     const double*  box = nullptr;         // ax, by, cz; only the coupling at the end of a step changes them
     Tilt           tilt{};                // for the whole run
     bool           tilted = false;
+    bool           clear = false;         // the update leaves zeros in f, so a step may add to it in any order: see Loop::gathers()
+    // Beside a direct sum: forces that a step has left for the update instead of adding them to f, see ewald::ChargeSums and Loop::handsOver(). Null: there are none
+    float*         handed = nullptr;       // [3][handedStride], the update leaves zeros
+    const int*     chargeOfSlot = nullptr; // number of the charge of a bead, -1 if it has none; the place in `handed`, too
+    uint4*         pointOfCharge = nullptr; // [charges] p and the charge as the bits of a float, side by side for a direct sum. Null: nobody needs it. Who writes p calls placeCharge()
+    int            handedStride = 0;
     const int64_t* epochStart = nullptr;  // number of the first step of this epoch; the step is *epochStart + Step::offset
     Accumulators*  acc = nullptr;
 };
+
+#ifdef __CUDACC__
+// Goes with every new p of a bead between two new orders (Mesh::remap() fills the table after an order and after going back). The charge stays.
+// Returns the number of the charge, -1 if there is none or no direct sum. (SOLIS)
+__device__ __forceinline__ int placeCharge(const State& st, uint32_t slot, uint4 p)
+{
+    if (!st.pointOfCharge) return -1;
+    const int c = st.chargeOfSlot[slot];
+    if (c < 0) return -1;
+    uint4* const to = st.pointOfCharge + c;
+    to->x = p.x, to->y = p.y, to->z = p.z;
+    return c;
+}
+#endif
 
 // ------------------------------------------------------------------------------------------------- what a step has to do
 // The loop knows this when it queues a step, and a graph is replayed only for steps with the same values. So launches take it as an argument.
@@ -218,6 +240,19 @@ struct Step
     bool bias     = false; // PLUMED acts on this step
     bool scaled   = false; // and launch 7 multiplies all forces so far: a bias on the potential energy
 };
+
+#ifdef __CUDACC__
+// A kernel may take 48 KB of shared memory at its launch, static arrays included, or more if somebody has asked the driver before. Asks only when it is needed, and only once
+template<class Kernel>
+inline void allowShared(Kernel* kernel, std::size_t bytes)
+{
+    if (bytes <= 32 * 1024) return;
+    cudaFuncAttributes now{};
+    cudaError_t        e = cudaFuncGetAttributes(&now, kernel);
+    if (e == cudaSuccess && std::size_t(now.maxDynamicSharedSizeBytes) < bytes) e = cudaFuncSetAttribute(kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, static_cast<int>(bytes));
+    if (e != cudaSuccess) throw std::runtime_error(std::string("shared memory of a kernel: ") + cudaGetErrorString(e));
+}
+#endif
 
 // What the end of a step has decided for moveKernel. The update of the next step reads two more small arrays of SOLIS's state on the device:
 // v' = lambda[T group] v - friction v + dt f / m, with the old v in both terms.

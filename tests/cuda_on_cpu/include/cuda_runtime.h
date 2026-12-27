@@ -420,7 +420,7 @@ inline void waitFor(cudaEvent_t e) // of Latest: the last record of this event a
         if (op.kind == Op::Record) { ++op.event->executed; }
     }
 }
-inline bool forgets(const char* what) // EMU_FORGET=events or default: these waits do nothing, as if the program had forgotten them (a planted mistake for tests of Latest)
+inline bool forgets(const char* what) // EMU_FORGET=events or default: these waits do nothing, as if the program had forgotten them (a planted mistake for tests of Latest); streams: one stream doesn't wait for another (for MainLast, SideLast, Random)
 {
     static const std::string all = std::getenv("EMU_FORGET") ? std::getenv("EMU_FORGET") : "";
     return all == what;
@@ -788,7 +788,7 @@ inline cudaError_t cudaStreamDestroy(cudaStream_t s) { cuda_on_cpu::flush(); del
 inline cudaError_t cudaEventCreateWithFlags(cudaEvent_t* e, unsigned) { *e = new CUevent_st; return cudaSuccess; }
 inline cudaError_t cudaEventDestroy(cudaEvent_t e) { cuda_on_cpu::flush(); delete e; return cudaSuccess; }
 inline cudaError_t cudaEventRecord(cudaEvent_t e, cudaStream_t s) { cuda_on_cpu::submit({ cuda_on_cpu::Op::Record, s, {}, e }); return cudaSuccess; }
-inline cudaError_t cudaStreamWaitEvent(cudaStream_t s, cudaEvent_t e, unsigned = 0) { cuda_on_cpu::submit({ cuda_on_cpu::Op::Wait, s, {}, e }); return cudaSuccess; }
+inline cudaError_t cudaStreamWaitEvent(cudaStream_t s, cudaEvent_t e, unsigned = 0) { if (!cuda_on_cpu::forgets("streams")) { cuda_on_cpu::submit({ cuda_on_cpu::Op::Wait, s, {}, e }); } return cudaSuccess; }
 inline cudaError_t cudaEventQuery(cudaEvent_t e) { return e->executed == e->recorded ? cudaSuccess : cudaErrorNotReady; }
 inline cudaError_t cudaEventSynchronize(cudaEvent_t e)
 {

@@ -11,7 +11,7 @@ for k in a b c; do cat "$out"/part_${k}_* > "$out/$k.txt"; [ "$(grep -c '^exit 0
 grep -vE '^(CPU|all good|exit 0)' "$out/a.txt"; grep -hE '^FAIL|^exit [1-9]' "$out/b.txt" "$out/c.txt"
 if [ "$(grep -o 'hash .*' "$out/a.txt")" = "$(grep -o 'hash .*' "$out/b.txt")" ]; then echo "ok   the same bits with blocks and threads in random order"; else echo "FAIL other bits with blocks and threads in random order"; bad=1; fi
 grep -q '^FAIL' "$out/c.txt" || echo "ok   with 64 KB of shared memory per block"
-for w in "1 1" "2 3" "3 2" "4 6" "5 3" "2 5" "1 14" "2 16" "3 15" "4 14" "5 16" "2 18"; do set -- $w # mistake, case
+for w in "1 1" "2 3" "3 2" "4 6" "5 3" "2 5" "1 14" "2 16" "3 15" "4 14" "5 16" "2 18" "6 -1"; do set -- $w # mistake, case
   if WRONG=$1 "$out/mesh_test" "$2" > "$out/w.txt"; then echo "FAIL planted mistake $1 isn't seen in case $2"; bad=1; else echo "ok   planted mistake $1 is seen in case $2"; fi
 done
 [ $bad = 0 ] && echo "ALL GOOD" || echo "PROBLEMS"; exit $bad

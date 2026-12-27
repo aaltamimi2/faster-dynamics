@@ -22,10 +22,12 @@ FULL = {8: "the Lennard-Jones lists are full", 9: "the charge lists are full", 1
 RUN = {"nsteps": str(STEPS), "nstlist": "10", "nsttcouple": "10", "nstpcouple": "10", "nstcomm": "10", "nstcalcenergy": "10", "nstenergy": "50", "nstlog": "100",
        "nstxout": "70", "nstvout": "70", "nstfout": "140", "tc-grps": "NET_1 POLY_1 ION_1 ION_2", "tau-t": "0.5 0.2 1 2", "ref-t": "300 300 300 300",
        **dict(line.split("=") for line in os.environ.get("MDP", "").split())}
+# The waves of a direct sum are right for a box that grows by 2.5 %. The box of `rahman` grows by more than that between two looks, unless its barostat is slower. (`shrink` is there for fast boxes)
+DIRECT = "PME" in os.environ.get("MDP", "") and os.environ.get("GMX5X_EWALD") != "mesh"
 SYSTEMS = {
     "bulk": ("cube", {}),
     "tilted": ("dodecahedron", {"nstcalcenergy": "7", "nstenergy": "49", "nsttcouple": "5"}),
-    "rahman": ("skewed", {**SEMI, "pcoupl": "Parrinello-Rahman", "tau-p": "5", "nstpcouple": "5", "nstcomm": "25"}),
+    "rahman": ("skewed", {**SEMI, "pcoupl": "Parrinello-Rahman", "tau-p": "20" if DIRECT else "5", "nstpcouple": "5", "nstcomm": "25"}),
 }
 
 
@@ -47,6 +49,14 @@ def go(program, out, name, *options, env=None, ok=True, again=False):
     if AGAIN in text and not again and not {"-fail", "-fault"} & set(options):
         repeated.append(f"{out.name}/{name}")
     return code, text
+
+
+def excused(code, text, name):
+    """A direct sum takes the longest cutoff that the box allows, so a box that shrinks this fast is too small for it before anybody looks. Then the loop goes back once and looks more often"""
+    if code == 0 and text.count(AGAIN) == 1 and FULL[10] in text and "ewald=direct" in text and "a look at the box every" in text:
+        repeated.remove(name)
+        return True
+    return False
 
 
 def system(program, root, name):
@@ -136,7 +146,8 @@ def system(program, root, name):
     code, text = go(program, out, "from", "-t", "stop_stop.trr", "-frames", "1", "-nsteps", str(after["step"] - kept[0]["step"]), ok=False)
     path = read_trr(out / "from.trr") if code == 0 else []
     apart = abs((path[-1]["x"] - after["x"] + np.diag(after["box"]) / 2) % np.diag(after["box"]) - np.diag(after["box"]) / 2).max() if path and shape == "cube" else 0.0
-    check("  a run from there, a frame in every step, follows the first run", len(path) == after["step"] - kept[0]["step"] + 1 and path[-1]["step"] == after["step"] and apart < 5e-5,
+    # Rounding alone (other searches, another cutoff of the charges) grows tenfold in 15 to 20 steps, to 5e-5 nm here. A state that is one step off would be 5e-3 nm away at once
+    check("  a run from there, a frame in every step, follows the first run", len(path) == after["step"] - kept[0]["step"] + 1 and path[-1]["step"] == after["step"] and apart < 1e-3,
           f"{len(path)} frames, {apart:.1e} nm away at the end" if code == 0 else text.strip().splitlines()[-1][:110])
     for at, bit, times, every in ((60, 8, 2, 100), (0, 0, 1, 100), (140, 9, 2, 160)):  # the last one hits the last step, too
         code, text = go(program, out, f"fault{bit}", "-fault", str(at), str(bit), str(times), str(every), "0", ok=False)
@@ -204,13 +215,28 @@ def shrinking(program, root):
     out.mkdir(parents=True, exist_ok=True)
     make_system(out, "cube", True)
     grompp(out, {**RUN, "pcoupl": "Berendsen", "tau-p": "2", "ref-p": "2500", "compressibility": "3e-4", "nsttcouple": "1"})
-    code, text = go(program, out, "us", ok=False)
+    anew = {"GMX5X_PLAN_HOLDS": "0"}  # new plans whenever the box has left its range, also if those of before are still right
+    code, text = go(program, out, "us", env=anew, ok=False)
+    late = excused(code, text, "shrinking/us")
     f = read_trr(out / "us.trr") if code == 0 else [{"box": np.eye(3)}, {"box": np.eye(3)}]
     n, change = text.count("new plans for a box"), f[-1]["box"][0, 0] / f[0]["box"][0, 0]
-    lines = [(code == 0 and n > 1 and change < 0.97, f"{'shrink':8s} {'a box that shrinks gets new plans':62s} {n} times, edge x {change:.3f}" + ("" if code == 0 else " " + text.strip().splitlines()[-1][:150]))]
+    lines = [(code == 0 and n > 1 and change < 0.97, f"{'shrink':8s} {'a box that shrinks gets new plans':62s} {n} times, edge x {change:.3f}" + (", after one flag for the box" if late else "") + ("" if code == 0 else " " + text.strip().splitlines()[-1][:150]))]
+    # Plans that are right for the box of now go on. A restart decides the same, and so does a run with a short fault of the card. The stand-in for the pairs can't tell, so it always makes new plans
+    code, text = go(program, out, "hold", ok=False)
+    excused(code, text, "shrinking/hold")
+    kept, fresh = text.count("the plans are right for it, too"), text.count("new plans for a box")
+    if code == 0 and "bricks=" in text + (out / "hold.txt").read_text() or kept:
+        d = max((float(abs((lambda e: e - np.rint(e / g["box"].diagonal()) * g["box"].diagonal())(a["x"] - g["x"])).max()) for a, g in zip(f, read_trr(out / "hold.trr")) if a["step"] <= 70), default=9.0) if code == 0 else 9.0
+        lines.append((code == 0 and kept > 0 and fresh < n and d < 5e-5, f"{'shrink':8s} {'  those that are right for it go on':62s} {kept} times, {fresh} new ones, {d:.1e} nm"))
+        for name, what, options in (("hold_restart", "  the same after a restart", ["-restart", "150"]), ("hold_fault", "  the same with a short fault of the card", ["-fault", "145", "8", "1", "100", "0"])):
+            code, text = go(program, out, name, *options, ok=False)
+            if name == "hold_restart":
+                excused(code, text, "shrinking/hold_restart")
+            lines.append((code == 0 and all((out / f"hold.{e}").read_bytes() == (out / f"{name}.{e}").read_bytes() for e in ("trr", "edr")), f"{'shrink':8s} {what:62s} same bits" if code == 0
+                          else f"{'shrink':8s} {what:62s} {text.strip().splitlines()[-1][:150]}"))
     # As LYRA's judge runs: every step is written with the lists as they are. A flag then goes back over many written steps, and a repeat has to keep the plans although the box has changed.
     planted = {"every": [], "every_full": ["-fail", "145", "8"], "every_fault": ["-fault", "145", "8", "1", "100", "0"]}
-    logs = {name: go(program, out, name, "-frames", "1", *options, env={"GMX5X_OUTPUT_KEEPS_LISTS": "1"}, ok=False) for name, options in planted.items()}
+    logs = {name: go(program, out, name, "-frames", "1", *options, env={"GMX5X_OUTPUT_KEEPS_LISTS": "1", **anew}, ok=False) for name, options in planted.items()}
     for name, what, good in (("every", "every step written: new plans, too", lambda t: AGAIN not in t and t.count("new plans for a box") > 1),
                              ("every_full", "  a list is full: no fault of the card", lambda t: t.count(AGAIN) == t.count(TABLES) == t.count("back to this step with new plans") in (1, 2) and "CARD FAULT" not in t),
                              ("every_fault", "  a short fault of the card: same bits", lambda t: t.count(AGAIN) == t.count("CARD FAULT") == 1 and "back to this step" not in t

@@ -293,8 +293,9 @@ inline void checkCoupling(const CouplingSettings& p)
         demand(p.nsttcouple > 0, "tcoupl", "the thermostat needs nsttcouple > 0");
         // Below three, thermostatDraw() adds up single random numbers, and there are only whole numbers of them. vrescale_sumnoises() of stock ends the run there, with this limit
         const float others = float(p.nrdf[g]) - 1.0f;
-        demand(others >= 2.0f + 0.0001f || std::fabs(others - std::rint(others)) <= 0.0001f, "tc-grps",
-               "temperature group " + std::to_string(g + 1) + " has " + std::to_string(p.nrdf[g]) + " degrees of freedom. Below 3, v-rescale needs a whole number, in GROMACS as well: put these few beads into a larger group");
+        if (others < 2.0f + 0.0001f && std::fabs(others - std::rint(others)) > 0.0001f)
+            throw Refusal("tc-grps", "temperature group " + std::to_string(g + 1) + " has " + std::to_string(p.nrdf[g])
+                          + " degrees of freedom. Below 3, v-rescale needs a whole number, in GROMACS as well: put these few beads into a larger group", true);
     }
     if (p.barostat == Barostat::None) return;
     const bool iso = p.boxCoupling == BoxCoupling::Isotropic, aniso = p.boxCoupling == BoxCoupling::Anisotropic;
@@ -428,12 +429,11 @@ struct NoRecord
 
 template<class Writer>
 __global__ void __launch_bounds__(coupling::kThreads, 1)
-        couplingKernel(const Step now, const CouplingSettings* __restrict__ d_p, const State st, CouplingState* __restrict__ d_state, Move* __restrict__ d_move, const CouplingAhead* __restrict__ d_ahead,
+        couplingKernel(const Step now, const CouplingSettings p, const State st, CouplingState* __restrict__ d_state, Move* __restrict__ d_move, const CouplingAhead* __restrict__ d_ahead,
                        const Writer writer)
 {
     using namespace coupling;
     __shared__ CouplingShared s;
-    const CouplingSettings&   p    = *d_p;
     const CouplingStep        k    = now.couple;
     const CouplingSums&       sums = st.acc->sums;
     CouplingState&            cs   = *d_state;
@@ -441,8 +441,21 @@ __global__ void __launch_bounds__(coupling::kThreads, 1)
     const int64_t             step = *st.epochStart + now.offset;
     constexpr int             kinds = kMaxTcGroups * 6, words = int(offsetof(Accumulators, flags) / sizeof(double));
     static_assert(kMaxTcGroups * 8 <= kThreads && offsetof(Accumulators, flags) % sizeof(double) == 0, "too few threads");
+    // 0. Ask for everything now, use it later: the reads run at the same time, and a thread waits once instead of a dozen times
+    const bool front = t < 32, box = front && lane < 3, tensor = front && lane < 9 && k.pressure, moves = front && lane < kMaxComGroups * 3, heats = !front && lane < kMaxTcGroups;
     // entry for the end of this step. If the table doesn't have it, any other one: its step tells
     const auto entry = [&](int table, int period) { return min(uint32_t(step - d_ahead->first[table]) / uint32_t(period), uint32_t(kAhead - 1)); };
+    const int  place = tensor ? symmetricPlace(lane) : 0;
+    double     pressureBefore = 0.0, forces = 0.0, mesh = 0.0, pull = 0.0, bias = 0.0, constraints = 0.0, momentum = 0.0, mass = 0.0, edgeNow = 0.0, edgeSpeed = 0.0, barostatWork = 0.0;
+    if (front && lane < 9) pressureBefore = cs.pressure[lane];
+    if (tensor) forces = sums.virialForces[place], mesh = sums.virialMesh[place], pull = sums.virialPull[lane], bias = sums.virialBias[lane], constraints = sums.virialConstraints[place];
+    if (moves && k.stopCom) momentum = sums.com[lane / 3][lane % 3], mass = sums.com[lane / 3][3];
+    if (box) edgeNow = cs.box[lane], edgeSpeed = cs.boxVelocity[lane];
+    if (t == 0) barostatWork = cs.barostatWork;
+    BarostatDraw   aheadBox{ -1, 0.0, 0.0, 0.0 };
+    ThermostatDraw aheadHeat{};
+    if (d_ahead && box && k.scaleBox && p.barostat == Barostat::CRescale) aheadBox = d_ahead->barostat[entry(1, p.nstpcouple)][lane];
+    if (d_ahead && heats && k.thermostat && lane < p.nTc) aheadHeat = d_ahead->thermostat[entry(0, p.nsttcouple)][lane];
 
     // 1. half steps
     if (t < kinds)
@@ -474,7 +487,7 @@ __global__ void __launch_bounds__(coupling::kThreads, 1)
             float         lambda = 1.0f;
             if (k.thermostat && lane < p.nTc && coupled(p, lane) && kinetic > 0.0)
             {
-                const ThermostatDraw r = d_ahead ? d_ahead->thermostat[entry(0, p.nsttcouple)][lane] : thermostatDraw(p, lane, step + 1);
+                const ThermostatDraw r = d_ahead ? aheadHeat : thermostatDraw(p, lane, step + 1);
                 if (r.step == step + 1) lambda = thermostatFactor(r, kinetic, work);
                 else atomicOr(&st.acc->flags, uint32_t(kOrder));
             }
@@ -486,19 +499,19 @@ __global__ void __launch_bounds__(coupling::kThreads, 1)
     else
     {
         // 2. pressure
-        if (lane < 3) s.box[lane] = cs.box[lane], s.boxVelocity[lane] = cs.boxVelocity[lane];
-        if (lane == 0) s.barostatWork = cs.barostatWork;
+        if (lane < 3) s.box[lane] = edgeNow, s.boxVelocity[lane] = edgeSpeed;
+        if (lane == 0) s.barostatWork = barostatWork;
         __syncwarp();
         const double volume = s.box[0] * s.box[1] * s.box[2];
         if (lane < 9)
         {
-            double pressure = cs.pressure[lane];
+            double pressure = pressureBefore;
             if (k.pressure)
             {
-                const int c   = symmetricPlace(lane);
+                const int c   = place;
                 double    sum = 0.0;
                 for (int g = 0; g < p.nTc; ++g) sum += p.nrdf[g] > 0.0 ? 0.5 * (s.half[6 * g + c] + s.halfOld[6 * g + c]) : 0.0;
-                const double virial = sums.virialForces[c] + sums.virialMesh[c] + sums.virialPull[lane] + sums.virialBias[lane] + (lane % 4 == 0 ? tailVirial(p, volume) : 0.0) + sums.virialConstraints[c];
+                const double virial = forces + mesh + pull + bias + (lane % 4 == 0 ? tailVirial(p, volume) : 0.0) + constraints;
                 pressure            = double(float((sum - virial) * (2.0 * kPresfac / volume)));
                 s.kinetic[lane]     = sum;
                 s.virial[lane]      = virial;
@@ -511,8 +524,7 @@ __global__ void __launch_bounds__(coupling::kThreads, 1)
         if (lane < kMaxComGroups * 3)
         {
             const int    g = lane / 3, d = lane % 3;
-            const double m = sums.com[g][3];
-            (&d_move->vcm[g].x)[d] = k.stopCom && g < p.nCom && m > 0.0 ? float(sums.com[g][d] / m) : 0.0f;
+            (&d_move->vcm[g].x)[d] = k.stopCom && g < p.nCom && mass > 0.0 ? float(momentum / mass) : 0.0f;
         }
         else if (lane < kMaxComGroups * 3 + 3) (&d_move->vcm[kNoComGroup].x)[lane - kMaxComGroups * 3] = 0.0f;
         __syncwarp();
@@ -527,7 +539,7 @@ __global__ void __launch_bounds__(coupling::kThreads, 1)
             if (k.scaleBox)
             {
                 BarostatDraw r{ step, 0.0, 0.0, 0.0 };
-                if (p.barostat == Barostat::CRescale) r = d_ahead ? d_ahead->barostat[entry(1, p.nstpcouple)][lane] : barostatDraw(p, lane, step);
+                if (p.barostat == Barostat::CRescale) r = d_ahead ? aheadBox : barostatDraw(p, lane, step);
                 if (r.step != step) atomicOr(&st.acc->flags, uint32_t(kOrder));
                 s.speed[lane] = rahman ? edge + period * s.boxVelocity[lane] : r.step == step ? edge * edgeScaling(p, r, s.pressure, s.box, lane) : edge;
                 __syncwarp(7u);
@@ -597,23 +609,30 @@ __global__ void __launch_bounds__(coupling::kThreads, 1)
     for (int i = t; i < words; i += kThreads) reinterpret_cast<double*>(st.acc)[i] = 0.0; // sums, energies, constraintSum
 }
 
-// All beads, after couplingKernel on steps with couple.moves(). Stock leaves frozen axes out of both.
-template<bool Tilted>
-__global__ void __launch_bounds__(256) moveKernel(const Step now, const State st, const Move* __restrict__ d_move)
+// Stock leaves frozen axes out of both.
+__device__ __forceinline__ void scaleBead(float4& x, float4& v, const Move* d_move)
 {
-    const int i = blockIdx.x * 256 + threadIdx.x;
-    if (i >= st.n) return;
-    float4         x = st.x[i], v = st.v[i];
     const uint32_t word = __float_as_uint(x.w);
     const float3   mu = d_move->mu, inverseMu = d_move->invMu, c = d_move->vcm[(word >> bead::kComShift) & 7u];
     if (!(word & bead::kFrozenX)) x.x *= mu.x, v.x = (v.x - c.x) * inverseMu.x;
     if (!(word & bead::kFrozenX << 1)) x.y *= mu.y, v.y = (v.y - c.y) * inverseMu.y;
     if (!(word & bead::kFrozenX << 2)) x.z *= mu.z, v.z = (v.z - c.z) * inverseMu.z;
+}
+// All beads, after couplingKernel on steps with couple.moves(). With nonlinear sites and a new box see also solis_v79_move.cuh
+template<bool Tilted>
+__global__ void __launch_bounds__(256) moveKernel(const Step now, const State st, const Move* __restrict__ d_move)
+{
+    const int i = blockIdx.x * 256 + threadIdx.x;
+    if (i >= st.n) return;
+    float4 x = st.x[i], v = st.v[i];
+    scaleBead(x, v, d_move);
     st.v[i] = v;
     if (now.couple.scaleBox)
     {
         st.x[i] = x;
-        st.p[i] = pack<Tilted>(x, makePacker(st.box, st.tilt));
+        const uint4 p = pack<Tilted>(x, makePacker(st.box, st.tilt));
+        st.p[i] = p;
+        placeCharge(st, uint32_t(i), p);
     }
 }
 #endif // __CUDACC__

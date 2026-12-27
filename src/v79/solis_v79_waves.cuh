@@ -4,12 +4,13 @@
 //   E = f / (pi V) sum over half of all waves m of exp(-(pi m / beta)^2) / m^2 |S(m)|^2,   S(m) = sum of q exp(2 pi i m x),   m = H^-T (three whole numbers)
 //
 // The phase m x is a sum of whole numbers times the fractions State::p, modulo one turn: exact in 32 bits, and the angles of the box play no part in it.
-// Each block takes one column of waves: two wave numbers are fixed, the third one runs along the axis with the smallest height. It does both sums for all
-// charges and adds its part of the forces to sums of integers, so the order of the blocks doesn't matter. The last block adds these to the forces of the beads.
+// A piece of the work is one or two columns of waves: two wave numbers are fixed, the third one runs along the axis with the smallest height. It does both sums for all
+// charges and adds its part of the forces to sums of integers, so the order of the pieces doesn't matter. The last piece adds these to the forces of the beads.
+// Pieces take 128 threads and ride in the launch of the bonded terms (WaveWork). WaveGuest further down is the same sum in blocks of 1,024 threads.
 #ifndef GMX5X_SOLIS_V79_WAVES_CUH
 #define GMX5X_SOLIS_V79_WAVES_CUH
 
-#include "orion_v79_state.cuh"
+#include "solis_v79_sums.cuh"
 #include "solis_v79_mesh_plan.hpp"
 
 namespace gmx5x
@@ -21,6 +22,7 @@ namespace ewald
 
 constexpr int kWaveThreads = 128, kWaveWarps = kWaveThreads / 32;
 constexpr int kWaveSums = 4 * kMostAlong + 2; // real sums of a column
+constexpr int kPiecesAtOnce = 4;              // on a multiprocessor: a thread has 128 registers then, and two columns take about 110
 
 // The charged beads, in input order
 struct Charges
@@ -29,6 +31,9 @@ struct Charges
     const int*   d_bead = nullptr; // [n] number in the input
     const float* d_q    = nullptr; // [n] charge / unit
     int*         d_slot = nullptr; // [n] of the present order, see remapKernel
+    const int*   d_chargeOfInput = nullptr; // [beads] beside a direct sum: number of the charge of a bead of the input, -1 if it has none
+    int*         d_chargeOfSlot = nullptr;  // [beads] the same for the present order
+    uint4*       d_point = nullptr;         // [n] beside a direct sum: State::p of the beads, and the charge as the bits of a float, see State::pointOfCharge
 };
 // The correction for a net charge Q: the neutralizing background has the energy -pi f Q^2 / (2 beta^2 V) and half of the opposite in each diagonal element of
 // the virial. Stock adds pi f Q^2 / (2 beta^2 V^2) there instead, which isn't a virial (ewald_charge_correction). Its pressure is ours but for that
@@ -109,25 +114,44 @@ struct Waves
 {
     Charges            c{};
     int                columns = 0, axis = 2;
+    int                each = 2;             // columns in a piece, 1 or 2. Two share the steps along the axis and add their forces up, one has half as far to go
+    bool               keep = true;          // a piece keeps the charges in shared memory from its first sum to the second one, or it reads and turns them again, see roomForPieces()
     const WaveColumn*  d_column   = nullptr;
-    int64_t*           d_force    = nullptr; // [3][n] dE/ds in units of 2^-24 kJ/mol, zero between the launches
-    int*               d_finished = nullptr; // blocks, zero between the launches
+    ChargeSums         to{};                 // the forces on the charges
     float              strength = 0.0f;      // f / pi, times the square of the unit of charge
     float              piBeta2  = 0.0f;      // pi^2 / beta^2
     float              largest[3] = {};      // edges of the largest box that these waves are good for
     float              rc = 0.0f;
     Background         background{};
 
-    __host__ __device__ int    partsAt() const { return c.n; } // in s_wave: charges, then the sums of the warps, then the weighted sums
-    __host__ __device__ int    weightedAt() const { return c.n + (kWaveWarps * kWaveSums + 3) / 4; }
-    __host__ __device__ size_t shared() const { return sizeof(float4) * size_t(weightedAt() + (kWaveSums + 3) / 4); }
+    // shared memory of a piece in units of 16 bytes: the sums of the warps, the weighted sums, and with `keep` the charges: q times the wave in the middle of each column, one step along them
+    __host__ __device__ static constexpr int weightedAt(int columnsOfPiece) { return (kWaveWarps * columnsOfPiece * kWaveSums + 3) / 4; }
+    __host__ __device__ static constexpr int pointsAt(int columnsOfPiece) { return weightedAt(columnsOfPiece) + (columnsOfPiece * kWaveSums + 3) / 4; }
+    __host__ __device__ int    pieces() const { return (columns + each - 1) / each; }
+    __host__ __device__ size_t shared() const { return sizeof(float4) * size_t((each == 1 ? kOneAt : kTwoAt) + (!keep ? 0 : each == 1 ? c.n : c.n + (c.n + 1) / 2)); }
+
+private:
+    static constexpr int kOneAt = (kWaveWarps * kWaveSums + 3) / 4 + (kWaveSums + 3) / 4, kTwoAt = (kWaveWarps * 2 * kWaveSums + 3) / 4 + (2 * kWaveSums + 3) / 4;
 };
+// Do all charges fit into shared memory while kPiecesAtOnce blocks run on a multiprocessor? All blocks of a launch get as much of it as the pieces, the other parts have up to
+// 2 KB of their own. Above 48 KB each kernel would have to be asked for it. Without it a piece has a fifth more to do, but any number of charges is possible.
+inline bool roomForPieces(const Waves& w, size_t sharedBytes) { return w.shared() + 2048 <= std::min(sharedBytes / kPiecesAtOnce, size_t(48) * 1024); }
 
 // Slots of the charges after a new order of the beads. lists: counters to be cleared, see Mesh
 static __global__ void __launch_bounds__(128) remapKernel(const Charges c, const State st, int* d_count, const int counts)
 {
     const int i = blockIdx.x * 128 + threadIdx.x;
-    if (i < c.n) c.d_slot[i] = st.slotOfInput[c.d_bead[i]];
+    if (i < c.n)
+    {
+        const int slot = c.d_slot[i] = st.slotOfInput[c.d_bead[i]];
+        if (c.d_point)
+        {
+            uint4 p = st.p[slot];
+            p.w     = __float_as_uint(c.d_q[i]);
+            c.d_point[i] = p;
+        }
+    }
+    if (i < st.n && c.d_chargeOfSlot) c.d_chargeOfSlot[i] = c.d_chargeOfInput[st.inputOfSlot[i]];
     if (i < counts) d_count[i] = 0;
 }
 
@@ -189,211 +213,286 @@ __device__ __forceinline__ float fromFixed(int64_t v)
 {
     return fmaf(float(int(v >> 24)), 1.0f, float(uint32_t(v) & 0xffffffu) * 0x1p-24f);
 }
-// Virial: also energy and virial of the waves
-template<bool Virial>
-__global__ void __launch_bounds__(kWaveThreads) wavesKernel(const Waves w, const State st, const Step now)
+// A charge q at p: q times the wave in the middle of each column, and one step along them
+template<int Each>
+__device__ __forceinline__ void wavePoint(const int axis, const WaveColumn (&k)[Each], const uint4 p, const float q, float (&re)[Each], float (&im)[Each], float& c, float& s)
 {
+    waveOf(axis == 0 ? p.x : axis == 1 ? p.y : p.z, s, c);
+#    pragma unroll
+    for (int e = 0; e < Each; ++e)
+    {
+        waveOf(uint32_t(k[e].x) * p.x + uint32_t(k[e].y) * p.y + uint32_t(k[e].z) * p.z, im[e], re[e]);
+        re[e] *= q, im[e] *= q;
+    }
+}
+// One or two columns of waves in a block of kWaveThreads threads. Two take the same steps along the axis, so they share them. The other blocks of the launch may do anything that
+// only adds to f with atomics. Turn: so many charges a thread calculates in turns, because one alone would make it wait for its own results; the bits are the same.
+// Virial: also energy and virial of the waves.
+template<int Each, int Turn, bool Virial>
+__device__ __forceinline__ void columnsPiece(const Waves& w, const State& st, const int piece, const bool energies)
+{
+    static_assert(Each * Turn <= 2, "a thread has no registers for more");
     extern __shared__ float4 s_wave[];
-    __shared__ int           s_last;
+    __shared__ float3        s_inv; // 1 / edges
+    constexpr int            kAll = Each * kWaveSums, kRound = Each == 1 ? 8 : 4; // sums; charges whose reads are on their way at the same time
     const int                t = threadIdx.x, n = w.c.n;
-    const WaveColumn         k = w.d_column[blockIdx.x];
-    const int                top = k.top < 0 ? -k.top : k.top;
-    float* const             s_part = reinterpret_cast<float*>(s_wave + w.partsAt()); // [warp][sum]
-    float4* const            s_weighted = s_wave + w.weightedAt();
-    if (blockIdx.x == 0 && t == 0) checkBox(st, w.rc, w.largest);
+    float* const             s_part = reinterpret_cast<float*>(s_wave);                          // [warp][column][sum]
+    float* const             s_weighted = reinterpret_cast<float*>(s_wave + Waves::weightedAt(Each)); // [column][sum]
+    float4* const            s_point = s_wave + Waves::pointsAt(Each);                           // [n], with keep. One column: also the step along it
+    float2* const            s_turn = reinterpret_cast<float2*>(s_point + n);                    // [n], two columns: the step along them
+    WaveColumn               k[Each];
+#    pragma unroll
+    for (int e = 0; e < Each; ++e) k[e] = Each * piece + e < w.columns ? w.d_column[Each * piece + e] : WaveColumn{ 0, 0, 0, 0 }; // an odd number of columns: all weights of this one are zero
+    const int top = max(abs(k[0].top), abs(k[Each - 1].top));
+    if (piece == 0 && t == 0) checkBox(st, w.rc, w.largest);
+    if (t == 0) s_inv = inverse(edges(st.box)); // conversions from 64 bits are slow on many cards: one thread is enough
 
     // 1. With p = q e^(i phase of the middle) and e^(i t z): the sums of re p cos, im p sin, im p cos and re p sin give the waves for t and -t.
-    float v[kWaveSums];
+    float v[kAll];
 #    pragma unroll
-    for (int i = 0; i < kWaveSums; ++i) v[i] = 0.0f;
-    constexpr int kRound = 4; // reads on their way at the same time
+    for (int i = 0; i < kAll; ++i) v[i] = 0.0f;
+    const auto point = [&](int at) { return at < n ? __ldg(w.to.d_point + at) : make_uint4(0u, 0u, 0u, 0u); };
+    uint4      ring[kRound]; // charges whose reads are on their way
+#    pragma unroll
+    for (int g = 0; g < kRound; ++g) ring[g] = point(t + g * kWaveThreads);
     for (int first = t; first < n; first += kRound * kWaveThreads)
     {
-        int   slot[kRound];
-        float q[kRound];
-        uint4 p[kRound];
 #    pragma unroll
-        for (int g = 0; g < kRound; ++g)
+        for (int g = 0; g < kRound; g += Turn)
         {
             const int j = first + g * kWaveThreads;
-            slot[g] = j < n ? w.c.d_slot[j] : -1;
-            q[g]    = j < n ? w.c.d_q[j] : 0.0f;
-        }
+            if (j >= n) break;
+            float re[Turn][Each], im[Turn][Each], c1[Turn], s1[Turn], c[Turn], s[Turn], c0[Turn], s0[Turn];
 #    pragma unroll
-        for (int g = 0; g < kRound; ++g) p[g] = slot[g] >= 0 ? st.p[slot[g]] : make_uint4(0u, 0u, 0u, 0u);
-        for (int g = 0; g < kRound && first + g * kWaveThreads < n; ++g)
-        {
-            float re, im, c1, s1;
-            waveOf(w.axis == 0 ? p[g].x : w.axis == 1 ? p[g].y : p[g].z, s1, c1);
-            waveOf(uint32_t(k.x) * p[g].x + uint32_t(k.y) * p[g].y + uint32_t(k.z) * p[g].z, im, re);
-            re *= q[g], im *= q[g];
-            s_wave[first + g * kWaveThreads] = make_float4(re, im, c1, s1);
-            v[0] += re, v[1] += im;
-            float c = c1, s = s1, c0 = 1.0f, s0 = 0.0f;
+            for (int u = 0; u < Turn; ++u)
+            {
+                const int   at   = j + u * kWaveThreads;
+                const uint4 here = ring[g + u];
+                ring[g + u]      = point(at + kRound * kWaveThreads);
+                wavePoint(w.axis, k, here, __uint_as_float(here.w), re[u], im[u], c1[u], s1[u]); // behind the last charge: one of zero, which adds nothing
+                if (w.keep && at < n)
+                {
+                    s_point[at] = Each == 1 ? make_float4(re[u][0], im[u][0], c1[u], s1[u]) : make_float4(re[u][0], im[u][0], re[u][Each - 1], im[u][Each - 1]);
+                    if constexpr (Each == 2) s_turn[at] = make_float2(c1[u], s1[u]);
+                }
+                c[u] = c1[u], s[u] = s1[u], c0[u] = 1.0f, s0[u] = 0.0f;
+#    pragma unroll
+                for (int e = 0; e < Each; ++e) v[e * kWaveSums] += re[u][e], v[e * kWaveSums + 1] += im[u][e];
+            }
 #    pragma unroll
             for (int i = 1; i <= kMostAlong; ++i)
             {
-                if (i % 2 && i > top) break; // more waves than the column has do no harm: their weights are zero
-                float* a = v + 4 * i - 2;
-                a[0] = fmaf(re, c, a[0]), a[1] = fmaf(im, s, a[1]), a[2] = fmaf(im, c, a[2]), a[3] = fmaf(re, s, a[3]);
-                nextWave(c1, c, s, c0, s0);
+                if (i % 2 && i > top) break; // more waves than the columns have do no harm: their weights are zero
+#    pragma unroll
+                for (int u = 0; u < Turn; ++u)
+                {
+#    pragma unroll
+                    for (int e = 0; e < Each; ++e)
+                    {
+                        float* a = v + e * kWaveSums + 4 * i - 2;
+                        a[0] = fmaf(re[u][e], c[u], a[0]), a[1] = fmaf(im[u][e], s[u], a[1]), a[2] = fmaf(im[u][e], c[u], a[2]), a[3] = fmaf(re[u][e], s[u], a[3]);
+                    }
+                    if (i < kMostAlong) nextWave(c1[u], c[u], s[u], c0[u], s0[u]);
+                }
             }
         }
     }
-    sumOverWarp<kWaveSums>(v);
+    sumOverWarp<kAll>(v);
     {
-        const int r = int(__brev(t & 31) >> 27), row = t / 32 * kWaveSums;
+        const int r = int(__brev(t & 31) >> 27), row = t / 32 * kAll;
 #    pragma unroll
-        for (int h = 0; h < (kWaveSums + 31) / 32; ++h)
-            if (r + 32 * h < kWaveSums) s_part[row + r + 32 * h] = v[h];
+        for (int h = 0; h < (kAll + 31) / 32; ++h)
+            if (r + 32 * h < kAll) s_part[row + r + 32 * h] = v[h];
     }
     __syncthreads();
 
-    // 2. The waves times their weights: thread i has those for i and -i.
-    float ev[7] = {}; // energy, virial xx yy zz xy xz yz
-    if (t <= kMostAlong)
+    // 2. The waves times their weights: a thread has those for i and -i of a column.
+    long long     ev[Virial ? 8 : 1] = {}; // energy, virial xx yy zz xy xz yz: each wave counts in whole units of 2^-24
+    constexpr int kEach = kMostAlong + 1;
+    if (t < Each * kEach)
     {
-        const auto sum = [&](int at) {
-            float all = s_part[at];
+        const WaveColumn own = t < kEach ? k[0] : k[Each - 1];
+        const int        i = t % kEach, from = t < kEach ? 0 : kWaveSums, reach = abs(own.top);
+        const int3       h = make_int3(own.x, own.y, own.z);
+        const bool       mirrored = own.top >= 0; // the column through the origin has only the waves 1 ... reach
+        const auto       sum = [&](int at) {
+            float all = s_part[from + at];
 #    pragma unroll
-            for (int u = 1; u < kWaveWarps; ++u) all += s_part[u * kWaveSums + at];
+            for (int u = 1; u < kWaveWarps; ++u) all += s_part[u * kAll + from + at];
             return all;
         };
-        const float3 inv = inverse(edges(st.box));
-        const float  strength = w.strength * inv.x * inv.y * inv.z;
-        const auto   weigh = [&](int along, float re, float im, float& outRe, float& outIm) { // of the wave middle + along
-            const float3 m = fromGradient(make_float3(float(k.x + (w.axis == 0 ? along : 0)), float(k.y + (w.axis == 1 ? along : 0)), float(k.z + (w.axis == 2 ? along : 0))), inv, st.tilt);
-            const float m2 = fmaf(m.x, m.x, fmaf(m.y, m.y, m.z * m.z)), one = m2 > 0.0f ? 1.0f / m2 : 0.0f;
-            const float weight = strength * expf(-w.piBeta2 * m2) * one;
+        const float3    inv = s_inv;
+        constexpr float turn = 4.0f * float(kPi);
+        const float     strength = turn * w.strength * inv.x * inv.y * inv.z;
+        const auto      weigh = [&](int along, float re, float im, float& outRe, float& outIm) { // of the wave middle + along
+            const float3 m = fromGradient(make_float3(float(h.x + (w.axis == 0 ? along : 0)), float(h.y + (w.axis == 1 ? along : 0)), float(h.z + (w.axis == 2 ? along : 0))), inv, st.tilt);
+            const float  m2 = fmaf(m.x, m.x, fmaf(m.y, m.y, m.z * m.z)), one = m2 > 0.0f ? 1.0f / m2 : 0.0f;
+            const float  weight = strength * expf(-w.piBeta2 * m2) * one;
             outRe = re * weight, outIm = im * weight;
             if constexpr (Virial)
             {
-                const float e = fmaf(re, outRe, im * outIm), g = e * (one + w.piBeta2);
-                ev[0] += e;
-                ev[1] += fmaf(g, m.x * m.x, -0.5f * e), ev[2] += fmaf(g, m.y * m.y, -0.5f * e), ev[3] += fmaf(g, m.z * m.z, -0.5f * e);
-                ev[4] += g * m.x * m.y, ev[5] += g * m.x * m.z, ev[6] += g * m.y * m.z;
+                const float e = fmaf(re, outRe, im * outIm) * (1.0f / turn), g = e * (one + w.piBeta2);
+                ev[0] += fixedPoint(e);
+                ev[1] += fixedPoint(fmaf(g, m.x * m.x, -0.5f * e)), ev[2] += fixedPoint(fmaf(g, m.y * m.y, -0.5f * e)), ev[3] += fixedPoint(fmaf(g, m.z * m.z, -0.5f * e));
+                ev[4] += fixedPoint(g * m.x * m.y), ev[5] += fixedPoint(g * m.x * m.z), ev[6] += fixedPoint(g * m.y * m.z);
             }
         };
-        float* const out = reinterpret_cast<float*>(s_weighted);
-        if (t == 0)
+        float* const out = s_weighted + from;
+        if (i == 0)
         {
             float re = 0.0f, im = 0.0f;
-            if (k.top > 0 || (k.top == 0 && (k.x || k.y || k.z))) weigh(0, sum(0), sum(1), re, im);
+            if (mirrored && (reach > 0 || h.x || h.y || h.z)) weigh(0, sum(0), sum(1), re, im);
             out[0] = re, out[1] = im;
         }
         else
         {
             float upRe = 0.0f, upIm = 0.0f, downRe = 0.0f, downIm = 0.0f;
-            if (t <= top)
+            if (i <= reach)
             {
-                const float a = sum(4 * t - 2), b = sum(4 * t - 1), c = sum(4 * t), d = sum(4 * t + 1);
-                weigh(t, a - b, c + d, upRe, upIm);
-                if (k.top > 0) weigh(-t, a + b, c - d, downRe, downIm);
+                const float a = sum(4 * i - 2), b = sum(4 * i - 1), c = sum(4 * i), d = sum(4 * i + 1);
+                weigh(i, a - b, c + d, upRe, upIm);
+                if (mirrored) weigh(-i, a + b, c - d, downRe, downIm);
             }
-            out[4 * t - 2] = upRe + downRe, out[4 * t - 1] = upIm - downIm, out[4 * t] = upIm + downIm, out[4 * t + 1] = upRe - downRe;
+            out[4 * i - 2] = upRe + downRe, out[4 * i - 1] = upIm - downIm, out[4 * i] = upIm + downIm, out[4 * i + 1] = upRe - downRe;
         }
     }
     if constexpr (Virial)
     {
-        __shared__ double s_ev[7][kMostAlong + 1];
-        if (t <= kMostAlong)
+        if (t < 32)
         {
-#    pragma unroll
-            for (int i = 0; i < 7; ++i) s_ev[i][t] = double(ev[i]);
-        }
-        __syncthreads();
-        if (t < 7)
-        {
-            double all = 0.0;
-#    pragma unroll
-            for (int i = 0; i <= kMostAlong; ++i) all += s_ev[t][i];
-            if (blockIdx.x == 0 && t < 4)
+            sumOverWarp<8>(ev);
+            const int r = int(__brev(t) >> 27);
+            if (r < 7)
             {
-                const double volume = st.box[0] * st.box[1] * st.box[2];
-                all += t ? w.background.virial(volume) : w.background.energy(volume);
+                double all = double(ev[0]) * 0x1p-24;
+                if (piece == 0 && r < 4)
+                {
+                    const double volume = st.box[0] * st.box[1] * st.box[2];
+                    all += r ? w.background.virial(volume) : w.background.energy(volume);
+                }
+                if (r) addExactly(&st.acc->sums.virialMesh[r - 1], all);
+                else if (energies) addExactly(&st.acc->energy[kEnCoulRecip], all);
             }
-            if (t) addExactly(&st.acc->sums.virialMesh[t - 1], all);
-            else if (now.energies) addExactly(&st.acc->energy[kEnCoulRecip], all);
         }
     }
-    else __syncthreads();
+    __syncthreads();
 
-    // 3. What the waves of this column do to each charge, as dE/ds
+    // 3. The force of the waves on each charge
+    const float3 inv = s_inv;
 #    pragma unroll
-    for (int i = 0; i < kWaveSums; i += 4)
+    for (int i = 0; i < kAll; i += 4)
     {
-        const float4 four = s_weighted[i / 4];
+        const float4 four = reinterpret_cast<const float4*>(s_weighted)[i / 4];
         v[i] = four.x, v[i + 1] = four.y;
-        if (i + 2 < kWaveSums) v[i + 2] = four.z, v[i + 3] = four.w;
+        if (i + 2 < kAll) v[i + 2] = four.z, v[i + 3] = four.w;
     }
-    for (int j = t; j < n; j += kWaveThreads)
+    float3 wave[Each];
+#    pragma unroll
+    for (int e = 0; e < Each; ++e) wave[e] = make_float3(float(k[e].x), float(k[e].y), float(k[e].z));
+    // Without keep: the reads of the next charges are on their way while a thread works on these
+    uint4 p[Turn];
+    const auto read = [&](int u, int at) { p[u] = !w.keep && at < n ? __ldg(w.to.d_point + at) : make_uint4(0u, 0u, 0u, 0u); };
+#    pragma unroll
+    for (int u = 0; u < Turn; ++u) read(u, t + u * kWaveThreads);
+    for (int j = t; j < n; j += Turn * kWaveThreads)
     {
-        const float4 r = s_wave[j];
-        float        ar = v[0], ai = v[1], br = 0.0f, bi = 0.0f;
-        float        c = r.z, s = r.w, c0 = 1.0f, s0 = 0.0f;
+        float re[Turn][Each], im[Turn][Each], c1[Turn], s1[Turn];
+        if (w.keep)
+        {
+#    pragma unroll
+            for (int u = 0; u < Turn; ++u)
+            {
+                const int    at = min(j + u * kWaveThreads, n - 1); // behind the last charge: this one again, for nothing
+                const float4 r  = s_point[at];
+                re[u][0] = r.x, im[u][0] = r.y;
+                if constexpr (Each == 1) c1[u] = r.z, s1[u] = r.w;
+                else
+                {
+                    const float2 a = s_turn[at];
+                    re[u][1] = r.z, im[u][1] = r.w, c1[u] = a.x, s1[u] = a.y;
+                }
+            }
+        }
+        else
+        {
+            uint4 here[Turn];
+#    pragma unroll
+            for (int u = 0; u < Turn; ++u) here[u] = p[u], read(u, j + (Turn + u) * kWaveThreads);
+#    pragma unroll
+            for (int u = 0; u < Turn; ++u) wavePoint(w.axis, k, here[u], __uint_as_float(here[u].w), re[u], im[u], c1[u], s1[u]);
+        }
+        float ar[Turn][Each], ai[Turn][Each], br[Turn][Each], bi[Turn][Each], c[Turn], s[Turn], c0[Turn], s0[Turn];
+#    pragma unroll
+        for (int u = 0; u < Turn; ++u)
+        {
+            c[u] = c1[u], s[u] = s1[u], c0[u] = 1.0f, s0[u] = 0.0f;
+#    pragma unroll
+            for (int e = 0; e < Each; ++e) ar[u][e] = v[e * kWaveSums], ai[u][e] = v[e * kWaveSums + 1], br[u][e] = 0.0f, bi[u][e] = 0.0f;
+        }
 #    pragma unroll
         for (int i = 1; i <= kMostAlong; ++i)
         {
             if (i % 2 && i > top) break;
-            const float* a = v + 4 * i - 2;
-            ar = fmaf(a[0], c, fmaf(a[1], s, ar));
-            ai = fmaf(a[2], c, fmaf(-a[3], s, ai));
-            br = fmaf(float(i), fmaf(a[3], c, a[2] * s), br);
-            bi = fmaf(float(i), fmaf(a[1], c, -(a[0] * s)), bi);
-            nextWave(r.z, c, s, c0, s0);
-        }
-        constexpr float turn = 4.0f * float(kPi);
-        const float     side = turn * fmaf(r.x, ai, -(r.y * ar)), along = turn * fmaf(r.x, bi, -(r.y * br));
-        const float3    g = make_float3(fmaf(float(k.x), side, w.axis == 0 ? along : 0.0f), fmaf(float(k.y), side, w.axis == 1 ? along : 0.0f),
-                                     fmaf(float(k.z), side, w.axis == 2 ? along : 0.0f));
-        if (!(fabsf(g.x) + fabsf(g.y) + fabsf(g.z) < kMostPart)) atomicOr(&st.acc->flags, uint32_t(kNonFinite));
-        addFixed(w.d_force + j, g.x);
-        addFixed(w.d_force + size_t(n) + j, g.y);
-        addFixed(w.d_force + 2 * size_t(n) + j, g.z);
-    }
-
-    // 4. The last block adds the sums to the forces of the beads and clears them. No other block writes any more.
-    __threadfence();
-    __syncthreads();
-    if (t == 0)
-    {
-        __threadfence(); // for the sums of all threads of this block
-        s_last = atomicAdd(w.d_finished, 1) == int(gridDim.x) - 1;
-        __threadfence();
-    }
-    __syncthreads();
-    if (!s_last) return;
-    if (t == 0) *w.d_finished = 0;
-    const float3 inv = inverse(edges(st.box));
-    for (int first = t; first < n; first += kRound * kWaveThreads)
-    {
-        int     slot[kRound];
-        int64_t g[kRound][3];
 #    pragma unroll
-        for (int i = 0; i < kRound; ++i)
-        {
-            const int j = first + i * kWaveThreads;
-            slot[i] = j < n ? w.c.d_slot[j] : -1;
-#    pragma unroll
-            for (int d = 0; d < 3; ++d)
+            for (int u = 0; u < Turn; ++u)
             {
-                int64_t* at = w.d_force + size_t(d) * n + j;
-                g[i][d] = j < n ? *at : 0;
-                if (j < n) *at = 0;
+#    pragma unroll
+                for (int e = 0; e < Each; ++e)
+                {
+                    const float* a = v + e * kWaveSums + 4 * i - 2;
+                    ar[u][e] = fmaf(a[0], c[u], fmaf(a[1], s[u], ar[u][e])), ai[u][e] = fmaf(a[2], c[u], fmaf(-a[3], s[u], ai[u][e]));
+                    br[u][e] = fmaf(float(i), fmaf(a[3], c[u], a[2] * s[u]), br[u][e]), bi[u][e] = fmaf(float(i), fmaf(a[1], c[u], -(a[0] * s[u])), bi[u][e]);
+                }
+                if (i < kMostAlong) nextWave(c1[u], c[u], s[u], c0[u], s0[u]);
             }
         }
 #    pragma unroll
-        for (int i = 0; i < kRound; ++i)
+        for (int u = 0; u < Turn; ++u)
         {
-            if (slot[i] < 0) continue;
-            for (int d = 0; d < 3; ++d)
-                if (g[i][d] > kMostSum || g[i][d] < -kMostSum) atomicOr(&st.acc->flags, uint32_t(kNonFinite));
-            const float3 f = fromGradient(make_float3(-fromFixed(g[i][0]), -fromFixed(g[i][1]), -fromFixed(g[i][2])), inv, st.tilt);
-            float4       all = st.f[slot[i]];
-            all.x += f.x, all.y += f.y, all.z += f.z;
-            st.f[slot[i]] = all;
+            const int at = j + u * kWaveThreads;
+            if (at >= n) break;
+            float g[Each], along = 0.0f;
+#    pragma unroll
+            for (int e = 0; e < Each; ++e) g[e] = fmaf(re[u][e], ai[u][e], -(im[u][e] * ar[u][e])), along += fmaf(re[u][e], bi[u][e], -(im[u][e] * br[u][e]));
+            float x = w.axis == 0 ? along : 0.0f, y = w.axis == 1 ? along : 0.0f, z = w.axis == 2 ? along : 0.0f;
+#    pragma unroll
+            for (int e = 0; e < Each; ++e) x = fmaf(wave[e].x, g[e], x), y = fmaf(wave[e].y, g[e], y), z = fmaf(wave[e].z, g[e], z);
+            if (!(fabsf(x) + fabsf(y) + fabsf(z) < kMostPart)) atomicOr(&st.acc->flags, uint32_t(kNonFinite));
+            const float3 f = fromGradient(make_float3(-x, -y, -z), inv, st.tilt);
+            w.to.add(at, f.x, f.y, f.z);
         }
     }
+
+    w.to.finish(w.pieces(), st.f);
+}
+template<bool Virial = false>
+__device__ __forceinline__ void wavesPiece(const Waves& w, const State& st, const int piece, const bool energies = false)
+{
+    if (w.each == 1) columnsPiece<1, 2, Virial>(w, st, piece, energies);
+    else columnsPiece<2, 1, Virial>(w, st, piece, energies);
+}
+template<bool Virial>
+__global__ void __launch_bounds__(kWaveThreads, kPiecesAtOnce) wavesKernel(const Waves w, const State st, const bool energies)
+{
+    wavesPiece<Virial>(w, st, int(blockIdx.x), energies);
+}
+// The waves as small work for the launch of the bonded terms, see moreKernel in orion_v79_loop.cuh, on steps without energies. The launch needs shared() bytes for each block, and should allow for
+// kPiecesAtOnce blocks on a multiprocessor.
+template<bool Virial = false>
+struct WaveWork
+{
+    Waves w{};
+    State st{};
+    __host__ __device__ int    blocks() const { return w.pieces(); }
+    __host__ __device__ size_t shared() const { return w.pieces() > 0 ? w.shared() : 0; }
+    __device__ __forceinline__ void run(int piece) const { wavesPiece<Virial>(w, st, piece); }
+};
+// Waves and pairs of one launch add to the same sums. Both number the charges by their beads in the input. Without waves, or with lists of the charges, the pairs keep their own way
+template<bool Virial, class Pairs>
+void shareSums(WaveWork<Virial>& waves, Pairs& pairs)
+{
+    if (waves.blocks() == 0 || pairs.adding() == 0 || pairs.d.n != waves.w.c.n) return;
+    pairs.sums = waves.w.to, pairs.sums.others = waves.w.pieces(), waves.w.to.others = pairs.adding();
 }
 // ------------------------------------------------------------------- the same in blocks of 1,024 threads
 // Inside the launch of the forces between the charges on steps without virial and energies, and in unitsKernel on the others. A thread has 64 registers, so a block works on several short columns at a time
@@ -415,7 +514,6 @@ struct WaveGuest
     // shared memory of a block in units of 16 bytes: inverse box and strength, energy and virial, units, weighted sums, sums of the warps, then the charges: places, and five or
     // more numbers each
     static constexpr int kVirialAt = 1, kUnitsAt = kVirialAt + 4, kWeightedAt = kUnitsAt + 32, kSumsAt = kWeightedAt + 32 * 2 * kUnitWaves, kPlacesAt = kSumsAt + 32 * kUnitWaves;
-    static_assert(kPlacesAt == kWaveHead, "the planner counts with this");
     __host__ __device__ int    blocks() const { return (units + atOnce - 1) / atOnce; }
     __host__ __device__ size_t shared() const { return sizeof(float4) * size_t(kPlacesAt + c.n) + 4 * size_t(3 + 2 * atOnce) * size_t(c.n); }
     __device__ __forceinline__ int place() const;
@@ -632,7 +730,7 @@ __device__ __forceinline__ void wavesPart(const WaveGuest& w, const int block, c
         atomicAdd(&to->x, onGrid(f.x)), atomicAdd(&to->y, onGrid(f.y)), atomicAdd(&to->z, onGrid(f.z));
     }
 }
-// For steps with virial and energies. In less than half of the time of wavesKernel, which only tests need by now: with GMX5X_MESH_JOINT=0 it is the second way to do the same sum.
+// For steps with virial and energies. wavesKernel<true> is the second way to do the same sum: GMX5X_MESH_VIRIAL=0
 template<int = 0>
 __global__ void __launch_bounds__(kGuestThreads) unitsKernel(const WaveGuest w, const Step now)
 {
@@ -662,23 +760,40 @@ struct WavesAnd
         return -1;
     }
 };
+// When a launch is through that has `first` blocks of `a` cycles and then `next` > 0 blocks of `b` cycles, on a card that runs `slots` blocks at a time: it takes them in this order,
+// each where it finds room first.
+inline double through(int first, double a, int next, double b, int slots)
+{
+    const int full = first / slots, rest = first % slots; // the first blocks take `full` turns, and `rest` multiprocessors have one more of them
+    double    early = full * a + b, late = early + a, end = 0.0;
+    while (next > 0)
+    {
+        const bool now = early <= late;
+        next -= now ? slots - rest : rest, end = now ? early : late;
+        (now ? early : late) += b;
+    }
+    return std::max(end, (full + (rest > 0)) * a);
+}
 // How a block is divided, for a card that runs `slots` blocks at a time. The last bits of the forces depend on the answer, so it may only use the plan and the card: then a
 // restarted run finds the same one. False: no room for so many charges in `most` bytes of shared memory. As long as nobody has said how many blocks the pairs have
 // (others), all pairs of charges count, 32 to a block. alone: in unitsKernel, without pairs.
+// The cycles come from 180 measured divisions on V100, RTX 4000 SFF Ada and H100 in six boxes (64 to 1,928 charges); its choice costs at most 0.6 us of a step more than the best one in any of them.
+// A block of pairs takes 1000 + 1800 for each 32 partners of its 32 charges, one of waves 2000 + 820 for each round of its warps, 77 a warp from 11 warps on.
 // For measurements: GMX5X_WAVES=S,U gives each unit 2^S warps, and a block U units.
 inline bool shareWaves(WaveGuest& w, int slots, size_t most, bool alone = false)
 {
     int    shift = -1, atOnce = 0, wish[2] = { -1, -1 };
     double best = 0.0;
     if (const char* e = std::getenv("GMX5X_WAVES")) std::sscanf(e, "%d,%d", wish, wish + 1);
+    const int    rows = (w.c.n + 31) / 32, pairs = alone ? 0 : w.others > 0 ? w.others : rows;
+    const double pair = pairs > 0 ? 1000.0 + 1800.0 * std::ceil(double(rows) * rows / pairs) : 0.0;
     for (w.shift = 0; w.shift <= 5; ++w.shift)
     {
         for (w.atOnce = 1; w.atOnce << w.shift <= 32; ++w.atOnce)
         {
             if (w.shared() > most) break;
-            const double rounds = std::ceil(w.c.n / double(32 << w.shift)), blocks = w.blocks(), warps = w.atOnce << w.shift;
-            const double turns  = std::ceil((blocks + (alone ? 0.0 : w.others > 0 ? double(w.others) : std::ceil(w.c.n / 32.0))) / slots); // of the card, with the blocks of the pairs
-            const double cycles = (2000.0 + (170.0 * rounds + 300.0) * std::max(2.5, 0.33 * warps)) * turns + 0.1 * blocks * w.c.n;
+            const double rounds = std::ceil(w.c.n / double(32 << w.shift)), warps = w.atOnce << w.shift;
+            const double cycles = through(pairs, pair, w.blocks(), 2000.0 + (rounds + 1.25) * std::max(820.0, 77.0 * warps), slots) + 0.06 * w.blocks() * w.c.n;
             const bool   wished = w.shift == wish[0] && w.atOnce == wish[1];
             if (shift < 0 || cycles < best || wished) best = wished ? 0.0 : cycles, shift = w.shift, atOnce = w.atOnce;
         }

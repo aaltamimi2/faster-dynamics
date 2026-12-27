@@ -224,9 +224,8 @@ __device__ __forceinline__ void valueOf(const Contact& c, Two r2, Two& s, float&
     s = two(v), ds = float(slope);
 }
 template<int N>
-__device__ __forceinline__ void sumOfBlock(int64_t (&v)[N], long long* __restrict__ shared) // the sums are in v of thread 0 afterwards
+__device__ __forceinline__ void sumOfBlock(int64_t (&v)[N], long long* __restrict__ shared, const int t) // of 128 threads, t: which of them. Sum n is in v[0] of thread n afterwards
 {
-    const int t = threadIdx.x;
     for (int n = 0; n < N; ++n)
     {
         long long s = v[n];
@@ -248,19 +247,29 @@ struct ContactSums
     ContactParts of;
     bool         wrap;
     V79_HD int   blocks() const { return of.blocks(); }
+    static constexpr int kNumbers = Box ? 7 : 1;
+    struct Room // in shared memory, for a piece
+    {
+        long long sums[kNumbers * (kContactThreads / 32)];
+    };
     __device__ __forceinline__ void run(int block) const
     {
-        constexpr int        N = Box ? 7 : 1;
-        __shared__ long long shared[N * (kContactThreads / 32)];
+        __shared__ Room room;
+        piece(block, threadIdx.x, room);
+    }
+    // The work of a block for any 128 threads, t: which of them. Beyond the last piece it only takes part in __syncthreads(), as the others in the same block need it
+    __device__ __forceinline__ void piece(int block, const int t, Room& room) const
+    {
+        constexpr int        N = kNumbers;
         const ContactPart&   p    = of.part[of.find(block)];
         const PairSpan       span = p.span;
-        const unsigned       all = *span.count, n = min(all, span.room), lane = threadIdx.x & 31;
+        const unsigned       all = *span.count, n = min(all, span.room), lane = t & 31;
         const float3         len = edges(st.box), inv = inverse(len);
         int64_t              v[N];
         for (int i = 0; i < N; ++i) v[i] = 0;
         for (int j = 0; j < span.perThread; ++j)
         {
-            const unsigned k = (unsigned(block) * span.perThread + j) * kContactThreads + threadIdx.x;
+            const unsigned k = (unsigned(block) * span.perThread + j) * kContactThreads + t;
             if (k - lane >= n) break; // a warp together, see addSlopes()
             int2      pair = make_int2(-1, -1);
             long long w[3] = { 0, 0, 0 };
@@ -282,9 +291,10 @@ struct ContactSums
             }
             if (p.slopes) addSlopes(p, pair, w);
         }
-        sumOfBlock(v, shared);
-        if (threadIdx.x < N) p.out[1 + threadIdx.x * p.blocks + block] = v[0];
-        if (block == 0 && threadIdx.x == 0) p.out[0] = all;
+        sumOfBlock(v, room.sums, t);
+        if (block >= p.blocks) return;
+        if (t < N) p.out[1 + t * p.blocks + block] = v[0];
+        if (block == 0 && t == 0) p.out[0] = all;
     }
 };
 // What a launch has found out for the host. Its blocks leave their numbers in the memory of the card, and the one that is ready last sends all of them, in whole lines of 128 bytes. If each
@@ -313,8 +323,15 @@ struct Parcel
     }
     __device__ __forceinline__ void send(int blocks) const // blocks: of this launch. All kContactThreads threads of a block come here
     {
-        constexpr int  kAtOnce = 4;
         __shared__ int last;
+        send<kContactThreads, false>(blocks, last);
+    }
+    // blocks: so many leave numbers. Threads: of a block, all of them come here. last: in shared memory. Early: the host doesn't wait for the end of the launch, it looks for the number of the launch.
+    // So all that this launch writes into the memory of the host has to be there first. A block that writes there by itself needs __threadfence_system() in each thread before it comes here
+    template<int Threads, bool Early>
+    __device__ __forceinline__ void send(int blocks, int& last) const
+    {
+        constexpr int kAtOnce = 4;
         if (!ready) return;
         const int t = threadIdx.x, n = first.n + second.n;
         __syncthreads(); // the numbers of this block are written
@@ -327,19 +344,25 @@ struct Parcel
         }
         __syncthreads();
         if (!last) return;
-        for (int i = t; i < n; i += kAtOnce * kContactThreads)
+        for (int i = t; i < n; i += kAtOnce * Threads)
         {
             uint4      v[kAtOnce];
             const auto each = [&](auto&& f) { f(0), f(1), f(2), f(3); };
             each([&](int k) {
-                const int j = i + k * kContactThreads;
+                const int j = i + k * Threads;
                 if (j < n) v[k] = j < first.n ? first.from[j] : second.from[j - first.n];
             });
             each([&](int k) {
-                const int j = i + k * kContactThreads;
+                const int j = i + k * Threads;
                 if (j < first.n) first.to[j] = v[k];
                 else if (j < n) second.to[j - first.n] = v[k];
             });
+        }
+        if constexpr (Early)
+        {
+            __threadfence_system(); // each thread for its own numbers
+            __syncthreads();
+            if (t == 0) __threadfence_system();
         }
         if (t == 0) *arrived = launch;
     }
@@ -414,15 +437,33 @@ __global__ void __launch_bounds__(kContactThreads) addKernel(const State st, con
     f.x += add.x, f.y += add.y, f.z += add.z;
 }
 
+struct Nobody // takes the sums along, see Contacts::ask()
+{
+    template<class... T>
+    bool operator()(const T&...) const
+    {
+        return false;
+    }
+};
 class Contacts
 {
 public:
     // ahead: the slopes of variables that had a force the last time come along with the sums
     // GMX5X_PLUMED_SEND=apart: a test, each block sends its numbers by itself. The same bits
+    // GMX5X_PLUMED_STREAM=own: the lists and sums run beside the pair forces, in a stream of their own, except in steps that make a new order: there the beads move behind them. The same bits,
+    // and 2.7 of 80 us less per step in w1d070 on an RTX 4000 Ada. Not the usual way yet: with driver 580 and several processes on one card, V73 to V76 stopped where kernels overlapped
     Contacts(const System& s, const std::vector<CardPairs>& pairs, cudaStream_t q, bool ahead = false) : s_(s), q_(q), ahead_(ahead)
     {
         const char* set = std::getenv("GMX5X_PLUMED_SEND");
         together_       = !set || std::string(set) != "apart";
+        now_            = q_;
+        if (const char* way = std::getenv("GMX5X_PLUMED_STREAM"); way && std::string(way) == "own")
+        {
+            int least = 0, greatest = 0;
+            check(cudaDeviceGetStreamPriorityRange(&least, &greatest), "priority");
+            check(cudaStreamCreateWithPriority(&own_, cudaStreamNonBlocking, greatest), "stream");
+            check(cudaEventCreateWithFlags(&moved_, cudaEventDisableTiming), "event");
+        }
         if (pairs.size() > std::size_t(CardBoard::kMostContactSums)) throw std::logic_error("contacts on the card: too many");
         ready_ = make<int>(1);
         check(cudaHostAlloc(reinterpret_cast<void**>(&arrived_), sizeof *arrived_, cudaHostAllocDefault), "pinned memory");
@@ -463,6 +504,8 @@ public:
     Contacts& operator=(const Contacts&) = delete;
     ~Contacts()
     {
+        if (own_) cudaStreamSynchronize(own_), cudaStreamDestroy(own_);
+        if (moved_) cudaEventDestroy(moved_);
         for (void* p : owned_) cudaFree(p);
         for (Variable& v : variables_)
             for (List& l : v.lists) cudaFree(l.pairs);
@@ -487,15 +530,37 @@ public:
     bool together() const { return together_; } // one block sends the numbers of all
     // In front of launch 1 of a step: lists for those that PLUMED wants fresh, and the sums. box: their derivatives by the box, too. The work of `other` rides in the same launch.
     // numbers: what `other` leaves on the card for the host
-    template<class Other>
-    void ask(const State& st, const std::vector<CardNeed>& needs, int64_t step, bool wrap, bool box, const Other& other, const Parcel::Part& numbers = {})
+    // take(other, contacts, parcel), if everything fits into one launch without FP64 and pressure: true if somebody else is going to launch it. Then arrive() has to come before settle()
+    template<class Other, class Take>
+    void ask(const State& st, const std::vector<CardNeed>& needs, int64_t step, bool wrap, bool box, const Other& other, const Parcel::Part& numbers, const Take& take)
     {
         asked_ = needs, step_ = step, box_ = box, place_ = 0;
+        now_ = own_ && !wrap ? own_ : q_;
+        if (now_ != q_) check(cudaEventRecord(moved_, q_), "event"), check(cudaStreamWaitEvent(now_, moved_, 0), "event"); // the update of the step before is in the loop's stream
         for (const CardNeed& n : needs)
             if (n.fresh) fresh(st, variables_[std::size_t(n.number)], n.number, wrap);
-        sums(st, needs, wrap, other, numbers);
+        sums(st, needs, wrap, other, numbers, take);
     }
-    void ask(const State& st, const std::vector<CardNeed>& needs, int64_t step, bool wrap, bool box) { ask(st, needs, step, wrap, box, NoSums{}); }
+    void ask(const State& st, const std::vector<CardNeed>& needs, int64_t step, bool wrap, bool box) { ask(st, needs, step, wrap, box, NoSums{}, Parcel::Part{}, Nobody{}); }
+    // Waits for the numbers of a launch that goes on after it has sent them. The loop's stream may have more work behind it
+    void arrive() const
+    {
+        for (unsigned n = 1; __atomic_load_n(arrived_, __ATOMIC_ACQUIRE) != launches_; ++n)
+        {
+            if (n % 1024) // some microseconds
+            {
+#    if defined(__x86_64__)
+                __builtin_ia32_pause();
+#    endif
+                continue;
+            }
+            const cudaError_t e = cudaStreamQuery(q_);
+            if (e == cudaErrorNotReady) continue;
+            check(e, "the card has stopped"), check(cudaGetLastError(), "the sums");
+            there(); // all launches have ended: now or never
+        }
+    }
+    cudaStream_t stream() const { return now_; } // where the last ask() went. The next update has to wait until the host has seen its numbers: this launch reads the positions
     // When the stream has passed ask(): makes room for lists that were too long. In front of launch 10 of the same step.
     void settle(const State& st)
     {
@@ -511,8 +576,8 @@ public:
                 place_ = place; // each try in the same place, behind the numbers of the others
                 v.room = unsigned(std::min(4294967295.0, 1.25 * double(l.count) + 4096.0));
                 if (n.fresh) fresh(st, v, n.number, false); // the beads are in the box by now if they have to be
-                sums(st, { n }, false, NoSums{}, {});
-                check(cudaStreamSynchronize(q_), "wait");
+                sums(st, { n }, false, NoSums{}, Parcel::Part{}, Nobody{});
+                check(cudaStreamSynchronize(now_), "wait");
                 there();
                 l.count = unsigned(host_[v.out]);
             }
@@ -555,7 +620,7 @@ public:
             ++(v.slopesOf == step_ ? before_ : after_);
             if (v.slopesOf != step_)
             {
-                add(of, f.first, true), slow = slow || !v.c.fast;
+                add(of, f.first, true, q_), slow = slow || !v.c.fast;
                 if (of.n == kMostContacts) go();
             }
             v.forced = true, v.there = Variable::kZeros, v.slopesOf = kNever;
@@ -630,7 +695,7 @@ private:
         return { v.lists[i].pairs, counts_ + kLists * number + i, v.lists[i].room, v.perThread };
     }
     std::size_t ofEach() const { return 3 * std::size_t(s_.size()); }
-    void        add(ContactParts& to, int number, bool withSlopes) // the variable with the list that is valid in this step, with the blocks of its sum
+    void        add(ContactParts& to, int number, bool withSlopes, cudaStream_t q) // the variable with the list that is valid in this step, with the blocks of its sum, for a launch in this stream
     {
         Variable&           v = variables_[std::size_t(number)];
         unsigned long long* p = withSlopes ? slopes_ + ofEach() * std::size_t(number) : nullptr;
@@ -638,14 +703,14 @@ private:
         {
             // Slopes that nobody has taken: the sums had to be made again, or PLUMED had no force for them this time. After the loop has gone back nobody knows what is there
             const bool own = v.there == Variable::kOwn;
-            if (v.there != Variable::kZeros) check(cudaMemsetAsync(p + (own ? v.from : 0), 0, (own ? v.size : ofEach()) * sizeof *p, q_), "clear");
+            if (v.there != Variable::kZeros) check(cudaMemsetAsync(p + (own ? v.from : 0), 0, (own ? v.size : ofEach()) * sizeof *p, q), "clear");
             v.there = Variable::kOwn, v.slopesOf = step_;
         }
         to.part[to.n] = { v.c, spanOf(v, number), (together_ ? numbers_ : host_) + v.out, v.blocks, to.blocks() + v.blocks, v.shrink, p };
         ++to.n;
     }
-    template<class Other>
-    void sums(const State& st, const std::vector<CardNeed>& needs, bool wrap, const Other& other, const Parcel::Part& numbers)
+    template<class Other, class Take>
+    void sums(const State& st, const std::vector<CardNeed>& needs, bool wrap, const Other& other, const Parcel::Part& numbers, const Take& take)
     {
         for (const CardNeed& n : needs)
         {
@@ -666,18 +731,20 @@ private:
             bool              slow = false;
             const std::size_t begin = from;
             for (; from < needs.size() && of.n < kMostContacts; ++from)
-                add(of, needs[from].number, ahead_ && variables_[std::size_t(needs[from].number)].forced), slow = slow || !of.part[of.n - 1].c.fast;
+                add(of, needs[from].number, ahead_ && variables_[std::size_t(needs[from].number)].forced, now_), slow = slow || !of.part[of.n - 1].c.fast;
             if (from > begin)
             {
                 const Variable &a = variables_[std::size_t(needs[begin].number)], &z = variables_[std::size_t(needs[from - 1].number)];
                 parcel.second     = Parcel::part(numbers_, host_, a.out, z.out + numbersOf(z));
             }
-            if (begin == 0) parcel.first = numbers, launch(st, of, parcel, wrap, slow, other);
-            else launch(st, of, parcel, wrap, slow, NoSums{});
+            if (begin == 0) parcel.first = numbers;
+            if (begin == 0 && from == needs.size() && now_ == q_) launch(st, of, parcel, wrap, slow, other, take);
+            else if (begin == 0) launch(st, of, parcel, wrap, slow, other, Nobody{});
+            else launch(st, of, parcel, wrap, slow, NoSums{}, Nobody{});
         } while (from < needs.size());
     }
-    template<class Other>
-    void launch(const State& st, const ContactParts& of, Parcel parcel, bool wrap, bool slow, const Other& other)
+    template<class Other, class Take>
+    void launch(const State& st, const ContactParts& of, Parcel parcel, bool wrap, bool slow, const Other& other, const Take& take)
     {
         const int blocks = other.blocks() + of.blocks();
         if (!blocks) return;
@@ -685,9 +752,10 @@ private:
         const auto go = [&](auto isSlow, auto withBox) {
             using Sums = ContactSums<decltype(isSlow)::value, decltype(withBox)::value>;
             static_assert(sizeof(Other) + sizeof(Sums) + sizeof(Parcel) <= 4096, "too much for the arguments of a launch");
-            cardSumsKernel<Other, Sums><<<blocks, kContactThreads, 0, q_>>>(other, Sums{ st, of, wrap }, parcel);
+            cardSumsKernel<Other, Sums><<<blocks, kContactThreads, 0, now_>>>(other, Sums{ st, of, wrap }, parcel);
         };
         const bool box = box_ && of.n;
+        if (together_ && !slow && !box && take(other, ContactSums<false, false>{ st, of, wrap }, parcel)) return;
         if (slow) box ? go(std::true_type(), std::true_type()) : go(std::true_type(), std::false_type());
         else box ? go(std::false_type(), std::true_type()) : go(std::false_type(), std::false_type());
     }
@@ -700,7 +768,7 @@ private:
         List& l = v.lists[to];
         if (l.room < v.room)
         {
-            check(cudaStreamSynchronize(q_), "wait");
+            check(cudaStreamSynchronize(q_), "wait"), check(cudaStreamSynchronize(now_), "wait");
             cudaFree(l.pairs), l.pairs = nullptr, l.room = 0;
             if (cudaMalloc(&l.pairs, std::size_t(v.room) * sizeof(int2)) != cudaSuccess)
                 throw std::runtime_error("no memory left on the card for " + std::to_string(v.room) + " pairs of a COORDINATION of PLUMED. GMX5X_PLUMED_CARD=0 leaves them to the CPU");
@@ -708,7 +776,7 @@ private:
         }
         l.made = step_;
         unsigned* count = counts_ + kLists * number + to;
-        check(cudaMemsetAsync(count, 0, sizeof *count, q_), "clear");
+        check(cudaMemsetAsync(count, 0, sizeof *count, now_), "clear");
         PairRule     rule;
         const double cut = std::sqrt(v.c.cut2), edge = *std::max_element(s_.box.edge.begin(), s_.box.edge.end()), margin = 2.0 * (cut + 1e-3) * 1e-6 * (4.0 * edge + 1.0);
         rule.cut2  = v.c.cut2;
@@ -718,7 +786,7 @@ private:
         const bool turned = v.nb > v.na;
         const int *a = turned ? v.onCard + v.na : v.onCard, *b = turned ? v.onCard : v.onCard + v.na;
         const int  na = turned ? v.nb : v.na, nb = turned ? v.na : v.nb, blocks = ((na + kContactRow - 1) / kContactRow) * (((nb ? nb : na) + kPairThreads - 1) / kPairThreads);
-        pairsKernel<><<<blocks, kPairThreads, 0, q_>>>(st, a, na, b, nb, rule, wrap, l.pairs, l.room, count);
+        pairsKernel<><<<blocks, kPairThreads, 0, now_>>>(st, a, na, b, nb, rule, wrap, l.pairs, l.room, count);
     }
     template<class T>
     T* make(std::size_t n)
@@ -734,7 +802,8 @@ private:
     }
 
     const System&         s_;
-    cudaStream_t          q_;
+    cudaStream_t          q_, own_ = nullptr, now_ = nullptr; // the loop's; one for the sums, if wished; the one of this step
+    cudaEvent_t           moved_ = nullptr;                    // the beads are where they are in this step
     std::vector<Variable> variables_;
     std::vector<int>      beads_; // of all of them, each one once
     int*                  onCard_ = nullptr;

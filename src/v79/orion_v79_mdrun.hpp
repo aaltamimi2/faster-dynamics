@@ -69,6 +69,23 @@ public:
     }
 
     // ----------------------------------------------------------------------------------------------------- which loop
+    // The image has another engine for all-atom inputs, a program of its own. A launcher that can start it sets GMX5X_ALL_ATOM_EXIT=N and gets that exit code for such an input, before any
+    // output. A run that has begun here stays here
+    void allAtom(const gmx_mtop_t& top, bool goesOn) const
+    {
+        const int exit = exitCode("GMX5X_ALL_ATOM_EXIT");
+        if (!nativeRun() || !exit || goesOn || choice_ != LoopChoice::Auto) return;
+        double particles = 0.0, charged = 0.0, mass = 0.0;
+        for (const gmx_molblock_t& b : top.molblock)
+        {
+            const t_atoms& atoms = top.moltype[std::size_t(b.type)].atoms;
+            for (int k = 0; k < atoms.nr; ++k) particles += b.nmol, charged += atoms.atom[k].q != 0.0f ? b.nmol : 0, mass += double(atoms.atom[k].m) * b.nmol;
+        }
+        if (!looksAllAtom(particles, charged, mass)) return;
+        std::fprintf(stderr, "\nGMX5X_V79 REFUSE code=all-atom %.0f particles, %.0f %% of them charged, %.1f u on average: an input for the all-atom engine\n", particles, 100.0 * charged / particles, mass / particles);
+        std::fflush(stderr);
+        gmx_exit_on_fatal_error(ExitType_Abort, exit);
+    }
     // In front of V78's checks, which don't look at this: with auto the universal loop gets the input, and refuses it
     void temperatureGroups(const t_inputrec& ir)
     {
@@ -77,7 +94,7 @@ public:
             if (ir.opts.tau_t[g] >= 0 && fewAndNotWhole(double(ir.opts.nrdf[g])))
             {
                 const std::string text = "temperature group " + std::to_string(g + 1) + " has " + std::to_string(ir.opts.nrdf[g]) + " degrees of freedom. Below 3, v-rescale needs a whole number";
-                if (choice_ == LoopChoice::Classic) refuse(Refusal("tc-grps", text + ", in GROMACS as well: put these few beads into a larger group"));
+                if (choice_ == LoopChoice::Classic) refuse(Refusal("tc-grps", text + ", in GROMACS as well: put these few beads into a larger group", true));
                 return take("tc-grps", text);
             }
     }
@@ -174,6 +191,17 @@ public:
         say(log_, line);
         if (!code_.empty()) say(stderr, line);
     }
+    // GROMACS makes the constraints of the start configuration right with its own code before this loop gets the run. In single precision its SHAKE can't reach a very small tolerance: it writes
+    // step0b.pdb, which nobody expects here, and the run ends with that. So the reason is said before
+    void startConstraints(const t_inputrec& ir) const
+    {
+        if (!wanted_ || ir.eConstrAlg != ConstraintAlgorithm::Shake || ir.bContinuation || ir.shake_tol >= 1e-5) return;
+        char number[32];
+        std::snprintf(number, sizeof number, "%g", double(ir.shake_tol));
+        const std::string line = std::string("GMX5X_V79 note: GROMACS's own SHAKE makes the constraints of the start configuration right, and in single precision it may not reach shake-tol = ") + number
+                                 + ". If this run ends with step0b.pdb, that is why, and a larger shake-tol, such as the default 1e-4, cures it. After the start the constraints are solved with LINCS";
+        say(log_, line), say(stderr, line);
+    }
     bool    wanted() const { return wanted_; }          // this loop shall do the run
     bool    active() const { return engine_ != nullptr; } // it has taken the input
     Engine& engine() { return *engine_; }
@@ -202,22 +230,33 @@ public:
         universalRun() = true;
     }
 
+    static int exitCode(const char* name) // that a launcher asks for: 2 to 125, or 0 for none
+    {
+        const char* const own = std::getenv(name);
+        const int         n   = own ? std::atoi(own) : 0;
+        return n > 1 && n < 126 ? n : 0;
+    }
     [[noreturn]] static void refuse(const std::exception& e) // no file has been touched
     {
         const auto*       r    = dynamic_cast<const Refusal*>(&e);
         const std::string code = r ? r->code : "input";
         std::fprintf(stderr, "\nGMX5X_V79 REFUSE code=%s %s\n", code.c_str(), e.what());
         std::fflush(stderr);
+        // A launcher that goes on with GROMACS itself has to tell this end from all others, which have exit code 1: GMX5X_REFUSE_EXIT=N gives it a code of its own. Not where that
+        // would only hide something: a switch with a typing error, a damaged file, a card without free memory, or an input at which GROMACS stops as well
+        static constexpr const char* kStop[] = { "loop", "pairs", "ewald", "GMX5X_NUMBERS", "test", "stand-in", "plan", "settings", "topology", "coordinates", "tpr-version", "tpr-parts", "memory", "plumed-version" };
+        const int exit = exitCode("GMX5X_REFUSE_EXIT");
+        if (r && !r->stockToo && exit && std::find(std::begin(kStop), std::end(kStop), code) == std::end(kStop)) gmx_exit_on_fatal_error(ExitType_Abort, exit);
         gmx_fatal(FARGS, "GMX5X_START_REFUSED before any output: %s", e.what());
     }
-    // In the middle of a run: the files are good up to the last step that they have. logFile: its name without the ending also names the file for the last good state
+    // In the middle of a run: the files are good up to the last step that they have. logFile: its name without the ending also names the file for the last good state; null: the run has no files
     [[noreturn]] void fail(const std::exception& e, const char* logFile, const t_inputrec& ir) const
     {
         const auto* s = dynamic_cast<const Stop*>(&e);
         for (FILE* to : { log_, stderr })
             if (to) std::fprintf(to, "\nGMX5X_V79 STOP step=%" PRId64 " failure_flags=0x%x\n", s ? s->step : int64_t(-1), s ? s->flags : 0u);
         std::fflush(nullptr); // gmx_fatal leaves with _Exit(): what is still in the buffers of .edr, pulling and PLUMED would be lost
-        const std::string saved = s ? saveLastGood(logFile, ir) : std::string();
+        const std::string saved = s && logFile ? saveLastGood(logFile, ir) : std::string();
         gmx_fatal(FARGS, "The run can't go on: %s%s", e.what(), saved.c_str());
     }
     std::string saveLastGood(std::string name, const t_inputrec& ir) const // returns what to tell the user; whatever goes wrong here mustn't hide the reason of the stop

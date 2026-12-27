@@ -223,7 +223,7 @@ inline Param readParam(Bytes& b, int func, int version)
         case fFlatBottom: whole(3), one(0), one(1), one(2), one(4), one(5); break; // reference, geometry, r, k
         case fCmap:
             whole(0);
-            if (version >= 140) same(q.p[0], b.integer());
+            if (const int other = b.integer(); version >= 140) same(q.p[0], other); // the file always has a second number, but older ones don't mean anything with it
             break;
         case fVSiteN: whole(0), one(1); break;
         case fVSite1:
@@ -298,6 +298,24 @@ inline void readTopology(Bytes& b, int version, Input& s)
         else s.onlyLennardJones = false;
     }
 
+    const auto lists = [&](std::array<std::vector<int>, std::size_t(fCount)>& to, int64_t n) { // of a molecule with n atoms, or between the molecules
+        for (int f = 0; f < fCount; ++f)
+        {
+            if ((f == fVSite1 && version < 121) || (f == fNNPot && version < 137)) continue; // not in the file
+            std::vector<int>& list = to[std::size_t(f)];
+            list                   = b.integers(b.count(4));
+            if (list.empty()) continue;
+            const FuncInfo    of    = info(f);
+            const std::size_t width = std::size_t(of.beads) + 1;
+            if (of.beads == 0 || list.size() % width) b.broken(std::string("list of ") + of.name);
+            for (std::size_t k = 0; k < list.size(); k += width)
+            {
+                if (list[k] < int(s.pairs.size()) || std::size_t(list[k]) >= func.size() || s.param(list[k]).func != f) b.broken(std::string("type of one of the ") + of.name);
+                for (std::size_t a = 1; a < width; ++a)
+                    if (list[k + a] < 0 || list[k + a] >= n) b.broken(std::string("atom of one of the ") + of.name);
+            }
+        }
+    };
     s.molecules.resize(std::size_t(b.count(16)));
     for (Molecule& m : s.molecules)
     {
@@ -318,22 +336,7 @@ inline void readTopology(Bytes& b, int version, Input& s)
         }
         for (int k = 0; k < 3 * n; ++k) name(); // atoms, types, types of state B
         for (int k = 0; k < nRes; ++k) name(), b.integer(), b.skip(1);
-        for (int f = 0; f < fCount; ++f)
-        {
-            if ((f == fVSite1 && version < 121) || (f == fNNPot && version < 137)) continue; // not in the file
-            std::vector<int>& list = m.list[std::size_t(f)];
-            list                   = b.integers(b.count(4));
-            if (list.empty()) continue;
-            const FuncInfo    of    = info(f);
-            const std::size_t width = std::size_t(of.beads) + 1;
-            if (of.beads == 0 || list.size() % width) b.broken(std::string("list of ") + of.name);
-            for (std::size_t k = 0; k < list.size(); k += width)
-            {
-                if (list[k] < int(s.pairs.size()) || std::size_t(list[k]) >= func.size() || s.param(list[k]).func != f) b.broken(std::string("type of one of the ") + of.name);
-                for (std::size_t a = 1; a < width; ++a)
-                    if (list[k + a] < 0 || list[k + a] >= n) b.broken(std::string("atom of one of the ") + of.name);
-            }
-        }
+        lists(m.list, n);
         b.integers(b.count(4) + 1); // charge groups, no longer used
         const int lists = b.integer(), entries = b.integer();
         if (lists != n || entries < 0 || std::size_t(entries) > b.left() / 4) b.broken("exclusions of " + m.name);
@@ -372,8 +375,7 @@ inline void readTopology(Bytes& b, int version, Input& s)
     }
     const int nAtoms = b.integer();
     if (nAtoms != s.atoms()) b.broken("number of atoms of the topology");
-    s.intermolecular = b.flag();
-    demand(!s.intermolecular, "intermolecular", "[ intermolecular_interactions ]");
+    if (b.flag()) lists(s.between, nAtoms);
     if (version < 128) b.integers(b.count(4)); // atomic numbers of the types, once more
 
     const int tables = b.integer(), points = b.integer();

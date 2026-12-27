@@ -26,11 +26,13 @@ namespace v79
 {
 
 // For tests, to run the rare ways in small systems: GMX5X_PAIRS=bricks|all and GMX5X_CHARGES=bricks|all (bricks, or every point with every other one; otherwise the
-// planner decides), GMX5X_TABLE=wide (all types but the most frequent one are treated like those behind the first 32).
+// planner decides), GMX5X_TABLE=wide (all types but the most frequent one are treated like those behind the first 32), GMX5X_DIVIDE=most (bricks of the charges have as
+// many blocks of the force kernel as they can, even if that saves nothing). To compare with V79.1: GMX5X_DIVIDE=no (one block for every brick), GMX5X_HALO=long (room for
+// three turns in every halo list).
 struct Ways
 {
     int  pairs = 0, charges = 0; // 1: bricks, 2: all
-    bool wide = false;
+    bool wide = false, undivided = false, divideMost = false, longHalo = false;
     static Ways fromEnvironment()
     {
         const auto choice = [](const char* name, std::initializer_list<const char*> known) {
@@ -47,6 +49,8 @@ struct Ways
         };
         Ways w;
         w.pairs = choice("GMX5X_PAIRS", { "bricks", "all" }), w.charges = choice("GMX5X_CHARGES", { "bricks", "all" }), w.wide = choice("GMX5X_TABLE", { "wide" }) != 0;
+        const int divide = choice("GMX5X_DIVIDE", { "no", "most" });
+        w.undivided = divide == 1, w.divideMost = divide == 2, w.longHalo = choice("GMX5X_HALO", { "long" }) != 0;
         return w;
     }
 };

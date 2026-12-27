@@ -12,7 +12,9 @@
 #include "orion_v79_cards.cuh"
 #include "orion_v79_plans.hpp"
 #include "orion_v79_state.cuh"
+#include "orion_v79_turns.hpp"
 #include "solis_v79_coupling.cuh"
+#include "solis_v79_move.cuh"
 
 #include <algorithm>
 #include <array>
@@ -134,7 +136,7 @@ inline std::string flagText(uint32_t flags)
     } names[] = {
         { kNonFinite, "a position, force or energy is no number: the system has blown up" },
         { kConstraint, "a constraint can't be held" },
-        { kGeometry, "a virtual site has no defined position, pull groups are further apart than 0.49 of the box, or a FENE bond is longer than it can be" },
+        { kGeometry, "a virtual site has no defined position, pull groups are further apart than 0.49 of the box, the reference of a pull coordinate has left its range (a distance below zero), or a FENE bond is longer than it can be" },
         { kBoxJump, "the pressure coupling would change the box by more than 10 % in one step" },
         { kFaultyCard, "this card makes errors" },
         { kOrder, "the order of the beads or charges on the card is damaged, or constraints have let go of a pair of charges, or the random numbers of the coupling belong to another step" },
@@ -193,6 +195,29 @@ inline Card thisCard() // the active one: mdrun has chosen it (-gpu_id), otherwi
     std::size_t total = 0;
     V79_CHECK(cudaMemGetInfo(&c.memory, &total));
     return c;
+}
+// The turns that this process takes with the other runs with PLUMED on its card, see orion_v79_turns.hpp
+inline Turns& turnsHere()
+{
+    static const std::string name = [] {
+        const char *      set = std::getenv("GMX5X_TURNS"), *seen = std::getenv("CUDA_VISIBLE_DEVICES");
+        const std::string way = set ? set : "1";
+        if (way == "0") return std::string();
+        if (way != "1") return way;
+        if (seen && std::strncmp(seen, "MIG", 3) == 0) return std::string(); // a part of a card doesn't share its time with the other parts
+#    ifdef CUDA_ON_CPU
+        return std::string(); // only with a name: tests that run at the same time have nothing in common
+#    else
+        int            device = 0;
+        cudaDeviceProp p{};
+        if (cudaGetDevice(&device) != cudaSuccess || cudaGetDeviceProperties(&p, device) != cudaSuccess || std::strstr(p.name, "MIG")) return std::string();
+        std::string id;
+        for (const char c : p.uuid.bytes) id += "0123456789abcdef"[(c >> 4) & 15], id += "0123456789abcdef"[c & 15];
+        return id;
+#    endif
+    }();
+    static Turns turns(name);
+    return turns;
 }
 
 // ============================================================================================================== kernels
@@ -363,15 +388,25 @@ template<class P, class M>
 struct CanJoin<P, M, std::void_t<decltype(std::declval<const P&>().chargeBlocks()), decltype(std::declval<const M&>().inside(std::declval<const Step&>()))>> : std::true_type
 {
 };
-// Small work of several parts in one launch: blocks of kMoreBlock threads that only read positions and add forces with atomics. A part gives an object with blocks() and
-// run(block). It runs in the last blocks of the launch of the bonded terms, or, without any, in a launch for it alone.
+// True if a direct Ewald sum can be small work as a whole: its waves (SOLIS), and the forces between the charges with the excluded pairs (HalfWork). See Loop::sumsInPieces()
+template<class P, class M, class = void>
+struct CanSum : std::false_type
+{
+};
+template<class P, class M>
+struct CanSum<P, M, std::void_t<decltype(std::declval<const P&>().halfWork(std::declval<const State&>())), decltype(std::declval<const M&>().wavePieces(std::declval<const State&>()))>> : std::true_type
+{
+};
+// Small work of several parts in one launch: blocks of kMoreBlock threads that only read positions and add forces with atomics. A part gives an object with blocks(), shared(), the
+// bytes of shared memory for a block, and run(block). It runs in the first blocks of the launch of the bonded terms, or, without any, in a launch for it alone.
 constexpr int kMoreBlock = 128;
 template<class A, class B>
 struct Both
 {
     A a;
     B b;
-    __host__ __device__ int blocks() const { return a.blocks() + b.blocks(); }
+    __host__ __device__ int         blocks() const { return a.blocks() + b.blocks(); }
+    __host__ __device__ std::size_t shared() const { return a.shared() > b.shared() ? a.shared() : b.shared(); }
     __device__ __forceinline__ void run(int n) const
     {
         if (n < a.blocks()) a.run(n);
@@ -379,7 +414,7 @@ struct Both
     }
 };
 template<class More>
-__global__ void __launch_bounds__(kMoreBlock) moreKernel(const More more)
+__global__ void __launch_bounds__(kMoreBlock, 4) moreKernel(const More more) // four blocks at a time on every multiprocessor: at most 128 registers
 {
     more.run(blockIdx.x);
 }
@@ -390,6 +425,43 @@ struct TakesForces : std::false_type
 };
 template<class U>
 struct TakesForces<U, std::void_t<decltype(std::declval<const U&>().carries(std::declval<const Step&>()))>> : std::true_type
+{
+};
+// Does the update take the forces of State::handed and leave zeros there? Without that they would be lost, see Loop::handsOver() (SOLIS)
+template<class U, class = void>
+struct TakesHanded : std::false_type
+{
+};
+template<class U>
+struct TakesHanded<U, std::enable_if_t<U::kTakesHanded>> : std::true_type
+{
+};
+// True if the parts can say whether lists that were made for a slightly different box are right for this one, too, see Loop::stays(). The stand-ins of the tests can't do that.
+template<class P, class = void>
+struct CanHold : std::false_type
+{
+};
+template<class P>
+struct CanHold<P, std::void_t<decltype(P::planHolds(std::declval<const System&>(), std::declval<const Frame&>(), std::declval<const typename P::PairPlan&>(), std::declval<const Card&>(), std::declval<const Room&>()))>>
+    : std::true_type
+{
+};
+// True if the launch for the beads can begin with other work: see SumsInFront
+template<class Pairs, class = void>
+struct CanCarry : std::false_type
+{
+};
+template<class Pairs>
+struct CanCarry<Pairs, std::void_t<decltype(std::declval<const Pairs&>().canCarry())>> : std::true_type
+{
+};
+// True if all pair forces can share a launch, and if the update leaves zeros in f, so that this launch may come behind that of the terms: see Loop::gathers()
+template<class P, class U, class = void>
+struct CanGather : std::false_type
+{
+};
+template<class P, class U>
+struct CanGather<P, U, std::void_t<decltype(std::declval<const P&>().beadBlocks()), std::enable_if_t<U::kClears>>> : std::true_type
 {
 };
 template<class T, class = void>
@@ -439,15 +511,17 @@ public:
     const Room&     room() const { return room_; }
     int             newPlans() const { return newPlans_; } // because a buffer was full
     int             newBoxes() const { return newBoxes_; } // new plans because the box had changed
+    int             keptPlans() const { return keptPlans_; } // the box had changed, but the plans were right for the new one, too
     std::size_t     graphCount() const { return graphs_.size(); }
     std::size_t     longestChain() const { return chain_; } // nodes of the largest graph so far
     int64_t         searches() const { return searches_; }
     int             cardFaults() const { return faults_; } // that a repeat of the steps has cured
     int64_t         provenSteps() const { return proven_; } // done twice with the same bits, see twice()
+    const Turns&    turns() const { return turns_; } // on a card with other runs with PLUMED
     std::string     plumedBack() const { return cards_ ? cards_->back() : std::string(); } // the way of PLUMED's forces so far
     std::size_t     bytes() const
     {
-        return bytes_ + (pairs_ ? pairs_->bytes() : 0) + (update_ ? update_->bytes() : 0) + (terms_ ? terms_->bytes() : 0) + (mesh_ ? mesh_->bytes() : 0) + (device_ ? device_->bytes() : 0)
+        return bytes_ + (pairs_ ? pairs_->bytes() : 0) + (update_ ? update_->bytes() : 0) + (mover_ ? mover_->bytes() : 0) + (terms_ ? terms_->bytes() : 0) + (mesh_ ? mesh_->bytes() : 0) + (device_ ? device_->bytes() : 0)
                + (cards_ ? cards_->bytes() : 0);
     }
     std::string path() const
@@ -455,8 +529,9 @@ public:
         const int now = searchEvery(plans_.pairs.search, plans_.pairs.renew);
         const std::string pairs = pairs_ ? pairs_->path() : std::string("pairs=none");
         // With lists of the charges only their excluded pairs are in the launch of the terms
-        return pairs + (!chargesWithTerms(Step{}) ? " " : pairs.find("chargebricks=none") != std::string::npos ? ",with-terms " : ",excluded-with-terms ") + (mesh_ ? mesh_->path() : std::string("mesh=none")) + " " + (terms_ ? terms_->path() : std::string("terms=none")) + " "
-               + (update_ ? update_->path() : std::string("update=none"))
+        return pairs + (st_.clear ? ",together " : !chargesWithTerms(Step{}) ? " " : pairs.find("chargebricks=none") != std::string::npos ? ",with-terms " : ",excluded-with-terms ") + (mesh_ ? mesh_->path() : std::string("mesh=none")) + " " + (terms_ ? terms_->path() : std::string("terms=none")) + " "
+               + (update_ ? update_->path() : std::string("update=none")) + (mover_ ? mover_->path() : std::string())
+               + (s_.of(Kind::Constraint).empty() ? std::string() : " lincs=" + std::to_string(s_.lincs.order) + "/" + std::to_string(s_.lincs.iterations)) // what runs: more than the input asks for if it replaces SETTLE or SHAKE
                + (now != plans_.pairs.search ? " GMX5X_SEARCH=" + std::to_string(now) : std::string()) + (twiceEvery() ? " GMX5X_TWICE=" + std::to_string(twiceEvery()) : std::string());
     }
     std::vector<Limit> limits() const
@@ -502,10 +577,12 @@ public:
         pulled_   = h.step;
         biases_.clear();
         settle();
+        Plans      kept;
+        const bool known = unpack(h.plans, kept);
+        remember(kept.past);
         try
         {
-            Plans kept;
-            if (!unpack(h.plans, kept)) planFor(h, true);
+            if (!known) planFor(h, true);
             else if (h.step == kept.step || h.step - kept.step < planLife()) note("goes on with the plans of step " + std::to_string(kept.step)), use(std::move(kept), h, true);
             else
             {
@@ -548,6 +625,7 @@ public:
             finish(false);
             collect();
         }
+        if (plumed_) handOn(true);
     }
 
     // Runs the next step and gives back positions, velocities and forces as they were in front of its update: what mdrun writes for that step.
@@ -662,6 +740,7 @@ private:
     static constexpr std::size_t kMaxGraphs = 64; // further variants run launch by launch
     static constexpr int         kMostFaults = 2; // of the card in one run
     static constexpr int         kOften = 20, kCalm = 1000; // steps between two looks at a box that changes fast, and how long it has to be quiet until the loop trusts it again
+    static constexpr int         kFewBeads = 32768; // up to so many share one launch with the other pair forces, see gathers()
     static constexpr int64_t     kAged = 20000; // steps between two full lists after which the second one may only mean that beads have crowded together since
 
     // --------------------------------------------------------------------------------------------------------- launches
@@ -669,31 +748,129 @@ private:
     int  blocks(int threads) const { return (st_.n + threads - 1) / threads; }
     void launchCheck() { checkKernel<><<<blocks(kMoveThreads), kMoveThreads, 0, stream_>>>(st_); }
     template<class Go>
-    void withPhases(const Step& k, const Go& go)
+    void withPhases(const Step& k, const Go& go, int beads = 0) // beads: their blocks, if they are in this launch, too. They come before those of the charges
     {
+        const int others = beads + pairs_->chargeBlocks();
         if (mesh_->byWaves()) // the excluded pairs come along: a launch less if no bonded terms need one
         {
             auto excluded = pairs_->excludedWork(st_, Mesh::kMoreThreads);
             if (!mesh_->small()) excluded.n = 0; // forces() launches them by themselves
-            go(mesh_->wavesAnd(st_, pairs_->chargeBlocks(), excluded));
+            auto waves     = mesh_->wavesAnd(st_, pairs_->chargeBlocks(), excluded); // the same division with and without the beads, and so the same bits
+            waves.w.others = others;
+            go(waves);
         }
-        else if (mesh_->tilted()) go(mesh_->template phases<true>(st_, k, pairs_->chargeBlocks(), card_.sms));
-        else go(mesh_->template phases<false>(st_, k, pairs_->chargeBlocks(), card_.sms));
+        else if (mesh_->tilted()) go(mesh_->template phases<true>(st_, k, others, card_.sms));
+        else go(mesh_->template phases<false>(st_, k, others, card_.sms));
     }
-    // The bonded terms with small work of other parts in the last blocks
-    template<class More>
+    // The bonded terms with small work of other parts in the first blocks. GMX5X_PIECES=apart: that work in a launch of its own, for measurements: with it the kernel of the terms needs more registers,
+    // so fewer of its blocks run at a time (KIRA)
+    // Virial: `more` adds its virial. GMX5X_VIRIAL_TERMS=apart: then in a launch of its own, as in state 42, for measurements
+    template<bool Virial = false, class More>
     void launchTerms(const Step& k, const More& more)
     {
-        if constexpr (TakesMore<Terms>::value)
-            if (terms_) return terms_->forces(stream_, st_, k, more);
+        if constexpr (TakesMore<Terms>::value) // without any terms the small kernel: it needs a third of the registers, so more blocks run at a time
+            if (terms_ && !terms_->nothing(k) && !piecesApart_ && (!Virial || (!virialApart_ && terms_->sharesVirial()))) return terms_->template forces<Virial>(stream_, st_, k, more);
         if (terms_) terms_->forces(stream_, st_, k);
-        if (more.blocks() > 0) moreKernel<More><<<more.blocks(), kMoreBlock, 0, stream_>>>(more);
+        if (more.blocks() == 0) return;
+        allowShared(moreKernel<More>, more.shared());
+        moreKernel<More><<<more.blocks(), kMoreBlock, more.shared(), stream_>>>(more);
+    }
+    // A direct Ewald sum in small pieces, all of it in the launch of the terms, on steps without energies. On steps with the virial that's one launch instead of three (pairs, excluded pairs, waves)
+    // or four (the terms, which seldom ride in the update then, see kira::besidePieces()). GMX5X_PIECES=plain: those launches, for measurements.
+    // Lists of the charges still get a launch of their own behind it.
+    bool sumsInPieces(const Step& k) const
+    {
+        if constexpr (CanSum<Pairs, Mesh>::value) return mesh_ && mesh_->byWaves() && mesh_->inPieces(k);
+        else return false;
+    }
+    // Does the update take the forces on the charges from the table of the pieces? Not if somebody else needs all forces before
+    bool handsOver(const Step& k) const
+    {
+        if constexpr (CanSum<Pairs, Mesh>::value && TakesHanded<Update>::value) return sumsInPieces(k) && !k.output && !k.bias && !k.scaled && !s_.pull && mesh_->canHandOver();
+        else return false;
+    }
+    State forUpdate(const Step& k) const
+    {
+        if constexpr (CanSum<Pairs, Mesh>::value)
+            if (handsOver(k)) return mesh_->handed(st_);
+        return st_;
+    }
+    template<int M>
+    void launchSum(const Step& k) // M: 0 without the virial, 1 with what an isotropic or a semi-isotropic barostat reads of it, 2 with all of it; the same numbers as in atlas_v79_nb.cuh
+    {
+        auto waves = mesh_->template wavePieces<M != 0>(st_);
+        auto pairs = pairs_->template halfWork<M>(st_);
+        shareSums(waves, pairs);
+        waves.w.to.leave = pairs.sums.leave = handsOver(k);
+        launchTerms<M != 0>(k, Both<std::decay_t<decltype(waves)>, std::decay_t<decltype(pairs)>>{ waves, pairs });
     }
     // On steps without virial and energies, with a reaction field. Also if there are no terms or all of them ride in the update: one launch for all pieces is as fast as two.
     bool chargesWithTerms(const Step& k) const
     {
-        if constexpr (HasPieces<Pairs>::value) return fieldJoint_ && pairs_ && pairs_->inPieces(k);
+        if constexpr (HasPieces<Pairs>::value) return fieldJoint_ && !mesh_ && pairs_ && pairs_->inPieces(k); // with a direct sum see sumsInPieces()
         else return false;
+    }
+    // All pair forces in one launch, with the mesh or the waves in it, behind that of the terms: one launch less than with the beads in front, which overwrite f. The
+    // update has to leave zeros there. Only for few beads: in a large box atomics for each of them take longer than a launch. With a reaction field only if the terms need
+    // no launch, or else the charges ride there as well.
+    // Not with a direct sum that can be divided into pieces: with the forces handed over to the update that was 2.6 to 12.8 us per step faster on an RTX 4080, also where all terms ride in the update.
+    // GMX5X_TOGETHER=0: never, 1: also for many beads and with such a sum; for measurements.
+    bool canGather() const
+    {
+        if constexpr (CanGather<Pairs, Update>::value && CanJoin<Pairs, Mesh>::value)
+        {
+            const char* const e = std::getenv("GMX5X_TOGETHER");
+            const int         wish = e ? std::atoi(e) : -1;
+            if (wish == 0 || !pairs_->canGather(mesh_ != nullptr) || (wish != 1 && st_.n > kFewBeads)) return false;
+            if constexpr (CanSum<Pairs, Mesh>::value)
+                if (wish != 1 && mesh_ && mesh_->byWaves() && mesh_->piecesPossible() && piecesPay(s_, card_)) return false; // a direct sum in pieces with the hand-over is faster, also where all terms ride in the update
+            return mesh_ ? mesh_->inside(Step{}) && mesh_->small() && !mesh_->tilted() : fieldJoint_ && (!terms_ || terms_->nothing(Step{}));
+        }
+        else return false;
+    }
+    bool gathers(const Step& k) const { return st_.clear && !k.energies && !k.couple.pressure && (!mesh_ || mesh_->inside(k)); }
+    template<class Go>
+    void withGuest(const Step& k, const Go& go)
+    {
+        // no kernels for the mesh in a tilted box, see canGather()
+        const auto some = [&](const auto& guest) {
+            if constexpr (std::is_same_v<std::decay_t<decltype(guest)>, std::decay_t<decltype(mesh_->template phases<true>(st_, k, 0, 0))>>) throw std::logic_error("no common launch in a tilted box");
+            else go(guest);
+        };
+        if (mesh_) withPhases(k, some, pairs_->beadBlocks());
+        else go(pairs_->fieldGuest(st_));
+    }
+    void launchTogether(const Step& k)
+    {
+        if (mesh_)
+        {
+            auto excluded = pairs_->excludedWork(st_, kMoreBlock);
+            if (mesh_->byWaves()) excluded.n = 0; // they are in the launch of the waves
+            launchTerms(k, Both<decltype(mesh_->locateWork(st_)), decltype(excluded)>{ mesh_->locateWork(st_), excluded });
+        }
+        else if (terms_) terms_->forces(stream_, st_, k);
+        withGuest(k, [&](const auto& guest) { pairs_->together(stream_, st_, k, guest); });
+        if (mesh_) mesh_->join(stream_, st_, k);
+        if (s_.pull) terms_->pull(stream_, st_, k);
+    }
+    // Can the sums for PLUMED be the first blocks of the pair forces of this step? Not where all pair forces share a launch: one launch less has been saved there already. And not while steps are
+    // repeated because of a flag: the numbers come before this step has ended, and the flags with them
+    bool carriesSums(const Step& k) const
+    {
+        if constexpr (CanCarry<Pairs>::value)
+        {
+            if constexpr (CanGather<Pairs, Update>::value && CanJoin<Pairs, Mesh>::value)
+                if (gathers(k)) return false;
+            return k.bias && !k.search && !k.energies && !k.couple.pressure && !doubt_ && pairs_->canCarry();
+        }
+        else return false;
+    }
+    template<class... More>
+    void pairForces(const Step& k, const More&... more)
+    {
+        if constexpr (CanCarry<Pairs>::value)
+            if (const SumsInFront* const front = k.bias && cards_ ? cards_->front() : nullptr) return pairs_->forcesBehind(*front, stream_, st_, k, more...);
+        pairs_->forces(stream_, st_, k, more...);
     }
     void launchForces(const Step& k)
     {
@@ -708,14 +885,29 @@ private:
             if (terms_) terms_->remap(stream_, st_);
             if (mesh_) mesh_->remap(stream_, st_);
             update_->remap(stream_, st_);
+            if (mover_) mover_->remap(stream_, st_);
         }
         if (k.renew) pairs_->rows(stream_, st_, k);
+        if constexpr (CanGather<Pairs, Update>::value && CanJoin<Pairs, Mesh>::value)
+        {
+            if (gathers(k)) return launchTogether(k);
+        }
         bool inside = false, small = false;
         if constexpr (CanJoin<Pairs, Mesh>::value)
         {
-            inside = mesh_ && mesh_->inside(k);
-            small  = inside && mesh_->small();
-            if (small)
+            const bool pieces = sumsInPieces(k);
+            inside = pieces || (mesh_ && mesh_->inside(k));
+            small  = pieces || (inside && mesh_->small());
+            if (pieces)
+            {
+                if constexpr (CanSum<Pairs, Mesh>::value)
+                    pairForces(k, pairs_->noGuest(), [&] {
+                        if (!k.couple.pressure) launchSum<0>(k);
+                        else if (k.couple.planar) launchSum<1>(k);
+                        else launchSum<2>(k);
+                    });
+            }
+            else if (small)
             {
                 // the first launch writes the forces of the beads; the terms, the lists of the mesh and the excluded pairs come next; the mesh and the other charges last
                 const auto launch = [&] {
@@ -723,12 +915,12 @@ private:
                     if (mesh_->byWaves()) excluded.n = 0; // they are in the launch of the waves
                     launchTerms(k, Both<decltype(mesh_->locateWork(st_)), decltype(excluded)>{ mesh_->locateWork(st_), excluded });
                 };
-                withPhases(k, [&](const auto& phases) { pairs_->forces(stream_, st_, k, phases, launch); });
+                withPhases(k, [&](const auto& phases) { pairForces(k, phases, launch); });
             }
             else if (inside)
             {
                 mesh_->locate(stream_, st_);
-                withPhases(k, [&](const auto& phases) { pairs_->forces(stream_, st_, k, phases); });
+                withPhases(k, [&](const auto& phases) { pairForces(k, phases); });
             }
         }
         if constexpr (HasPieces<Pairs>::value)
@@ -736,10 +928,10 @@ private:
             if (chargesWithTerms(k)) // two launches: the beads; the terms, the charges and their excluded pairs
             {
                 small = true;
-                pairs_->forces(stream_, st_, k, pairs_->noGuest(), [&] { launchTerms(k, pairs_->chargeWork(st_)); });
+                pairForces(k, pairs_->noGuest(), [&] { launchTerms(k, pairs_->chargeWork(st_)); });
             }
         }
-        if (!inside && !small) pairs_->forces(stream_, st_, k);
+        if (!inside && !small) pairForces(k);
         if (terms_ && !small) terms_->forces(stream_, st_, k);
         if constexpr (CanJoin<Pairs, Mesh>::value)
         {
@@ -754,11 +946,12 @@ private:
     }
     void launchUpdate(const Step& k)
     {
-        if constexpr (TakesForces<Update>::value) update_->step(stream_, st_, k, coupling_->lambda, coupling_->friction, std::exchange(forUpdate_, GroupForces{}));
-        else update_->step(stream_, st_, k, coupling_->lambda, coupling_->friction);
+        if constexpr (TakesForces<Update>::value) update_->step(stream_, forUpdate(k), k, coupling_->lambda, coupling_->friction, std::exchange(forUpdate_, GroupForces{}));
+        else update_->step(stream_, forUpdate(k), k, coupling_->lambda, coupling_->friction);
         if (k.couple.any()) launchTail(k);
         if (k.couple.moves())
         {
+            if (mover_ && k.couple.scaleBox) return mover_->move(stream_, st_, move_); // with the nonlinear sites
             if (st_.tilted) moveKernel<true><<<blocks(kMoveThreads), kMoveThreads, 0, stream_>>>(k, st_, move_);
             else moveKernel<false><<<blocks(kMoveThreads), kMoveThreads, 0, stream_>>>(k, st_, move_);
             if (k.couple.scaleBox && update_->hasNonlinearSites()) update_->sites(stream_, st_, k);
@@ -767,7 +960,7 @@ private:
     void launchTail(const Step& k)
     {
         const WriteRecord w{ ring_, loop_, st_.acc, s_.lj.tail ? s_.lj.tailE : 0.0, s_.lj.tail ? s_.lj.tailEperV : 0.0, kRing, k.offset };
-        couplingKernel<WriteRecord><<<1, coupling::kThreads, 0, stream_>>>(k, settings_, st_, coupling_, move_, numbers_->table(), w);
+        couplingKernel<WriteRecord><<<1, coupling::kThreads, 0, stream_>>>(k, s_.coupling, st_, coupling_, move_, numbers_->table(), w);
     }
     void launchFrame(bool withV, bool withF)
     {
@@ -850,7 +1043,7 @@ private:
     // As far as the card can keep the records of the steps, and the rows of pulling together with those since the last search step
     int64_t chunk(int64_t to) const
     {
-        if (stride_) to = std::min(to, step_ + stride_);
+        if (stride_) to = std::min(to, (step_ / stride_ + 1) * stride_); // at multiples, because each look brings a new order of the beads: a checkpoint in between doesn't move them
         int64_t s = step_;
         for (int records = 0; s < to && s < step_ + (s_.pull ? kPullTable - 3 * Schedule::kLongest : 20000);)
         {
@@ -865,9 +1058,27 @@ private:
     {
         for (bool good = true; good && step_ < std::min(end, schedule_.last());)
         {
+            if (plumed_) takeTurn();
             const int64_t biased = nextBias(end - 1);
             good                 = biased == step_ ? biasedStep() : queue(biased < 0 ? end : biased);
+            if (plumed_) handOn(false);
         }
+    }
+    void takeTurn()
+    {
+        const bool alone = turns_.got() == 0;
+        turns_.take();
+        if (alone && turns_.got() > 0) note("another run with PLUMED uses this card. They take turns of 50 ms, which makes all of them faster (GMX5X_TURNS=0: all at the same time)");
+    }
+    // leaving: what the run does next may take a while and doesn't need the card
+    void handOn(bool leaving)
+    {
+        if (turns_.over(leaving))
+        {
+            V79_CHECK(cudaDeviceSynchronize()); // the card shouldn't have to change between two processes
+            turns_.pass();
+        }
+        else if (leaving) turns_.leave();
     }
     // Queues epochs up to `to`. False: it has stopped earlier because of a flag or the size of the box
     bool queue(int64_t to)
@@ -992,15 +1203,22 @@ private:
         if (k.search) upToDate();
         k.offset = behind_;
         const std::vector<int>* const single = !k.bias ? nullptr : !oldBias() ? &plumed_->beads() : doubt_ ? &oldBias()->beads : nullptr;
+        const bool carried = cards_ && carriesSums(k); // then the numbers are there before the pair forces are
         if (k.bias && cards_)
-            cards_->ask(st_, oldBias() ? oldBias()->needs : plumed_->needs(), step_, k.search, k.couple.pressure, device_->give(st_, single, k.search)), device_->asked();
+        {
+            cards_->ask(st_, oldBias() ? oldBias()->needs : plumed_->needs(), step_, k.search, k.couple.pressure, device_->give(st_, single, k.search), carried);
+            if (!cards_->front()) device_->asked(cards_->stream());
+        }
         else if (k.bias) device_->ask(st_, single, k.search);
         numbers_->reach(stream_, settings_, step_);
         launchForces(k);
         if (k.search) newOrder_ = false, ++searches_;
         if (k.bias)
         {
-            if (bad(device_->wait()) || (!stay && outside(device_->box()))) return false; // flags of the steps before
+            const bool early = cards_ && cards_->front();
+            if (early) cards_->arrive();
+            if (bad(early ? device_->flags() : device_->wait())) return begun_ = early, false; // flags of the steps before, or already of this one: then it has to be repeated as well
+            if (!stay && outside(device_->box())) return false;
             if (k.search) lastSearch_ = step_;
             while (!biases_.empty() && biases_.front().step < lastSearch_) biases_.pop_front(); // the loop never goes back further than to this step
             if (cards_) cards_->good(lastSearch_), cards_->settle(st_);
@@ -1020,7 +1238,9 @@ private:
                     if (bad(settle())) return begun_ = true, failedIn_ = step_, false; // flags of this step
                     potential = potentialNow();
                 }
+                const Turns::Clock::time_point from = Turns::Clock::now();
                 biases_.push_back(plumed_->calculate(device_->positions(), box, potential, step_ == checkpoint_));
+                turns_.hostTime(Turns::Clock::now() - from);
             }
             device_->add(st_, *oldBias(), k.couple.pressure);
             bool rides = false;
@@ -1156,7 +1376,7 @@ private:
             note("step " + std::to_string(k.step) + ": it has come again" + where() + ": " + flagText(flags & (kFlagsStop | kFlagsRoom)) + usage() + "; the same steps with all tables copied to the card anew");
             failedIn_ = -1;
             const HostState h = fetch(true);
-            pairs_.reset(), mesh_.reset(), terms_.reset(), update_.reset();
+            pairs_.reset(), mesh_.reset(), terms_.reset(), update_.reset(), mover_.reset();
             if (device_) device_->renew();
             if (cards_) cards_->renew();
             try
@@ -1237,7 +1457,8 @@ private:
         {
             HostState h = fetch(false);
             h.step      = step_;
-            changedAt_  = step_;
+            if (!calm && stays(h)) return true;
+            changedAt_ = step_;
             Plans was = plans_;
             if (outside(box)) drop();
             if (calm) stride_ = 0, room_ = Room{};
@@ -1256,6 +1477,31 @@ private:
             ++newBoxes_;
         }
         return true;
+    }
+    // The box has left the range that the plans were made for. Would the planner be content with them if they had been made for the box of now? Then nothing has to be made anew, neither
+    // lists nor graphs, and the range counts from here. A function of the state and the plans alone, and both are in a checkpoint: a restarted run decides the same.
+    bool stays(const HostState& h)
+    {
+        if constexpr (CanHold<Parts>::value)
+        {
+            if (!hold_) return false;
+            std::vector<std::array<float, 3>> x;
+            const Frame                       frame = frameOf(h, x);
+            try
+            {
+                if (!Parts::chargesHold(s_, frame, plans_.charges, card_) || !Parts::planHolds(s_, frame, plans_.pairs, card_, room_)) return false;
+            }
+            catch (const NoRoom&) // the way to new plans says it better
+            {
+                return false;
+            }
+            plans_.heights = frame.box.heights();
+            ++keptPlans_;
+            note("step " + std::to_string(step_) + ": the box has changed to " + std::to_string(plans_.heights[0]) + " x " + std::to_string(plans_.heights[1]) + " x " + std::to_string(plans_.heights[2])
+                 + " nm (heights), and the plans are right for it, too");
+            return true;
+        }
+        return false;
     }
     void apart()
     {
@@ -1310,14 +1556,16 @@ private:
     bool outside(const double* edge) const
     {
         if (doubt_) return false;
-        const double least = stride_ ? 0.995 : 0.98, most = stride_ ? 1.02 : 1.05; // the thickness of a small membrane often falls by 1 %, hardly ever by 2 % (KIRA). The planner of the lists knows
+        // The thickness of a small membrane often falls by 1 %, hardly ever by 2 % (KIRA). The planner of the lists knows. The waves of a direct sum are for a box that is up to 3 % larger (SOLIS)
+        const double least = stride_ ? 0.995 : 0.98, most = std::min(stride_ ? 1.02 : 1.05, Parts::growthOf(plans_.charges));
         const double images = 2.0 * std::max(double(s_.lj.rc), plans_.charges.form == Coulomb::None ? 0.0 : double(plans_.charges.rc)); // below it a pair has two images within the cutoff, and no list would notice (ATLAS)
+        const Box    now{ { edge[0], edge[1], edge[2] }, s_.box.tilt };
         for (int d = 0; d < 3; ++d) // the ratios of the box are constant, so its heights change like its edges only if all change alike: look at the heights
         {
-            const double h = Box{ { edge[0], edge[1], edge[2] }, s_.box.tilt }.heights()[std::size_t(d)];
+            const double h = now.heights()[std::size_t(d)];
             if (!(h > least * plans_.heights[std::size_t(d)] && h < most * plans_.heights[std::size_t(d)] && h >= images)) return true;
         }
-        return false;
+        return !Parts::chargesReach(plans_.charges, now); // the waves of a direct sum need the edges instead: in a tilted box one can grow by more than all heights do (SOLIS)
     }
     std::string usage() const
     {
@@ -1339,8 +1587,10 @@ private:
         ChargePlan            charges{};
         PairPlan              pairs{};
         std::array<int, 2>    partners{}; // the most partners of a bead and of a charge within the radius of these lists, see tellPlans()
+        std::array<int64_t, 3> past{ { 0, 0, -1 } }; // stride_, changedAt_ and failedAt_ at the checkpoint: when the loop looks at the box, and which plans it makes after a full list
     };
-    static void all(Numbers& to, Plans& p) { to(p.step, p.heights, p.room, p.charges, p.pairs, p.partners); }
+    static void all(Numbers& to, Plans& p) { to(p.step, p.heights, p.room, p.charges, p.pairs, p.partners, p.past); }
+    void        remember(const std::array<int64_t, 3>& past) { stride_ = int(past[0]), changedAt_ = past[1], failedAt_ = past[2], tries_ = 0; }
     bool        unpack(const std::vector<int64_t>& kept, Plans& p) const
     {
         if (kept.empty() || kept.front() != mark_) return false;
@@ -1360,9 +1610,10 @@ private:
     {
         int64_t mark = mark_;
         Plans   p = plans_, back;
+        p.past    = { stride_, changedAt_, failedAt_ };
         Numbers to;
         to(mark), all(to, p);
-        if (!unpack(to.all(), back) || !(back.pairs == p.pairs && back.charges == p.charges && back.room == p.room && back.heights == p.heights && back.partners == p.partners)) throw std::logic_error("these plans can't be kept");
+        if (!unpack(to.all(), back) || !(back.pairs == p.pairs && back.charges == p.charges && back.room == p.room && back.heights == p.heights && back.partners == p.partners && back.past == p.past)) throw std::logic_error("these plans can't be kept");
         return to.all();
     }
     bool old() const { return step_ - plans_.step >= planLife(); }
@@ -1465,6 +1716,15 @@ private:
         for (auto& g : graphs_) cudaGraphExecDestroy(g.second);
         graphs_.clear();
         mesh_.reset(), pairs_.reset();
+        knowCharges();
+    }
+    // The table of the charged beads belongs to the direct sum, and all launches that move beads write it: on every step, whoever takes the forces
+    void knowCharges()
+    {
+        static_assert(Update::kPlacesCharges, "an update that doesn't write State::pointOfCharge would leave the direct sum with old positions");
+        st_.chargeOfSlot = nullptr, st_.pointOfCharge = nullptr;
+        if constexpr (CanSum<Pairs, Mesh>::value)
+            if (mesh_) st_ = mesh_->withCharges(st_);
     }
     // New plans would only have been better: those of before go on. use() may have taken their parts apart already
     void keep(Plans p, const HostState& h, const std::string& why)
@@ -1485,6 +1745,7 @@ private:
             pairs_.reset();
             pairs_.reset(new Pairs(s_, p.pairs));
             if (!mesh_ && p.charges.form == Coulomb::Ewald) mesh_.reset(new Mesh(s_, p.charges, card_, p.room));
+            knowCharges();
             if constexpr (CanJoin<Pairs, Mesh>::value)
             {
                 if (mesh_ && mesh_->inside(Step{})) withPhases(Step{}, [&](const auto& phases) { pairs_->prepare(phases); });
@@ -1497,11 +1758,24 @@ private:
                 for (Kind k : { Kind::Site2, Kind::Site2FD, Kind::Site3, Kind::Site3FD, Kind::Site3FAD, Kind::Site3Out, Kind::Site4FDN, Kind::SiteN }) hasSites_ = hasSites_ || !s_.of(k).empty();
                 if (any || s_.pull) terms_.reset(new Terms(s_, card_));
                 update_.reset(new Update(s_, card_));
+                mover_.reset(moving::Mover::make(s_, update_->hasNonlinearSites(), s_.coupling.nstpcouple > 0));
                 if constexpr (TakesForces<Update>::value)
                     if (cards_) cards_->carriedBy(update_->places());
                 upload(settings_, &s_.coupling, 1);
                 numbers_.reset(new CouplingNumbers(s_.coupling, stream_));
                 suspectFrom_ = tablesOf_, tablesOf_ = h.step;
+            }
+            st_.clear = canGather();
+            if constexpr (CanGather<Pairs, Update>::value && CanJoin<Pairs, Mesh>::value)
+            {
+                if (st_.clear) withGuest(Step{}, [&](const auto& guest) { pairs_->prepareTogether(guest); });
+            }
+            if constexpr (CanSum<Pairs, Mesh>::value)
+            {
+                Step pressure;
+                pressure.couple.pressure = true;
+                if (mesh_) mesh_->sumInPieces(!st_.clear, !piecesPlain_); // on plain steps the waves may be in the launch of all pair forces
+                pairs_->sumInPieces(sumsInPieces(Step{}), sumsInPieces(pressure));
             }
             if (later) note("GMX5X_PLANS step=" + std::to_string(h.step) + " " + pairs_->path() + " " + (mesh_ ? mesh_->path() : std::string("mesh=none")));
         }
@@ -1530,6 +1804,9 @@ private:
         upload(st_.inputOfSlot, order.data(), n);
         upload(st_.slotOfInput, order.data(), n);
         upload(coupling_, &h.coupling, 1);
+        if (st_.clear) V79_CHECK(cudaMemsetAsync(st_.f, 0, n * sizeof(float4), stream_)); // the last step may have ended between its forces and its update
+        if constexpr (CanSum<Pairs, Mesh>::value)
+            if (mesh_) mesh_->clearSums(stream_);
         LoopState    now;
         Accumulators old, acc{}; // the constraint warnings count for the whole run, see kWarnConstraint
         download(&now, loop_, 1);
@@ -1660,7 +1937,8 @@ private:
         cudaStreamSynchronize(stream_);
         for (auto& g : graphs_) cudaGraphExecDestroy(g.second);
         graphs_.clear();
-        pairs_.reset(), mesh_.reset(), terms_.reset(), update_.reset(), numbers_.reset(), device_.reset(), cards_.reset();
+        cards_.reset(); // first: the sums for PLUMED can have a stream of their own, and what they write to goes with the others
+        pairs_.reset(), mesh_.reset(), terms_.reset(), update_.reset(), mover_.reset(), numbers_.reset(), device_.reset();
         for (void* p : owned_) cudaFree(p);
         owned_.clear();
         for (cudaEvent_t& e : passed_)
@@ -1680,16 +1958,22 @@ private:
 
     std::unique_ptr<Pairs>  pairs_;
     const bool              late_ = [] { const char* e = std::getenv("GMX5X_STEP_NUMBER"); return !e || std::string(e) != "now"; }(); // now, for measurements: a launch in every single step brings it up to date
+    const bool              hold_ = [] { const char* e = std::getenv("GMX5X_PLAN_HOLDS"); return !e || std::string(e) != "0"; }(); // 0, a test: always new plans when the box has left its range
     const bool              fieldJoint_ = [] { const char* e = std::getenv("GMX5X_FIELD_JOINT"); return !e || std::string(e) != "0"; }(); // 0, for measurements: few charges in launches of their own
+    const bool              virialApart_ = [] { const char* e = std::getenv("GMX5X_VIRIAL_TERMS"); return e && std::string(e) == "apart"; }(); // see launchTerms()
+    static bool             pieces(const char* how) { const char* e = std::getenv("GMX5X_PIECES"); return e && std::string(e) == how; }
+    const bool              piecesApart_ = pieces("apart"), piecesPlain_ = pieces("plain"); // see launchTerms() and sumsInPieces()
     std::unique_ptr<Mesh>   mesh_;
     std::unique_ptr<Terms>  terms_;
     std::unique_ptr<Update> update_;
+    std::unique_ptr<moving::Mover> mover_; // null: two launches for the scaling and the sites
     std::unique_ptr<CouplingNumbers> numbers_; // made anew together with update_
     static_assert(CouplingNumbers::kSteps >= Schedule::kLongest, "one graph needs more random numbers");
     std::unique_ptr<PlumedHost> plumed_;
     std::unique_ptr<BiasDevice> device_;
     std::unique_ptr<CardSums>   cards_; // what PLUMED leaves to the card, if anything
     std::deque<Bias>        biases_; // of the steps since the last search step that is known to be good
+    Turns&                  turns_ = turnsHere();
     GroupForces             forUpdate_; // forces of PLUMED on centres that launch 10 of this step takes along (KIRA)
     Plans                   plans_{};
     Room                    room_{}; // for the next plans
@@ -1716,7 +2000,7 @@ private:
     int64_t                                pulled_ = 0; // the first step whose row isn't in rows_ yet
     std::size_t                            bytes_ = 0;
     int64_t                                step_ = 0, taken_ = 0, failedAt_ = -1, backTo_ = -1, checkpoint_ = -1, lastSearch_ = 0, end_ = INT64_MAX;
-    int                                    tries_ = 0, newPlans_ = 0, newBoxes_ = 0, backWarnings_ = 0;
+    int                                    tries_ = 0, newPlans_ = 0, newBoxes_ = 0, keptPlans_ = 0, backWarnings_ = 0;
     int64_t                                doubtAt_ = -1, doubtEnd_ = 0; // the kept step and the end of the steps that are repeated because of the flags doubt_
     int64_t                                renewedAt_ = -1;              // the kept step from where they are repeated with new tables
     int64_t                                failedIn_  = -1;              // the step in which a flag has come again

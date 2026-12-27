@@ -121,6 +121,20 @@ The C++ half is `src/v79/orion_v79_system.hpp` (host) and `src/v79/orion_v79_sta
      measurements, takes the charges out of launch 4 again.
    - Since V79.1, few charges with Ewald and without lists: up to 8 blocks share the partners of 32 charges (`split=` in `GMX5X_PATH`), and each rounds its sum to the grid. The number is part of the plan and
      so of the checkpoint, and a restart has the same bits.
+   - Since V79.2, a direct Ewald sum on all steps without energies (`sumsInPieces()`): the waves in pieces of 128 threads (`WaveWork`, SOLIS), the pairs of charges, each calculated once
+     (`HalfWork`), and the excluded pairs all ride in launch 4. If the charges have lists, those pairs get a launch of their own behind it. A step with the virial has one launch there instead of up to four. Each piece rounds its sum to the grid once; how many there are depends on the number of
+     charges and is in the path line (`pieces=`). `GMX5X_WAVES_PIECES=0`: the blocks of V79.1. `GMX5X_PIECES=plain`: launches of their own on steps with the virial.
+   - Beside these pieces the bonded terms stay in launch 4, up to 512 bundles of 32, also on steps with the virial if no pull forces ride there (`besidePieces()`, KIRA). `GMX5X_TERMS=ride`: in launch 10, as far as they can;
+     `GMX5X_VIRIAL_TERMS=apart`: a launch of their own on steps with the virial.
+   - The pieces write the forces on charges to a dense table, `State::handed`, and launch 10 takes them from there and **leaves zeros** (`handsOver()`, SOLIS). Not on steps with output, bias or `scaled`, and not with pulling:
+     there somebody reads `f` before. Whoever writes `p` calls `placeCharge()`, because the pieces read the charges from `State::pointOfCharge`. The loop only takes an update with `kTakesHanded` and `kPlacesCharges`.
+     `GMX5X_HAND=0`: everything goes to `f`.
+   - All pair forces in one launch behind launch 4 (`canGather()`, `together` in the path): only up to `kFewBeads` beads, and not beside pieces, which are faster. The exception is a small box on an H100 (`piecesPay()`: less
+     than 3,000 beads, rectangular, no force switch, at most 32 types). Launch 10 leaves zeros in `f` for it. `GMX5X_TOGETHER=0`: never, `1`: wherever possible.
+   - Launches 12 and 13 are one (`solis_v79_move.cuh`): a warp owns nonlinear sites with all their parents, scales the parents and builds the sites from them. If a bundle would need more than 32 beads, there are two launches as
+     before. `GMX5X_MOVE=apart`: always two.
+   - Launch 10 puts at most 32 lanes of constraints and sites into a block on cards where that was measured to be faster (`fewHeld()`, KIRA), otherwise as many as fit. That changes the last bits. `GMX5X_BLOCK_HELD=N`; 0: no limit.
+   - All these switches are for measurements and tests. They can change the last bits, so a run and its restart need the same ones.
    - A block may wait for blocks **with smaller numbers** of its own launch, never for others: cards start blocks in this order, so those run already or have finished. No wait may last forever: it ends after
      about a second with `kLaunchOrder`, and soon if any other flag of the first two rows is up, because hundreds of steps may be on their way.
 8. What launch 10 may take over (KIRA). On steps without `output`: the part of 8 for the sites that it builds itself. On steps without `output` and `energies`, and if no bias acts on the potential energy (`scaled`, launch 7 then multiplies all forces): also the part of 4 for the terms of
@@ -198,7 +212,7 @@ std::vector<Limit> limits() const;                      // used / limit of every
      plane, with room for 16 times the average. It doesn't follow the positions, so it has no `asks`, and the loop gives it `room` 1.5 at once.
    - If the lists of the charges don't fit with the cutoff that the planner likes best, it takes shorter ones, down to the smallest one it has (`NoRoomForCharges`, since V79.1).
      After `kRoomBox` the loop also looks at the box every 20 steps instead of at the end of an epoch, and more often if the flag comes back: the box has left the range of a plan (about 6 % larger) within one
-     epoch, as in a start that is far from the right density. 1,000 steps without new plans end this. It isn't kept in checkpoints: a restart from such a time is right, but not the same bits.
+     epoch, as in a start that is far from the right density. 1,000 steps without new plans end this. The looks fall on multiples of these steps, and the checkpoint keeps all of it (`Plans::past`, since V79.2), so a restart from such a time has the same bits.
    - It is real, a **stop** flag (no number, constraints that fail): the run stops, with step and reason. A constraint that turns too far is a warning, as in stock, and the 1,000th stops the run.
      The copy goes to `NAME_stop.trr`, from mdrun as well as from the test program: a short run from it, with a frame in every step, shows what happened, on the CPU too.
    - It doesn't come again: the card, its memory or the driver has most likely made a short error. The run goes on with the bits that it would have had without it, `kWarnFault` and a `CARD FAULT` line say so,
@@ -216,7 +230,8 @@ std::vector<Limit> limits() const;                      // used / limit of every
    charges alone. Limits as in V78: for Lennard-Jones the energy tolerance of the run input and 0.4 % of its pressure tolerance, for charges 2 % of the energy tolerance, counted per charged bead.
    With `verlet-buffer-tolerance = -1` the lists are made for 0.005 kJ/(mol ps) and 0.1 bar, and the log says so. `rlist` and `nstlist` of the input don't decide anything.
 6. The run keeps its plans over a checkpoint, and the checkpoint holds them (`orion_v79_plans.hpp`), so a run that goes on and one that restarts do the same, bit for bit, and neither plans again
-   (about a second for 1M beads). New plans, with every part of `Room` at 1, are made at the start, at the first checkpoint 4,000,000 steps after the last ones (`GMX5X_PLAN_LIFE`), and after a restart on another kind of
+   (about a second for 1M beads). At a checkpoint the loop looks at the box at once, elsewhere up to four epochs later. So the step of new plans for another size of the box depends on where the checkpoints are, and
+   two runs with checkpoints in other steps can differ in their last bits then (LYRA: `pr_semi` in step 300 with `-cpt 0`, in 315 without). New plans, with every part of `Room` at 1, are made at the start, at the first checkpoint 4,000,000 steps after the last ones (`GMX5X_PLAN_LIFE`), and after a restart on another kind of
    card, with another program, changed switches or a changed run input (more steps are no change). A new member of `Room`, `ChargePlan`, `lists::Layout` or `PairPlan` needs a place in its `fields()`,
    in `orion_v79_plans.hpp` or `orion_v79_keep.cuh`; the sizes of these structs are checked there.
    If plans are only made anew because of their age and there are none that fit the card, the old ones stay, a line says so, and the next checkpoint tries again (since V79.1; RC1 stopped there). The last
@@ -264,6 +279,10 @@ std::vector<Limit> limits() const;                      // used / limit of every
    - In the first step PLUMED calculates each variable itself, too, and compares: 1e-6 relative, 1e-6 nm for centres. Otherwise the run ends. Only the card's numbers are used, in this step as well, so a restart
      goes on with the same bits.
    - Tilted boxes, `NOPBC`, `PAIR`, other functions, other units than nm and kJ/mol, and scripts with actions that may need single beads in another way stay with PLUMED completely.
+10. **Runs that share a card take turns** (V79.2, `orion_v79_turns.hpp`). A step with PLUMED waits for the card, so the card would change between the processes in every step, and that costs more than the step itself.
+    The turn is a listening socket in Linux's abstract namespace, named after user and card. Who finds the name taken connects and waits; at the end of its 50 ms a run hands the socket itself to the first who waits
+    (`SCM_RIGHTS`). If a process dies, the name is free again. After 2 s without a turn a run goes on without one, so nobody can hold up another. A run whose PLUMED needs more than 150 us of CPU time per step takes no
+    turns: there the card is idle anyway. Turns change the times of launches and nothing else. `GMX5X_TURNS=0`: never; `=NAME`: a common name for tests.
 
 Nothing changes for the other lanes, but: on steps with energies `f` must be complete after launch 6, because launch 7 may scale it, and nobody may assume that a virial is symmetric after launch 7.
 
@@ -287,13 +306,21 @@ Nothing changes for the other lanes, but: on steps with energies `f` must be com
 ## 11. Refused, with the reason in the message
 
 Parrinello-Rahman with anisotropic coupling or surface tension in tilted boxes, off-diagonal pressures and compressibilities, anisotropic C-rescale (stock doesn't have it either),
-Nose-Hoover, the Berendsen thermostat, MTTK, angular COM removal, multiple time stepping, AWH, Colvars, `epsilon-surface`, more than one energy group, LJ-PME, potential-switch, `DispCorr = All...`, user tables, Buckingham, free energy perturbation, polarisation, CMAP, walls, electric fields, `deform`, annealing, acceleration groups, `cos-acceleration`, SHAKE, `[ intermolecular_interactions ]`, integrators other
-than `md`. Every interaction of the `.tpr` without a `Kind`, by its name (Morse, cubic and tabulated bonds, distance, orientation and angle restraints, ...). A site built from a site that stock builds later, and
+Nose-Hoover, the Berendsen thermostat, MTTK, angular COM removal, multiple time stepping, AWH, Colvars, `epsilon-surface`, LJ-PME, potential-switch, `DispCorr = All...`, user tables, Buckingham, free energy perturbation (a topology with a state B is taken while `free-energy = no`), polarisation, CMAP, walls, electric fields, `deform`, annealing, acceleration groups, `cos-acceleration`, integrators other
+than `md`. SHAKE only where a constraint is a side of two triangles, because LINCS doesn't converge there (`constraint-algorithm`). `[ intermolecular_interactions ]` only in tilted boxes (`intermolecular`):
+there the nearest image of a pair is certain only up to half of the smallest height, and nothing bounds the distance between two molecules. Every interaction of the `.tpr` without a `Kind`, by its name (Morse, cubic and tabulated bonds, distance, orientation and angle restraints, ...). A site built from a site that stock builds later, and
 a chain of more than 255 sites that are built from each other (`sites`). A temperature group with fewer than 3 and not a whole number of degrees of freedom, such as one bead alone (`tc-grps`): stock stops there
 as well, and with every setting of `GMX5X_LOOP` this happens before V78's checks, because V78's loop would round the number.
 Pulling: groups further apart than 0.49 of the box at the start (`pull`, with both distances); an angle or dihedral from an absolute reference with `start = yes` (`pull-start`: grompp measures that value from the
 origin, so `init` in the `.tpr` is wrong). Where pulling differs from stock on purpose, `System::notes` gets a line.
+`GMX5X_REFUSE_EXIT=N` (2 to 125): exit code N instead of 1, for a launcher that goes on with GROMACS itself. Not for ends that this would only hide: a switch with a typing error, a damaged file, numbers that
+aren't finite, a card without free memory (`kStop` in `orion_v79_mdrun.hpp`), and inputs at which GROMACS stops as well (`Refusal::stockToo`).
+Several energy groups (`energygrps`) aren't refused: nobody calculates the energies between them, the log says so, and `mdrun` makes the `.edr` file as for one group.
 Whoever can take one of these later says so, and the line goes.
+
+`GMX5X_ALL_ATOM_EXIT=N` (2 to 125): exit code N for a new run with an all-atom input, in front of all other checks and before any file. All-atom: at least half of the particles carry a charge, and they weigh less
+than 20 u on average (`looksAllAtom`; real inputs have 4.5 to 6.5 u, coarse-grained ones 37 to 72). Only with `GMX5X_LOOP=auto`. A launcher sets it if it can start the all-atom engine, and leaves it out when that one
+has refused the input. Without it such an input is treated as any other.
 
 ## 12. For the judge (LYRA)
 

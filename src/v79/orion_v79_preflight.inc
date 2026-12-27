@@ -2,6 +2,7 @@
 // V78's own checks come first, word by word. If they refuse the input, GMX5X_LOOP=classic ends the program as V78 does; otherwise the universal loop gets the run.
 // It also gets those that V78 takes but can't keep: see orion_v79_choice.hpp.
 gmx5x::v79::MdrunLoop v79(fpLog_);
+v79.allAtom(topGlobal_, startingBehavior_ != StartingBehavior::NewSimulation);
 v79.temperatureGroups(*ir);
 #ifdef GMX5X_EWALD
 v79.beforeClassic(state_->box, ftp2fn(efTPR, nFile_, fnm_), topGlobal_.natoms, usingPme(ir->coulombtype), ir->pressureCouplingOptions.epc != PressureCoupling::No, startingBehavior_ != StartingBehavior::NewSimulation,
@@ -17,6 +18,7 @@ v79.beforeClassic(state_->box, ftp2fn(efTPR, nFile_, fnm_), topGlobal_.natoms, u
 v79.afterClassic();
 #endif
 v79.sayRoute();
+v79.startConstraints(*ir);
 if (v79.wanted())
 {
     try
@@ -31,6 +33,9 @@ if (v79.wanted())
         if (!gmx5x::restart::outputs().pending()) throw std::logic_error("the files of this run have been opened without the engine's guard");
         v79.prepare(ftp2fn(efTPR, nFile_, fnm_), { ir->init_step, ir->nsteps, bool(ir->bContinuation) }, *state_, startingBehavior_ == StartingBehavior::NewSimulation, topGlobal_.natoms,
                     gmx_omp_nthreads_get(ModuleMultiThread::Default));
+        // Nobody calculates energies between groups, so the .edr file, which begins below, gets no columns for them. Other parts of mdrun only read these groups for its own pair forces
+        auto& energyGroups = const_cast<gmx_mtop_t&>(topGlobal_).groups.groups[SimulationAtomGroupType::EnergyOutput];
+        if (energyGroups.size() > 1) energyGroups.resize(1);
         demand(plumed || !fr_->forceProviders || !fr_->forceProviders->hasForceProvider(), "module", "a module of mdrun that adds forces is switched on"); // the engine has its own words for some
     }
     catch (const std::exception& e)

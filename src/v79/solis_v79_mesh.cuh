@@ -779,7 +779,8 @@ struct LocateWork // small work for the launch of the bonded terms, see moreKern
     State      st{};
     int        n = 0;
 
-    __host__ __device__ int blocks() const { return n; }
+    __host__ __device__ int         blocks() const { return n; }
+    __host__ __device__ std::size_t shared() const { return 0; }
     __device__ __forceinline__ void run(int b) const { locatePart<false>(m, st, b); }
 };
 #endif // __CUDACC__
@@ -838,7 +839,7 @@ public:
     {
         if (charges_.n == 0) return;
         const int counts = plan_.direct ? 0 : mesh_.lists * ewald::kCounterStep;
-        ewald::remapKernel<<<(std::max(charges_.n, counts) + 127) / 128, 128, 0, stream>>>(charges_, st, mesh_.d_count, counts);
+        ewald::remapKernel<<<(std::max(charges_.d_chargeOfSlot ? st.n : charges_.n, counts) + 127) / 128, 128, 0, stream>>>(charges_, st, mesh_.d_count, counts);
     }
     void forces(cudaStream_t stream, const State& st, const Step& now) const
     {
@@ -852,8 +853,8 @@ public:
                 g.st        = st;
                 unitsKernel<><<<g.blocks(), kGuestThreads, g.shared(), stream>>>(g, now);
             }
-            else if (now.couple.pressure) wavesKernel<true><<<waves_.columns, kWaveThreads, waves_.shared(), stream>>>(waves_, st, now);
-            else wavesKernel<false><<<waves_.columns, kWaveThreads, waves_.shared(), stream>>>(waves_, st, now);
+            else if (now.couple.pressure) wavesKernel<true><<<waves_.pieces(), kWaveThreads, waves_.shared(), stream>>>(waves_, st, now.energies);
+            else wavesKernel<false><<<waves_.pieces(), kWaveThreads, waves_.shared(), stream>>>(waves_, st, false);
             return;
         }
         const fft::Plan& f = mesh_.f;
@@ -894,6 +895,16 @@ public:
     void apart() { inside_ = false; } // from now on every kernel by itself: the loop asks for it if a phase has waited in vain (kLaunchOrder)
     bool tilted() const { return tilted_; }
     bool byWaves() const { return plan_.direct; } // then the guest of that launch is wavesAnd(), and there is nothing to locate or to join
+    // Or the waves are small work for the launch of the bonded terms, on steps without energies. The same waves with other last bits than wavesAnd(), so a run takes one of both
+    bool inPieces(const Step& now) const { return (now.couple.pressure ? virialPieces_ : pieces_) && !now.energies; }
+    bool piecesPossible() const { return mayPieces_; }
+    bool canHandOver() const { return mayHand_; }
+    State withCharges(State st) const { return st.chargeOfSlot = charges_.d_chargeOfSlot, st.pointOfCharge = charges_.d_point, st; } // for every step of the loop
+    State handed(State st) const { return st.handed = waves_.to.d_sum, st.handedStride = waves_.to.stride(), st; } // for the update of a step that hands them over
+    void clearSums(cudaStream_t stream) const { if (plan_.direct && waves_.to.d_sum) require(cudaMemsetAsync(waves_.to.d_sum, 0, 3 * size_t(waves_.to.stride()) * sizeof(float), stream), "memset"); } // the last step may have ended between its forces and its update
+    void sumInPieces(bool plain, bool virial = false) { pieces_ = plain && mayPieces_, virialPieces_ = virial && mayPieces_; } // plain off: the loop has all pair forces and the waves in one launch, see Loop::canGather()
+    template<bool Virial = false>
+    ewald::WaveWork<Virial> wavePieces(const State& st) const { return { plan_.direct ? waves_ : ewald::Waves{}, st }; }
     // others: blocks of that launch without guests. more: small work of another part, for blocks of kMoreThreads threads.
     static constexpr int kMoreThreads = ewald::kGuestThreads; // not kWaveThreads: that is the block of wavesKernel, which this class launches too
     template<class More>
@@ -955,7 +966,7 @@ public:
     std::string path() const
     {
         const auto  split = [](const ewald::WaveGuest& g) { return std::to_string(g.blocks()) + "x" + std::to_string(g.atOnce) + "x" + std::to_string(1 << g.shift); }; // blocks, units in each, warps for a unit
-        std::string s = plan_.direct ? "ewald=direct(columns=" + std::to_string(waves_.columns) + (inside_ ? ",inside=" + split(guest_) + ",virial=" + (alone_.units > 0 ? split(alone_) : "old") : "") + ")"
+        std::string s = plan_.direct ? "ewald=direct(columns=" + std::to_string(waves_.columns) + (pieces_ ? ",pieces=" + std::to_string(waves_.pieces()) + (waves_.keep ? "" : ",again") + (canHandOver() ? ",handed" : "") : "") + (inside_ ? ",inside=" + split(guest_) + ",virial=" + (virialPieces_ ? "pieces" : alone_.units > 0 ? split(alone_) : "old") : "") + ")"
                                      : "ewald=mesh(" + std::to_string(plan_.mesh[0]) + "x" + std::to_string(plan_.mesh[1]) + "x" + std::to_string(plan_.mesh[2])
                                                + (fft::beams(mesh_.f) ? ",beams=" + std::to_string(mesh_.f.beamX) + "x" + std::to_string(mesh_.f.beamY) + ")" : !inside_ ? ",planes)" : adds_ ? ",planes,inside)" : ",planes,inside+join)");
         char more[96];
@@ -987,18 +998,38 @@ private:
         w.rc         = float(plan_.rc);
         w.background = background;
         for (size_t d = 0; d < 3; ++d) w.largest[d] = float(box.edge[d] * kGrowth);
-        if (w.shared() + 1024 > size_t(card.sharedBytes)) throw NoRoom("a direct Ewald sum of " + std::to_string(charges_.n) + " charges");
+        const char *room = std::getenv("GMX5X_WAVES_KEEP"), *each = std::getenv("GMX5X_WAVES_EACH"); // 0 or 1; 1 or 2 columns in a piece: for measurements
+        w.each           = each ? (std::atoi(each) == 1 ? 1 : 2) : 2;
+        w.keep           = room ? std::atoi(room) != 0 : roomForPieces(w, size_t(card.sharedBytes));
+        if (w.shared() + 2048 > std::min(size_t(card.sharedBytes), size_t(48) * 1024)) w.keep = false;
         upload(w.d_column, columns);
-        zeros(w.d_force, 3 * size_t(charges_.n));
-        zeros(w.d_finished, 1);
-        allow(wavesKernel<false>, w.shared());
-        allow(wavesKernel<true>, w.shared());
+        w.to.d_slot = charges_.d_slot, w.to.n = charges_.n;
+        zeros(w.to.d_sum, 3 * size_t(w.to.stride()));
+        zeros(w.to.d_finished, 1);
+        if (charges_.n > 0)
+        {
+            std::vector<int> chargeOf(size_t(s.size()), -1);
+            int              c = 0;
+            for (size_t i = 0; i < chargeOf.size(); ++i) if (s.charge[i] != 0.0f) chargeOf[i] = c++;
+            demand(c == charges_.n, "ewald", "the charges have been counted twice with different results");
+            bool sites = false; // they give their forces to other beads before the update, so nothing is left for it then
+            for (Kind kind : { Kind::Site2, Kind::Site2FD, Kind::Site3, Kind::Site3FD, Kind::Site3FAD, Kind::Site3Out, Kind::Site4FDN, Kind::SiteN })
+                for (const Term& t : s.of(kind)) sites = sites || chargeOf[size_t(t.a[0])] >= 0;
+            const char* hand = std::getenv("GMX5X_HAND"); // 0: the last piece gives the forces to the beads
+            mayHand_ = !sites && !(hand && std::atoi(hand) == 0);
+            int* of = nullptr;
+            upload(of, chargeOf), charges_.d_chargeOfInput = of;
+            zeros(charges_.d_chargeOfSlot, chargeOf.size());
+            zeros(charges_.d_point, size_t(charges_.n));
+            w.c = charges_, w.to.d_point = charges_.d_point, w.to.pairUnit = float(std::sqrt(strength * ewald::kPi));
+        }
         // The same in shorter columns: guest_ on steps without virial and energies, alone_ on the others
         const std::vector<WaveColumn> units = waveColumns(box, kWavesOfBeta * kGrowth * plan_.beta, w.axis, kUnitAlong);
         WaveGuest&                    g     = guest_;
         g.c = charges_, g.units = int(units.size()), g.axis = w.axis, g.strength = w.strength, g.piBeta2 = w.piBeta2, g.rc = w.rc, g.background = background;
         for (size_t d = 0; d < 3; ++d) g.largest[d] = w.largest[d];
-        const char *e = std::getenv("GMX5X_MESH_JOINT"), *few = std::getenv("GMX5X_MESH_SMALL"); // 0: see mesh()
+        const char *e = std::getenv("GMX5X_MESH_JOINT"), *few = std::getenv("GMX5X_MESH_SMALL"), *cut = std::getenv("GMX5X_WAVES_PIECES"); // 0: see mesh(); no pieces, as in V79.1
+        pieces_ = mayPieces_ = charges_.n > 0 && !(e && std::strcmp(e, "0") == 0) && !(cut && std::strcmp(cut, "0") == 0);
         inside_ = charges_.n > 0 && !(e && std::strcmp(e, "0") == 0) && shareWaves(g, slots_ = card.sms, most_ = size_t(card.sharedBytes) - 1024);
         small_  = !(few && std::atoi(few) == 0);
         if (!inside_) return;
@@ -1125,7 +1156,7 @@ private:
     size_t             most_  = 0;
     bool               inside_ = false; // steps without virial and energies: see inside()
     bool               adds_   = false; // see MeshDevice::adds
-    bool               small_  = false;
+    bool               small_  = false, pieces_ = false, virialPieces_ = false, mayPieces_ = false, mayHand_ = false; // pieces_: a direct sum whose waves go into the launch of the bonded terms, see wavePieces(). virialPieces_: the same on steps with the virial
     float              largestCharge_ = 0.0f;
     int                order_[3] = {};
     size_t             limit_ = 0;      // bytes of shared memory for a block

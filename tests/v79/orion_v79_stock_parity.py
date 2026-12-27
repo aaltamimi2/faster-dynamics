@@ -61,7 +61,7 @@ LIMIT = {"x": 2e-6, "v": 2e-5, "f0": 3e-6, "f": 2e-4, "E": 2e-6, "p": 0.02, "box
 MIXED = {"x": 2e-6, "v": 2e-5, "f0": 2e-5, "f": 2e-4, "E": 1e-5, "p": 0.05, "box": 2e-6}  # stock in mixed precision
 REAL_PAIRS = {"f0": 1e-5}  # pair forces in FP32, not the plain ones of the test: stock's own mixed precision is 6.2e-6 away from its double precision
 REFUSED = {  # word: changes of the settings
-    "tcoupl": {"tcoupl": "berendsen"}, "integrator": {"integrator": "sd"}, "comm-mode": {"comm-mode": "angular"}, "energygrps": {"energygrps": "NET_1 POLY_1"},
+    "tcoupl": {"tcoupl": "berendsen"}, "integrator": {"integrator": "sd"}, "comm-mode": {"comm-mode": "angular"},
     "vdwtype": {"vdwtype": "PME", "coulombtype": "PME", "epsilon-r": "1"}, "vdw-modifier": {"vdw-modifier": "Potential-switch", "rvdw-switch": "0.9"}, "rvdw": {"rvdw": "0.7", "rcoulomb": "0.7"},
     "pbc": {"nwall": "2", "pbc": "xy", "wall-atomtype": "A B", "wall-type": "9-3", "wall-density": "5 5", "pcoupl": "no"}, "deform": {"deform": "0.001 0 0 0 0 0", "pcoupl": "no"},
     "annealing": {"annealing": "single", "annealing-npoints": "2", "annealing-time": "0 1", "annealing-temp": "300 310"}, "electric-field": {"electric-field-x": "0.1 0 0 0"},

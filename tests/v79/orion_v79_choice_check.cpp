@@ -78,6 +78,21 @@ int main()
     for (const double degrees : { 0.5, 1.3, 2.7, 2.999, 2.9998 }) group(degrees, true);
     for (const double degrees : { 0.0, 1.0, 2.0, 2.99995, 3.0, 3.0002, 3.7, 351234.5 }) group(degrees, false);
 
+    // all-atom inputs belong to the other engine: share of charged particles and mean mass as counted in real inputs
+    const auto kind = [](const char* what, double particles, double charged, double mean, bool want) {
+        const bool have = looksAllAtom(particles, charged, mean * particles);
+        std::printf("%s  %-62s %s\n", have == want ? "ok  " : "FAIL", what, have ? "all-atom" : "coarse-grained");
+        bad += have != want;
+    };
+    kind("a protein in water with three sites", 23716, 23716, 6.14, true);
+    kind("water with four sites", 28000, 21000, 4.50, true);
+    kind("a small molecule in water with four sites", 3542, 2692, 4.67, true);
+    kind("a coarse-grained membrane with ions", 25906, 1917, 68.25, false);
+    kind("a melt of ions, 96 % charged", 18252, 17595, 71.36, false);
+    kind("small beads, one in five charged", 233, 48, 62.27, false);
+    kind("a liquid of united atoms without charges", 12000, 0, 14.0, false);
+    kind("nothing", 0, 0, 0.0, false);
+
     check("5,700 charges on 17,100 beads, cutoff 4.2 nm", whyNotClassic(charges(5700, 17100, 4.2)), "charges");
     check("the same, cutoff 3.4 nm", whyNotClassic(charges(5700, 17100, 3.4)), "");
     check("3,600 charges, any cutoff", whyNotClassic(charges(3600, 3600, 4.9)), "");

@@ -143,7 +143,7 @@ inline int64_t markOf(const System& s, const Card& c, const char* program)
     Mark m;
     m(program);
     m(c.arch), m(c.sms), m(c.sharedBytes);
-    for (const char* name : { "GMX5X_PAIRS", "GMX5X_CHARGES", "GMX5X_TABLE", "GMX5X_EWALD", "GMX5X_EWALD_RC" })
+    for (const char* name : { "GMX5X_PAIRS", "GMX5X_CHARGES", "GMX5X_TABLE", "GMX5X_EWALD", "GMX5X_EWALD_RC", "GMX5X_DIVIDE", "GMX5X_HALO" })
     {
         const char* set = std::getenv(name);
         m(set);

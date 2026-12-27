@@ -157,7 +157,9 @@ __global__ void __launch_bounds__(128) buildSitesKernel(const State st, const Si
             if (!ok) atomicOr(&st.acc->flags, uint32_t(kGeometry));
             const float4 now = make_float4(place.x, place.y, place.z, old.w);
             st.x[slot]       = now;
-            st.p[slot]       = pack<Tilted>(now, packer);
+            const uint4 p    = pack<Tilted>(now, packer);
+            st.p[slot]       = p;
+            placeCharge(st, uint32_t(slot), p);
         }
 }
 

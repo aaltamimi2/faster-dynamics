@@ -1,0 +1,29 @@
+--- a/src/gromacs/gmx5x/atlas_charge_bricks.cuh
++++ b/src/gromacs/gmx5x/atlas_charge_bricks.cuh
+@@ -9,7 +9,7 @@
+ //   Records   are the charges that have at least one partner among the own ones, no others. renewPart finds them together with the lists.
+ //   Gaps      Where charges are sparse, as between the two sides of a membrane, a few in a row can lie in two places, far from each other. A group
+ //             of them has two boxes for that reason, see boxesOf.
+-//   Limits    A brick whose surroundings do not fit is cut in two or four parts, which run one after another. If even that is not enough, or a
++//   Limits    A brick whose surroundings do not fit is cut in 2, 4, 8, 16 or 32 parts, which run one after another. If even that is not enough, or a
+ //             charge has too many partners, kFailLists stops the run; no result of that step is used. fill() finds systems that come close to these
+ //             limits on the host, before the run starts.
+ //   Force     ke qi qj (1/r^3 - h(r^2)) r with h = (erf(a r) - 2 a r exp(-(a r)^2) / sqrt(pi)) / r^3, one polynomial in 1 / (r^2 + cutoff^2) for
+@@ -41,7 +41,7 @@
+ constexpr int kOwn     = 512;  // most own charges of a brick
+ constexpr int kGroup   = 8;    // the clusters of the mesh: consecutive charges with a common box
+ constexpr int kWide    = 32;   // the same for own charges
+-constexpr int kParts   = 4;
++constexpr int kParts   = 32;   // most parts of a brick, a power of two. Few charges far from an aggregate can see it in three or four images. A part with one or two charges always fits up to 2,047 charges
+ constexpr int kDegree  = 9;
+ constexpr int kNear    = 2048; // most clusters near a part
+ constexpr int kRound   = (kSlots - kOwn) / kGroup; // as many of them have their charges in shared memory at a time
+@@ -773,7 +773,7 @@
+ #pragma unroll 1
+     for (int step = 1; step < 2 * kParts;) // part p of n is step n + p. If it does not fit, the brick is cut in 2 n
+     {
+-        const int n = step < 2 ? 1 : step < 4 ? 2 : 4;
++        const int n = 1 << (31 - __clz(step));
+         step        = renewPart(k, step - n, n) ? step + 1 : -2 * n;
+         __syncthreads();
+         if (step == 2 * n)

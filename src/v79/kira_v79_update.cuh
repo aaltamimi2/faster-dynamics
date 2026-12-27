@@ -121,11 +121,28 @@ __device__ __forceinline__ void keepFrozen(Vec<float>& x, Vec<float>& v, Vec<flo
     if (word & (bead::kFrozenX << 2)) x.z = old.z, v.z = 0.0f;
 }
 __device__ __forceinline__ bool usable(Vec<float> x) { return fabsf(x.x) < 1.0e6f && fabsf(x.y) < 1.0e6f && fabsf(x.z) < 1.0e6f; } // false for NaN, too
+__device__ __forceinline__ int        chargeAt(const State& st, uint32_t slot) { return st.handed ? st.chargeOfSlot[slot] : -1; }
+__device__ __forceinline__ Vec<float> withHanded(const State& st, int charge, Vec<float> f) // multiples of 2^-11, so the sum has the bits of f if everything were there
+{
+    if (charge < 0) return f;
+    const std::size_t s = std::size_t(st.handedStride);
+    return { f.x + st.handed[charge], f.y + st.handed[charge + s], f.z + st.handed[charge + 2 * s] };
+}
+__device__ __forceinline__ Vec<float> forceOn(const State& st, uint32_t slot) // with what State::handed has for the bead
+{
+    const Vec<float> f = xyz(st.f[slot]);
+    return withHanded(st, chargeAt(st, slot), f);
+}
 template<bool Tilted>
 __device__ __forceinline__ bool store(const State& st, uint32_t slot, Vec<float> x, uint32_t word, Vec<float> v, float im, const Packer& packer) // false: there is no such place
 {
     const float4 x4 = make_float4(x.x, x.y, x.z, __uint_as_float(word));
-    st.x[slot] = x4, st.v[slot] = make_float4(v.x, v.y, v.z, im), st.p[slot] = pack<Tilted>(x4, packer);
+    st.x[slot] = x4, st.v[slot] = make_float4(v.x, v.y, v.z, im);
+    const uint4 p = pack<Tilted>(x4, packer);
+    st.p[slot] = p;
+    const int c = placeCharge(st, slot, p); // the number of its charge or -1
+    if (st.handed && c >= 0) st.handed[c] = 0.0f, st.handed[c + std::size_t(st.handedStride)] = 0.0f, st.handed[c + 2 * std::size_t(st.handedStride)] = 0.0f;
+    if (st.clear) st.f[slot] = make_float4(0.0f, 0.0f, 0.0f, 0.0f); // nobody reads it any more: a block does so for its own beads only, and before it moves them
     return usable(x);
 }
 
@@ -201,7 +218,7 @@ __global__ void __launch_bounds__(kNetworkBlock, 1) networkKernel(const State st
         const float4 x4 = st.x[s], v4 = st.v[s];
         x[e] = xyz(x4), v[e] = xyz(v4);
         sm.x[place] = x[e];
-        leap<Full>(x[e], v[e], xyz(st.f[s]), v4.w, __float_as_uint(x4.w), k, U.dt, lambda, friction);
+        leap<Full>(x[e], v[e], forceOn(st, uint32_t(s)), v4.w, __float_as_uint(x4.w), k, U.dt, lambda, friction);
     }
     PatchCons       c{};
     constexpr int   kNear = 4;       // of the couplings stay in registers, most constraints have no more
@@ -558,6 +575,7 @@ __device__ __forceinline__ bool moveBlock(const State& st, const Step& k, const 
     if (Ties) find(); // again, instead of keeping them in registers
     float4     x4[3], v4[2];
     Vec<float> f[3], onGroup[2];
+    int        charge[2] = { -1, -1 }; // all numbers first, so that a thread waits only once before it can ask for the forces
     BeadPull   share[2];
     Tether     tether[2];
     if constexpr (Pulled)
@@ -578,7 +596,7 @@ __device__ __forceinline__ bool moveBlock(const State& st, const Step& k, const 
         if (e < 2) v4[e] = x4[e], tether[e] = Tether{};
         if (slot[e] == kNobody || (e == 2 && !spread)) continue;
         x4[e] = st.x[slot[e]], f[e] = xyz(st.f[slot[e]]);
-        if (e < 2) v4[e] = st.v[slot[e]];
+        if (e < 2) v4[e] = st.v[slot[e]], charge[e] = chargeAt(st, slot[e]);
         if (e < 2 && tied) tether[e] = U.tethers[h.firstTether + t + e * kUpdateBlock];
     }
     if constexpr (Pulled)
@@ -590,6 +608,8 @@ __device__ __forceinline__ bool moveBlock(const State& st, const Step& k, const 
     BlockSite row{};
     if (held && !Full) L = U.lanes[h.firstLane + t];
     if (spread && t < h.nRows) row = U.rows[h.firstRow + t];
+    KIRA_UNROLL
+    for (int e = 0; e < 2; ++e) f[e] = withHanded(st, charge[e], f[e]);
     if constexpr (Pulled) // the first force on top of what comes from memory, as in pullKernel
     {
         KIRA_UNROLL
@@ -608,7 +628,7 @@ __device__ __forceinline__ bool moveBlock(const State& st, const Step& k, const 
         Vec<float> own   = f[e];
         if (sm.wide)
         {
-            own = xyz(st.f[slot[e]]);
+            own = forceOn(st, slot[e]);
             if constexpr (Pulled)
                 if (const BeadPull a = e < 2 ? U.pulls[std::size_t(blockIdx.x) * kPlaces + place] : BeadPull{ 0.0f, -1 }; a.group >= 0) own = fused(a.weight, xyz(U.onGroup[a.group]), own);
             if constexpr (Pushed)
@@ -647,13 +667,20 @@ __device__ __forceinline__ bool moveBlock(const State& st, const Step& k, const 
         }
     }
     if (held && Full) L = U.lanes[h.firstLane + t]; // later, because it would need registers all the way
-    if (booked) blockSum<6, kUpdateBlock>(vir, [&](int n, float s) { addExactly(&st.acc->sums.virialForces[n], double(s)); });
+    bool books = booked, gets = given;
+    if constexpr (Full && Pulled) // asked again: the answers would need registers all the way
+    {
+        const BlockHead& b     = U.blocks[blockIdx.x];
+        const bool       rides = b.levels > 0 && forcesRide(k), bound = Ties && (b.firstTether >= 0 || b.nBundles > 0);
+        books = k.couple.pressure && (bound || (rides && b.curved)), gets = rides || bound;
+    }
+    if (books) blockSum<6, kUpdateBlock>(vir, [&](int n, float s) { addExactly(&st.acc->sums.virialForces[n], double(s)); });
 
     // ---- the step: first of the bead without constraints
     bool good = true;
     KIRA_UNROLL
     for (int e = 0; e < 2; ++e)
-        if (slot[e] != kNobody && given) f[e] = sumOf(e);
+        if (slot[e] != kNobody && gets) f[e] = sumOf(e);
     const bool keeps = !Full && spread; // with sums their places are taken
     if (keeps && t < h.nRows) keepSite(sm, t, row, x4[2].w);
     if (slot[1] != kNobody)
@@ -686,12 +713,13 @@ __device__ __forceinline__ bool moveBlock(const State& st, const Step& k, const 
         __syncthreads();
         row       = BlockSite{};
         float4 at = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
-        if (t < h.nRows && keeps)
+        const bool mine = t < (Full && Pulled ? U.blocks[blockIdx.x].nRows : h.nRows); // a site; asked again for the same reason
+        if (mine && keeps)
         {
             const Vec<float> old = sm.x[t + 2 * kUpdateBlock];
             at = make_float4(old.x, old.y, old.z, keptSite(sm, t, row));
         }
-        else if (t < h.nRows) row = U.rows[h.firstRow + t], at = st.x[slot[2]];
+        else if (mine) row = U.rows[h.firstRow + t], at = st.x[slot[2]];
         for (int level = 1;; ++level)
         {
             if (row.level == level)
@@ -705,7 +733,13 @@ __device__ __forceinline__ bool moveBlock(const State& st, const Step& k, const 
             if (level == h.levels) break;
             __syncthreads();
         }
-        if (t < h.nRows) st.x[slot[2]] = at, st.p[slot[2]] = pack<Tilted>(at, packer), good = usable(xyz(at)) && good;
+        if (mine)
+        {
+            const uint4 there = pack<Tilted>(at, packer);
+            st.x[slot[2]] = at, st.p[slot[2]] = there, good = usable(xyz(at)) && good;
+            placeCharge(st, slot[2], there);
+        }
+        if (mine && st.clear) st.f[slot[2]] = make_float4(0.0f, 0.0f, 0.0f, 0.0f); // sites that don't ride: spreadSitesKernel has done it
     }
     if (slot[0] != kNobody) good = store<Tilted>(st, slot[0], x, word, v, im, packer) && good;
     if (Full)
@@ -740,7 +774,7 @@ __device__ __forceinline__ bool plainBlock(const State& st, const Step& k, const
         for (int e = 0; e < Each; ++e)
         {
             if (slot[e] >= 0 && bead::owner(__float_as_uint(x4[e].w)) != kOwnerPlain) slot[e] = -1;
-            if (slot[e] >= 0) v4[e] = st.v[slot[e]], f[e] = xyz(st.f[slot[e]]);
+            if (slot[e] >= 0) v4[e] = st.v[slot[e]], f[e] = forceOn(st, uint32_t(slot[e]));
         }
     }
     const Packer packer = makePacker(st.box, st.tilt);
@@ -860,6 +894,9 @@ public:
         ++kira::updatesThatCarry; // last, because an Update that throws has no destructor
     }
     ~Update() { --kira::updatesThatCarry; }
+    static constexpr bool kClears = true; // State::clear
+    static constexpr bool kTakesHanded = true; // State::handed: adds them with forceOn() or withHanded(), and store() clears them
+    static constexpr bool kPlacesCharges = true; // calls placeCharge() with every new position: State::pointOfCharge
     void remap(cudaStream_t q, const State& st) { slots_.remap(q, st); }
     // GroupForces, forces on groups of beads that step() adds: the bead (input order) at each place that may have a share, -1: none. Empty: this update can't add any. And: does it on this step?
     const std::vector<int>& places() const { return places_; }

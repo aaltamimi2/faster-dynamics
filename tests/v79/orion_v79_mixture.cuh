@@ -54,6 +54,18 @@ struct Mixture : plain::Parts
             v79::Pairs::forces(q, st, k, guests...);
             plain::fail(q, st, k, room);
         }
+        template<class Guest>
+        void together(cudaStream_t q, const State& st, const Step& k, const Guest& guest) const
+        {
+            v79::Pairs::together(q, st, k, guest);
+            plain::fail(q, st, k, room);
+        }
+        template<class Front, class... Guests>
+        void forcesBehind(const Front& front, cudaStream_t q, const State& st, const Step& k, const Guests&... guests)
+        {
+            v79::Pairs::forcesBehind(front, q, st, k, guests...);
+            plain::fail(q, st, k, room);
+        }
     };
     static int                   partners(const System& s, const Frame& f, double radius, bool charges) { return partnersWithin(s, f, radius, charges); }
     static std::array<double, 2> radii(const PairPlan& p) { return { double(p.radius), double(p.chargeRadius) }; }
@@ -66,10 +78,11 @@ struct Mixture : plain::Parts
         plain::countPlan();
         return { v79::planPairs(s, f, c, card, room), room };
     }
+    static bool planHolds(const System& s, const Frame& f, const PairPlan& p, const Card& card, const Room& room) { return v79::planHolds(s, f, p, card, room); }
 #endif
 #ifdef REAL_MESH
     using Mesh = v79::Mesh;
-    static ChargePlan planCharges(const System& s, const Frame& f, const Card& card, double below = std::numeric_limits<double>::infinity())
+    static ChargePlan planCharges(const System& s, const Frame& f, const Card& card, [[maybe_unused]] double below = std::numeric_limits<double>::infinity())
     {
 #    ifdef REAL_PAIRS
         return v79::planCharges(s, f, [&](double rc) { return rc < below && chargesFit(s, f, rc); }, card);
@@ -84,6 +97,13 @@ struct Mixture : plain::Parts
         return p;
 #    endif
     }
+    static double growthOf(const ChargePlan& p) { return ewald::growthOf(p); }
+    static bool   chargesReach(const ChargePlan& p, const Box& box) { return v79::chargesReach(p, box); }
+#    ifdef REAL_PAIRS
+    static bool chargesHold(const System& s, const Frame& f, const ChargePlan& p, const Card& card) { return v79::chargesHold(s, f, p, [&](double rc) { return chargesFit(s, f, rc); }, card); }
+#    else
+    static bool chargesHold(const System& s, const Frame& f, const ChargePlan& p, const Card& card) { return planCharges(s, f, card) == p; }
+#    endif
 #endif
 #ifdef REAL_TERMS
     using Terms = v79::Terms;
@@ -96,7 +116,7 @@ struct Mixture : plain::Parts
     using Update = v79::Update;
 #endif
     // Centres of the pull groups in front of the first step of a new run, if the input asks for them
-    static std::vector<std::array<double, 3>> firstPullCentres(const System& s)
+    static std::vector<std::array<double, 3>> firstPullCentres([[maybe_unused]] const System& s)
     {
 #ifdef REAL_TERMS
         if (s.pull && s.pull->previousCentre) return kira::firstPullCentres(s, s.x, s.box);

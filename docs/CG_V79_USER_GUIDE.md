@@ -32,23 +32,25 @@ V79 has V78's loop ("classic") and a new one ("universal"). Every log says which
 | Size | up to 2,097,152 beads, 2,048 bead types in use |
 | Boxes | rectangular and tilted (dodecahedron, octahedron, hexagonal, any other) |
 | Lennard-Jones | cutoff 0.8 to 1.6 nm, potential-shift, force-switch or plain; `DispCorr` = `Ener`, `EnerPres` |
-| Charges | reaction field, plain cutoff, PME, Ewald; any `epsilon-r`, also with a net charge |
+| Charges | reaction field, plain cutoff, PME, P3M-AD, Ewald; any `epsilon-r`, also with a net charge |
 | Temperature | V-rescale or none, up to 8 groups. A single bead with a thermostat of its own is refused, as in GROMACS |
 | Pressure | C-rescale, Berendsen, Parrinello-Rahman; isotropic, semi-isotropic, surface tension; anisotropic with the last two. Parrinello-Rahman with anisotropic coupling or surface tension needs a rectangular box |
 | Centre of mass | `comm-mode` `linear` or `none`, up to 4 groups |
-| Molecules | all bonded terms of Martini 2 and 3 with elastic networks, `[ pairs ]`, virtual sites, LINCS, position, flat-bottomed and dihedral restraints, frozen groups |
+| Molecules | all bonded terms of Martini 2 and 3 with elastic networks, `[ pairs ]`, virtual sites, LINCS, position, flat-bottomed and dihedral restraints, frozen groups; `[ intermolecular_interactions ]` in rectangular boxes; `periodic-molecules` |
+| Solved with LINCS | `constraint-algorithm = shake` and rigid water from `[ settles ]`, at least with `lincs-order = 8` and `lincs-iter = 3`; the log says so, and the line `GMX5X_PATH` has what runs: `lincs=8/3` |
+| Free energy | a topology with a state B runs with `free-energy = no`: state A counts, as in GROMACS |
 | Pulling | umbrella, constant force, flat-bottomed; all geometries except `transformation`; no constraint pulling, no AWH, no cosine weighting |
 | PLUMED | 2.9, everything that works without MPI |
 
 Everything else is refused before a file is written, with the reason: `GMX5X_V79 REFUSE code=tcoupl ...`, exit code 1. There is no slow way through the CPU. The list is in section 11 of the contract.
 
-Energy minimization (`steep`, `cg`, `l-bfgs`) and `-rerun` run with stock's code, as in V78. A rerun also gives the energies between groups that `energygrps` asks for.
+Energy minimization (`steep`, `cg`, `l-bfgs`) and `-rerun` run with stock's code, as in V78. A rerun also gives the energies between groups that `energygrps` asks for: a run itself doesn't calculate them, says so in the log and leaves their columns out of the `.edr` file.
 
 ## PLUMED
 
 - PLUMED computes on the CPU while the GPU computes the forces, and only the beads that it asks for are copied. Steps without work for PLUMED cost nothing extra, so a `STRIDE` for biases helps where the method allows one.
 - PLUMED takes as many threads as `-ntomp` says. The launcher's default is 1; `OMP_NUM_THREADS=4` in front of it gives four.
-  `-ntomp 4` alone ends with an error, because the launcher has set `OMP_NUM_THREADS` to 1 by then. With one thread a restarted run has the same bits as one that never stopped, also in tilted boxes (new in V79.1). This is about runs that were interrupted. If a run has reached its last step and gets more steps, the last bits can differ from a run that was long from the start, unless that step is a multiple of `search=` in the log's line `GMX5X_PATH`. With hills (METAD, OPES) the last bits can differ, because PLUMED reads its hills back from files with rounded digits; both runs are equally right.
+  `-ntomp 4` alone ends with an error, because the launcher has set `OMP_NUM_THREADS` to 1 by then. With one thread a restarted run has the same bits as one that never stopped, also in tilted boxes (new in V79.1). This is about runs that were interrupted. If a run has reached its last step and gets more steps, the last bits can differ from a run that was long from the start, unless that step is a multiple of `search=` in the log's line `GMX5X_PATH`. While the box changes by more than 2 %, as in an equilibration, the last bits also depend on the steps at which checkpoints are written: a resumed run then has the bits of a run with the same checkpoints. With hills (METAD, OPES) the last bits can differ, because PLUMED reads its hills back from files with rounded digits; both runs are equally right.
   With more threads the last digits differ, which is harmless.
 - **Sums over many beads run on the GPU** (V79.1): `COM`, `CENTER`, `GYRATION`, and `COORDINATION` with a rational switching function. Nothing has to be changed in the script. PLUMED's log names them:
   `The engine calculates on its card: ...`. In the first step PLUMED calculates each of them itself, too, and compares; if they differ by more than 1e-6, the run ends with a message.
@@ -63,7 +65,10 @@ Energy minimization (`steep`, `cg`, `l-bfgs`) and `-rerun` run with stock's code
 - **What it costs:** a metadynamics script of our lab with 117,495 beads (three centres and gyration tensors, one sum over contacts) takes 80 µs per step on an RTX 4000 Ada, against 69 without PLUMED. PLUMED with
   nothing but the position of one bead already costs 7 of these 11 µs, because it works on the CPU in every step. GROMACS 2021.7 with PLUMED 2.9.2 and 8 threads needed 8,447 µs per step for the same script on an
   RTX 4000 SFF Ada, the smaller card of this name. More than one thread for PLUMED made no difference.
-- **Several walkers:** one card for each is best. Four walkers on one card made 6,100 to 6,200 ns/day together, a single one 11,500 to 11,900.
+- **Several walkers:** one card for each is best. Runs with PLUMED that share a card take turns of 50 ms (V79.2), and together they are as fast as one alone. Measured with a development version and this
+  script on an RTX 4000 SFF Ada: one run 16,700 ns/day; two runs 16,873 together, four 16,580. Without turns two made 7,847 and four 7,657, because the card had to change between them in every step.
+  `turns=` and `turns_waited_s=` at the end of the log tell how it went. `GMX5X_TURNS=0` switches the turns off. There are none on a part of a card (MIG), between the runs of different users, and
+  between containers with separate networks. The results are the same in all cases.
 - `HILLS`, `COLVAR`, grids and `WALKERS_DIR` go on at a restart. The script stays the same, `RESTART` isn't needed.
 - If a script wants to end the run (`COMMITTOR`), the next step is the last one: last frame, checkpoint, `confout.gro`, exit code 0. If PLUMED fails, for example because a variable leaves its grid,
   the run ends with exit code 1 and PLUMED's own message, and all files are good up to that step.
@@ -87,7 +92,8 @@ Energy minimization (`steep`, `cg`, `l-bfgs`) and `-rerun` run with stock's code
   `*.before`. After SIGTERM or `-maxh` nothing has to be done, because the checkpoint then is from the last step.
 - A checkpoint can be continued on another kind of card, with the launcher's option `--allow-arch-mismatch`. The run is then as good, but not the same bit for bit.
 - **With PME or Ewald the plan depends on the kind of card (new in V79.1).** The program takes the fastest way for this card: the cutoff of the charges, a mesh or the direct sum, with or without lists. The direct sum
-  serves up to about 900 charges on a card with 48 multiprocessors (RTX 4000 SFF Ada) and up to about 1,500 on a V100. All ways have the same accuracy, about a millionth of the force, so two kinds of cards differ by
+  serves up to 2,300 charges in most boxes, on a card with 48 multiprocessors (RTX 4000 Ada) only up to about 1,700 if the box is flat. In V79.1 it was 900 there and 1,500 on a V100: V79.2 calculates this sum in
+  small pieces, together with the bonded terms. So a box with 900 to 2,300 charges can take another way than in V79.1. All ways have the same accuracy, about a millionth of the force, so two kinds of cards differ by
   that much from the first step on. On one kind of card a run and its restarts stay the same bit for bit. For comparisons that need the same digits, use one kind of card; the line `GMX5X_PATH` says what was chosen.
 - Checkpoints hold the plan of the lists, so large boxes lose no time with them. `GMX5X_PLAN_LIFE=0` makes a new plan at every checkpoint, which only helps if the structure changes quickly.
 
@@ -99,13 +105,13 @@ Energy minimization (`steep`, `cg`, `l-bfgs`) and `-rerun` run with stock's code
   without the inner list (`GMX_DISABLE_DYNAMICPRUNING=1`) -78.27 bar.
 - With the geometry `dihedral` a moving reference may turn as often as you like. GROMACS itself takes back only one turn, so beyond 720 degrees its force has a wrong size and sign; the first release of V79 has the same error.
 
-## Known limits of V79.1
+## Known limits of V79.2
 
-- Boxes with about 1,400 charges or more, nearly all in one aggregate, can stop with `0x80000` under `auto`. Use `GMX5X_LOOP=universal` for them.
-- All-atom boxes belong to AA-v3. If you run one with rigid water (`[ settles ]`) here, set `lincs-order = 8` and `lincs-iter = 3`.
-- While the box changes by more than 2 %, as in an equilibration, the last bits also depend on where checkpoints are written and on restarts.
+- While the box changes by more than 2 %, as in an equilibration, the last bits also depend on where checkpoints are written.
 - A run that stops before its first output leaves no log: start it again with the output on the screen saved to a file.
-- For low boxes with few beads, V79.1 enables `GMX5X_NB=i16` automatically in the classic loop so the box cannot hit brick-list stops. On smaller cards (RTX 4000 SFF Ada, RTX A4500), those safe lists run at about 0.77–0.79× V78's default brick lists (and 0.999–1.000× V78 with `GMX5X_NB=i16`); on RTX 4080, V100, A100 and H100, V79.0's slowdown in such boxes is gone (0.998–1.003×).
+- For low boxes with few beads the classic loop takes `GMX5X_NB=i16` by itself, so the box cannot hit brick-list stops. On smaller cards (RTX 4000 SFF Ada, RTX A4500) those safe lists run at about 0.77–0.79× V78's
+  default brick lists; on RTX 4080, V100, A100 and H100 there is no loss (0.998–1.003×). Measured with V79.1.
+- All-atom boxes belong to AA-v3.
 
 ## When a run stops
 
@@ -128,7 +134,7 @@ The last frames show which molecule goes wrong. If the short run doesn't stop, t
 | `0x10` | the card has made errors three times in this run, or PLUMED had already used a wrong position | Go on from the last checkpoint on another card, and report the node. If it happens there, too, please send us the log |
 | `0x20` | the order of the beads or charges in the card's memory is wrong, also after the steps were repeated twice, constraints have let go of a pair of charges, or the random numbers of the coupling belong to another step | Alone: as for `0x10`. Together with `0x1` or `0x2` it only means that the system has blown up |
 | only `0x100` to `0x800` | the lists don't fit, even with more room | Together with one of the flags above it only means that the system has blown up: then the lists overflow, too. Alone: look for a spot where beads have collapsed onto each other. A bead has about 50 others within 1.1 nm in a normal liquid; tests with up to 500 passed, and a denser spot can stop the run. A normal system shouldn't get there, so please send us the log and the run input |
-| `0x80000` (classic loop) | a charge list in the classic loop exceeded its 4,095-entry limit | Boxes with about 1,400 charges or more, nearly all in one aggregate, can hit this when the aggregate straddles periodic faces under `auto`. No wrong forces reach any output file. Restart from the checkpoint with `GMX5X_LOOP=universal` |
+| `0x80000` (classic loop) | a list of charges is longer than its 4,095 entries | V79.1 could stop like this with about 1,400 charges or more in one aggregate that reaches over the sides of the box. V79.2 divides such lists further, up to 32 parts instead of 4. If it still happens, no wrong forces are in any file: go on from the checkpoint with `GMX5X_LOOP=universal`, and please send us the log |
 
 What makes a system blow up although it ran fine at first:
 
@@ -176,5 +182,6 @@ doesn't have it: `GMX5X_LOOP=universal` tests a card with any input.
 | `GMX5X_V79 step N: new plans for a box of ...` | the box has changed. No action needed |
 | `GMX5X_V79 PLUMED wants to stop: step N is the last one` | a regular end |
 | `GMX5X_PATH_END ... flags=0x0 ... new_plans=N new_boxes=M ... fallbacks=0 card_faults=0` | the end of a good run. N: how often a list was full, M: how often the box had changed so much that new plans were made; both are harmless. `card_faults=1` or `2`: see `CARD FAULT` above |
-| `GMX5X_V79 REFUSE code=...`, exit code 1 | the input isn't supported; nothing was written |
+| `GMX5X_V79 REFUSE code=...`, exit code 1 | the input isn't supported; nothing was written. With `GMX5X_REFUSE_EXIT=N` the exit code is N if GROMACS itself could run the input, so that a script can go on with it |
+| `GMX5X_V79 REFUSE code=all-atom ...` | an all-atom input: light particles, and most of them carry a charge. Only if `GMX5X_ALL_ATOM_EXIT=N` asks for it, with exit code N: a launcher then starts the all-atom engine of the image |
 | `GMX5X_V79 STOP step=... failure_flags=...`, exit code 1 | the run can't go on, for example because the system has blown up; the reason follows, and `NAME_stop.trr` has the last good state |

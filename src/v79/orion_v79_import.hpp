@@ -42,6 +42,9 @@ public:
         electrostatics();
         coupling();
         terms();
+        if (in_.groupNames[raw::gEnergyOutput].size() > 1)
+            s_.notes.push_back("energygrps: this run doesn't calculate the energies between groups, and the .edr file has no columns for them. gmx mdrun -rerun does it afterwards, from the trajectory");
+        if (stateB_) s_.notes.push_back("the topology has a state B, and free-energy = no: the run uses state A, as GROMACS does");
         others.sortTypes(s_);
         if (s_.lj.tail) others.tailCorrection(s_);
         if (r_.hasPull) s_.pull = others.pull(in_, s_);
@@ -56,7 +59,6 @@ private:
     void checkRun() const
     {
         refuse(r_.pbc != 0, "pbc", "pbc has to be xyz");
-        refuse(r_.periodicMolecules, "periodic-molecules", "periodic molecules");
         refuse(r_.integrator != 0, "integrator", "the integrator has to be md");
         refuse(r_.cutoffScheme != 0, "cutoff-scheme", "the cut-off scheme has to be Verlet");
         refuse(r_.mtsLevels != 1, "mts", "multiple time steps (mts)");
@@ -76,10 +78,7 @@ private:
         refuse(r_.energyGroupTables, "energygrp-tables", "energygrp-excl or energygrp-table");
         for (const auto& row : r_.deform)
             for (double d : row) refuse(d != 0.0, "deform", "deform");
-        refuse(in_.intermolecular, "intermolecular", "[ intermolecular_interactions ]");
         refuse(in_.repulsionPower != 12.0, "repulsion-power", "the repulsion isn't r^-12");
-        refuse(in_.groupNames[raw::gEnergyOutput].size() > 1, "energygrps",
-               "more than one energy group. Run without energygrps and calculate the energies between groups afterwards with gmx mdrun -rerun");
         for (const auto& option : r_.module)
         {
             const std::size_t slash = option.first.rfind('/');
@@ -164,7 +163,7 @@ private:
             for (const raw::Atom& a : m.atoms)
             {
                 if (b.count == 0) continue;
-                refuse(a.perturbed, "free-energy", "molecule " + m.name + " has perturbed atoms (state B)");
+                stateB_ = stateB_ || a.perturbed;
                 refuse(a.other, "shells", "molecule " + m.name + " has shells or bond particles");
                 refuse(!a.site && !(a.mass > 0.0), "mass", "molecule " + m.name + " has a bead without mass that isn't a virtual site");
                 charged = charged || a.charge != 0.0;
@@ -285,6 +284,7 @@ private:
             }
             case 3: // PME
             case 4: // Ewald
+            case 5: // P3M-AD: the same sum as PME, on a mesh with another influence function. Our mesh is good to about 1e-6 of the force for all three
             {
                 e.form = Coulomb::Ewald;
                 const float tolerance = float(r_.ewaldRtol);
@@ -303,7 +303,7 @@ private:
                 e.shift = r_.coulombModifier == 1 ? double(std::erfc(beta * rc) / rc) : 0.0;
                 break;
             }
-            default: refuse(true, "coulombtype", "coulombtype has to be reaction-field, PME, Ewald or cut-off");
+            default: refuse(true, "coulombtype", "coulombtype has to be reaction-field, PME, P3M-AD, Ewald or cut-off");
         }
         refuse(r_.coulombModifier == 3 || r_.coulombModifier == 5, "coulomb-modifier", "coulomb-modifier has to be potential-shift or none");
         if (e.form == Coulomb::Ewald && std::fabs(e.net) > 1e-3)
@@ -418,52 +418,81 @@ private:
         const int  algorithm = r_.constraintAlgorithm;
         int        first     = 0;
         bool       settles   = false;
+        // The terms of a copy of a molecule, whose first bead is `first`, or those between the molecules. b, inBlock: for the references of restraints
+        const auto take = [&](const std::array<std::vector<int>, std::size_t(fCount)>& lists, const std::string& owner, const Block* b, std::size_t inBlock) {
+            for (int f = 0; f < fCount; ++f)
+            {
+                const std::vector<int>& list = lists[std::size_t(f)];
+                if (list.empty() || f == fConnBonds) continue; // connections have no potential, their exclusions are in the list of exclusions
+                const FuncInfo about = info(f);
+                const Kind     kind  = kindOf(f);
+                if (kind == Kind::Count && f != fSettle) refuse(true, "interaction", owner + " has " + about.name);
+                const std::size_t width = std::size_t(about.beads) + 1;
+                for (std::size_t at = 0; at < list.size(); at += width)
+                {
+                    const Param& q = in_.param(list[at]);
+                    if (!finite(q.p)) refuse(true, "topology", owner + " has " + about.name + " with a parameter that is no finite number"); // first: a NaN looks perturbed
+                    stateB_ = stateB_ || (q.perturbed && f != fPosRes);
+                    Term t;
+                    for (std::size_t a = 0; a + 1 < width; ++a) t.a[a] = first + list[at + 1 + a];
+                    if (f == fSettle)
+                    {
+                        settles = true;
+                        for (int side = 0; side < 3; ++side)
+                        {
+                            Term c;
+                            c.a[0] = t.a[std::size_t(side == 2 ? 1 : 0)], c.a[1] = t.a[std::size_t(side == 0 ? 1 : 2)];
+                            c.type = typeOf(Kind::Constraint, { side == 2 ? q.p[1] : q.p[0] });
+                            s_.of(Kind::Constraint).push_back(c);
+                        }
+                        continue;
+                    }
+                    std::array<double, 12> p = q.p;
+                    if (f == fPosRes || f == fFlatBottom) reference(*b, inBlock + std::size_t(list[at + 1]), t.a[0], p);
+                    if (f == fVSite1) p = { 1.0, 1.0 };
+                    t.type = typeOf(kind, p);
+                    s_.of(kind).push_back(t);
+                }
+            }
+        };
         for (const Block& b : in_.blocks)
         {
-            const Molecule&   m     = in_.molecules[std::size_t(b.molecule)];
-            const std::size_t atoms = m.atoms.size();
-            refuse(b.perturbed, "free-energy", "position restraints with a state B");
-            for (int copy = 0; copy < b.count; ++copy, first += int(atoms))
-                for (int f = 0; f < fCount; ++f)
-                {
-                    const std::vector<int>& list = m.list[std::size_t(f)];
-                    if (list.empty() || f == fConnBonds) continue; // connections have no potential, their exclusions are in the list of exclusions
-                    const FuncInfo about = info(f);
-                    const Kind     kind  = kindOf(f);
-                    refuse(kind == Kind::Count && f != fSettle, "interaction", "molecule " + m.name + " has " + about.name);
-                    const std::size_t width = std::size_t(about.beads) + 1;
-                    for (std::size_t at = 0; at < list.size(); at += width)
-                    {
-                        const Param& q = in_.param(list[at]);
-                        if (!finite(q.p)) refuse(true, "topology", "molecule " + m.name + " has " + about.name + " with a parameter that is no finite number"); // first: a NaN looks perturbed
-                        if (q.perturbed && f != fPosRes) refuse(true, "free-energy", "molecule " + m.name + " has perturbed " + about.name + " (state B)");
-                        Term t;
-                        for (std::size_t a = 0; a + 1 < width; ++a) t.a[a] = first + list[at + 1 + a];
-                        if (f == fSettle)
-                        {
-                            settles = true;
-                            for (int side = 0; side < 3; ++side)
-                            {
-                                Term c;
-                                c.a[0] = t.a[std::size_t(side == 2 ? 1 : 0)], c.a[1] = t.a[std::size_t(side == 0 ? 1 : 2)];
-                                c.type = typeOf(Kind::Constraint, { side == 2 ? q.p[1] : q.p[0] });
-                                s_.of(Kind::Constraint).push_back(c);
-                            }
-                            continue;
-                        }
-                        std::array<double, 12> p = q.p;
-                        if (f == fPosRes || f == fFlatBottom) reference(b, std::size_t(copy) * atoms + std::size_t(list[at + 1]), t.a[0], p);
-                        if (f == fVSite1) p = { 1.0, 1.0 };
-                        t.type = typeOf(kind, p);
-                        s_.of(kind).push_back(t);
-                    }
-                }
+            const Molecule& m = in_.molecules[std::size_t(b.molecule)];
+            stateB_ = stateB_ || b.perturbed;
+            for (int copy = 0; copy < b.count; ++copy, first += int(m.atoms.size())) take(m.list, "molecule " + m.name, &b, std::size_t(copy) * m.atoms.size());
         }
-        refuse(!s_.of(Kind::Constraint).empty() && algorithm != 0, "constraint-algorithm", "constraint-algorithm has to be LINCS");
-        if (settles) s_.notes.push_back("SETTLE: the rigid molecules are held by three constraints each");
+        // Between molecules grompp takes only potentials, and none of a single bead. Their beads can be far apart, and in a tilted box the kernels find the nearest image only up to half of its smallest height
+        first            = 0;
+        const bool cross = std::any_of(in_.between.begin(), in_.between.end(), [](const std::vector<int>& list) { return !list.empty(); });
+        refuse(cross && s_.box.tilted(), "intermolecular", "[ intermolecular_interactions ] in a tilted box");
+        for (int f : { int(fPosRes), int(fFlatBottom), int(fSettle), int(fConstr), int(fConstrNc) }) refuse(!in_.between[std::size_t(f)].empty(), "intermolecular", std::string("[ intermolecular_interactions ] has ") + info(f).name);
+        if (cross) take(in_.between, "[ intermolecular_interactions ]", nullptr, 0);
         s_.lincs.order      = r_.lincsOrder;
         s_.lincs.iterations = r_.lincsIter;
         s_.lincs.warnAngle  = float(r_.lincsWarnAngle);
+        const bool shake    = !s_.of(Kind::Constraint).empty() && algorithm != 0;
+        if (shake) refuse(trianglesShareASide(), "constraint-algorithm", "SHAKE with constraints between more than three beads that are all tied to each other; LINCS, which solves them here, doesn't converge for those");
+        if (settles || shake)
+        {
+            // Stock's SETTLE is exact and its SHAKE nearly, whatever lincs-order and lincs-iter say. With their defaults, 4 and 1, water is up to 7e-5 nm off after two steps of 2 fs, and the pressure
+            // of a step up to 180 bar. With 8 and 3 it is 3e-6 nm, also with 4 fs, and 0.3 bar
+            s_.lincs.order = std::max(s_.lincs.order, 8), s_.lincs.iterations = std::max(s_.lincs.iterations, 3);
+            const std::string how = "with lincs-order " + std::to_string(s_.lincs.order) + " and lincs-iter " + std::to_string(s_.lincs.iterations);
+            if (settles) s_.notes.push_back("SETTLE: the rigid molecules are held by three constraints each, " + how);
+            if (shake) s_.notes.push_back("SHAKE: the constraints are solved with LINCS, " + how);
+        }
+    }
+    // Is a constraint a side of two triangles of constraints? A single triangle, as in water, is fine
+    bool trianglesShareASide() const
+    {
+        std::vector<std::vector<int>> tied(s_.x.size());
+        for (const Term& t : s_.of(Kind::Constraint)) tied[std::size_t(t.a[0])].push_back(t.a[1]), tied[std::size_t(t.a[1])].push_back(t.a[0]);
+        for (const Term& t : s_.of(Kind::Constraint))
+        {
+            const std::vector<int>& other = tied[std::size_t(t.a[1])];
+            if (std::count_if(tied[std::size_t(t.a[0])].begin(), tied[std::size_t(t.a[0])].end(), [&](int k) { return std::find(other.begin(), other.end(), k) != other.end(); }) > 1) return true;
+        }
+        return false;
     }
     // Where a restraint pulls to: x0 + frac[0] a + frac[1] b + frac[2] c
     void reference(const raw::Block& b, std::size_t inBlock, int bead, std::array<double, 12>& p) const
@@ -504,6 +533,7 @@ private:
     const raw::Options&        r_;
     System                     s_;
     std::map<std::string, int> typeNumber_;
+    bool                       stateB_ = false; // the topology has one, and nobody asks for it
 };
 
 } // namespace v79

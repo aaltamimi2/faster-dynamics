@@ -55,8 +55,8 @@ static int bothWays(cudaStream_t stream, const Step& s, const CouplingSettings& 
     std::memcpy(&own.cs, &cs, sizeof cs), std::memcpy(&own.acc, st.acc, sizeof own.acc), std::memcpy(&own.move, &move, sizeof move);
     State other = st;
     other.box = own.cs.box, other.acc = &own.acc;
-    couplingKernel<NoRecord><<<1, coupling::kThreads, 0, stream>>>(s, &p, other, &own.cs, &own.move, nullptr, NoRecord{});
-    couplingKernel<Writer><<<1, coupling::kThreads, 0, stream>>>(s, &p, st, &cs, &move, numbers.table(), writer);
+    couplingKernel<NoRecord><<<1, coupling::kThreads, 0, stream>>>(s, p, other, &own.cs, &own.move, nullptr, NoRecord{});
+    couplingKernel<Writer><<<1, coupling::kThreads, 0, stream>>>(s, p, st, &cs, &move, numbers.table(), writer);
     if (cudaStreamSynchronize(stream) != cudaSuccess) std::exit(3);
     return std::memcmp(&own.cs, &cs, sizeof cs) != 0 || std::memcmp(&own.acc, st.acc, sizeof own.acc) != 0 || std::memcmp(&own.move, &move, sizeof move) != 0;
 }
@@ -406,7 +406,7 @@ int main(int argc, char** argv)
             if (what == 3) table->thermostat[0][0].step += 10, table->barostat[0][1].step += 10;
             Step s;
             s.couple = couplingStep(p, step, false, false);
-            couplingKernel<NoRecord><<<1, coupling::kThreads, 0, stream>>>(s, &p, st, &cs, &move, wrong == 12 ? nullptr : table, NoRecord{});
+            couplingKernel<NoRecord><<<1, coupling::kThreads, 0, stream>>>(s, p, st, &cs, &move, wrong == 12 ? nullptr : table, NoRecord{});
             if (cudaStreamSynchronize(stream) != cudaSuccess) return 3;
             const bool good = acc.flags == kOrder && cs.lambda[0] == 1.0f && cs.thermostatWork[0] == 0.0 && (what == 3 || (cs.box[0] == 10 && cs.box[1] == 10 && cs.box[2] == 10));
             std::printf("%s %s: a step %s raises a flag\n", good ? "ok  " : "FAIL", kind == Barostat::None ? "thermostat" : "C-rescale", text[what]);
@@ -429,7 +429,7 @@ int main(int argc, char** argv)
         for (int d = 0; d < 3; ++d) acc.sums.virialForces[d] = virial;
         Step s;
         s.offset = 20, s.couple = couplingStep(p, 20, false, false);
-        couplingKernel<NoRecord><<<1, coupling::kThreads, 0, stream>>>(s, &p, st, &cs, &move, nullptr, NoRecord{});
+        couplingKernel<NoRecord><<<1, coupling::kThreads, 0, stream>>>(s, p, st, &cs, &move, nullptr, NoRecord{});
         if (cudaStreamSynchronize(stream) != cudaSuccess) std::exit(3);
         const bool good = acc.flags == flag && cs.box[0] == 10 && cs.box[2] == 10 && move.mu.x == 1.0f && move.invMu.z == 1.0f && cs.friction[0] == 0.0f && cs.boxVelocity[1] == 0.0;
         std::printf("%s %s\n", good ? "ok  " : "FAIL", what);

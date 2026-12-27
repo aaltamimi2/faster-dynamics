@@ -16,7 +16,7 @@ namespace v79
 inline std::vector<Limit> asksOf(const lists::Points& h, double radius, const lists::Layout& y, bool charges)
 {
     using lists::Planner;
-    lists::Builder           b(h, radius, y, charges);
+    lists::Builder           b(h, radius, y, charges, true); // a trial: without the rows themselves, up to 4 MB for a brick
     Planner::Needs           needs;
     std::vector<lists::Need> need;
     const auto               trials = [&](int from, int upTo) {

@@ -19,6 +19,7 @@ const char* const kUsage =
     "                      BIT none: no flag; every such fault is a little larger than the one before. Only GMX5X_TWICE can find it\n"
     "                    several bits, like 0+8: at every attempt\n"
     "  -search N         new order every N steps; -renew N: new lists\n"
+    "  -pressures        after each step that is written: which virial it had to calculate, the last pressure (bar) and the box from then on. The energy file only has steps with energies\n"
     "  -plumed FILE      only if built with -DWITH_PLUMED, see orion_v79_plumed.cpp; PLUMED writes NAME.plumed.log\n";
 
 #include "orion_v79_files.hpp"
@@ -90,7 +91,7 @@ struct Outputs
 };
 
 // Runs from the loop's step to the last one. Files get what mdrun writes.
-void run(Loop<Parts>& loop, const System& s, Outputs* out, double startTime, int64_t checkpoint, HostState* saved)
+void run(Loop<Parts>& loop, const System& s, Outputs* out, double startTime, int64_t checkpoint, HostState* saved, bool pressures)
 {
     const Periods& p    = s.periods;
     const auto     energies = [&]() {
@@ -126,6 +127,14 @@ void run(Loop<Parts>& loop, const System& s, Outputs* out, double startTime, int
             HostFrame frame = loop.output(v, f);
             if (!x) frame.x.clear();
             if (out) out->trr.write(frame, startTime + double(frame.step) * p.dt);
+            if (pressures)
+            {
+                const CouplingState c = loop.look().coupling;
+                const CouplingStep  k = loop.schedule().at(frame.step).couple;
+                std::printf("pressure %lld %s", static_cast<long long>(frame.step), !k.pressure ? "none" : k.record ? "record" : k.planar ? "planar" : "all");
+                for (double a : c.pressure) std::printf(" %.6f", a);
+                std::printf(" box %.9g %.9g %.9g\n", c.box[0], c.box[1], c.box[2]);
+            }
         }
         energies();
     }
@@ -180,12 +189,16 @@ int tellAsks(const System& old, const System& now, const Card& card, bool moved)
     return bad;
 }
 
+void sayTurns(const Turns& t)
+{
+    if (t.got()) std::printf("%lld turns taken over from other runs on this card, %.3f s of waiting for them\n", static_cast<long long>(t.got()), t.waited());
+}
 int main(int argc, char** argv)
 {
     std::string tpr, name = "md", plumed, from;
     int64_t     nsteps = -2, restart = -1;
     int         frames = 0;
-    bool        graphs = true, checkOnly = false, oldPlans = false, asks = false;
+    bool        graphs = true, checkOnly = false, oldPlans = false, asks = false, whoHasCharge = false, pressures = false;
     int64_t     warm = -1;
     for (int k = 1; k < argc; ++k)
     {
@@ -201,8 +214,10 @@ int main(int argc, char** argv)
         else if (a == "-nograph") graphs = false;
         else if (a == "-time") warm = std::stoll(next()); // no files: only the time per step after this many steps
         else if (a == "-check") checkOnly = true;
+        else if (a == "-charges") whoHasCharge = true;
         else if (a == "-oldplans") oldPlans = true;
         else if (a == "-asks") asks = true;
+        else if (a == "-pressures") pressures = true;
         else if (a == "-noplans") plain::tests().noPlansFrom = std::stoi(next()), plain::tests().noPlansTo = std::stoi(next());
         else if (a == "-t") from = next();
         else if (a == "-frames") frames = std::stoi(next());
@@ -263,7 +278,26 @@ int main(int argc, char** argv)
         }
         const System s = import(in);
         for (const std::string& n : s.notes) std::printf("note: %s\n", n.c_str());
-        if (checkOnly) return 0;
+        if (whoHasCharge) // and which other beads get a force from charges, because a site with a charge is built from them
+        {
+            const std::size_t n = std::size_t(s.size());
+            std::vector<char> has(n), gets;
+            for (std::size_t i = 0; i < n; ++i) has[i] = s.charge[i] != 0.0f;
+            gets = has;
+            for (int round = 0; round < 6; ++round) // sites may be built from sites
+                for (Kind kind : { Kind::Site2, Kind::Site2FD, Kind::Site3, Kind::Site3FD, Kind::Site3FAD, Kind::Site3Out, Kind::Site4FDN, Kind::SiteN })
+                    for (const Term& t : s.of(kind))
+                        for (std::size_t k = 1; k < std::size_t(kMaxTermBeads) && t.a[k] >= 0; ++k)
+                            if (gets[std::size_t(t.a[0])]) gets[std::size_t(t.a[k])] = 1;
+            std::printf("charges:");
+            for (std::size_t i = 0; i < n; ++i)
+                if (has[i]) std::printf(" %zu", i);
+            std::printf("\nparents:");
+            for (std::size_t i = 0; i < n; ++i)
+                if (gets[i] && !has[i]) std::printf(" %zu", i);
+            std::printf("\n");
+        }
+        if (checkOnly || whoHasCharge) return 0;
         const Card card = thisCard();
         std::printf("%d beads, %d types, %zu parameter sets, box %.5f %.5f %.5f, time step %g ps\n", s.size(), s.lj.nTypes, s.types.size(), s.box.edge[0], s.box.edge[1], s.box.edge[2], s.periods.dt);
         Outputs     out(name, s, in);
@@ -305,14 +339,16 @@ int main(int argc, char** argv)
             {
                 loop.advance(loop.step() + warm), loop.look();
                 const int64_t from  = loop.step();
+                const int     full = loop.newPlans(), other = loop.newBoxes();
                 const auto    begin = std::chrono::steady_clock::now();
                 loop.advance(loop.schedule().last()), loop.look();
                 const std::chrono::duration<double, std::micro> us = std::chrono::steady_clock::now() - begin;
-                std::printf("TIME %.3f us per step, %lld steps, %d new plans\n", us.count() / double(loop.step() - from), static_cast<long long>(loop.step() - from), loop.newPlans());
+                std::printf("TIME %.3f us per step, %lld steps, %d new plans, %d for another box\n", us.count() / double(loop.step() - from), static_cast<long long>(loop.step() - from), loop.newPlans() - full, loop.newBoxes() - other); // one costs about 0.1 s
                 if (!loop.plumedBack().empty()) std::printf("PLUMED's forces go back in %s\n", loop.plumedBack().c_str());
+                sayTurns(loop.turns());
                 return 0;
             }
-            run(loop, s, &out, in.run.initTime, restart, restart >= 0 ? &saved : nullptr);
+            run(loop, s, &out, in.run.initTime, restart, restart >= 0 ? &saved : nullptr, pressures);
         }
         catch (const Stop&)
         {
@@ -322,8 +358,9 @@ int main(int argc, char** argv)
         }
         if (loop.provenSteps()) std::printf("%lld steps twice with the same bits\n", static_cast<long long>(loop.provenSteps()));
         if (!loop.plumedBack().empty()) std::printf("PLUMED's forces go back in %s\n", loop.plumedBack().c_str());
-        std::printf("%zu graphs, %d new plans, %zu MB on the card, %d constraint warnings, %lld searches\n", loop.graphCount(), loop.newPlans() + loop.newBoxes(), loop.bytes() >> 20,
-                    loop.counters().constraintWarnings, static_cast<long long>(loop.searches()));
+        sayTurns(loop.turns());
+        std::printf("%zu graphs, %d new plans, %zu MB on the card, %d constraint warnings, %lld searches, plans kept for %d changed boxes, %zu nodes in the longest graph\n", loop.graphCount(), loop.newPlans() + loop.newBoxes(),
+                    loop.bytes() >> 20, loop.counters().constraintWarnings, static_cast<long long>(loop.searches()), loop.keptPlans(), loop.longestChain());
         if (restart >= 0)
         {
             const HostState a = loop.look();
@@ -334,7 +371,7 @@ int main(int argc, char** argv)
             HostState h  = saved;
             h.coupling   = startCoupling(Box{ { saved.coupling.box[0], saved.coupling.box[1], saved.coupling.box[2] }, s.box.tilt }, saveCoupling(saved.coupling));
             again.start(h, false);
-            run(again, s, nullptr, in.run.initTime, -1, nullptr);
+            run(again, s, nullptr, in.run.initTime, -1, nullptr, false);
             const HostState b = again.look();
             const bool      same = a.step == b.step && std::memcmp(a.x.data(), b.x.data(), a.x.size() * sizeof(float4)) == 0 && std::memcmp(a.v.data(), b.v.data(), a.v.size() * sizeof(float4)) == 0
                               && std::memcmp(a.coupling.box, b.coupling.box, sizeof a.coupling.box) == 0;

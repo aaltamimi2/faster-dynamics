@@ -1,6 +1,7 @@
 // Plans, lists and forces of atlas_v79_pairs.cuh as the step loop uses them, against FP64 sums over all pairs.
 //   t_pairs CASES [name part]   or   t_pairs - "name key=value ..."   or   t_pairs lists ...: the lists alone, see lists79.cuh
 // Options beside those of bench79.cuh and forces79.cuh: sms shared arch (the card that is planned for, that of the test or 48 101376 89 on a CPU)
+//   first=-1|0|1 (first pass of the prune, whatever was planned)   fewq=4 (so many bricks for the charges, whatever was planned)
 //   trials (origins that a plan tries, 13, or 2 on a CPU)   plant=1 (damages one table after the other and wants the flag for it)   rods=1 (constraints along the chains of a mixture)
 //   tpr=FILE (a run input instead of a mixture)   room=1 (Room of everything)   ask=bricks (GMX5X_CHARGES for the plan)   move=0.06 (nm rms per axis between order and lists)   drift=0.9 (part of the buffer that beads use up after the lists)
 #include <algorithm>
@@ -95,7 +96,10 @@ static auto inPieces(P& pairs, cudaStream_t stream, const State& st, const Step&
             for (size_t i = 0; i < f.size(); ++i)
             {
                 h[i].x += g[i].x, h[i].y += g[i].y, h[i].z += g[i].z;
-                differ += !(h[i].x == f[i].x && h[i].y == f[i].y && h[i].z == f[i].z);
+                // Forces are multiples of 2^-11, sums of them exact up to 2^13 kJ/(mol nm). Beyond it, in start frames with beads on top of each other, the order of the
+                // additions shows in the last bit; one of the summands can be larger than the sum.
+                const auto same = [&](float a, float b) { return a == b || (std::max(std::abs(a), std::abs(b)) > 4096.0f && std::abs(a - b) <= 0x1p-22f * std::max(std::abs(a), std::abs(b))); };
+                differ += !(same(h[i].x, f[i].x) && same(h[i].y, f[i].y) && same(h[i].z, f[i].z));
             }
             bad += differ != 0, ++ways;
         }
@@ -171,6 +175,51 @@ static auto sharedRows(P& pairs, cudaStream_t stream, State& st, const Step& q, 
 }
 template<class P, class Judge>
 static int sharedRows(P&, cudaStream_t, State&, const Step&, bool, const std::vector<float4>&, const std::vector<float4>&, Dev<float4>&, Dev<Accumulators>&, const Judge&, std::string&, long)
+{
+    return -1;
+}
+
+// Ewald without lists, each pair once (HalfWork): any number of pieces for a row, alone in a block or eight in one. All have to be right, and both blocks have to give the same bits.
+// Returns failures, -1: nothing to test
+template<class P, class Judge>
+static auto halfRows(P& pairs, cudaStream_t stream, const State& st, const Step& q, const std::vector<float4>& dirt, Dev<float4>& own, Dev<Accumulators>& acc, const Judge& judge, std::string& text, int) -> decltype(pairs.halfWork(st), 0)
+{
+    if (pairs.kindQ_ != nb::Ewald || pairs.nQ_ == 0 || pairs.charges_) return -1;
+    int    bad = 0, tried = 0, planned = pairs.halfWork(st).perRow;
+    double worst = 0;
+    pairs.sumInPieces(true, true);
+    for (const int perRow : { 0, 1, 2, 3, 5, 8, 16 })
+    {
+        std::vector<float4> before;
+        for (const bool eight : { false, true })
+        {
+            State to = st;
+            own.up(dirt, stream), acc.up({ Accumulators{} }, stream), to.f = own.d, to.acc = acc.d;
+            const auto go = [&](const auto& w) {
+                using W = std::decay_t<decltype(w)>;
+                if (eight) eightPiecesKernel<W><<<(w.blocks() + 7) / 8, 1024, 0, stream>>>(w);
+                else onePieceKernel<W><<<w.blocks(), 128, 0, stream>>>(w);
+            };
+            pairs.forces(stream, to, q, nb::NoGuest{}, [&] {
+                if (!q.couple.pressure) go(pairs.template halfWork<nb::Force>(to, perRow));
+                else if (q.couple.planar) go(pairs.template halfWork<nb::Planar>(to, perRow));
+                else go(pairs.template halfWork<nb::Virial>(to, perRow));
+            });
+            const auto   h     = down(own.d, dirt.size(), stream);
+            const double share = judge(h, down(acc.d, 1, stream)[0]);
+            int          differ = 0;
+            for (size_t i = 0; eight && i < h.size(); ++i) differ += std::memcmp(&h[i], &before[i], 12) != 0;
+            worst = std::max(worst, share), bad += !(share < 1) || differ, before = h, ++tried;
+        }
+    }
+    pairs.sumInPieces(false);
+    char t[200];
+    std::snprintf(t, sizeof(t), "; each pair once, %d charges in %d rows, 1 to 16 pieces a row, planned %d, %d launches %s: at most %.2f of the limit", pairs.nQ_, pairs.halfWork(st).rows, planned, tried, bad ? "FAIL" : "right", worst);
+    text += t;
+    return bad;
+}
+template<class P, class Judge>
+static int halfRows(P&, cudaStream_t, const State&, const Step&, const std::vector<float4>&, Dev<float4>&, Dev<Accumulators>&, const Judge&, std::string&, long)
 {
     return -1;
 }
@@ -296,6 +345,22 @@ int run(const std::string& line)
         return !ok;
     }
     if (file) mix->p.waterType = plan.waterType; // for the check of the lists
+    if (const int few = o.whole("fewq", 0); few && !plan.directCharges) // so many bricks for the charges, whatever was planned: to have very full ones
+    {
+        const ChargedBeads  q(s);
+        lists::Points       h = pointsOf(s, frame);
+        const lists::Points e = pointsOf(q, h);
+        lists::Layout       y = lists::Planner::layoutFor(e, plan.chargeRadius, 1.0, card.sharedBytes, 0, false);
+        y.nBricks             = few;
+        const auto found      = lists::Planner::choose(e, plan.chargeRadius, y, 1, card.sms, 1.0, lists::Planner::kFrameRoom, true, few);
+        if (found.cycles == 0)
+        {
+            std::printf("  FAIL no lists with %d bricks for the charges\n", few);
+            return 1;
+        }
+        plan.charges = found.layout;
+    }
+    if (o.v.count("first")) plan.beads.first = plan.charges.first = o.whole("first", 0); // another first pass of the prune than planned
     Pairs pairs(s, plan);
     std::printf("  %s\n  %.0f MB, planned in %.0f s\n", pairs.path().c_str(), double(pairs.bytes()) / 1048576, since());
 
@@ -327,6 +392,12 @@ int run(const std::string& line)
     pairs.rows(stream, b.st, search);
     int listFail = 0;
     const auto used = pairs.limits();
+    if (o.whole("fewq", 0) && pairs.charges_)
+    {
+        int most = 0;
+        for (const auto& d : down(pairs.charges_->k.desc, size_t(plan.charges.nBricks), stream)) most = std::max(most, d.groupCount);
+        std::printf("  at most %d groups in a brick of the charges, %zu blocks\n", most, plan.charges.launch.size());
+    }
     if (const uint32_t flags = down(b.acc.d, 1, stream)[0].flags) std::printf("  FAIL flags after the lists 0x%x\n", flags), listFail = 1;
     if (!s.charge.empty() && !s.of(Kind::Constraint).empty()) listFail += heldMarks(s);
     if (o.whole("foot", 0))
@@ -398,7 +469,7 @@ int run(const std::string& line)
         fail += pieces > 0;
         std::string       beside;
         Dev<Accumulators> ownAcc;
-        const int         shares = sharedRows(pairs, stream, b.st, q, mode == 0, f, dirt, own, ownAcc, [&](const std::vector<float4>& h, const Accumulators& c) {
+        const auto        judge  = [&](const std::vector<float4>& h, const Accumulators& c) {
             double most = 0;
             for (size_t i = 0; i < h.size(); ++i)
             {
@@ -415,8 +486,11 @@ int run(const std::string& line)
             const double size = 2e-7 * (ref.size + 1 + 10 * std::sqrt(ref.square));
             if (mode == 3) most = std::max({ most, std::abs(c.energy[kEnLjSr] - ref.lj) / size, std::abs(c.energy[kEnCoulSr] - ref.coulSr) / size, std::abs(c.energy[kEnCoulRecip] - ref.coulRecip) / size });
             return c.flags == a.flags ? most : 1e9;
-        }, beside, 0);
+        };
+        const int shares = sharedRows(pairs, stream, b.st, q, mode == 0, f, dirt, own, ownAcc, judge, beside, 0);
         fail += shares > 0;
+        const int halves = mode < 3 ? halfRows(pairs, stream, b.st, q, dirt, own, ownAcc, judge, beside, 0) : -1;
+        fail += halves > 0;
         const int wrong = refusedWhereWrong(pairs, stream, b.st, q, mode, 0);
         fail += wrong > 0;
         const double relative = std::sqrt(e2) / rms, largest = worst / rms;

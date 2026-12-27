@@ -157,7 +157,7 @@ struct Input
     std::vector<Param>    params;             // the other entries
     const Param&          param(int number) const { return params[std::size_t(number) - pairs.size()]; }
     double                repulsionPower = 12.0, fudgeQQ = 1.0;
-    bool                  intermolecular = false;
+    std::array<std::vector<int>, std::size_t(fCount)> between; // [ intermolecular_interactions ]: like the lists of a molecule, with the numbers that the atoms have in the whole system
 
     std::array<std::vector<std::string>, std::size_t(gKinds)> groupNames;
     std::array<std::vector<uint8_t>, std::size_t(gKinds)>     groupOf; // [atoms] or empty: all in group 0

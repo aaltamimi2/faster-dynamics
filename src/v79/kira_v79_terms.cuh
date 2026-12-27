@@ -123,15 +123,15 @@ constexpr int kTermBlock = 128;
 // Blocks 0 to blocks - 1 do the terms from bundle `from` on, those behind them the sums for the centres of the pull groups, which only read positions.
 // Pulls: the last of these goes on to the forces on the groups, see finishPull()
 template<bool Tilted, bool Virial, bool Energies, bool Pulls = false>
-__device__ __forceinline__ void termsPart(const State& st, const Step& k, const TermDev& d, const PullDev& pull, const int from, const int blocks)
+__device__ __forceinline__ void termsPart(const State& st, const Step& k, const TermDev& d, const PullDev& pull, const int from, const int blocks, const int block)
 {
-    if (int(blockIdx.x) >= blocks)
+    if (block >= blocks)
     {
-        sumOfChunk<kTermBlock, Tilted>(pull, st, k, int(blockIdx.x) - blocks);
+        sumOfChunk<kTermBlock, Tilted>(pull, st, k, block - blocks);
         if constexpr (Pulls) finishPull<kTermBlock, Tilted>(pull, st, k);
         return;
     }
-    const int         lane = int(threadIdx.x) & 31, warp = int(blockIdx.x) * (kTermBlock / 32) + (int(threadIdx.x) >> 5), warps = blocks * (kTermBlock / 32);
+    const int         lane = int(threadIdx.x) & 31, warp = block * (kTermBlock / 32) + (int(threadIdx.x) >> 5), warps = blocks * (kTermBlock / 32);
     const float3      len = edges(st.box), step = make_float3(len.x * 0x1p-32f, len.y * 0x1p-32f, len.z * 0x1p-32f);
     const Around      box  = Energies ? aroundOf(st) : Around{}; // for restraints. Without energies they get it when they need it: fewer registers. With energies ptxas 12.2 spills then (sm_90)
     TermSums          sum  = {};
@@ -159,15 +159,16 @@ __device__ __forceinline__ void termsPart(const State& st, const Step& k, const 
 template<bool Tilted, bool Virial, bool Energies, bool Pulls = false>
 __global__ void __launch_bounds__(kTermBlock) termsKernel(const State st, const Step k, const TermDev d, const PullDev pull, const int from, const int blocks)
 {
-    termsPart<Tilted, Virial, Energies, Pulls>(st, k, d, pull, from, blocks);
+    termsPart<Tilted, Virial, Energies, Pulls>(st, k, d, pull, from, blocks, int(blockIdx.x));
 }
-// With small work of other parts in the last blocks, see moreKernel in orion_v79_loop.cuh
-template<bool Tilted, bool Pulls, class More>
+// With small work of other parts in the first blocks, see moreKernel in orion_v79_loop.cuh: these pieces take longer than a block of terms, and what starts last should be short
+// Virial: the other work brings its part of the virial, too. The blocks of the terms are the same as in termsKernel, and all sums are whole numbers, so the bits are the same as with two launches
+template<bool Tilted, bool Virial, bool Pulls, class More>
 __global__ void __launch_bounds__(kTermBlock) termsAndKernel(const State st, const Step k, const TermDev d, const PullDev pull, const int from, const int blocks, const More more)
 {
-    const int b = int(blockIdx.x) - blocks - pull.nChunks;
-    if (b >= 0) more.run(b);
-    else termsPart<Tilted, false, false, Pulls>(st, k, d, pull, from, blocks);
+    const int b = int(blockIdx.x) - more.blocks();
+    if (b < 0) more.run(int(blockIdx.x));
+    else termsPart<Tilted, Virial, false, Pulls>(st, k, d, pull, from, blocks, b);
 }
 #endif // __CUDACC__
 
@@ -208,20 +209,31 @@ public:
         if (st.tilted) launchTerms<true>(q, st, k, from, blocks, ride && pullRides_);
         else launchTerms<false>(q, st, k, from, blocks, ride && pullRides_);
     }
-    // more: work of other parts for the same launch, on steps without virial and energies
+    bool nothing(const Step& k) const { return (kira::updatesThatCarry > 0 && kira::termsRide(k) ? otherTermBlocks_ : termBlocks_) + pull_.nChunks == 0; } // no launch of the terms in this step
+    // more: work of other parts for the same launch, on steps without energies. Virial: on steps with the virial, which `more` has to add to as well; not with pull forces that ride, see sharesVirial()
     static constexpr int kThreads = kira::kTermBlock;
-    template<class More>
+    bool sharesVirial() const { return !pullRides_; }
+    template<bool Virial = false, class More>
     void forces(cudaStream_t q, const State& st, const Step& k, const More& more)
     {
-        if (k.energies || k.couple.pressure) throw std::logic_error("other work in the launch of the terms on a step with the virial");
+        if (k.energies || k.couple.pressure != Virial || (Virial && !sharesVirial())) throw std::logic_error("other work in the launch of the terms on a step of another kind");
         const bool ride = kira::updatesThatCarry > 0 && kira::termsRide(k);
         const int  from = ride ? terms_.riding : 0, blocks = ride ? otherTermBlocks_ : termBlocks_, all = blocks + pull_.nChunks + more.blocks();
         if (all == 0) return; // no terms, no excluded pairs, and a direct sum has no lists
         const bool pulls = ride && pullRides_;
-        if (st.tilted && pulls) kira::termsAndKernel<true, true, More><<<all, kira::kTermBlock, 0, q>>>(st, k, terms_, pull_, from, blocks, more);
-        else if (st.tilted) kira::termsAndKernel<true, false, More><<<all, kira::kTermBlock, 0, q>>>(st, k, terms_, pull_, from, blocks, more);
-        else if (pulls) kira::termsAndKernel<false, true, More><<<all, kira::kTermBlock, 0, q>>>(st, k, terms_, pull_, from, blocks, more);
-        else kira::termsAndKernel<false, false, More><<<all, kira::kTermBlock, 0, q>>>(st, k, terms_, pull_, from, blocks, more);
+        const auto go = [&](auto* kernel) {
+            allowShared(kernel, more.shared());
+            kernel<<<all, kira::kTermBlock, more.shared(), q>>>(st, k, terms_, pull_, from, blocks, more);
+        };
+        if constexpr (Virial)
+        {
+            if (st.tilted) go(kira::termsAndKernel<true, true, false, More>);
+            else go(kira::termsAndKernel<false, true, false, More>);
+        }
+        else if (st.tilted && pulls) go(kira::termsAndKernel<true, false, true, More>);
+        else if (st.tilted) go(kira::termsAndKernel<true, false, false, More>);
+        else if (pulls) go(kira::termsAndKernel<false, false, true, More>);
+        else go(kira::termsAndKernel<false, false, false, More>);
     }
     void pull(cudaStream_t q, const State& st, const Step& k)
     {

@@ -3,7 +3,7 @@
 //   - the same mesh in FP64 (solis_mesh_reference.hpp): what the kernels do in FP32 and with integers must differ from it by rounding only
 //   - the exact sum over all waves: the error of the method, next to that of stock's usual settings (order 4, 0.12 nm, rcoulomb 1.1 nm, rtol 1e-5)
 // The virial of the reference is checked by the change of its energy when the box is strained, so the order of its elements and its signs are right.
-//   solis_mesh_test [FROM [TO]]     WRONG=1..5 plants a mistake, then the test must fail. HASH=1 prints a number that belongs to the bits of all forces.
+//   solis_mesh_test [FROM [TO]]     WRONG=1..6 plants a mistake (6: in the plans, case -1), then the test must fail. HASH=1 prints a number that belongs to the bits of all forces.
 #include "solis_mesh_reference.hpp"
 #include "solis_v79_mesh.cuh"
 
@@ -268,7 +268,7 @@ static void run(const Case& k, int number, int wrong, const Card& card)
             }
         std::sort(own.begin(), own.end());
         bool twice = std::adjacent_find(own.begin(), own.end()) != own.end(), missing = false;
-        for (double size : { 0.985, 1.0, 1.05 })
+        for (double size : { 0.985, 1.0, ewald::growthOf(plan) })
         {
             Box b = s.box;
             for (double& e : b.edge) e *= size;
@@ -285,7 +285,7 @@ static void run(const Case& k, int number, int wrong, const Card& card)
     for (int step = 0; step < 3; ++step)
     {
         Box b = s.box;
-        for (double& e : b.edge) e *= step == 1 ? 1.045 : step == 2 ? 0.99 : 1.0; // the plan has to be good for this
+        for (double& e : b.edge) e *= step == 1 ? ewald::growthOf(plan) - 0.005 : step == 2 ? 0.99 : 1.0; // the plan has to be good for this
         place(b, step);
         if (wrong == 4 && step) { Box other = b; other.edge[0] *= 1.0001; NEED(cudaMemcpy(d.d_box, other.edge.data(), 3 * sizeof(double), cudaMemcpyHostToDevice)); }
         std::vector<Vec> f1, f2, f3;
@@ -313,10 +313,12 @@ static void run(const Case& k, int number, int wrong, const Card& card)
             if (std::getenv("SHOW")) std::printf("  step %d virial %d: %.8g, FP64 %.8g, exact %.8g; energy %.9g\n", step, c, got, want, exact.virial[a][e] + (a == e ? extra : 0.0), energy);
         }
         const double energyOff = std::fabs(a2.energy[kEnCoulRecip] - energy) / std::fabs(energy);
-        // unitsKernel rounds the forces of each block to 2^-11, as the shared launch does on all other steps. Only what is beyond that counts here
-        const double grain = mesh.alone().units > 0 ? std::sqrt(mesh.alone().blocks() / 12.0) / 2048.0 / e2[2] : 0.0;
+        // unitsKernel rounds the forces of each block to 2^-11, as the shared launch does on all other steps, and the pieces of the waves round their sum. Only what is beyond that counts here
+        const double grain = plan.direct ? std::sqrt(std::max(1, mesh.alone().units > 0 ? mesh.alone().blocks() : 1) / 12.0) / 2048.0 / e2[2] : 0.0, once = plan.direct ? std::sqrt(1.0 / 12.0) / 2048.0 / e1[2] : 0.0;
         rounding = std::max(rounding, grain);
-        most[0] = std::max({ most[0], e1[0], e2[0] - 1.3 * grain }), most[1] = std::max({ most[1], e1[1], e2[1] - 6.0 * grain }), most[2] = std::max(most[2], energyOff), most[3] = std::max(most[3], off / std::max(scale, 0.1 * std::fabs(full.energy)));
+        // The rms of so many independent roundings (the forces add up to zero) exceeds its expected value by this factor once in 30,000 times. One rounding alone never exceeds sqrt(3)
+        const double byChance = std::pow(1.0 + 4.0 * std::sqrt(2.0 / (9.0 * std::max(3.0, 3.0 * double(nq) - 3.0))), 1.5);
+        most[0] = std::max({ most[0], e1[0] - std::min(byChance, std::sqrt(3.0)) * once, e2[0] - byChance * grain }), most[1] = std::max({ most[1], e1[1] - 6.0 * once, e2[1] - 6.0 * grain }), most[2] = std::max(most[2], energyOff), most[3] = std::max(most[3], off / std::max(scale, 0.1 * std::fabs(full.energy)));
         if (!verdict(a1.energy[kEnCoulRecip] == 0.0 && a1.sums.virialMesh[0] == 0.0)) std::printf("FAIL a plain step has added to the sums\n");
         if (step == 1) method = reference::difference(ideal.force, exact.force);
         if (step == 0)
@@ -374,8 +376,8 @@ static void run(const Case& k, int number, int wrong, const Card& card)
     const double few = nq < 10 || k.big > 0.0 ? 10.0 : 1.0, thin = edges.second > 10.0 * edges.first ? 3.5 : 1.0;
     const bool   ok  = most[0] < 2e-6 * few * thin && most[1] < 2e-5 * few * thin && most[2] < 1e-6 && most[3] < (nq < 10 ? 1e-5 : 1e-6) && method[0] < 1e-4 * few && away < 0.01 * few;
     verdict(ok);
-    std::printf("%s   against FP64: forces rms %.1e largest %.1e, energy %.1e, virial %.1e;  method, box +4.5 %%: %.1e, %.0e bar", ok ? "ok  " : "FAIL", most[0], most[1], most[2], most[3], method[0], away);
-    if (rounding > 0.0) std::printf(";  without %.1e for the rounding of %d blocks", rounding, mesh.alone().blocks());
+    std::printf("%s   against FP64: forces rms %.1e largest %.1e, energy %.1e, virial %.1e;  method, largest box: %.1e, %.0e bar", ok ? "ok  " : "FAIL", most[0], most[1], most[2], most[3], method[0], away);
+    if (rounding > 0.0) std::printf(";  without %.1e for the rounding of %d blocks", rounding, std::max(1, mesh.alone().units > 0 ? mesh.alone().blocks() : 1));
     if (usual[1] > 0.0) std::printf(";  total forces against the truth: ours %.1e, stock's usual %.1e (of rms %.0f)", usual[0], usual[1], usual[2]);
     std::printf("\n");
     if (!verdict(fence.untouched())) std::printf("FAIL something behind the shared memory of a block was written\n");
@@ -450,7 +452,7 @@ static void plans()
             ChargePlan p;
             try { p = planCharges(s, frame, fits, card, ewald::Wish{}); }
             catch (const NoRoom&) { ++none; continue; }
-            bool ok = p.form == Coulomb::Ewald && p.rc <= 0.4501 * height && std::fabs(p.beta * p.rc - ewald::kBetaRc) < 1e-12 && !(m <= 384 && asked);
+            bool ok = p.form == Coulomb::Ewald && p.rc <= (m <= size_t(ewald::kMostAllPairs) ? 0.48501 : 0.4501) * height && std::fabs(p.beta * p.rc - ewald::kBetaRc) < 1e-12 && !(m <= 384 && asked);
             if (p.direct)
             {
                 const auto h = ewald::boxOfWaves(p, now.tilt).heights();
@@ -458,7 +460,8 @@ static void plans()
                 ok = ok && m <= size_t(ewald::kMostDirect);
                 for (const auto& c : ewald::waveColumns(ewald::boxOfWaves(p, now.tilt), ewald::kWavesOfBeta * ewald::kGrowth * p.beta, axis)) ok = ok && std::abs(c.top) <= ewald::kMostAlong;
                 ewald::Waves w;
-                w.c.n = int(m), shared = std::max(shared, w.shared());
+                w.c.n = int(m), w.keep = ewald::roomForPieces(w, size_t(card.sharedBytes));
+                ok = ok && (!w.keep || 4 * (w.shared() + 2048) <= size_t(card.sharedBytes)), shared = std::max(shared, w.shared());
             }
             else
             {
@@ -496,8 +499,108 @@ static void plans()
         }
     }
     std::printf("%s plans for 4000 boxes: mesh %d + %d tilted, direct sum %d + %d tilted, no plan %d times; another cutoff in a box 1 %% smaller or 3 %% larger %d times; most shared memory of the direct sum %zu\n",
-                verdict(!wrong && !none && shared + 1024 <= 65536) ? "ok  " : "FAIL", count[0][0], count[0][1], count[1][0], count[1][1], none, moved, shared);
+                verdict(!wrong && !none && shared + 2048 <= 48 * 1024) ? "ok  " : "FAIL", count[0][0], count[0][1], count[1][0], count[1][1], none, moved, shared);
     std::printf("%s with GMX5X_CHARGES=bricks: the same plan %d times, another one whose cutoff fits %d times, no cutoff fits %d times\n", verdict(!wrongForced && forced[1] > 0 && forced[2] > 0) ? "ok  " : "FAIL", forced[0], forced[1], forced[2]);
+}
+
+// Boxes that breathe, shrink and grow. As long as a plan is in use, its waves have to reach as far as in FP64 and no pair may have two images within the cutoff; and it may not have many more waves
+// than a new one. The loop asks when a height has left the range from 0.98 to growthOf() of what it was when the plan was made or kept
+static void holds(bool onlyHeights) // onlyHeights: a planted mistake
+{
+    std::mt19937                           rng(80);
+    std::uniform_real_distribution<double> u(0.0, 1.0);
+    Card                                   card;
+    card.arch = 89, card.sms = 48, card.sharedBytes = 102400;
+    int kept = 0, renewed = 0, wrong = 0, sums = 0, checked = 0;
+    const auto wavesOf = [](const ChargePlan& p, const Box& box) {
+        const auto h     = ewald::boxOfWaves(p, box.tilt).heights();
+        long long  count = 0;
+        for (const auto& c : ewald::waveColumns(ewald::boxOfWaves(p, box.tilt), ewald::kWavesOfBeta * ewald::kGrowth * p.beta, h[2] <= h[0] && h[2] <= h[1] ? 2 : h[1] <= h[0] ? 1 : 0)) count += c.top < 0 ? -c.top : 2 * c.top + 1;
+        return double(count);
+    };
+    // How many waves that this box needs are not in the plan? Counted one by one, with reciprocal vectors from cross products and not with the formula of the planner
+    const auto packed = [](int x, int y, int z) { return ((x + 1024LL) << 40) + ((y + 1024LL) << 20) + (z + 1024LL); };
+    std::vector<long long> have;
+    const auto             collect = [&](const ChargePlan& p, const Tilt& tilt) {
+        const Box b = ewald::boxOfWaves(p, tilt);
+        have.clear();
+        for (const auto& c : ewald::waveColumns(b, ewald::kWavesOfBeta * ewald::kGrowth * p.beta, 2))
+            for (int k = c.top < 0 ? 1 : -c.top; k <= std::abs(c.top); ++k) have.push_back(packed(c.x, c.y, c.z + k));
+        std::sort(have.begin(), have.end());
+    };
+    const auto missing = [&](const ChargePlan& p, const Box& box) {
+        const auto   v      = box.matrix();
+        const double volume = v[0][0] * v[1][1] * v[2][2], most = ewald::kWavesOfBeta * p.beta;
+        double       r[3][3];
+        int          reach[3], lost = 0;
+        for (int d = 0; d < 3; ++d)
+        {
+            const auto &a = v[size_t(d + 1) % 3], &b = v[size_t(d + 2) % 3];
+            for (int k = 0; k < 3; ++k) r[d][k] = (a[size_t(k + 1) % 3] * b[size_t(k + 2) % 3] - a[size_t(k + 2) % 3] * b[size_t(k + 1) % 3]) / volume;
+            reach[d] = int(most * std::sqrt(v[size_t(d)][0] * v[size_t(d)][0] + v[size_t(d)][1] * v[size_t(d)][1] + v[size_t(d)][2] * v[size_t(d)][2])) + 1;
+        }
+        const auto in = [&](int x, int y, int z) { return std::binary_search(have.begin(), have.end(), packed(x, y, z)); };
+        for (int x = 0; x <= reach[0]; ++x)
+            for (int y = x ? -reach[1] : 0; y <= reach[1]; ++y)
+                for (int z = x || y ? -reach[2] : 1; z <= reach[2]; ++z)
+                {
+                    double q = 0.0;
+                    for (int k = 0; k < 3; ++k) q += std::pow(x * r[0][k] + y * r[1][k] + z * r[2][k], 2);
+                    lost += q <= most * most && !in(x, y, z) && !in(-x, -y, -z);
+                }
+        return lost;
+    };
+    int  counted = 0, short_ = 0;
+    bool stale   = true;
+    for (int i = 0; i < 300; ++i)
+    {
+        System s;
+        for (double& e : s.box.edge) e = 5.0 * std::pow(6.0, u(rng));
+        if (i % 3 == 0) s.box.tilt = { float(u(rng) - 0.5), float(u(rng) - 0.5), float(u(rng) - 0.5) };
+        const double volume = s.box.volume();
+        const size_t n = size_t(std::min(2e5, 8.0 * volume)), m = std::min(n / 4, size_t(std::pow(10.0, 3.3 * u(rng))));
+        s.el.form = Coulomb::Ewald, s.el.rc = 1.1, s.el.beta = 2.839;
+        s.x.resize(n), s.charge.assign(n, 0.0f);
+        for (size_t k = 0; k < m; ++k) s.charge[k] = 1.0f;
+        const auto fits = [&](double rc) { return ewald::partnersOf(double(m), rc + 0.25, volume) <= 300.0 && rc < 0.44 * ewald::smallestHeight(s.box); };
+        ChargePlan p = planCharges(s, Frame{ s.box, &s.x }, fits, card, ewald::Wish{});
+        sums += p.direct, stale = true;
+        Box        now  = s.box;
+        auto       from = now.heights();
+        double     drift[3];
+        for (double& d : drift) d = 0.006 * (u(rng) - 0.5);
+        for (int step = 0; step < 80; ++step)
+        {
+            for (size_t d = 0; d < 3; ++d) now.edge[d] *= 1.0 + drift[d] + 0.008 * (u(rng) - 0.5);
+            const auto h = now.heights();
+            bool       outside = false, good = true;
+            for (size_t d = 0; d < 3; ++d) outside = outside || h[d] < 0.98 * from[d] || h[d] > ewald::growthOf(p) * from[d];
+            if (!onlyHeights) outside = outside || !chargesReach(p, now);
+            if (!outside)
+            {
+                if (!p.direct) continue;
+                ++checked;
+                for (size_t d = 0; d < 3; ++d) good = good && 2.0 * p.rc < h[d];
+                if (checked % 20 == 0 || now.edge[0] > 1.028 * ewald::edgeOfClass(p.mesh[0]) || now.edge[1] > 1.028 * ewald::edgeOfClass(p.mesh[1]))
+                {
+                    if (stale) collect(p, now.tilt), stale = false;
+                    const int lost = missing(p, now);
+                    ++counted, short_ += lost > 0, good = good && lost == 0;
+                }
+            }
+            else
+            {
+                const bool       hold = chargesHold(s, Frame{ now, &s.x }, p, fits, card, ewald::Wish{});
+                const ChargePlan q    = planCharges(s, Frame{ now, &s.x }, fits, card, ewald::Wish{});
+                good = hold ? p.direct == q.direct && p.rc == q.rc && (p.direct ? wavesOf(p, now) < 1.2 * wavesOf(q, now) + 10.0 : p == q) : !(p == q);
+                hold ? ++kept : ++renewed;
+                if (!hold) p = q, stale = true;
+                from = h;
+            }
+            if (!good && ++wrong < 5) std::printf("FAIL %s plan of box %d in step %d: %s, rc %.3f, box %.3f x %.3f x %.3f\n", outside ? "new or kept" : "used", i, step, p.direct ? "direct" : "mesh", p.rc, now.edge[0], now.edge[1], now.edge[2]);
+        }
+    }
+    std::printf("%s 300 boxes that change, %d with a direct sum: %d plans kept, %d made anew; %d looks between them, all waves counted in %d of these: some are missing in %d\n", verdict(!wrong && kept > 100 && renewed > 100 && counted > 500) ? "ok  " : "FAIL", sums, kept, renewed, checked, counted, short_);
 }
 
 int main(int argc, char** argv)
@@ -515,7 +618,7 @@ int main(int argc, char** argv)
     card.arch = prop.major * 10 + prop.minor, card.sms = prop.multiProcessorCount, card.sharedBytes = int(prop.sharedMemPerBlockOptin), card.memory = prop.totalGlobalMem;
     std::printf("%s, %d bytes of shared memory per block\n", prop.name, card.sharedBytes);
     const auto start = std::chrono::steady_clock::now();
-    if (from < 0) plans();
+    if (from < 0) plans(), holds(wrong == 6);
     for (int i = 0; i < int(sizeof(kCases) / sizeof(kCases[0])); ++i)
         if (from <= i && i <= to) run(kCases[i], i, wrong, card);
     std::printf("%s, %.0f s", bad ? "PROBLEMS" : "all good", std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count());

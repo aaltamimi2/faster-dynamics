@@ -446,6 +446,36 @@ struct RowQueue // `Ahead` rows held ahead, one where registers are scarce; with
         }
     }
 };
+// The same for one of `of` blocks that share a brick, see Division: the header, then every `of`-th row from row `my` on. run() still counts all rows of the group.
+template<int Ahead>
+struct RowSteps
+{
+    const uint2* p;
+    uint2        q0, q1;
+    int          of, skip; // skip: rows until the next one of this block
+    __device__ __forceinline__ void open(const uint32_t* w, int lane, int my, int blocks)
+    {
+        p  = reinterpret_cast<const uint2*>(w) + lane, of = blocks, skip = my;
+        q0 = __ldg(p);
+        p += 32 * (1 + my);
+        if constexpr (Ahead == 2) q1 = __ldg(p), p += 32 * of;
+    }
+    __device__ __forceinline__ uint2 pop()
+    {
+        const uint2 w = q0;
+        if constexpr (Ahead == 2) q0 = q1, q1 = __ldg(p);
+        else q0 = __ldg(p);
+        p += 32 * of;
+        return w;
+    }
+    template<typename F>
+    __device__ __forceinline__ void run(int n, F&& unit)
+    {
+#pragma unroll 1
+        for (; skip < n; skip += of) unit(pop());
+        skip -= n;
+    }
+};
 // Adds eight quantities, summed over the warp, to part[0..7]: the set of quantities is halved together with the lanes (9 shuffles, not 40).
 __device__ __forceinline__ void addWarpSums(float (&c)[8], float scale, int lane, float* part)
 {
@@ -494,9 +524,37 @@ __device__ __forceinline__ void addBlockSums(const Args& k, const float* part, i
     else addExactly(k.energy + static_cast<int>(kEnCoulSr), 0.5 * z), addExactly(k.energy + static_cast<int>(kEnCoulRecip), -0.5 * z);
 }
 
-template<int M, int K, int T, bool Beside = false>
-__device__ __forceinline__ void pairBlock(const Args& k, const int b) // b: the brick. Beside: another part of the launch adds forces to the same beads
+// Fewer charges than about 64 for every multiprocessor: bricks with less of them have half empty tiles, and fewer bricks leave multiprocessors without work. So several blocks
+// of the launch share a brick, each takes a part of the rows of every group. The bricks are in the order of their work, and none has more blocks than one in front of it:
+// so a number for each round of blocks is enough. (V100, 1,700 to 2,400 charges with a mesh: half the time.)
+struct Division
 {
+    static constexpr int kMost = lists::kMostBlocks; // of a brick: each of them rounds the forces that it adds
+    unsigned long long   more  = 0;                  // so many bricks have more than 1, 2 .. 7 blocks, 8 bits each: an array would be copied, or read by a chain of comparisons
+    static_assert(kMost == 8, "seven numbers and a zero");
+
+    struct Share
+    {
+        int brick, one, of; // block number `one` of `of` for that brick
+    };
+    __device__ __forceinline__ Share share(int block, int nBricks) const
+    {
+        Share              s{ block, 0, 1 };
+        unsigned long long rest = more;
+#pragma unroll 1
+        for (; s.brick >= nBricks; ++s.one) s.brick -= nBricks, nBricks = static_cast<int>(rest) & 255, rest >>= 8;
+        s.of = s.one + 1;
+#pragma unroll 1
+        for (; s.brick < (static_cast<int>(rest) & 255); ++s.of) rest >>= 8;
+        return s;
+    }
+};
+
+// b: the brick. Beside: another part of the launch adds forces to the same beads. Divided: `of` blocks share the brick, this is number `one`
+template<int M, int K, int T, bool Beside = false, bool Divided = false>
+__device__ __forceinline__ void pairBlock(const Args& k, const int b, const int one = 0, const int of = 1)
+{
+    static_assert(charged(K) || !Divided, "the first force on a bead is written, not added");
     constexpr int kShares = kThreads / T, kAhead = 2 * kShares; // so many warps of the lists for a warp of the block; halo beads per thread that are requested at once
     const int     tid = threadIdx.x, lane = tid & 31, warp = tid >> 5, table = charged(K) ? 0 : tableOf(k.nTypes), nLj = table * table;
     // First level: everything that needs no other load.
@@ -532,8 +590,15 @@ __device__ __forceinline__ void pairBlock(const Args& k, const int b) // b: the 
         const int s = tid + u * T, me = s < bd.y ? (charged(K) ? __ldg(k.own + bd.x + s) : bd.x + s) : -1;
         mine[u] = me >= 0 ? __ldg(k.p + me) : make_uint4(0u, 0u, 0u, 0u), myCharge[u] = chargeOf(me);
     }
-    RowQueue<kShares == 1 && (M != Force || wide(K)) ? 1 : 2> rows;
-    rows.open(k.words + m.x, lane);
+    constexpr int kQueue = kShares == 1 && (M != Force || wide(K)) ? 1 : 2;
+    // The first parts of a group can be a row longer, so in every second one the blocks take them from behind. The last part does the near partners.
+    const int my = warp & 1 ? of - 1 - one : one;
+    std::conditional_t<Divided, RowSteps<kQueue>, RowQueue<kQueue>> rows;
+    const auto openRows = [&](int word) __attribute__((always_inline)) {
+        if constexpr (Divided) rows.open(k.words + word, lane, my, of);
+        else rows.open(k.words + word, lane);
+    };
+    openRows(m.x);
     uint4 ext[kAhead];
     float extCharge[kAhead];
 #pragma unroll
@@ -550,7 +615,8 @@ __device__ __forceinline__ void pairBlock(const Args& k, const int b) // b: the 
 #pragma unroll
     for (int u = 0; u < kShares; ++u)
         if (tid + u * T < nLj) slj[tid + u * T] = ljv[u];
-    if (tid == 0) forceMem[k.slotStride + k.rawStride] = make_float4(lx * 0x1p-32f, ly * 0x1p-32f, lz * 0x1p-32f, 0.0f);
+    if constexpr (!Divided) // the near rows of the beads need it
+        if (tid == 0) forceMem[k.slotStride + k.rawStride] = make_float4(lx * 0x1p-32f, ly * 0x1p-32f, lz * 0x1p-32f, 0.0f);
 #pragma unroll
     for (int u = 0; u < kShares; ++u)
     {
@@ -584,14 +650,25 @@ __device__ __forceinline__ void pairBlock(const Args& k, const int b) // b: the 
     for (int share = 0; share < kShares; ++share)
     {
         const int own = warp + share * T / 32; // warp of the lists
-        if (share > 0) cp += T / 8, m = __ldg(reinterpret_cast<const int4*>(cp)), rows.open(k.words + m.x, lane);
+        if (share > 0) cp += T / 8, m = __ldg(reinterpret_cast<const int4*>(cp)), openRows(m.x);
 #pragma unroll 1
         for (int turn = 0, g = m.y; g != 0; ++turn)
         {
             // Code of the next group: early, or late where the register is needed for the sums.
             const auto     next = [&]() __attribute__((always_inline)) { return turn < 2 ? __ldg(cp + 2 + turn) : 0; };
-            const int      gn   = tensor(M) ? 0 : next();
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 900
+            constexpr bool kLate = tensor(M) || Beside; // with other work in the same kernel sm_90 would put two registers into memory
+#else
+            constexpr bool kLate = tensor(M);
+#endif
+            const int      gn   = kLate ? 0 : next();
             const bool     pure = !charged(K) && (g & (1 << 16)) != 0;
+            if constexpr (Divided)
+                if (turn > 0) // the second group: its rows begin behind all those of the first one
+                {
+                    const int was = __ldg(cp + 1);
+                    openRows(__ldg(cp) + 64 * (1 + (was & 255) + ((was >> 8) & 255)));
+                }
             const uint2    h    = rows.pop();
             const uint32_t i1 = lo16(h.x), i2 = hi16(h.x), n01 = h.y;
             const float4   ra = relAt(i1), rb = relAt(i2);
@@ -609,7 +686,7 @@ __device__ __forceinline__ void pairBlock(const Args& k, const int b) // b: the 
                     if (k.tilted) nearRow<M, K, P, true>(k, i1, i2, n01, ownEnd, A.w, B.w, slj, fa, fb, q);
                     else nearRow<M, K, P, false>(k, i1, i2, n01, ownEnd, A.w, B.w, slj, fa, fb, q);
                 }
-                else // forces between charges are small and smooth where LJ allows them to be: no need for raw coordinates
+                else if (!Divided || my == of - 1) // forces between charges are small and smooth where LJ allows them to be: no need for raw coordinates
                 {
                     const float4 r0 = relAt(lo16(n01)), r1 = relAt(hi16(n01));
                     pairRel<M, K, false, false>(k, A, r0, slj, fa, q), pairRel<M, K, false, false>(k, B, r0, slj, fb, q);
@@ -628,16 +705,17 @@ __device__ __forceinline__ void pairBlock(const Args& k, const int b) // b: the 
             {
                 fx = onGrid(__fmul_rn(fx, s)), fy = onGrid(__fmul_rn(fy, s)), fz = onGrid(__fmul_rn(fz, s)); // others will add with atomics
                 const int at = bd.x + static_cast<int>(i1 >> 4);
-                if constexpr (charged(K)) // every charge is in one brick, so nobody else writes here
+                if constexpr (charged(K)) // every charge is in one brick: if that is not divided, nobody else writes here
                 {
                     float4* to = k.f + __ldg(k.own + at);
-                    if constexpr (Beside) atomicAdd(&to->x, fx), atomicAdd(&to->y, fy), atomicAdd(&to->z, fz);
+                    if constexpr (Beside || Divided) atomicAdd(&to->x, fx), atomicAdd(&to->y, fy), atomicAdd(&to->z, fz);
                     else
                     {
                         const float4 was = *to;
                         *to = make_float4(was.x + fx, was.y + fy, was.z + fz, was.w);
                     }
                 }
+                else if constexpr (Beside) atomicAdd(&k.f[at].x, fx), atomicAdd(&k.f[at].y, fy), atomicAdd(&k.f[at].z, fz);
                 else k.f[at] = make_float4(fx, fy, fz, 0.0f);
                 if constexpr (M == Force) check += fx + fy + fz;
             }
@@ -655,7 +733,7 @@ __device__ __forceinline__ void pairBlock(const Args& k, const int b) // b: the 
                 float c[8] = { q.v[0], q.v[1], q.v[2], q.v[3], q.v[4], q.v[5], q.e, q.own };
                 addWarpSums(c, s, lane, part + 8 * own);
             }
-            g = tensor(M) ? next() : gn;
+            g = kLate ? next() : gn;
         }
     }
     if constexpr (M == Force)
@@ -685,6 +763,30 @@ __global__ void __launch_bounds__(kThreads, 1) pairGuestKernel(const Args k, con
     const int b = guest.place();
     if (b >= 0) pairBlock<Force, K, kThreads, true>(k, b);
 }
+// The forces of the beads on steps without virial and energies, with other work in the first blocks, whose results somebody waits for: the sums for PLUMED. place() as for a guest. That work
+// leaves the forces alone, so this kernel may overwrite them as pairKernel does.
+template<int K, class Front>
+__global__ void __launch_bounds__(kThreads, 1) pairBehindKernel(const Args k, const Front front)
+{
+    static_assert(threadsOf(Force, K) == kThreads, "the work in front counts on blocks of this size");
+    const int b = front.place();
+    if (b >= 0) pairBlock<Force, K, kThreads>(k, b);
+}
+// The same for charges whose bricks are divided. With a guest also for plans in which every brick has one block.
+template<int M, int K, int T = threadsOf(M, K)>
+__global__ void __launch_bounds__(T, 1) dividedKernel(const Args k, const Division d)
+{
+    const Division::Share s = d.share(static_cast<int>(blockIdx.x), k.nBricks);
+    pairBlock<M, K, T, false, true>(k, s.brick, s.one, s.of);
+}
+template<int K, class Guest>
+__global__ void __launch_bounds__(kThreads, 1) dividedGuestKernel(const Args k, const Division d, const Guest guest)
+{
+    const int block = guest.place();
+    if (block < 0) return;
+    const Division::Share s = d.share(block, k.nBricks);
+    pairBlock<Force, K, kThreads, true, true>(k, s.brick, s.one, s.of);
+}
 using KernelPtr = void (*)(const Args);
 template<int K>
 inline KernelPtr kernelOf(int mode)
@@ -704,6 +806,13 @@ inline KernelPtr kernelFor(int kind, int mode)
         default: return kernelOf<Ewald>(mode);
     }
 }
+using DividedPtr = void (*)(const Args, const Division);
+inline DividedPtr dividedFor(int kind, int mode)
+{
+    static const DividedPtr table[2][kModes] = { { dividedKernel<Force, Field>, dividedKernel<Planar, Field>, dividedKernel<Virial, Field>, dividedKernel<Energy, Field> },
+                                                 { dividedKernel<Force, Ewald>, dividedKernel<Planar, Ewald>, dividedKernel<Virial, Ewald>, dividedKernel<Energy, Ewald> } };
+    return table[kind == Ewald][mode];
+}
 
 // All pairs of up to a few thousand points without lists: boxes too narrow for bricks with a cutoff around them, and few charges in any box. A block has 32 points,
 // one per lane; each of its 32 warps takes a range of the partners. Nothing here can run full. The box has to be twice as wide as the cutoff. With a reaction field the sum
@@ -717,6 +826,14 @@ struct DirectArgs
     int             n;
     int             split = 1; // Ewald: so many blocks share a row, each has kRanges shorter ranges of the partners and rounds their sum
 };
+struct DividedArgs // lists of charges, whose bricks can have several blocks
+{
+    Args     k;
+    Division d;
+};
+inline Args& argsOf(Args& a) { return a; }
+inline Args& argsOf(DirectArgs& d) { return d.of; }
+inline Args& argsOf(DividedArgs& d) { return d.k; }
 template<int K>
 struct DirectPoint // point i = 32 row + lane
 {
@@ -805,6 +922,12 @@ template<int M, int K>
 __global__ void __launch_bounds__(kThreads, 1) directKernel(const DirectArgs d)
 {
     directBlock<M, K>(d, blockIdx.x);
+}
+template<int K, class Front>
+__global__ void __launch_bounds__(kThreads, 1) directBehindKernel(const DirectArgs d, const Front front) // see pairBehindKernel
+{
+    const int b = front.place();
+    if (b >= 0) directBlock<Force, K>(d, b);
 }
 template<int K, class Guest>
 __global__ void __launch_bounds__(kThreads, 1) directGuestKernel(const DirectArgs d, const Guest guest)
@@ -930,7 +1053,8 @@ struct ExcludedWork // small work for the launch of the bonded terms, see moreKe
     ExcludedArgs k{};
     int          n = 0;
 
-    __host__ __device__ int blocks() const { return n; }
+    __host__ __device__ int         blocks() const { return n; }
+    __host__ __device__ std::size_t shared() const { return 0; }
     __device__ __forceinline__ void run(int b) const { excludedPart<Force, Ewald>(k, b * static_cast<int>(blockDim.x) + static_cast<int>(threadIdx.x)); }
 };
 // Charges without a mesh: the forces of the excluded pairs and, if there are few charges, of all others as small work for the launch of the bonded terms, on steps
@@ -943,7 +1067,8 @@ struct ChargeWork
     ExcludedArgs x{};
     int          perRow = 1, all = 0, excluded = 0; // pieces for a row of 32 charges: 1, 2, 4 or 8; for all rows, 0 if the charges have lists; for the excluded pairs
 
-    __host__ __device__ int blocks() const { return all + excluded; }
+    __host__ __device__ int         blocks() const { return all + excluded; }
+    __host__ __device__ std::size_t shared() const { return 0; }
     __device__ __forceinline__ void run(int piece) const { run(piece, static_cast<int>(threadIdx.x)); } // in a block of kPiece threads
     __device__ __forceinline__ void run(const int piece, const int thread) const
     {
@@ -965,6 +1090,47 @@ struct ChargeWork
         if (!(fabsf(r.x + r.y + r.z) < 3.0e38f)) atomicOr(d.of.flags, static_cast<uint32_t>(kNonFinite));
     }
 };
+// All pair forces in one launch, on steps without virial and energies: behind the blocks of a guest those of the beads, which take the longest, then those of the charges.
+// Everybody adds with atomics, so f holds forces of this step or zeros (State::clear). Args: from lists, DirectArgs: all pairs.
+struct FieldGuest // charges without a mesh: their excluded pairs, a few short blocks
+{
+    ExcludedArgs k{};
+    int          n = 0, others = 0; // blocks: these, and those of the pairs, which come first
+
+    __host__ __device__ int         blocks() const { return n; }
+    __host__ __device__ std::size_t shared() const { return 0; }
+    __device__ __forceinline__ int  place() const
+    {
+        const int b = static_cast<int>(blockIdx.x);
+        if (b < others) return b;
+        excludedPart<Force, Field>(k, (b - others) * kThreads + static_cast<int>(threadIdx.x));
+        return -1;
+    }
+};
+template<int K>
+__device__ __forceinline__ void besideBlock(const Args& k, int b)
+{
+    pairBlock<Force, K, kThreads, true>(k, b);
+}
+template<int K>
+__device__ __forceinline__ void besideBlock(const DividedArgs& a, int b)
+{
+    const Division::Share s = a.d.share(b, a.k.nBricks);
+    pairBlock<Force, K, kThreads, true, true>(a.k, s.brick, s.one, s.of);
+}
+template<int K>
+__device__ __forceinline__ void besideBlock(const DirectArgs& d, int b)
+{
+    directBlock<Force, K, true>(d, b);
+}
+template<int K, int KQ, class Beads, class Charges, class Guest>
+__global__ void __launch_bounds__(kThreads, 1) togetherKernel(const Beads beads, const Charges charges, const int nBeads, const Guest guest)
+{
+    const int b = guest.place();
+    if (b < 0) return;
+    if (b < nBeads) besideBlock<K>(beads, b);
+    else besideBlock<KQ>(charges, b - nBeads);
+}
 using ExcludedPtr = void (*)(const ExcludedArgs);
 inline ExcludedPtr excludedFor(int kind, int mode)
 {

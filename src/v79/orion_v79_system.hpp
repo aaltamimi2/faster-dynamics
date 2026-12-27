@@ -45,8 +45,9 @@ constexpr int kMaxTermBeads  = 5;
 // This input can't run here, whatever the card. The program stops before it has written anything. code: one word for scripts, never changed later.
 struct Refusal : std::runtime_error
 {
-    Refusal(std::string c, const std::string& why) : std::runtime_error(c + ": " + why), code(std::move(c)) {}
+    Refusal(std::string c, const std::string& why, bool stock = false) : std::runtime_error(c + ": " + why), code(std::move(c)), stockToo(stock) {}
     std::string code;
+    bool        stockToo; // GROMACS itself can't run it either
 };
 // The run can't go on: the physics has failed (flags: see Flag in orion_v79_state.cuh), or a buffer stays full with any plan. The files are good up to there.
 struct Stop : std::runtime_error
@@ -355,6 +356,14 @@ struct Card
     int         sharedBytes = 0;     // for one block, static and dynamic together, as the driver reports it: 65,536 on sm_75, 98,304 on sm_70, more elsewhere
     std::size_t memory = 0;          // free bytes at the start
 };
+// Is a direct sum faster in pieces, with the bonded terms beside them, than in one launch with all pair forces and the terms in the update? It is in every box that was measured (1,396 to 23,356 beads on an RTX 4080,
+// A100, A4500 and V100, us per step), but on an H100 a launch costs more than the work of a small box: 1,396 beads +1.5, 9,839 beads -4.9 (2026-12-27). Between these two nothing is measured, 3,000 is an estimate.
+// Where one launch isn't possible, see Loop::canGather(), the pieces run in any case, and then the terms belong beside them (KIRA): tilted boxes, a force switch, and more types than the table in shared memory has room for.
+constexpr std::size_t kFewForPieces = 3000;
+inline bool piecesPay(const System& s, const Card& card)
+{
+    return card.arch != 90 || std::size_t(s.size()) >= kFewForPieces || s.box.tilted() || s.lj.form == Vdw::ForceSwitch || s.lj.nTypes > 32;
+}
 // Factors by which a plan multiplies what it has counted or estimated. All are 1 at the start and after every checkpoint. The loop raises one when the
 // buffer that it stands for was full.
 struct Room

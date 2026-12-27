@@ -34,10 +34,15 @@ struct Parts
     {
         return v79::planCharges(s, f, [&](double rc) { return rc < below && chargesFit(s, f, rc); }, card);
     }
+    // May a run go on with this plan when the box has left its range? And how much may the box grow until that is asked?
+    static bool   chargesHold(const System& s, const Frame& f, const ChargePlan& p, const Card& card) { return v79::chargesHold(s, f, p, [&](double rc) { return chargesFit(s, f, rc); }, card); }
+    static double growthOf(const ChargePlan& p) { return ewald::growthOf(p); }
+    static bool   chargesReach(const ChargePlan& p, const Box& box) { return v79::chargesReach(p, box); } // far enough in this box?
     static int                   partners(const System& s, const Frame& f, double radius, bool charges) { return partnersWithin(s, f, radius, charges); }
     static std::array<double, 2> radii(const PairPlan& p) { return { double(p.radius), double(p.chargeRadius) }; } // of the lists of beads and charges
     static std::vector<Limit>    asks(const System& s, const Frame& f, const PairPlan& old, bool charges) { return asksOf(s, f, old, charges); }
     static PairPlan planPairs(const System& s, const Frame& f, const ChargePlan& c, const Card& card, const Room& room) { return v79::planPairs(s, f, c, card, room); }
+    static bool     planHolds(const System& s, const Frame& f, const PairPlan& p, const Card& card, const Room& room) { return v79::planHolds(s, f, p, card, room); }
 
     // for the importer
     static void sortTypes(System& s) { v79::sortTypes(s); }

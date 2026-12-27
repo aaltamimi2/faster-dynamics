@@ -1,0 +1,16 @@
+# Few charges with Ewald's sum: each pair once (HalfWork), 1 to about 60 rows of 32 charges, even and odd numbers of rows, exclusions, tilted boxes. See cases_pairs.txt
+h015      n=1500 types=8 charged=0.01 ions=1 coulomb=ewald planrc=2.5 ask=all
+h033      n=1500 types=8 charged=0.022 ions=1 coulomb=ewald planrc=2.5 ask=all
+h064      n=1500 types=8 charged=0.0427 ions=1 coulomb=ewald planrc=2.5 ask=all
+h096      n=1500 types=8 charged=0.064 ions=1 coulomb=ewald planrc=2.5 ask=all
+h128      n=1500 types=8 charged=0.0853 ions=1 coulomb=ewald planrc=2.5 ask=all
+h160      n=1500 types=8 charged=0.105 ions=1 coulomb=ewald planrc=2.5 ask=all
+h250      n=1500 types=8 solute=0.8 chain=12 excl=3 charged=0.21 coulomb=ewald planrc=2.6 ask=all
+h330      n=1500 types=8 solute=0.8 chain=40 excl=9 charged=0.28 coulomb=ewald planrc=2.6 ask=all sms=80 arch=70 shared=96256
+h640      n=3000 types=8 solute=0.5 chain=20 excl=2 charged=0.213 ions=1 coulomb=ewald planrc=3.2 ask=all sms=48
+h700      n=3000 types=8 solute=0.8 chain=40 excl=9 charged=0.29 coulomb=ewald planrc=3.2 ask=all sms=132 arch=90
+h900      n=3000 types=8 charged=0.3 ions=1 coulomb=ewald planrc=3.3 ask=all sms=48
+h1280     n=3000 types=8 charged=0.4267 ions=1 coulomb=ewald planrc=3.3 ask=all sms=48
+h2000     n=3000 types=8 charged=0.66 ions=1 coulomb=ewald planrc=3.3 ask=all sms=48
+htilt     n=2500 types=8 solute=0.6 chain=20 excl=3 charged=0.12 ions=1 coulomb=ewald planrc=2.4 shape=1,1,0.70710678 tilt=0,0.5,0.5 ask=all sms=48
+hocta     n=2500 types=8 solute=0.6 chain=20 excl=3 charged=0.25 ions=1 coulomb=ewald planrc=2.4 shape=1,0.94280904,0.81649658 tilt=0.33333334,-0.33333334,0.5 ask=all sms=48

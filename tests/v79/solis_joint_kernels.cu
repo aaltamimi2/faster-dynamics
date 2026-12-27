@@ -5,10 +5,10 @@ using namespace gmx5x::v79;
 namespace lab
 {
 #ifndef ONLY_DIRECT
-extern void (*const listed[])(const nb::Args, const ewald::MeshPhases<false>);
-extern void (*const listedTilted[])(const nb::Args, const ewald::MeshPhases<true>);
-void (*const listed[])(const nb::Args, const ewald::MeshPhases<false>)      = { nb::pairGuestKernel<nb::Ewald, ewald::MeshPhases<false>> };
-void (*const listedTilted[])(const nb::Args, const ewald::MeshPhases<true>) = { nb::pairGuestKernel<nb::Ewald, ewald::MeshPhases<true>> };
+extern void (*const listed[])(const nb::Args, const nb::Division, const ewald::MeshPhases<false>);
+extern void (*const listedTilted[])(const nb::Args, const nb::Division, const ewald::MeshPhases<true>);
+void (*const listed[])(const nb::Args, const nb::Division, const ewald::MeshPhases<false>)      = { nb::dividedGuestKernel<nb::Ewald, ewald::MeshPhases<false>> };
+void (*const listedTilted[])(const nb::Args, const nb::Division, const ewald::MeshPhases<true>) = { nb::dividedGuestKernel<nb::Ewald, ewald::MeshPhases<true>> };
 #endif
 #ifndef ONLY_LISTED
 extern void (*const all[])(const nb::DirectArgs, const ewald::MeshPhases<false>);

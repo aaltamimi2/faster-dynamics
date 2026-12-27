@@ -153,9 +153,10 @@ std::string Engine::summary() const
     const Loop<Used>&  l     = *impl_->loop;
     const std::size_t  nodes = l.longestChain();
     const Accumulators a     = l.counters();
-    return "searches=" + std::to_string(l.searches()) + " new_plans=" + std::to_string(l.newPlans()) + " new_boxes=" + std::to_string(l.newBoxes()) + " graphs=" + std::to_string(l.graphCount()) + " graph_nodes=" + std::to_string(nodes)
+    return "searches=" + std::to_string(l.searches()) + " new_plans=" + std::to_string(l.newPlans()) + " new_boxes=" + std::to_string(l.newBoxes()) + " kept_plans=" + std::to_string(l.keptPlans()) + " graphs=" + std::to_string(l.graphCount()) + " graph_nodes=" + std::to_string(nodes)
            + " graph_edges=" + std::to_string(nodes ? nodes - 1 : 0) + " all_serial=1 fallbacks=0 card_faults=" + std::to_string(l.cardFaults()) + " card_MB=" + std::to_string(l.bytes() >> 20) + " constraint_warnings=" + std::to_string(a.constraintWarnings)
-           + (l.provenSteps() ? " twice=" + std::to_string(l.provenSteps()) : std::string());
+           + (l.provenSteps() ? " twice=" + std::to_string(l.provenSteps()) : std::string())
+           + (l.turns().got() ? " turns=" + std::to_string(l.turns().got()) + " turns_waited_s=" + std::to_string(l.turns().waited()) : std::string());
 }
 uint32_t Engine::warnings() const { return impl_->loop->counters().flags & uint32_t(kFlagsWarn); }
 

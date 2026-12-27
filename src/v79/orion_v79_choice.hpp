@@ -33,6 +33,10 @@ inline bool fewAndNotWhole(double degrees)
     return degrees > 0.0 && others < 2.0f + 0.0001f && std::fabs(others - std::rint(others)) > 0.0001f;
 }
 
+// An all-atom input: light particles, hydrogens among them, and most of them with a charge. 28 such inputs have 75 to 100 % charged particles of 4.5 to 6.5 u on average, 68 coarse-grained
+// ones 0 to 21 % (one melt of ions: 96 %) of 37 to 72 u. mass: of all particles together
+inline bool looksAllAtom(double particles, double charged, double mass) { return particles > 0.0 && 2.0 * charged >= particles && mass < 20.0 * particles; }
+
 struct ClassicPlan // what V78 would do with the run
 {
     std::array<double, 3> box{};      // now, nm

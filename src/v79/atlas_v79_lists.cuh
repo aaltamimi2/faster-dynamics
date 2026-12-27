@@ -576,11 +576,13 @@ constexpr int   kMostSlots  = 4032; // chunks have numbers of 8 bits
 constexpr int   kQueueRows  = 80;   // rows of a tile's queue
 constexpr int   kFullQueue  = kQueueRows - 3; // no more hits are stored from here on
 constexpr int   kTestRows   = 64;   // rows that the result words can hold
-constexpr int   kSpareRows  = 4;    // behind the list words of the last group: the force kernel loads two rows ahead
+constexpr int   kMostBlocks = 8;    // of the force kernel that may share a brick
+constexpr int   kSpareRows  = 2 * kMostBlocks + 4; // behind the list words of the last group: the force kernel loads two rows ahead, and with a shared brick each block loads its own two
 constexpr int   kPool       = 16;   // per atom: partners passed between the lanes of its cluster
 constexpr int   kMostExclusive = 80; // rows of exclusive partners
 constexpr int   kHaloTiles  = 400;
 constexpr int   kHaloTurns  = 3072; // entries of the halo list that most bricks do with: three turns for the threads of the force kernel
+constexpr int   kShortHalo  = 2048; // in smaller boxes two turns do. The force kernel asks for these at once and has to wait for a third one: 0.1 to 0.9 us (V100)
 // A warp of the force kernel works off one or two groups. Where few warps have work the longest chain of rows decides, so up to so many groups of a brick have a warp each.
 // More of them go in pairs: a few warps with two would keep the others waiting. That cost up to 10 % of the kernel at 33 to 41 groups (RTX 4000 SFF Ada and V100).
 constexpr int   kAlone      = 24;
@@ -589,11 +591,11 @@ constexpr int   kNearLeaves = 1024;
 constexpr float kOut        = 100.0f; // where empty slots are, in list units
 
 // What a brick needs. For the third pass of the prune: slots, raw records and halo tiles. For the first two passes the slots, or more if the raw records or the
-// halo list have less room; too many tiles count as one slot too many. rows: of the longest group. groups: tiles and the parts of tiles that had to be split;
+// halo list have less room; too many tiles count as one slot too many. halo: entries of the halo list in the first pass. rows: of the longest group. groups: tiles and the parts of tiles that had to be split;
 // splits: how many of them there are beyond one for each tile. Without splits a brick never has more than its 64 groups.
 struct Need
 {
-    int   slots, raw, tiles, early[2], rows, groups, splits;
+    int   slots, raw, tiles, early[2], halo, rows, groups, splits;
     float wide[3]; // half the width of the brick across the faces of the box, in fractions of their distance
 };
 
@@ -625,10 +627,10 @@ struct Rows
     uint4*          center;
     int*            haloIdx;  // [nBrick * haloStride]
     int4*           meta;     // [nBrick * 32]
-    uint32_t*       words;    // [(nBrick * 64 * groupRows + kSpareRows) * 64]
+    uint32_t*       words;    // [(nBrick * 64 * groupRows + kSpareRows) * 64]; null in trials: the rows are counted and not written
     Report          say;
     float           spare;    // so much narrower than the frame allows does a brick have to be, in list units: 0 but in trials
-    int             first;    // first pass of the prune, 0 or 1
+    int             first;    // first pass of the prune: -1, 0 or 1
     Need*           need;     // [nBrick] trials: what the bricks need; null in a run
     long long*      clk;      // phase cycles summed over warps (only with ATLAS_CLK)
 };
@@ -1090,7 +1092,7 @@ __device__ __forceinline__ int emitRows(const Rows& k, const Tile& t, uint32_t a
     }
     before = __funnelshift_l(before, before, rot), all = __funnelshift_l(all, all, rot);
     const int  rows = 1 + nS + nX;
-    const bool room = rows <= k.groupRows && nX <= kMostExclusive;
+    const bool room = rows <= k.groupRows && nX <= kMostExclusive, write = room && k.words;
     if (!room) fail |= kFailList;
     most_ = max(most_, rows);
     if (lane == 0)
@@ -1105,13 +1107,13 @@ __device__ __forceinline__ int emitRows(const Rows& k, const Tile& t, uint32_t a
 
     const uint32_t absent = static_cast<uint32_t>(pad + 1);
     const uint32_t hF = noF ? absent : static_cast<uint32_t>(t.i0 + dF), hG = noG ? absent : static_cast<uint32_t>(t.i0 + dG);
-    if (room) *out = make_uint2((hF | (hG << 16)) << 4, nr[0] | (nr[1] << 16));
+    if (write) *out = make_uint2((hF | (hG << 16)) << 4, nr[0] | (nr[1] << 16));
     out += 32;
 #pragma unroll 1
     for (int r = 0; r < nS; ++r)
     {
         const uint32_t e0 = popEntry(S[0], S[2], col[0]), e1 = popEntry(S[1], S[3], col[1]), e2 = popEntry(S[0], S[2], col[0]), e3 = popEntry(S[1], S[3], col[1]);
-        if (room) *out = make_uint2(e0 | (e1 << 16), e2 | (e3 << 16));
+        if (write) *out = make_uint2(e0 | (e1 << 16), e2 | (e3 << 16));
         out += 32;
     }
 #pragma unroll
@@ -1147,7 +1149,7 @@ __device__ __forceinline__ int emitRows(const Rows& k, const Tile& t, uint32_t a
     for (int r = 0; r < nX; ++r)
     {
         const uint32_t e0 = nextOf(F0), e1 = nextOf(G1), e2 = nextOf(F1), e3 = nextOf(G0);
-        if (room) *out = make_uint2(e0 | (e1 << 16), e2 | (e3 << 16));
+        if (write) *out = make_uint2(e0 | (e1 << 16), e2 | (e3 << 16));
         out += 32;
     }
     __syncwarp();
@@ -1301,14 +1303,15 @@ __global__ void __launch_bounds__(T) brickRowsKernel(const Rows k)
     // A halo that does not fit, or has too many tiles, is taken once more, then close to the eight leaf boxes instead of the brick's box: an atom
     // that has moved far widens one leaf, not a side of the brick. That halo is 3 to 10 % smaller, but takes longer to find. If it does not fit either,
     // the third pass takes only atoms that are near an own atom, the fewest that the rows can do with, and only their tiles. It may use the whole halo list.
-    // That takes a good part of a millisecond and is rare. Trials take all three passes. If the first one mostly does not fit, a run starts with the second.
+    // That takes a good part of a millisecond and is rare. Trials take all three passes. If the first one mostly does not fit, a run starts with the second. Where nearly
+    // all halos are short it starts with pass -1, which is the first one with less room in the halo list.
     int*         hOut = k.haloIdx + static_cast<size_t>(b) * k.haloStride;
     int          nTl, pad, low, top; // pad = first slot behind the shell; far atoms: [low, top)
 #pragma unroll 1
     for (int pass = k.need ? 0 : k.first;; ++pass)
     {
         const bool tight = pass > 0;
-        top              = min(k.slotStride, ((pass < 2 ? min(k.haloStride, kHaloTurns) : k.haloStride) + nOwn) & ~15);
+        top              = min(k.slotStride, (min(k.haloStride, pass < 0 ? kShortHalo : pass < 2 ? kHaloTurns : kMostSlots) + nOwn) & ~15);
         // ---- Their tiles near the box; own atoms and own tile boxes come with the same round trip.
         nTl = 0;
         {
@@ -1413,6 +1416,7 @@ __global__ void __launch_bounds__(T) brickRowsKernel(const Rows k)
         if (tid == 0) ATLAS_NOTE(kSeenTiles, nTl, 2);
         __syncthreads();
         if (tid == 0 && k.need && pass < 2) k.need[b].early[pass] = k.slotStride + 1;
+        if (tid == 0 && k.need && pass == 0) k.need[b].halo = kMostSlots;
         if (nTl > kHaloTiles)
         {
             if (pass < 2) continue;
@@ -1510,6 +1514,7 @@ __global__ void __launch_bounds__(T) brickRowsKernel(const Rows k)
         }
         pad = nOwn + nShell, low = top - nFar;
         if (tid == 0 && k.need && pass < 2) k.need[b].early[pass] = k.slotStride - (min(low, k.rawStride) - (pad + 2));
+        if (tid == 0 && k.need && pass == 0) k.need[b].halo = pad + 2 - nOwn + nFar;
         if (pass == 2 || (!k.need && pad + 2 <= k.rawStride && low >= pad + 2)) break;
         if (tid == 0) ATLAS_NOTE(kSeenTight, (pad + 2 + nFar) / 16, 1);
         fail &= ~kFailFrame; // the next pass finds all atoms that count, and tests them again
@@ -1964,9 +1969,9 @@ struct Layout
     int slotStride = 0, rawStride = 0, haloStride = 0; // capacities in local slots, see ShdNbList; haloStride 0 = slotStride
     int groupRows  = 32; // rows of a group of 16 beads: dense boxes need up to 23 at 1.28 nm and 28 at 1.40 nm, whatever the number of bricks
     int threads    = 512; // of the prune, see rowThreadsFor
-    int first      = 0;   // pass that the prune begins with
+    int first      = 0;   // pass that the prune begins with, see brickRowsKernel
     std::array<int, 3> from{}; // where the sort starts along the box vectors, in 1/256 of them: see Points::from
-    std::vector<int> launch; // the bricks in the order of their launch; empty: as they are
+    std::vector<int> launch; // the bricks in the order of their launch, each as often as it has blocks of the force kernel; empty: as they are, one block each
 
     bool operator==(const Layout& o) const
     {
@@ -2027,7 +2032,9 @@ __global__ void trialMoveKernel(const uint4* in, const int* slotToOrig, uint4* o
 class Builder
 {
 public:
-    Builder(const Points& h, double rin, const Layout& y, bool fourth = false) : threads_(y.threads)
+    // `trial`: only for fits() and work(). Without the words of the rows, up to 4 MB for a brick, which are nearly all that lists need: small boxes full of charges are tried
+    // with hundreds of bricks, and other runs may share the card.
+    Builder(const Points& h, double rin, const Layout& y, bool fourth = false, bool trial = false) : threads_(y.threads)
     {
         const int n = h.size(), nB = y.nBricks;
         launched_.resize(static_cast<std::size_t>(nB));
@@ -2080,15 +2087,22 @@ public:
         k.leafLo = array<uint4>(leaves), k.leafSpan = array<uint4>(leaves);
         k.desc = array<BrickDesc>(blocks), k.center = array<uint4>(blocks), k.haloIdx = array<int>(blocks * static_cast<std::size_t>(k.haloStride));
         if (y.launch.empty()) std::iota(launched_.begin(), launched_.end(), 0);
-        else launched_ = y.launch;
+        else
+        {
+            launched_ = y.launch, launched_.erase(std::unique(launched_.begin(), launched_.end()), launched_.end());
+            if (launched_.size() != blocks) throw std::runtime_error("brick lists: the launch leaves out a brick, or one comes back later");
+        }
         k.order = table(launched_), need_ = array<Need>(blocks);
-        k.meta = array<int4>(blocks * 32), k.words = array<uint32_t>((blocks * 64 * static_cast<std::size_t>(y.groupRows) + kSpareRows) * 64), k.clk = array<long long>(16);
+        k.meta = array<int4>(blocks * 32), k.words = trial ? nullptr : array<uint32_t>(rowWords(nB, y.groupRows)), k.clk = array<long long>(16);
         tilted_ = g.tilt.xy != 0.0f || g.tilt.xz != 0.0f || g.tilt.yz != 0.0f;
         ok(cudaFuncSetAttribute(rowsKernel(), cudaFuncAttributeMaxDynamicSharedMemorySize, static_cast<int>(rowShared(y.slotStride, threads_))), "shared memory");
         ok(cudaStreamSynchronize(nullptr), "upload");
     }
     Builder(const Builder&) = delete;
     Builder& operator=(const Builder&) = delete;
+    // For a trial that has passed: NoRoom if the card has no memory for the rows that the lists of a run will have, so many for a group, beside all that it holds now.
+    // They go with this builder, which makes none itself.
+    void demandRows(int groupRows) { (void)array<uint32_t>(rowWords(g.nBrick, groupRows)); }
 
     // `inputOfSlot`, `slotOfInput`: where the order goes. `say`: who hears of full buffers.
     void order(const uint4* pOrig, const double* box, cudaStream_t stream) const { order(pOrig, box, stream, s.slotToOrig, s.origToSlot, s.say); }
@@ -2166,11 +2180,12 @@ public:
 
     // Cycles that the LJ kernel needs for each entry of the lists of the last trial. The numbers per brick, group and row come from 12 kernel times of four
     // systems on RTX 4000 SFF Ada, RTX A4500 and V100, which they give within 4 % rms.
-    std::vector<int> work() const
+    static constexpr int kBlockCycles = 4000; // of a block without rows
+    std::vector<int>     work() const
     {
         const std::size_t nB = static_cast<std::size_t>(g.nBrick);
         std::vector<int4> meta(nB * 32);
-        std::vector<int>  w(nB, 4000);
+        std::vector<int>  w(nB, kBlockCycles);
         ok(cudaMemcpy(meta.data(), k.meta, meta.size() * sizeof(int4), cudaMemcpyDeviceToHost), "trial");
         for (std::size_t i = 0; i < meta.size(); ++i)
             for (const int code : { meta[i].y, meta[i].z })
@@ -2212,6 +2227,7 @@ public:
     uint32_t  lastStatus = 0u; // of the last trial
 
 private:
+    static std::size_t rowWords(int nBrick, int groupRows) { return (static_cast<std::size_t>(nBrick) * 64 * static_cast<std::size_t>(groupRows) + kSpareRows) * 64; }
     static void ok(cudaError_t e, const char* what)
     {
         if (e != cudaSuccess) throw std::runtime_error(std::string("brick lists, ") + what + ": " + cudaGetErrorString(e));

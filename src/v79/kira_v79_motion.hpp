@@ -42,8 +42,10 @@ constexpr int kCouplingPlaces = 4;                                   // of a pat
 constexpr int kMaxBeadConstraints = 12;
 constexpr int kLaneCouplings = 6, kLaneEntries = 10;                 // in a warp: of a constraint with others, of a bead with constraints
 constexpr int kMostBundles = 64;                                     // bonded terms of a block, 32 of one kind each
+constexpr int kFewHeld = 32, kMostHeld = 3 * kUpdateBlock;            // lanes of constraints plus virtual sites of an update block: where few are faster, and no limit
+constexpr int kFewHeldFrom = 76;                                       // multiprocessors of the smallest card where few are faster, see fewHeld()
 constexpr int kFewBundles = 256;                                     // of a system: so many have a warp each at the same time on every card
-constexpr int kFewBesideMesh = 512;                                  // the same where besideMesh() says yes: measured with up to 400
+constexpr int kFewBesideMesh = 512;                                  // the same where besideMesh() or besidePieces() says yes: measured with up to 400
 constexpr float kBlockForce = 1048576.0f;                            // blocks add forces as integers of 2^-11 kJ/(mol nm), so a sum reaches to 2^20
 
 // ------------------------------------------------------------------------------------------------------- bonded terms
@@ -357,7 +359,7 @@ inline int shareBundles(std::vector<TermRow>& rows, std::size_t first)
         for (std::size_t r = 0; r < has[w].size(); ++r) std::copy_n(old.begin() + 32 * has[w][r], 32, rows.begin() + std::ptrdiff_t(first + 32 * (r * has.size() + w)));
     return count;
 }
-inline MotionPlan planMotion(const System& s, bool withTerms, int atOnce) // withTerms false: no bonded term rides, no restraint either. atOnce: blocks that the card moves at a time
+inline MotionPlan planMotion(const System& s, bool withTerms, int atOnce, int fewLanes) // fewLanes: lanes of constraints and sites that a block gets, if the card can move all blocks at once then. withTerms false: no bonded term rides, no restraint either. atOnce: blocks that the card moves at a time
 {
     struct Held
     {
@@ -512,7 +514,7 @@ inline MotionPlan planMotion(const System& s, bool withTerms, int atOnce) // wit
         int              sites = 0;
         bool             rides = false;
     };
-    const auto add = [&](Load& to, const Family& f, int mostBundles, std::vector<Seat>* seats) { // false: it doesn't fit
+    const auto add = [&](Load& to, const Family& f, int mostBundles, std::vector<Seat>* seats, int mostHeld = kMostHeld) { // false: it doesn't fit
         to.beads += int(f.beads.size()), to.sites += f.sites;
         for (int b : f.terms) ++to.terms[std::size_t(bonded[std::size_t(b)].kind)];
         int all = 0;
@@ -529,7 +531,7 @@ inline MotionPlan planMotion(const System& s, bool withTerms, int atOnce) // wit
             if (seats) seats->push_back({ c, int(warp()), to.lanes[warp()] });
             to.lanes[warp()] += width;
         }
-        return true;
+        return std::accumulate(to.lanes.begin(), to.lanes.end(), to.sites) <= mostHeld;
     };
     std::vector<int> anchor(n); // of a site: the first parent with a mass of its group, so that a term on a site ties its parents
     std::iota(anchor.begin(), anchor.end(), 0);
@@ -749,24 +751,25 @@ inline MotionPlan planMotion(const System& s, bool withTerms, int atOnce) // wit
     }
     // How many molecules may share a block, in bundles of terms? The fewer, the sooner a block is done, because a warp works on its bundles one after the other. But blocks that the card
     // can't move at once with the others only start when some of those have finished, and that takes longer than a few more bundles. If they are too many in any case, then hardly more than necessary
-    const auto blocksWith = [&](int bundles) {
+    const auto blocksWith = [&](int bundles, int atMost) {
         int  count = 0;
         Load now;
         for (const Family* f : queue)
         {
             Load both = now;
-            if (count > 0 && add(both, *f, bundles, nullptr)) now = both;
+            if (count > 0 && add(both, *f, bundles, nullptr, atMost)) now = both;
             else ++count, now = Load{}, (void)add(now, *f, kMostBundles, nullptr);
         }
         return count;
     };
-    const int fewest = blocksWith(kMostBundles), most = fewest <= atOnce ? atOnce : fewest * 17 / 16;
+    const int fewest = blocksWith(kMostBundles, kMostHeld), most = fewest <= atOnce ? atOnce : fewest * 17 / 16;
     int       together = 8;
-    while (together < kMostBundles && blocksWith(together) > most) together += 4;
+    while (together < kMostBundles && blocksWith(together, kMostHeld) > most) together += 4;
+    while (fewLanes < kMostHeld && blocksWith(together, fewLanes) > most) fewLanes = std::min(2 * fewLanes, kMostHeld);
     for (const Family* f : queue)
     {
         Load both = load;
-        if (!add(both, *f, together, nullptr)) close();
+        if (!add(both, *f, together, nullptr, fewLanes)) close();
         (void)add(load, *f, kMostBundles, &seats);
         block.beads.insert(block.beads.end(), f->beads.begin(), f->beads.end()), block.groups.insert(block.groups.end(), f->groups.begin(), f->groups.end());
         block.terms.insert(block.terms.end(), f->terms.begin(), f->terms.end());
@@ -925,32 +928,60 @@ inline void shorten(MotionPlan& p)
     p.numbers = std::move(numbers), p.terms.clear();
 }
 // Terms of molecules that are too large, restraints that can't ride and the sums over pull groups need a launch in front of the update. Where there is one, few terms add nothing to
-// its time, because each bundle has a warp for itself, while the blocks of the update would work on them one after the other. So then all of them stay in that launch.
+// its time, because each bundle has a warp for itself, while the blocks of the update would work on them one after the other. So then all of them stay in that launch. Pull forces that ride are
+// an exception from sm_80 on: with the terms in the update, too, a step of T13_umbrella takes 2.2 % less on an A4500, 2.5 % less on an H100 and 0.8 to 1.1 us less on an RTX 4000 SFF Ada (2026-12-26). On a
+// V100 no difference was seen.
 // Beside a mesh there always is such a launch, for the places of the charges on the mesh and the excluded pairs. That alone is no reason on an Ada: on an RTX 4000 SFF Ada terms that ride are 1 to 2 % of a
-// step faster. But a V100 has to get the machine code of every launch from memory again, and with terms the update has a lot of it: there few terms in that launch save 4 to 10 % of a step, and 1 to 4 % on an
-// H100 (three boxes with a mesh on 2026-12-26, both ways in one program). Without a mesh it's the other way round, and so it is with more than kFewBesideMesh bundles: riding is 1 to 5 % faster there. An A100
-// and an A4500 haven't been measured. SOLIS's planner is asked about the box of the run input, so the answer stays the same during a run and after a
+// step faster. But a V100 has to get the machine code of every launch from memory again, and with terms the update has a lot of it: there few terms in that launch save 4 to 10 % of a step, 1 to 4 % on
+// an H100 and up to 3 % on an A4500 (three boxes with a mesh on 2026-12-26, both ways in one program). Without a mesh it's the other way round, and so it is with more than kFewBesideMesh bundles: riding is
+// 1 to 5 % faster there. An A100 hasn't been measured. SOLIS's planner is asked about the box of the run input, so the answer stays the same during a run and after a
 // restart. If the lists of the charges refuse that cutoff later on, there may be no mesh after all; then this only costs time.
-inline bool besideMesh(const System& s, const Card& card)
+enum class ChargeWay { None, Mesh, Direct };
+inline ChargeWay chargeWay(const System& s, const Card& card)
 {
-    if (card.arch <= 0 || (card.arch >= 80 && card.arch != 90) || s.el.form != Coulomb::Ewald) return false;
+    if (card.arch <= 0 || s.el.form != Coulomb::Ewald) return ChargeWay::None;
     const auto charges = std::count_if(s.charge.begin(), s.charge.end(), [](float q) { return q != 0.0f; });
     const auto found   = ewald::ways(double(s.size()), double(charges), s.box, ewald::shareOf(card), ewald::Wish::fromEnvironment());
-    return !found.empty() && !found.front().direct;
+    return found.empty() || charges == 0 ? ChargeWay::None : found.front().direct ? ChargeWay::Direct : ChargeWay::Mesh;
 }
-// How many molecules share a block depends on the card, too, but not which beads are in one. besideMesh() does change that, so markBeads() has to get the same card as the parts of the loop: see marksFit()
+inline bool besideMesh(const System& s, const Card& card)
+{
+    return !(card.arch >= 80 && card.arch != 86 && card.arch != 90) && chargeWay(s, card) == ChargeWay::Mesh;
+}
+// Beside a direct sum in pieces there is such a launch as well. On an RTX 4080 the terms cost 0.2 us in it, but 1.9 us in the update: steps of eight boxes with 192 to 12,680 terms take 0.3 to 1.9 us less with
+// the terms there, although steps with virial need one launch more (2026-12-26, state 41). The same on a V100, A4500, A100 and H100, 0.1 to 5.1 us (state 45), except in small boxes on an H100: piecesPay(). Not measured: more terms.
+inline bool besidePieces(const System& s, const Card& card)
+{
+    const auto off = [](const char* name) { const char* e = std::getenv(name); return e && std::string(e) == "0"; };
+    return piecesPay(s, card) && !off("GMX5X_MESH_JOINT") && !off("GMX5X_WAVES_PIECES") && chargeWay(s, card) == ChargeWay::Direct; // with these switches the direct sum has no pieces
+}
+// All blocks of the update wait for the last one, and that is one full of constraints and sites. More blocks with at most 32 lanes of them each, us per step (2026-12-26 and 27, terms beside the pieces):
+//                                       W3_POPG_pme   T24_10fs   SLAB_1
+//   RTX 4080 (sm_89,  76 processors)      -1.05         -0.5      -0.36
+//   A100     (sm_80, 108 processors)      -1.65         -1.00     -1.36
+//   H100     (sm_90, 132 processors)      -0.84         -0.56     -0.94
+//   A4500    (sm_86,  56 processors)      -1.26         -0.52     +1.38    so not there
+//   V100     (sm_70,  80 processors)      -0.47         +1.00     +0.76    so not there; why is not known
+// Every other card, and a smaller one of the same type, keeps full blocks until it has been measured. GMX5X_BLOCK_HELD=N: N lanes, 0 no limit, for measurements
+inline int fewHeld(const Card& card)
+{
+    if (const char* const wish = std::getenv("GMX5X_BLOCK_HELD")) return std::atoi(wish) > 0 ? std::min(std::atoi(wish), kMostHeld) : kMostHeld;
+    return (card.arch == 80 || card.arch == 89 || card.arch == 90) && card.sms >= kFewHeldFrom ? kFewHeld : kMostHeld;
+}
+// How many molecules share a block depends on the card, too, but not which beads are in one. besideMesh() and the rule for pull forces do change that, so markBeads() has to get the same card as the parts of the loop: see marksFit()
 inline MotionPlan planMotion(const System& s, const Card& card = {})
 {
     const int         atOnce = 2 * (card.sms > 0 ? card.sms : 64);
     const char*       test  = std::getenv("GMX5X_TERMS");
     const std::string terms = test ? test : "";
-    MotionPlan        plan  = planMotion(s, terms != "apart", atOnce);
+    MotionPlan        plan  = planMotion(s, terms != "apart", atOnce, fewHeld(card));
     std::size_t       all = 0, bundles = 0;
     for (int k = 0; k < kKinds; ++k)
         if (isTerm(Kind(k))) all += s.of(Kind(k)).size(), bundles += (s.of(Kind(k)).size() + 31) / 32;
-    const bool launch = s.pull || all > std::size_t(plan.nRiding);
-    const bool few    = (launch && bundles <= std::size_t(kFewBundles)) || (bundles <= std::size_t(kFewBesideMesh) && besideMesh(s, card));
-    if (plan.nRiding > 0 && few && terms != "ride") plan = planMotion(s, false, atOnce);
+    const bool sums   = s.pull && (plan.pulls.empty() || card.arch < 80); // the launch is there because of the pull groups, and that is a reason to keep the terms in it
+    const bool launch = sums || all > std::size_t(plan.nRiding);
+    const bool few    = (launch && bundles <= std::size_t(kFewBundles)) || (bundles <= std::size_t(kFewBesideMesh) && (besideMesh(s, card) || besidePieces(s, card)));
+    if (plan.nRiding > 0 && few && terms != "ride") plan = planMotion(s, false, atOnce, fewHeld(card));
     shorten(plan);
     return plan;
 }

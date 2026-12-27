@@ -248,7 +248,9 @@ __global__ void updateKernel(const State st, const Step k, const double dt, cons
     v = make_float4(float(now[0]), float(now[1]), float(now[2]), v.w);
     x = make_float4(float(double(x.x) + dt * double(v.x)), float(double(x.y) + dt * double(v.y)), float(double(x.z) + dt * double(v.z)), x.w);
     st.x[i] = x, st.v[i] = v;
-    st.p[i] = st.tilted ? pack<true>(x, makePacker(st.box, st.tilt)) : pack<false>(x, makePacker(st.box, st.tilt));
+    const uint4 p = st.tilted ? pack<true>(x, makePacker(st.box, st.tilt)) : pack<false>(x, makePacker(st.box, st.tilt));
+    st.p[i] = p;
+    placeCharge(st, uint32_t(i), p);
     if (!(fabsf(x.x) < 1.0e6f && fabsf(x.y) < 1.0e6f && fabsf(x.z) < 1.0e6f)) atomicOr(&st.acc->flags, uint32_t(kNonFinite));
     const double m = 1.0 / double(v.w), u[3] = { double(v.x), double(v.y), double(v.z) };
     if (k.couple.kinetic)
@@ -266,6 +268,7 @@ class Update
 {
 public:
     Update(const System& s, const Card&) : dt_(s.periods.dt) { demand(s.of(Kind::Constraint).empty(), "stand-in", "the plain update knows no constraints"); }
+    static constexpr bool kPlacesCharges = true; // calls placeCharge() with every new position: State::pointOfCharge
     void               remap(cudaStream_t, const State&) {}
     void               step(cudaStream_t q, const State& st, const Step& k, const float* lambda, const float* friction) { updateKernel<><<<(st.n + 255) / 256, 256, 0, q>>>(st, k, dt_, lambda, friction); }
     bool               hasNonlinearSites() const { return false; }
@@ -327,6 +330,9 @@ struct Parts
         p.form = s.el.form, p.rc = s.el.rc, p.beta = s.el.beta;
         return p;
     }
+    static double growthOf(const ChargePlan&) { return 1.05; }
+    static bool   chargesReach(const ChargePlan&, const Box&) { return true; }
+    static bool   chargesHold(const System& s, const Frame& f, const ChargePlan& p, const Card& card) { return planCharges(s, f, card) == p; }
     static PairPlan planPairs(const System& s, const Frame& f, const ChargePlan& charges, const Card&, const Room& room)
     {
         const std::array<double, 3> h = f.box.heights();

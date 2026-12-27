@@ -27,8 +27,14 @@ SCRIPTS = {  # name: (lines, form of the box, pressure coupling)
     "positions": ("v: DISTANCE ATOMS=5,400 COMPONENTS\n" + PULL + "PRINT ARG=* FILE=COLVAR FMT=%.9g\n", "cube", SEMI),
     "tilted": ("v: DISTANCE ATOMS=5,400 COMPONENTS\n" + PULL + "PRINT ARG=* FILE=COLVAR FMT=%.9g\n", "skewed", SEMI),  # only positions: there the sums stay with PLUMED
 }
-# The card's number of the step in every step instead of late; all launches as late as they may come; the forces in launches of their own; each block sends its numbers to the host by itself
-WAYS = {"number": {"GMX5X_STEP_NUMBER": "now"}, "late": {"CUDA_ON_CPU_ORDER": "latest"}, "back": {"GMX5X_PLUMED_BACK": "apart"}, "send": {"GMX5X_PLUMED_SEND": "apart"}}
+# The card's number of the step in every step instead of late; all launches as late as they may come; the forces in launches of their own; each block sends its numbers to the host by itself;
+# the sums in a launch of their own instead of the first blocks of the pair forces; all blocks and threads in random order, and that as late as it may come;
+# all pair forces in one launch, where the sums have no place in front;
+# the sums in a stream of their own: also as late as they may come, in front of all that the other stream may leave for later, behind all that it can do before, and in turns by chance
+WAYS = {"number": {"GMX5X_STEP_NUMBER": "now"}, "late": {"CUDA_ON_CPU_ORDER": "latest"}, "back": {"GMX5X_PLUMED_BACK": "apart"}, "send": {"GMX5X_PLUMED_SEND": "apart"},
+        "sums": {"GMX5X_PLUMED_SUMS": "apart"}, "together": {"GMX5X_TOGETHER": "1"}, "scattered": {"CUDA_ON_CPU_SCATTER": "3"}, "scattered_late": {"CUDA_ON_CPU_SCATTER": "5", "CUDA_ON_CPU_ORDER": "latest"},
+        **{f"own{n}": {"GMX5X_PLUMED_STREAM": "own", **({"CUDA_ON_CPU_ORDER": order} if order else {})}
+           for n, order in {"": "", "_late": "latest", "_first": "main-last", "_last": "side-last", "_random": "random:7"}.items()}}
 
 
 def go(program, out, way, env):
@@ -37,11 +43,17 @@ def go(program, out, way, env):
     for f in ("COLVAR", "md.trr", "md.edr"):
         if (out / way / f).exists():
             (out / way / f).replace(out / way / f"old_{f}")
+    env = {"GMX5X_TOGETHER": "0", "GMX5X_WAVES_PIECES": "0", **env}  # small boxes would have all pair forces in one launch, and other kernels for a direct sum give other bits
     ENV.update(env)
     code = run(out / way, "log", program, "-s", "../md.tpr", "-deffnm", "md", "-plumed", "plumed.dat", ok=False)
     for k in env:
         del ENV[k]
     return code, (out / way / "log.txt").read_text()
+
+
+def carried(text):  # steps with the sums in front of the pair forces
+    m = re.search(r"(\d+) times the sums in front of the pair forces", text)
+    return int(m.group(1)) if m else 0
 
 
 def main():
@@ -63,14 +75,16 @@ def main():
             many = {"GMX5X_PAIRS": pairs}
             code, text = go(program, out, "us", many)
             path = re.search(r"pairs=\S+ bricks=(\w+)", text)
-            check(f"{name}, {pairs}: runs", code == 0 and path is not None and (path.group(1) == "none") == (pairs == "all") and ("PLUMED leaves to the card" in text) == (name not in ("positions", "tilted")),
-                  f"exit {code}, {text.strip().splitlines()[-1][:110]}")
+            card = name not in ("positions", "tilted")
+            check(f"{name}, {pairs}: runs", code == 0 and path is not None and (path.group(1) == "none") == (pairs == "all") and ("PLUMED leaves to the card" in text) == card and (carried(text) > 0) == card,
+                  f"exit {code}, sums in front {carried(text)} times, {text.strip().splitlines()[-1][:110]}")
             if code:
                 continue
             for way, env in WAYS.items():
                 code, text = go(program, out, way, {**many, **env})
                 other = [f for f in ("md.trr", "md.edr", "COLVAR") if not (out / way / f).exists() or (out / way / f).read_bytes() != (out / "us" / f).read_bytes()]
-                check(f"  {way}: the same bytes", code == 0 and not other, f"exit {code}" + (f", other bytes: {' '.join(other)}" if other else "") + ("" if code == 0 else ": " + text.strip().splitlines()[-1][:160]))
+                rides = card and way not in ("send", "sums", "together") and not way.startswith("own")
+                check(f"  {way}: the same bytes", code == 0 and not other and ((carried(text) > 0) == rides or way == "together"), f"exit {code}, sums in front {carried(text)} times" + (f", other bytes: {' '.join(other)}" if other else "") + ("" if code == 0 else ": " + text.strip().splitlines()[-1][:160]))
     print(f"{'FAIL' if failed else 'PASS'}: {count - failed} of {count}")
     return failed != 0
 

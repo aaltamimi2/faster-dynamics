@@ -1,5 +1,6 @@
 // CG-V79: time per step of the whole loop on a real card, for two or more settings in turn (KIRA).
 //   kira_steps [-rounds N] [-steps N] NAME=VALUE,VALUE[,...] FILE.tpr...          for example GMX5X_SITES=ride,apart
+// A setting may have several switches, as in GMX5X_UNITS=on+GMX5X_BLOCK_LANES=32,apart+GMX5X_BLOCK_LANES=512. The value auto leaves a switch out.
 // Each setting has a loop of its own, all in one process. A round goes a b b a, so neither the start of a program nor a card that becomes warmer or slower changes the comparison.
 // The blocks have whole thousands of steps (about half a second) and with them all that a run does now and then: energies, coupling, new lists, new orders. No frames are written.
 // Build as orion_v79_md.cu with all real parts: nvcc -std=c++17 -O3 -arch=sm_89 -Isrc/v79 -DREAL_PAIRS -DREAL_MESH -DREAL_TERMS -DREAL_UPDATE
@@ -11,9 +12,24 @@
 #include <chrono>
 #include <cstdlib>
 #include <memory>
+#include <utility>
 
 namespace
 {
+
+std::vector<std::pair<std::string, std::string>> switches(const std::string& name, const std::string& value)
+{
+    std::vector<std::pair<std::string, std::string>> all;
+    const std::string                                text = name + "=" + value;
+    for (std::size_t from = 0; from != std::string::npos;)
+    {
+        const std::size_t to = text.find('+', from), e = text.find('=', from);
+        if (e >= to) throw std::runtime_error("a switch without a value in " + text);
+        all.push_back({ text.substr(from, e - from), text.substr(e + 1, to == std::string::npos ? to : to - e - 1) });
+        from = to == std::string::npos ? to : to + 1;
+    }
+    return all;
+}
 
 struct Variant
 {
@@ -46,7 +62,10 @@ void measure(const std::string& file, const std::string& name, const std::vector
     {
         Variant& v = all[k];
         v.value    = values[k];
-        setenv(name.c_str(), v.value.c_str(), 1); // read by the planners, while the input is taken in and the loop is made
+        for (const std::string& other : values)
+            for (const auto& s : switches(name, other)) unsetenv(s.first.c_str());
+        for (const auto& s : switches(name, v.value)) // read by the planners, while the input is taken in and the loop is made
+            if (s.second != "auto") setenv(s.first.c_str(), s.second.c_str(), 1);
         v.system = import(in);
         v.loop.reset(new Loop<Parts>(v.system, thisCard()));
         v.loop->start(start(v.system, in.run.continuation), true);

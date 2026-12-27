@@ -238,14 +238,20 @@ struct GivePositions
     float3*    out; // both in the memory of the host. out: with room for whole blocks
     BiasHead*  head;
     V79_HD int blocks() const { return n > 128 ? (n + 127) / 128 : 1; }
+    union Room // in shared memory: the positions go to the host in whole lines of 128 bytes. Single numbers would take much longer
+    {
+        float3 one[128];
+        uint4  line[96];
+    };
     __device__ __forceinline__ void run(int block) const
     {
-        __shared__ union
-        {
-            float3 one[128];
-            uint4  line[96];
-        } to; // the positions go to the host in whole lines of 128 bytes: single numbers would take much longer
-        const int t = threadIdx.x, k = block * 128 + t, words = (3 * min(n - block * 128, 128) + 31) / 32 * 8;
+        __shared__ Room to;
+        piece(block, threadIdx.x, to);
+    }
+    // The work of a block for any 128 threads, t: which of them. Beyond the last piece it only takes part in __syncthreads()
+    __device__ __forceinline__ void piece(int block, const int t, Room& to) const
+    {
+        const int k = block * 128 + t, words = (3 * min(n - block * 128, 128) + 31) / 32 * 8;
         if (k == 0)
         {
             for (int d = 0; d < 3; ++d) head->box[d] = st.box[d];
@@ -339,13 +345,15 @@ public:
         if (n) show(*beads);
         return { st, list_, int(n), wrap, hostPosition_, head_ };
     }
-    void asked() { cudaEventRecord(arrived_, q_); }
+    void asked() { asked(q_); }
+    void asked(cudaStream_t q) { cudaEventRecord(arrived_, q); } // the launch went into this stream
     // Waits for them. Returns the flags of all steps before.
     uint32_t wait()
     {
         if (cudaEventSynchronize(arrived_) != cudaSuccess) throw std::runtime_error("PLUMED bridge: the card has stopped");
         return head_->flags;
     }
+    uint32_t flags() const { return head_->flags; } // when somebody else has waited for them, see Contacts::arrive(). They may already have some of this step
     const float3* positions() const { return hostPosition_; }
     const double* box() const { return head_->box; }
 
