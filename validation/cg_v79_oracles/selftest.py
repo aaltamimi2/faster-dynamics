@@ -1109,10 +1109,15 @@ def repeated(d, perfect, plants):
     shutil.rmtree(work, ignore_errors=True)
     work.mkdir()
     end, first = "GMX5X_PATH_END loop=universal flags=0x0 fallbacks=0 constraint_warnings=0 card_faults={}\n", "GMX5X_V79 step 95: {}; the same steps once more, to see whether it comes again\n"
+    gone = "GMX5X_V79 step 95: \"{}\" didn't come again. It came up when step 97 had begun in a box that the plans weren't made for. That step begins again now, and this says nothing about the card\n"
+    order = "the order of the beads or charges on the card is damaged, or constraints have let go of a pair of charges, or the random numbers of the coupling belong to another step"
     full, waited = "the Lennard-Jones lists are full (rows of a group 33 of 32)", "a block has waited in vain for others of the same launch"
     try:
         for what, fits, said in [("a list was full, that has come again, and the run has gone on with new plans", True, first.format(full) + f"GMX5X_V79 step 95: it has come again in step 97: {full}; the same steps with all "
-                                  f"tables copied to the card anew\nGMX5X_V79 step 95: in step 97 {full}; back to this step with new plans\n" + end.format(0))] * perfect + [
+                                  f"tables copied to the card anew\nGMX5X_V79 step 95: in step 97 {full}; back to this step with new plans\n" + end.format(0)),
+                                 ("the flag of the box, from a step that was given up because of its box", True, first.format(suite.BOX_FLAG) + gone.format(suite.BOX_FLAG) + end.format(0))] * perfect + [
+                ("another flag from a step that was given up because of its box, which the program doesn't count", False, first.format(order) + gone.format(order) + end.format(0)),
+                ("the same together with the flag of the box", False, first.format(suite.BOX_FLAG + "; " + order) + gone.format(suite.BOX_FLAG + "; " + order) + end.format(0)),
                 ("a flag didn't come again, the card has made a short error", False, first.format(full) + end.format(1)),
                 ("a flag didn't come again beside large forces, which the program doesn't count", False, first.format(full) + 'GMX5X_V79 step 95: "the Lennard-Jones lists are full" didn\'t come again when the '
                  "same steps were repeated, but there are forces of up to 9000 kJ/(mol nm). Steps with such forces can't be repeated exactly, so this says nothing about the card. The run goes on\n" + end.format(0)),
@@ -1120,6 +1125,79 @@ def repeated(d, perfect, plants):
                  "The same steps again, and the mesh gets separate launches from here on\n" + end.format(0))] * plants:
             (work / "run.log").write_text(said)
             yield what, fits, suite.Result(f"{d.name} energies", "", suite.no_fault(work))
+    finally:
+        shutil.rmtree(work)
+
+
+def parts_ways(d, perfect, plants):
+    """The run single (quiet once more) with other bits than quiet (suite.order_of_threads): 20 steps with a frame every ten. The strong force stands only in the file of the run called steps, where the judge
+    looks for it; the engine's own forces are small. Yields as stops does."""
+    source, work = (d / "run.tpr").resolve(), d.resolve() / f"trial_single_{perfect:d}{plants:d}"
+    shutil.rmtree(work, ignore_errors=True)
+    case, out = work / "kit/cases" / d.name, work / "out" / d.name
+    log = "GMX5X_PATH loop=universal pairs=all chargebricks=none ewald=none epoch=100\nGMX5X_PATH_END loop=universal flags=0x0 searches=1 new_plans=0 new_boxes=0 fallbacks=0 card_faults=0 constraint_warnings=0\n"
+
+    def put(name, frames):
+        (out / name).mkdir(parents=True, exist_ok=True)
+        files.write_trr(out / name / "run.trr", frames)
+        (out / name / "run.log").write_text(log)
+
+    def second(at, push=0.0):
+        """The run single: the same roundings as the first run up to step at, others from there on. push: nm/ps, what one bead's velocity is off by at step at."""
+        a = Engine(judge.System(source), None, 1)
+        cpt = a.go(at)
+        cpt["v"] = cpt["v"].copy()
+        cpt["v"][7, 1] += np.float32(push)
+        b = Engine(judge.System(source), None, 2, None, cpt)
+        b.go(20 - at)                                           # so many steps more
+        return [*a.frames[:at + 1], *[f for f in b.frames if f["step"] > at]][::10]
+
+    def strong(frames, force, *steps):
+        new = [dict(f) for f in frames]
+        for k in steps:
+            new[k]["f"] = new[k]["f"].copy()
+            new[k]["f"][11, 2] = -force
+        return new
+    try:
+        case.mkdir(parents=True)
+        for name in ("steps", "quiet"):
+            judge.tpr.edit(source, case / f"{name}.tpr", {"nsteps": 20})
+        whole = Engine(judge.System(source), None, 1)
+        whole.go(20)
+        whole, late, early, wrong = whole.frames, second(12), second(4), second(12, 0.01)
+        put("quiet", whole[::10])
+        other = [{**f, "v": f["v"] * np.float32(1.001)} for f in whole]
+        for what, fits, steps, single in [("other last bits after a force over 8,192 kJ/mol/nm", True, strong(whole, 9000, 12), late)] * perfect + [
+                ("other bits, and no force is over 8,192", False, strong(whole, 8191, 12), late), ("the strong force comes before the last frame with the same bits only", False, strong(whole, 9000, 3, 9), late),
+                ("the strong force comes with the frame that differs, not before it", False, strong(whole, 9000, 20), late), ("no frame after the start has the same bits", False, strong(whole, 9000, 3, 12), early),
+                ("a strong force, but the velocity of one bead is off by 0.01 nm/ps", False, strong(whole, 9000, 12), wrong), ("the run called steps has another start", False, strong(other, 9000, 12), late),
+                ("the same bits, but the last frame is missing", False, strong(whole, 9000, 12), whole[:11:10]), ("a strong force, other bits, and the last frame is missing", False, strong(whole, 9000, 3), early[:2])] * plants:
+            put("steps", steps)
+            put("single", single)
+            yield what, fits, suite.by_mode(d.name, work / "kit", out, "single", "other", None)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def filed(d, perfect, plants):
+    """Do the right rows stand in the right place of the receipt? Yields as stops does."""
+    work = d / f"trial_receipt_{perfect:d}{plants:d}"
+    shutil.rmtree(work, ignore_errors=True)
+    work.mkdir()
+    row = lambda name, ok, **more: json.dumps({"name": name, "ok": ok, "tpr_sha256": "ab" * 32, "bits": "cd", "checks": {"a question": {"wrong": {"value": float(not ok), "limit": 0.0}}}, "text": "words", **more})
+    other = {"beads_that_differ": 36, "of_beads": 90238, "largest_difference_nm_per_ps": 9.5e-7}
+    try:
+        (work / "program.txt").write_text(f"program {'1' * 64}\nlibgromacs {'2' * 64}\nimage {'3' * 64}\ncard a card, 1.2\n")
+        (work / "verdicts.jsonl").write_text("\n".join([row("a-steps", True, path_end="flags=0x0"), row("stops b-later", True), row("stops c-silent", False), row("a-single", True, path_end="flags=0x0", other_bits=other),
+                                                        row("stops d-later", False), row("stops d-later", True), row("refused e", True)]) + "\n")
+        suite.receipt(work, "card.a", work / "to")
+        j, r = (json.loads((work / "to" / k / "card.a.lyra.json").read_text()) for k in ("judge", "refusals"))
+        for what, right in [("a run that stopped as it had to stands in the list stopped, with its input and its checks", set(j["stopped"]) == {"b-later", "d-later"} and all(set(v) == {"tpr_sha256", "verdict", "checks"} and v["verdict"] == "PASS"
+                             for v in j["stopped"].values())), ("one that shouldn't have stopped stays among the cases and fails", j["cases"]["stops c-silent"]["verdict"] == "FAIL" and "c-silent" not in j["stopped"]),
+                            ("the other cases are all there", set(j["cases"]) == {"a-steps", "a-single", "stops c-silent"} and j["cases"]["a-steps"]["verdict"] == "PASS"),
+                            ("how far apart two lawful runs are can be seen", j["cases"]["a-single"].get("other_bits") == other and "other_bits" not in j["cases"]["a-steps"]),
+                            ("the refusals have no such list", "stopped" not in r and set(r["cases"]) == {"e"})] * perfect:
+            yield what, True, suite.Result(d.name, "", [judge.Check(what, "yes" if right else "no", judge.yes(right))])
     finally:
         shutil.rmtree(work)
 
@@ -1388,7 +1466,7 @@ def main():
         if not right:
             print("     " + "\n     ".join(lines[-12:] if ok is None else lines), flush=True)
     for k, (name, what_, tries) in enumerate((("pull_prints", "a run that has to stop", stops), ("pull_prints", "a long run that stops on this card only", unforeseen), ("shaken", "a run that GROMACS's SHAKE begins", shake_begins), ("far_ahead", "every kind of output at an interval of its own", own), ("far_ahead", "killed on the way", cuts),
-                              ("umbrella", "started again by the launcher", pulled), ("chains", "steps that were repeated", repeated), ("tug", "steps without output", unseen),
+                              ("umbrella", "started again by the launcher", pulled), ("chains", "steps that were repeated", repeated), ("chains", "quiet once more", parts_ways), ("chains", "the receipt", filed), ("tug", "steps without output", unseen),
                               ("tug_bias", "steps without output", unseen), ("tug_sites", "steps without output", unseen), ("bias_stiff", "steps without output", unseen), ("neutral", "steps without output, by V78's loop", other_loop),
                               ("pr_semi", "killed on the way, other plans", others), ("pr_always", "the last step, from the last checkpoint", last), ("every_bath", "the last step, from the last checkpoint", last), ("pull_origin", "goes on from its checkpoint", goes_on), ("bias_card", "a system that comes apart", comes_apart),
                               ("lone_chain", "a pair on the cutoff", on_the_edge), ("waves_1300", "pairs close to the cutoff", close_by), ("plain", "PLUMED's files", digits),

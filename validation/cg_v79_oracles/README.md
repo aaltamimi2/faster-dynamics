@@ -96,9 +96,15 @@ Equal bits are only asked for because `steps` leaves the lists alone. In product
 last bits (KIRA). A restart repeats the bits, because the kernel depends on the step alone.
 
 `orion_v79_md` also gets a list that is said to be full in step 13: it has to go back, make new plans and be right at every step again. The bits may differ from there on, because a new search adds up the forces in another order.
-Repeats, single launches and the steps after a restart are compared bit by bit on the machine with the card, equal files are deleted there.
+Repeats (`repeat`, `single`) and the steps after a restart are compared bit by bit on the machine with the card, equal files are deleted there.
 A repeat with other bits is an error, too, unless every bead that differs first carries a force component above 8,192 kJ/(mol nm): the engine's sums are exact only below that (contract, section 8.6). Then
 all of its steps are judged, and a NOTE names the step and the bead.
+`single` is compared with `quiet`, and frames of these two hold no forces. Other bits pass only if a frame after the start is the same in both, if the run `steps`, which has the same start, shows a
+component above 8,192 between that frame and the first one that differs, and if `single` then passes the same comparison with FP64 as `quiet`. A NOTE names the steps, and the row in the receipt says under `other_bits` how
+many beads differ and by how much. A file that lacks frames is an error. V79.2 shows this in `no_charge_5`: up to eight blocks add the forces on a charge there, for speed, and `GMX5X_DIVIDE=no` stops that.
+**What `single` is.** It sets `GMX5X_NATIVE=direct`. V78's loop then launches every kernel by itself, and so does `orion_v79_md` with `-nograph`. **V79's loop in mdrun doesn't read that word:** there `single` is a second run of
+`quiet` in the same graph, in all receipts since V79.0 (found on 27 December 2026; until then this file said otherwise). What compares graph and single launches there is `silent`, whose first part runs in a graph, against
+`steps`, which never does: 450 pairs with the same bits on the cards from V79.0 to V79.2 RC1.
 **Other bits after a restart** get a NOTE that says why, if there is a reason: the stop lies between two searches, PLUMED reads its hills from files with rounded digits, or it makes its lists of contacts anew. "NOT EXPLAINED"
 means that somebody has to look, although every step was right.
 A minimization (`refused/steep.tpr`) isn't counted if `gmx` made the run: GROMACS' own code does it, as V79's user guide says. Only `orion_v79_md` has to refuse it.
@@ -138,12 +144,15 @@ as far as 96 % of that distance. So a long run that stops for this reason is jud
 
 **Systems that come apart.** A script of `scripts.py` may tear its system apart: in `cv_72` a stiff `ABMD` pulls at a variable that jumps when a bead changes its image. Then the engine stops because a number isn't finite.
 That is no error if every step until then was right and FP64, from the last good state on and with the same hills, comes apart within 10 steps as well (`suite.came_apart`); without frames (`silent`) the run has to stop
-within 10 steps of the one that writes them. Such a verdict is called `stops ...` and doesn't count as a run in the receipt. A wrong force of the engine that tears a system apart is found by the steps before.
+within 10 steps of the one that writes them. Such a verdict is called `stops ...`. If it is right, it stands in the receipt's list `stopped` beside `cases`, with its input, verdict and checks; if not, it stays among the cases as a FAIL. A wrong force of the engine that tears a system apart is found by the steps before.
 
-The engine works in stretches of 100 steps and makes new plans in between if the box has changed. Eleven systems therefore run 130 steps. In `stretch` each edge grows by
-about 2 % at every coupling, in `squeeze`, `bias_squeeze`, `squeeze_energy` and `squeeze_tens` it shrinks by 2.6 % at the first one and by less later.
+The engine works in stretches of 100 steps and makes new plans in between if the box has changed. Twelve systems therefore run 130 steps. In `stretch` each edge grows by
+about 2 % at every coupling, in `leap_card` by about 4 %, in `squeeze`, `bias_squeeze`, `squeeze_energy` and `squeeze_tens` it shrinks by 2.6 % at the first one and by less later.
 The last three have PLUMED: there V79.2 RC1 began a step again after its launch and kept what the first try had added up (27 December 2026). With `bias_squeeze` the pair forces counted twice, with `squeeze_energy` (PLUMED reads
 the energy in every step) the energies, with `squeeze_tens` (a bias in the barostat's steps only) the virial. Only runs without output on the way show it, and only if the log says "the plans are right for it, too".
+`leap_card` is the opposite case: the box jumps by more than any plan allows, while PLUMED's centres come from the card in front of the pair forces. The step is given up, but its forces have already raised the flag of the box.
+V79.2 then writes that the flag "came up when step N had begun in a box that the plans weren't made for". The judge accepts that for the flag of the box alone. Before the loop goes back it also looks whether all beads are in
+the box and in order, and that covers older steps, too: any other flag with this message is a FAIL until somebody has looked at it.
 
 **Lists that fill up on the way.** In `gather_beads`, `gather_waves` and `gather_bias` a thin gas flies together in the middle of the box, slower than its beads move anyway, so that each bead or ion soon has two to three
 times as many partners. The lists that were planned for the start overflow after some 150 steps. The engine then has to go back to the last search, plan anew and do the same steps again. No step may be missing,

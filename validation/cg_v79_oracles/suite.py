@@ -20,7 +20,8 @@ The runs of a system:
   takeover  50 steps with V78's loop (GMX5X_LOOP=classic), then on from its checkpoint with the universal loop, every step in the files. With GMX5X_LOOP=auto a restart changes the loop by itself
             once a box has become too small for V78. Only the inputs in TAKEOVER, which V78 has run in its own tests
   quiet     frames far apart, held against FP64 dynamics between the frames with single-precision twins as the measure
-  single    the same with every kernel launched by itself instead of in a graph: the same bits
+  single    the same once more, with GMX5X_NATIVE=direct: the same bits, or, after a force over 8,192 kJ/(mol nm), as close to FP64 as quiet has to be. V78's loop launches every kernel by itself then instead of in a
+            graph, and so does orion_v79_md with -nograph. V79's loop in mdrun doesn't read the word: there this is a second run of quiet. What compares its graph with single launches is silent against steps
   room      like steps, but in step 13 a list is said to be full: the engine goes back, makes more room and repeats what it has to; the same bits, or at least right at every step,
             also in PLUMED's files (only orion_v79_md can do that)
   aged      only systems too large for steps: one frame at the start and one after nine steps, whose forces come from lists that are eight steps old
@@ -73,9 +74,9 @@ OWN = {"nstxout": 10, "nstvout": 15, "nstfout": 8, "nstxout-compressed": 7, "nst
 REFUSED_BY_V79 = ("torsion10", "berendsen_t")                        # systems of the comparison with GROMACS that V79 doesn't take; refused.py asks for the reason
 # no long runs. squeeze and stretch change by 1 to 2 % in every coupling step. The others don't last 5,000 steps with GROMACS itself, either (its CPU code on all these systems, 2026-12-25): small_mesh, 233 beads
 # of a fluid whose shape drifts, gets narrower than two cutoffs; tension_pr evaporates (455 nm^3 become 1.8 million); the pulling moves a distance beyond 0.49 of the box or its reference below zero
-RUNS_AWAY = ("squeeze", "squeeze_energy", "squeeze_tens", "stretch", "small_mesh", "tension_pr", "pull_all", "pull_origin", "pull_plate", "pull_relative", "straight")
+RUNS_AWAY = ("squeeze", "squeeze_energy", "squeeze_tens", "leap_card", "stretch", "small_mesh", "tension_pr", "pull_all", "pull_origin", "pull_plate", "pull_relative", "straight")
 SIGNAL = ("chains", "sites_mesh", "pr_semi", "pr_aniso", "groups", "octahedron", "types512", "umbrella", "bias_metad", "bias_walkers", "bias_opes")
-ACROSS = ("chains", "sites_mesh", "pr_semi", "groups", "octahedron", "squeeze", "stretch", "bias_metad", "bias_squeeze", "squeeze_energy", "squeeze_tens")       # 130 steps: the engine works in stretches of 100, with new plans in between
+ACROSS = ("chains", "sites_mesh", "pr_semi", "groups", "octahedron", "squeeze", "stretch", "bias_metad", "bias_squeeze", "squeeze_energy", "squeeze_tens", "leap_card")       # 130 steps: the engine works in stretches of 100, with new plans in between
 BORDER = ("every_bath", "every_step")                                 # 330 steps, stopped after 300: coupling in every step, over the end of a set of 256 random numbers
 TAKEOVER = ("small_1375_65", "small_457_75", "small_c10s", "mem18_dope", "mem23_sc")         # from the tests of V78, unchanged
 OFF = 1000000
@@ -315,6 +316,12 @@ def frames_equal(a, b):
     return None if count else "no common step"
 
 
+def other_steps(a, b):
+    """Two files whose common steps have the same bits: does one of them lack frames?"""
+    a, b = ([f["step"] for f in files.read_trr(k)] for k in (a, b))
+    return None if a == b else f"{len(a)} and {len(b)} frames, up to the steps {a[-1]} and {b[-1]}"
+
+
 def too_strong(a, b):
     """Forces are added up exactly unless a component passes 8,192 kJ/(mol nm); beyond that the last bit may depend on the order of the threads (contract, section 8.6). Is that how two runs part?"""
     for f, g in zip(a, b):
@@ -324,6 +331,29 @@ def too_strong(a, b):
         if k.any():
             return f"in step {f['step']} a force of {np.abs(f['f'][k]).max():.0f} kJ/mol/nm acts on bead {np.flatnonzero(k)[0]}, where they differ by {np.abs(f['f'] - g['f']).max():.2g}"
     return None
+
+
+OTHER_BITS = {}                                                    # run -> what order_of_threads() found, for the receipt
+
+
+def order_of_threads(folder):
+    """The same question for the runs quiet and single, whose frames are 10 steps or more apart and hold no forces. The run called steps has the same start and writes them. Other bits are lawful only if at least one frame
+    after the start is the same in both, and if a component passes 8,192 kJ/(mol nm) in between: from the last frame that is the same up to the step before the first one that isn't. Gives the reason, or None. The run
+    then still has to pass the measure of quiet. no_charge_5 with V79.2 RC1: the same bits in step 10, forces of up to 14,453 in the steps 11 to 19, and 36 of 90,238 velocities that differ by up to 9.5e-7 nm/ps in step
+    20. There several blocks add the forces on a charge; with one block for each brick of charges (GMX5X_DIVIDE=no) six of six runs have the same bits. Gives a dict for the receipt, or None."""
+    if not all((folder / k / "run.trr").exists() for k in ("quiet", "single", "steps")):
+        return None
+    a, b, c = (list(files.read_trr(folder / k / "run.trr")) for k in ("quiet", "single", "steps"))
+    new = next((i for i, (f, g) in enumerate(zip(a, b)) if frames_equal([f], [g])), 0)
+    if [f["step"] for f in a] != [g["step"] for g in b] or new < 2 or not c or c[0]["step"] != a[0]["step"] or frames_equal([{**c[0], "f": None}], [{**a[0], "f": None}]):
+        return None
+    most = max(((float(np.abs(f["f"]).max()), f["step"]) for f in c if f["f"] is not None and a[new - 1]["step"] <= f["step"] < a[new]["step"]), default=(0.0, 0))
+    f, g = a[new], b[new]
+    far = {k: np.abs(np.asarray(f[k], float) - g[k]) for k in ("x", "v")}
+    H = rows(np.asarray(f["box"], float))
+    far["x"] = np.abs((d := np.asarray(f["x"], float) - g["x"]) - np.rint(d @ np.linalg.inv(H)) @ H)
+    return {"same_until_step": a[new - 1]["step"], "largest_force": most[0], "in_step": most[1], "first_other_step": f["step"], "beads_that_differ": int(((f["x"] != g["x"]) | (f["v"] != g["v"])).any(axis=1).sum()),
+            "of_beads": len(f["x"]), "largest_difference_nm": float(far["x"].max()), "largest_difference_nm_per_ps": float(far["v"].max())} if most[0] > 8192 else None
 
 
 def same_state(a, b):
@@ -618,6 +648,11 @@ def path_line(d, word="GMX5X_PATH ", last=False):
 # have waited for each other in vain
 UNCOUNTED = re.compile(r"^GMX5X_V79 step \d+: .*(?: didn't come again when the same steps were repeated, but |The same steps again, and the mesh gets separate launches)", re.M)
 
+# A third one, from V79.2's second release candidate on: the flag came from a step that was given up after its launch, because the box had left the range of the plans. That explains the flag of the box and no other: before the
+# loop goes back it also looks whether all beads are in the box and in order, and that covers older steps, too (ORION, 2026-12-27). So any other flag with this message counts until somebody has looked at it
+GIVEN_UP = re.compile(r"^GMX5X_V79 step \d+: \"(.*)\" didn't come again\. It came up when step \d+ had begun in a box that the plans weren't made for", re.M)
+BOX_FLAG = "the box has become too small or too large for the lists or the mesh"
+
 
 def card_faults(d):
     """After a flag V79 runs the same steps once more, and a flag that doesn't come again counts as a short fault of the card. In a test it may as well be a race in our own kernels.
@@ -625,14 +660,16 @@ def card_faults(d):
     found = []
     for p in (*d.rglob("*.log"), *d.rglob("out.txt")):
         said = p.read_text(errors="replace")
-        counted, noted = [int(k) for k in re.findall(r"card_faults=(\d+)", said)], len(UNCOUNTED.findall(said))
-        found += [max(counted, default=0) + noted] if counted or noted else []
+        counted, noted = [int(k) for k in re.findall(r"card_faults=(\d+)", said)], len(UNCOUNTED.findall(said)) + sum(w != BOX_FLAG for w in GIVEN_UP.findall(said))
+        found += [max(counted, default=0) + noted] if counted or noted or GIVEN_UP.search(said) else []
     return max(found, default=None)
 
 
 def no_fault(d):
     faults = card_faults(d)
-    return [] if faults is None else [Check("no flag that was gone when the steps were repeated", f"{faults} in the log", {"card faults": (faults, 0)})]
+    excused = max((GIVEN_UP.findall(p.read_text(errors="replace")).count(BOX_FLAG) for p in (*d.rglob("*.log"), *d.rglob("out.txt"))), default=0)
+    more = f"; {excused} more: the flag of the box, from a step that was given up because of its box" if excused else ""
+    return [] if faults is None else [Check("no flag that was gone when the steps were repeated", f"{faults} in the log{more}", {"card faults": (faults, 0)})]
 
 
 def pair_lists(d, log=None):
@@ -721,7 +758,7 @@ def crowded(s, parts):
 
 
 def quiet(name, kit, folder, mode="quiet"):
-    s, lists = system(folder / mode, kit / "cases" / name / f"{mode}.tpr"), pair_lists(folder / mode)
+    s, lists = system(folder / mode, kit / "cases" / name / f"{MODES[mode]}.tpr"), pair_lists(folder / mode)
     s.planned(lists)
     fr, out = [f for f in files.read_trr(folder / mode / "run.trr") if f["x"] is not None], told(folder / mode, [folder / mode / "run.log"])
     if not fr:
@@ -1189,11 +1226,16 @@ def by_mode(name, kit, folder, m, same, expect):
         return cut_off(name, kit, folder, same)
     if m in ("repeat", "single") or (m in ("restart", "silent", "room") and same == "same"):
         a, b = (folder / k / "run.trr" for k in ("quiet" if m == "single" else "steps", m))
-        w = None if same == "same" else frames_equal(files.read_trr(a), files.read_trr(b)) if a.exists() and b.exists() else "no trajectory"
+        w = None if same == "same" else frames_equal(files.read_trr(a), files.read_trr(b)) or other_steps(a, b) if a.exists() and b.exists() else "no trajectory"
         if w and m == "repeat" and a.exists() and b.exists() and (big := too_strong(files.read_trr(a), files.read_trr(b))):
             print(f"NOTE {name} repeat: other bits than in the first run, as the contract allows (section 8.6): {big}. So every step of it was judged")
             return one_run(name, kit, folder, m)
-        r = Result(f"{name} {m}", w or "the same bits", [Check("same bits", w or "yes", yes(w is None))])
+        lawful = order_of_threads(folder) if w and m == "single" else None
+        if lawful:
+            OTHER_BITS[f"{name}-{m}"] = lawful
+            print(f"NOTE {name} single: other bits than quiet, as the contract allows (section 8.6): the same until step {lawful['same_until_step']}, a force of {lawful['largest_force']:.0f} kJ/mol/nm in step {lawful['in_step']}, and in step "
+                  f"{lawful['first_other_step']} {lawful['beads_that_differ']} of {lawful['of_beads']} beads differ, by up to {lawful['largest_difference_nm']:.2g} nm and {lawful['largest_difference_nm_per_ps']:.2g} nm/ps. So it was judged like quiet")
+        r = quiet(name, kit, folder, m) if lawful else Result(f"{name} {m}", w or "the same bits", [Check("same bits", w or "yes", yes(w is None))])
         if m == "room":
             r.checks.append(went_back(folder / m))
         if m == "silent":
@@ -1203,7 +1245,7 @@ def by_mode(name, kit, folder, m, same, expect):
             a, b = (texts(folder / k) for k in ("steps", m))
             w = sorted(k for k in a.keys() | b.keys() if a.get(k) != b.get(k))
             r.checks.append(Check("same files of PLUMED", f"other lines in {' '.join(w)}" if w else f"{len(a)} files", yes(a and not w)))
-        pulls = same_pulling(folder / ("quiet" if m == "single" else "steps"), folder / m) if w is None and m != "silent" else None          # silent: its first part may have had other settings
+        pulls = same_pulling(folder / ("quiet" if m == "single" else "steps"), folder / m) if (w is None or lawful) and m != "silent" else None          # silent: its first part may have had other settings
         r.checks.extend([pulls] if pulls else [])
         return r
     r = one_run(name, kit, folder, m)
@@ -1404,7 +1446,8 @@ def judge_all(out, kit, names, part, verbose, like=None):
                     print(f"NOTE {name}: runs, although it is on the list of inputs to refuse")
                 r.checks.append(Check("exit code", "as it has to be" if mine and not any(mine) else f"off by {mine}", {"exit code": (max(mine, key=abs), 0)} if mine else yes(False)))
                 r.checks.extend(no_fault(folder / m))
-                results.append((r.ok, r.text, {"name": f"{name}-{m}", "ok": r.ok, "tpr_sha256": tpr_sha, "bits": bits, "path_end": path_line(folder / m, "GMX5X_PATH_END "), "checks": r.receipt(), "text": r.text}))
+                results.append((r.ok, r.text, {"name": f"{name}-{m}", "ok": r.ok, "tpr_sha256": tpr_sha, "bits": bits, "path_end": path_line(folder / m, "GMX5X_PATH_END "), "checks": r.receipt(), "text": r.text,
+                                                **({"other_bits": OTHER_BITS[k]} if (k := f"{name}-{m}") in OTHER_BITS else {})}))
         for ok, text, data in results:
             good, bad = good + ok, bad + (not ok)
             print(text if verbose or not ok else text.split("\n")[0], flush=True)
@@ -1426,7 +1469,8 @@ def judge_all(out, kit, names, part, verbose, like=None):
 
 
 def receipt(out, card, to):
-    """Receipts for the release gate from verdicts.jsonl; the last verdict on a run counts. Which program and image it was: from program.txt, which run.sh wrote."""
+    """Receipts for the release gate from verdicts.jsonl; the last verdict on a run counts. Which program and image it was: from program.txt, which run.sh wrote.
+    A run that stopped as it had to has no closing line. It stands in "stopped" beside "cases", with its name, input, verdict and checks, so that the gate can tell it from one that never ran (VERA, 27 December 2026)."""
     out, to, last = Path(out), Path(to), {}
     ran = dict(w.split(None, 1) for w in (out / "program.txt").read_text().splitlines() if len(w.split()) > 1)
     head = {f"{k}_sha256": ran[k].strip() for k in ("image", "libgromacs") if k in ran} | {"card": ran.get("card", "").strip()}
@@ -1436,16 +1480,18 @@ def receipt(out, card, to):
         v = json.loads(w)
         last[v["name"]] = v
     if stops := [k for k in last if k.startswith("stops ") and last[k]["ok"]]:            # one that should have stopped and didn't, or for another reason, stays in and fails the gate
-        print("not in the receipts, as these runs stopped as they had to and have no closing line:", "; ".join(stops))
-        last = {k: v for k, v in last.items() if k not in stops}
+        print("in the list stopped, not among the cases, as these runs stopped as they had to and have no closing line:", "; ".join(stops))
+    stopped = {k.removeprefix("stops "): {"tpr_sha256": last[k]["tpr_sha256"], "verdict": "PASS", "checks": last[k]["checks"]} for k in stops}
+    last = {k: v for k, v in last.items() if k not in stops}
     for kind, keep in (("judge", lambda k: not k.startswith("refused ")), ("refusals", lambda k: k.startswith("refused "))):
         rows = {k.removeprefix("refused "): {a: b for a, b in v.items() if a not in ("name", "ok", "text", "bits") and b != ""} | {"verdict": "PASS" if v["ok"] else "FAIL"} for k, v in last.items() if keep(k)}
-        if rows:
+        more = {"stopped": stopped} if stopped and kind == "judge" else {}
+        if rows or more:
             (to / kind).mkdir(parents=True, exist_ok=True)
             if (to / kind / f"{card}.lyra.json").exists():
                 raise SystemExit(f"{to / kind / card}.lyra.json exists. Give each part of a card a name of its own, for example a4500.b instead of a4500")
-            (to / kind / f"{card}.lyra.json").write_text(json.dumps({**head, "cases": rows}, indent=1))
-            print(f"{kind}/{card}.lyra.json: {len(rows)} cases, {sum(v['verdict'] == 'PASS' for v in rows.values())} PASS")
+            (to / kind / f"{card}.lyra.json").write_text(json.dumps({**head, "cases": rows, **more}, indent=1))
+            print(f"{kind}/{card}.lyra.json: {len(rows)} cases, {sum(v['verdict'] == 'PASS' for v in rows.values())} PASS" + f"; {len(stopped)} stopped as they had to" * bool(more))
 
 
 def main():

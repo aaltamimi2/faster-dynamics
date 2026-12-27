@@ -1068,6 +1068,13 @@ def _(e, s, rec):
         rec["Potential"] *= 2
 
 
+@plant("the waves of the first step after a jump of the box are those of the old box", "leap_card", "force", 14)
+def _(e, s, x, L, r):
+    if s == 11:
+        assert np.max(np.abs(np.asarray(L) - np.asarray(e.before[1]))) > 0.1
+        r["mesh"] = e.q.forces(s, x, e.before[1])["mesh"]
+
+
 def network(name):
     """A script whose network is another one of data/ (make_model.py)."""
     return lambda text: text.replace("FILE=../model.ptc", f"FILE={Path(__file__).resolve().parent / 'data' / name}")

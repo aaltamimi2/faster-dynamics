@@ -1341,6 +1341,14 @@ def squeeze_tens():
 
 
 @system
+def leap_card():
+    """Each edge grows by 4 to 5 % at every coupling, and the waves of a direct sum are made for 3 %. PLUMED's centres and its gyration tensor come from the card, in front of the pair forces: the loop sees the new box while the
+    forces of the step are still being calculated with waves that don't fit. Then they raise a flag in a step that is given up anyway (the limit that ORION named for V79.2 RC2)."""
+    return biased("leap_card", SQUEEZED + "rg: GYRATION ATOMS={two}\ns: RESTRAINT ARG=rg AT=0.5 KAPPA=300\nPRINT STRIDE=1 ARG=d,rg,r.bias,s.bias FILE=COLVAR FMT=%14.8f\n", {**MESH, "pcoupl": "Berendsen", **ISO},
+                  late={"tau-p": 1.0, "ref-p": -2250.0})
+
+
+@system
 def bias_nothing():
     """A script that only prints, every fourth step; the time on others, for which PLUMED needs no bead."""
     return biased("bias_nothing", PRINTS, {})
