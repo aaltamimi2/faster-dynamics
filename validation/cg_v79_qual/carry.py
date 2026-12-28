@@ -220,10 +220,11 @@ def bits(name, before, now, release):
                     run["end"] = next((q for q in reversed(stream.read().decode(errors="replace").splitlines()) if q.startswith(END.decode())), run["end"])
         return {n: (hashlib.sha256(json.dumps(q["sums"], sort_keys=True).encode()).hexdigest() if q["sums"] else None, q["end"]) for n, q in runs.items()}
     one, two = read(before), read(now)
-    table = {n: {"bits": two.get(n, (None, None))[0], "bits_before": one.get(n, (None, None))[0], "path_end": two.get(n, (None, None))[1]} for n in sorted({*one, *two}) if any(q.get(n, (None,))[0] for q in (one, two))}
+    table = {n: {"bits": two.get(n, (None, None))[0], "bits_before": one.get(n, (None, None))[0], "path_end": two.get(n, (None, None))[1], "path_end_before": one.get(n, (None, None))[1]} for n in sorted({*one, *two}) if any(q.get(n, (None,))[0] for q in (one, two))}
     write(release, f"proof/{name}.json", {**here, "cases": table})
-    other = [n for n, c in table.items() if c["bits"] != c["bits_before"]]
-    print(f"{len(table) - len(other)} of {len(table)} runs with the same bits" + (f", not {', '.join(other)}" if other else ""))
+    outside = [n for n, c in table.items() if n in SPEC["carry"]["own_loop"]["outside"] and not c["path_end"] and not c["path_end_before"]]       # GROMACS's own code, which doesn't repeat its bits
+    other = [n for n, c in table.items() if c["bits"] != c["bits_before"] and n not in outside]
+    print(f"{len(table) - len(other) - len(outside)} of {len(table) - len(outside)} runs with the same bits" + (f", not {', '.join(other)}" if other else "") + (f"; not compared, because GROMACS's own code ran them: {', '.join(outside)}" if outside else ""))
     print(f"cards: {here['card_before']} before, {here['card']} now")
     return bool(other) or not table or here["card"] != here["card_before"]
 

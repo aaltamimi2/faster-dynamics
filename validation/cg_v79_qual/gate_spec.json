@@ -252,6 +252,9 @@
    "cards": [
     "v100",
     "sff_ada"
+   ],
+   "outside": [
+    "refused-steep"
    ]
   },
   "again": {

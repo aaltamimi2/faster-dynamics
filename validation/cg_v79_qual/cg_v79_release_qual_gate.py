@@ -453,7 +453,10 @@ class Gate:
             model = str(self.receipts("judge", root).get(f"{card}.{part}.lyra", {}).get("card") or r.get("card_before")).split(",")[0]
             self.tell(f"carry: proof/{card}.{part}: card", r.get("card") and r["card"] == r.get("card_before") == model, f"{r.get('card')} now, {r.get('card_before')} before, {model} in the receipt")
             good = {n for n, c in runs.items() if c.get("bits") and c["bits"] == c.get("bits_before") and path_line(c.get("path_end")).get("loop") == "universal"}
-            self.tell(f"carry: proof/{card}.{part}: same bits", need and need | set(runs) == good, f"{len(good)} of {len(need | set(runs))} runs, in V79's own loop: not {', '.join(sorted((need | set(runs)) - good)[:4]) or 'any'}")
+            outside = {n for n in set(want["own_loop"]["outside"]) & set(runs) - need if runs[n].get("bits") and runs[n].get("bits_before") and runs[n].get("path_end", "") is None and runs[n].get("path_end_before", "") is None}
+            every = (need | set(runs)) - outside               # outside: an energy minimisation that GROMACS's own code runs, which has other bits with one and the same image, too
+            self.tell(f"carry: proof/{card}.{part}: same bits", need and every == good, f"{len(good)} of {len(every)} runs, in V79's own loop: not {', '.join(sorted(every - good)[:4]) or 'any'}")
+            self.lines += [f"OUTSIDE    proof/{card}.{part}: {n}: run by GROMACS's own code with both images, its bits don't count" for n in sorted(outside)]
 
         for card in want["again"]["cards"]:                                                                                                                    # what the candidate got wrong
             mine = [(k, n, t is r.get("stopped")) for k, r in self.receipts("judge", self.new).items() if k.split(".")[0] == card for n, (t, _) in places(r).items()]
