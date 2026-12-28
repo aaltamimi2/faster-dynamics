@@ -18,13 +18,16 @@ HERE = pathlib.Path(__file__).resolve().parent
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(HERE))
 import selftest_gate as base  # noqa: E402
-from selftest_gate import AUTO, CARDS, END, IMAGE, SPEC, V78S, release  # noqa: E402
+from selftest_gate import ADA, AUTO, CARDS, END, IMAGE, SFF, SPEC, V78S, release  # noqa: E402
 
 RULE = SPEC["carry"]
 FIRST, LIB, LIB2, THIRD = RULE["from"], "4" * 64, "5" * 64, "7" * 64            # image of the candidate, its library, the new library (the new image is IMAGE), and somebody else's
 RULE["kernels"] = 3
+RARE, AGAIN = RULE["never_repeat"], RULE["again"]
+BOXES = [*RARE, *(f"spot:s{i}" for i in range(RULE["spot"] - len(RARE)))]
 ONLY = END.replace("loop=universal ", "").replace(" card_faults=0", "")          # V78's loop
 FILE = "src/gromacs/gmx5x/v79/" + RULE["source"]["file"]
+MODEL = {"v100": "Tesla V100-SXM2-32GB", "sff_ada": ADA}                       # LYRA's kit ran on the other Ada card, the old tests and the timing on SFF
 
 
 def patch(lines, more=""):
@@ -33,33 +36,52 @@ def patch(lines, more=""):
             f"diff -ruN stock/src/other.cpp patched/src/other.cpp\n--- a/src/other.cpp\n+++ b/src/other.cpp\n@@ -1,1 +1,2 @@\n one\n+two\n{more}").encode()
 
 
+RULE["source"]["patch_sha256"] = hashlib.sha256(patch(RULE["source"]["new"])).hexdigest()
+
+
 def swap(tree, one, two):
     return json.loads(json.dumps(tree).replace(one, two))
 
 
+def ran(value=2e-6, **more):
+    return {"path_end": END, "verdict": "PASS", "checks": {"forces": {"relF": {"value": value, "limit": 1e-5}}}, **more}
+
+
+def halt(value=0.0):
+    return {"verdict": "PASS", "checks": {"stops because a number isn't finite": {"wrong": {"value": value, "limit": 0.0}}}}
+
+
 def sound():
-    """The candidate with all receipts, and the new image with nothing but the evidence and one case that ran again. Case b1 of the judge has the note in its log and failed; with the new image it is right."""
-    old = swap(release(), IMAGE, FIRST)
+    """The candidate with all receipts, and the new image with nothing but the evidence and what had to run again. In the candidate these have a trace in the log: case b1 of the judge, which failed; the runs of part g that
+    RC1 got wrong, one of them because it stopped in a wrong way; and one that stopped as it has to."""
+    old = swap({n: r for n, r in release().items() if f".{AGAIN['part']}.lyra" not in n}, IMAGE, FIRST)
     for c in CARDS:
         for row in old[f"speed/{c}.json"]["rows"]:       # in the same loop as before, and as fast
             for v in row["variants"].values():
                 v.update(us_per_step_med=20.4, us_per_step_legs=[20.4])
             row["variants"]["v79"]["leg_metas"][0].update(path_end=ONLY, route_line=V78S)
-        old[f"judge/{c}.boxes.json"]["cases"] = {f"spot:s{i}": {"bits": hashlib.sha256(f"{c}{i}".encode()).hexdigest(), "path_end": ONLY, "checks": {"relF": {"value": 2e-6, "limit": 1e-5}}} for i in range(RULE["spot"])}
+        old[f"judge/{c}.boxes.json"]["cases"] = {n: {"bits": hashlib.sha256(f"{c}{n}".encode()).hexdigest(), "path_end": ONLY, "checks": {"relF": {"value": 2e-6, "limit": 1e-5}, "box": {"value": 1e-7, "limit": 1e-6}}} for n in BOXES}
     for c in RULE["own_loop"]["cards"]:
-        old[f"judge/{c}.{RULE['own_loop']['part']}.lyra.json"] = {"image_sha256": FIRST, "cases": {f"h{i}-later": {"path_end": END, "checks": {"forces": {"relF": {"value": 2e-6, "limit": 1e-5}}}} for i in range(3)}}
+        old[f"judge/{c}.{RULE['own_loop']['part']}.lyra.json"] = {"image_sha256": FIRST, "card": f"{MODEL[c]}, 580.1", "cases": {f"h{i}-later": ran() for i in range(3)}}
+    for c in AGAIN["cards"]:
+        old[f"judge/{c}.g.lyra.json"] = {"image_sha256": FIRST, "card": f"{MODEL[c]}, 580.1", "cases": {"g1-energies": ran(), "cv_56-quiet": ran(), "cv_56-silent": ran(1.0), "stops cv_72-silent": halt(1.0)}, "stopped": {"tug-later": halt()}}
+    old["release.json"]["ran_on"].pop("judge/sff_ada.g.lyra", None)
     bad = old["judge/v100.lyra.json"]["cases"]["b1"]
     bad["path_end"] = END.replace("card_faults=0", "card_faults=1")
     names = [n[:-5] for n in old if n.split("/")[0] in RULE["kinds"]]
-    new = {"release.json": {**old["release.json"], "image_sha256": IMAGE, "libgromacs_sha256": LIB2, "carries": {"image_sha256": FIRST}},
+    noted = {"judge/v100.lyra": {"b1": 1}, **{f"judge/{c}.g.lyra": {"cv_56-silent": 2, "cv_72-silent": 1, "tug-later": 1} for c in AGAIN["cards"]}}
+    new = {"release.json": {**old["release.json"], "image_sha256": IMAGE, "libgromacs_sha256": LIB2, "carries": {"image_sha256": FIRST}, "ran_on": {}},
            "compiler/report.json": old["compiler/report.json"],
            "judge/v100.lyra.json": {"image_sha256": IMAGE, "cases": {"b1": {**bad, "path_end": END}}},
            "carry/kernels.json": {side: {"libgromacs_sha256": lib, "kernels": {a: [[f"{a}{i}", 100 + i, f"kernel{i}"] for i in range(3)] for a in SPEC["compiler"]["arches"]}} for side, lib in (("from", LIB), ("to", LIB2))},
-           "notes/all.json": {"note": RULE["note"], "receipts": dict.fromkeys(names), "raw": [{"from": "raw", "files": 40, "scanned": 40}], "logs": 9000, "ends": 9000, "noted": {"judge/v100.lyra": {"b1": 1}}, "unnamed": []}}
+           "notes/all.json": {"traces": RULE["traces"], "receipts": dict.fromkeys(names), "raw": [{"from": "raw", "files": 40, "scanned": 40}], "logs": 9000, "starts": 9000, "noted": noted, "unnamed": []}}
     for c in CARDS:
-        new[f"proof/{c}.spot.json"] = {"image_sha256": IMAGE, "cases": {n: {"bits": q["bits"]} for n, q in old[f"judge/{c}.boxes.json"]["cases"].items()}}
+        new[f"proof/{c}.spot.json"] = {"image_sha256": IMAGE, "card": MODEL.get(c, c), "card_before": MODEL.get(c, c), "cases": {n: {**copy.deepcopy(q), "bits": "e" * 64, "verdict": "PASS"} if n in RARE else {"bits": q["bits"]} for n, q in old[f"judge/{c}.boxes.json"]["cases"].items()}}
     for c in RULE["own_loop"]["cards"]:
-        new[f"proof/{c}.{RULE['own_loop']['part']}.json"] = {"image_sha256": IMAGE, "before_image_sha256": FIRST, "cases": {f"h{i}-later": {"bits": f"{i}" * 64, "bits_before": f"{i}" * 64, "path_end": END} for i in range(3)}}
+        new[f"proof/{c}.{RULE['own_loop']['part']}.json"] = {"image_sha256": IMAGE, "before_image_sha256": FIRST, "card": MODEL[c], "card_before": MODEL[c], "cases": {f"h{i}-later": {"bits": f"{i}" * 64, "bits_before": f"{i}" * 64, "path_end": END} for i in range(3)}}
+    for c in AGAIN["cards"]:
+        new[f"judge/{c}.{AGAIN['part']}.lyra.json"] = {"image_sha256": IMAGE, "card": f"{MODEL[c]}, 580.1", "cases": {n: ran() for n in AGAIN["runs"]}}
+        new[f"judge/{c}.g.lyra.json"] = {"image_sha256": IMAGE, "card": f"{MODEL[c]}, 580.1", "cases": {"cv_56-quiet": ran(), "cv_56-silent": ran()}, "stopped": {"cv_72-silent": halt(), "tug-later": halt()}}
     text = {k: "x" for k in RULE["programs"]}
     state = {"old": old, "new": new, "patch": [patch(RULE["source"]["old"]), patch(RULE["source"]["new"])],
              "manifest": [{**text, **{k: f"{k}{i}" for k in RULE["may_differ"]}, "GMX_BIN_SHA256": "3" * 64, "LIBGROMACS_SHA256": lib} for i, lib in enumerate((LIB, LIB2))]}
@@ -87,7 +109,7 @@ def run(s, carried=True, seal=True, touch=None):
         for side, m in zip(("first", "new"), s["manifest"]):
             (d / side / "BUILD_MANIFEST.txt").write_text("".join(f"{k}={v}\n" for k, v in m.items()))
         previous = base.last_release()
-        base.write(d / "last", {n: r for n, r in previous.items() if ".boxes." not in n})
+        base.write(d / "last", {**{n: r for n, r in previous.items() if ".boxes." not in n}, **s.get("last", {})})
         (d / "spec.json").write_text(json.dumps(SPEC))
         args, out = [str(d / "new"), "--previous", str(d / "last"), "--spec", str(d / "spec.json"), "--all"] + (["--carried", str(d / "first")] if carried else []), io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
@@ -112,11 +134,12 @@ def main():
     code, text = run(good, carried=False)
     test("without --carried nothing is carried over", code == 1 and "carry: both folders" in text and "drift/v100: receipt" in text, text)
 
-    def planted(name, want, change, only=True, **how):
+    def planted(name, want, change, only=True, but=None, **how):
+        """only: nothing else may fail, except for what 'but' says."""
         s = copy.deepcopy(good)
         change(s)
         code, text = run(s, **how)
-        fails = [q for q in text.splitlines() if q.startswith("FAIL ")]
+        fails = [q for q in text.splitlines() if q.startswith("FAIL ") and not (but and q.startswith(f"FAIL   {but}"))]
         test(name, code == 1 and any(q.startswith(f"FAIL   {want}") for q in fails) and (not only or len(fails) == 1), text)
 
     def new(path, value):
@@ -168,10 +191,12 @@ def main():
     lines = RULE["source"]["new"]
     planted("2: another source file differs, too", "carry: source files", source(lines, "+three\n"), only=False)
     planted("2: a new source file", "carry: source files", source(lines, "diff -ruN stock/src/new.cu patched/src/new.cu\n--- a/src/new.cu\n+++ b/src/new.cu\n@@ -0,0 +1 @@\n+one\n"), only=False)
-    planted("2: a line more in the right file", "carry: source lines", source([*lines, "forces *= 2;"]))
-    planted("2: one of the lines reads differently", "carry: source lines", source([*lines[:-1], lines[-1].replace("= 0;", "= 1;")]))
-    planted("2: a line that was there has gone", "carry: source lines", lambda s: s["patch"].__setitem__(1, patch(lines).replace(b"+first line\n", b"")))
+    planted("2: a line more in the right file", "carry: source lines", source([*lines, "forces *= 2;"]), but="carry: source: the patch of the rule")
+    planted("2: one of the lines reads differently", "carry: source lines", source([*lines[:-1], lines[-1].replace("= false;", "= true;")]), but="carry: source: the patch of the rule")
+    planted("2: a line that was there has gone", "carry: source lines", lambda s: s["patch"].__setitem__(1, patch(lines).replace(b"+first line\n", b"")), but="carry: source: the patch of the rule")
     planted("2: the candidate's patch isn't the one of its release.json", "carry: patch of the candidate", lambda s: None, touch=lambda d: (d / "engine.patch").write_bytes((d / "engine.patch").read_bytes().replace(b"@@ -1,1 +1,2 @@", b"@@ -1 +1,2 @@")))
+    planted("2: the right lines in another place", "carry: source: the patch of the rule", lambda s: s["patch"].__setitem__(1, patch(lines).replace(b"+first line\n", b"").replace(b"diff -ruN stock/src/other", b"+first line\ndiff -ruN stock/src/other")), only=False)
+    planted("2: ORION's first patch, which mended only one of the three errors", "carry: source lines", source(["else if (!launchEpoch(step_, n)) return tried_ = step_ + n, false;"]), but="carry: source: the patch of the rule")
     planted("2: nothing was changed at all", "carry: source files", source(RULE["source"]["old"]), only=False)
     for k in ("GMX_BIN_SHA256", "AA_V3_BIN_SHA256", "PLUMED_KERNEL_SHA256", "LIBTORCH_VERSION", "LAUNCHER_SHA256", "CUDA_TOOLKIT"):
         planted(f"2: another {k}", "carry: other programs", lambda s: s["manifest"][1].__setitem__(k, "y"), only=k != "GMX_BIN_SHA256")
@@ -191,18 +216,45 @@ def main():
     planted("3: drift in V79's own loop was forgotten", "carry: drift/v100: logs", new(["notes/all.json", "receipts", "drift/v100"], None))
     planted("3: not all files were read", "carry: notes/all: all logs", new(["notes/all.json", "raw", 0, "scanned"], 39))
     planted("3: no files at all", "carry: notes/all: all logs", new(["notes/all.json", "raw"], []))
-    planted("3: somebody looked for another line", "carry: notes/all: all logs", new(["notes/all.json", "note"], "the same steps"))
+    planted("3: somebody looked for another line", "carry: notes/all: all logs", new(["notes/all.json", "traces"], [["the same steps"]]))
+    planted("3: somebody looked for the first trace only", "carry: notes/all: all logs", new(["notes/all.json", "traces"], RULE["traces"][:1]))
     planted("3: a log with the note belongs to no case", "carry: notes/all: all logs", new(["notes/all.json", "unnamed"], ["x/run.log"]))
     planted("3: a case with the note that nobody knows", "carry: judge/v100.lyra/b7: known", lambda s: s["new"]["notes/all.json"]["noted"]["judge/v100.lyra"].update(b7=1))
     planted("3: the note in a receipt that isn't in the list", "carry: notes/all: all logs", lambda s: s["new"]["notes/all.json"]["noted"].update({"judge/v9": {"b1": 1}}))
     planted("3: logs of another receipt", "carry: notes/all: judge/v100.lyra", new(["notes/all.json", "receipts", "judge/v100.lyra"], "0" * 64))
-    planted("3: fewer logs than runs", "carry: notes/all: as many runs as in the receipts", new(["notes/all.json", "ends"], 60))
+    planted("3: fewer starts in the logs than runs in the receipts", "carry: notes/all: as many runs as in the receipts", new(["notes/all.json", "starts"], 60))
     planted("3: two lists about the same receipt", "carry: notes/", lambda s: s["new"].update({"notes/two.json": {**s["new"]["notes/all.json"], "receipts": {"judge/v100.lyra": None}, "noted": {}}}), only=False)
+    planted("3: a run that stopped as it has to didn't run again", "carry: judge/v100.g.lyra/tug-later: ran again", new(["judge/v100.g.lyra.json", "stopped", "tug-later"], None))
+    planted("3: it stopped again, for another reason", "judge/v100.g.lyra/tug-later/checks/stops because", new(["judge/v100.g.lyra.json", "stopped", "tug-later"], halt(1.0)))
+    planted("3: it stops in a wrong way now", "judge/v100.g.lyra/stops tug-later", lambda s: s["new"]["judge/v100.g.lyra.json"]["cases"].update({"stops tug-later": {**s["new"]["judge/v100.g.lyra.json"]["stopped"].pop("tug-later"), "checks": halt(1.0)["checks"]}}), only=False)
 
-    halt = {"before": "GMX5X_V79 STOP step=300 failure_flags=0x4", "again": "GMX5X_V79 STOP step=300 failure_flags=0x4", "image_sha256": IMAGE}
+    def without_logs(kind, *lost):
+        def change(s):
+            s["new"]["notes/all.json"]["receipts"].pop(kind)
+            s["new"][f"{kind}.json"] = swap(s["old"][f"{kind}.json"], FIRST, IMAGE)
+            [s["new"][f"{kind}.json"]["cases"].pop(q) for q in lost]
+        return change
+    s = copy.deepcopy(good)
+    without_logs("taken/v100")(s)
+    code, text = run(s)
+    test("3: a receipt without logs, and all of it ran again", code == 0 and "CARRIED    taken/v100, without logs, so all of it ran again and both results count" in text, text)
+    first = next(iter(good["old"]["taken/v100.json"]["cases"]))
+    planted("3: a receipt without logs, and one case didn't run again", "carry: taken/v100: logs", without_logs("taken/v100", first))
+    planted("3: a receipt without logs, and what ran again fails", f"taken/v100/{first} (again)", lambda s: (without_logs("taken/v100")(s), s["new"]["taken/v100.json"]["cases"][first]["facts"].update(all_steps=False)), only=False)
+    planted("3: a receipt without logs that failed, and was right when it ran again", f"taken/v100/{first}", lambda s: (s["old"]["taken/v100.json"]["cases"][first]["facts"].update(all_steps=False), without_logs("taken/v100")(s), s["new"]["taken/v100.json"]["cases"][first]["facts"].update(all_steps=True)), only=False)
+    top = {"image_sha256": FIRST, "x1": ran(1.0), "x2": ran()}                          # a receipt whose cases aren't in a table of their own
+    def bare(s):
+        s["old"]["judge/v100.bare.json"], s["new"]["judge/v100.bare.json"] = copy.deepcopy(top), {"image_sha256": IMAGE, "x1": ran()}
+        s["new"]["notes/all.json"]["receipts"]["judge/v100.bare"], s["new"]["notes/all.json"]["noted"]["judge/v100.bare"] = None, {"x1": 1}
+    s = copy.deepcopy(good)
+    bare(s)
+    code, text = run(s)
+    test("3: a case is replaced in a receipt without a table, too", code == 0 and "judge/v100.bare, again with this image: x1" in text, text)
+
+    end_of = {"before": "GMX5X_V79 STOP step=300 failure_flags=0x4", "again": "GMX5X_V79 STOP step=300 failure_flags=0x4", "image_sha256": IMAGE}
 
     def stopped(log="pull/later/run.log", **q):
-        return new(["notes/all.json", "stops"], {log: {**halt, **q}}) if "stops" in good["new"]["notes/all.json"] else lambda s: s["new"]["notes/all.json"].update(stops={log: {**halt, **q}})
+        return lambda s: s["new"]["notes/all.json"].update(stops={log: {**end_of, **q}})
     s = copy.deepcopy(good)
     stopped()(s)
     code, text = run(s)
@@ -214,6 +266,8 @@ def main():
     planted("3: a stop without a flag", "carry: notes/all: stop of pull/later/run.log", stopped(before="GMX5X_V79 STOP step=300 failure_flags=0x0", again="GMX5X_V79 STOP step=300 failure_flags=0x0"))
     planted("3: it stopped again with the old image", "carry: notes/all: stop of pull/later/run.log", stopped(image_sha256=FIRST))
     planted("3: a case of the receipts passed off as a stop", "carry: notes/all: stop of b1/run.log", stopped("b1/run.log"))
+
+    planted("3: the same, with the name of its kit before it", "carry: notes/all: stop of part_a/kit/runs/s1/md.log", stopped("part_a/kit/runs/s1/md.log"))
 
     # 4: a FAIL counts like a PASS
     fail = old(["judge/a100.lyra.json", "cases", "b1", "checks", "forces", "relF", "value"], 2e-5)
@@ -246,13 +300,40 @@ def main():
     code, text = run(s)
     test("runs in V78's loop and refused inputs need no search for the note", code == 0, text)
 
+    def old_tests(s, bits=None):
+        """The old tests ran completely once more, with receipts that only have the bits, as LYRA's judge writes them for a box that is as before."""
+        for c in CARDS:
+            n = f"judge/{c}.boxes.json"
+            s.setdefault("last", {})[n] = swap(s["old"][n], FIRST, THIRD)
+            s["new"][n] = {"image_sha256": IMAGE, "cases": {q: {"bits": r["bits"]} for q, r in s["old"][n]["cases"].items()}}
+        if bits:
+            s["new"]["judge/h100.boxes.json"]["cases"]["spot:s3"]["bits"] = bits
+    s = copy.deepcopy(good)
+    old_tests(s)
+    code, text = run(s)
+    test("the old tests ran again completely, with the last release's bits", code == 0, text)
+    planted("4: an old test ran again, with other bits", "judge/h100.boxes/spot:s3 (again): bits of the last release", lambda s: old_tests(s, "f" * 64), only=False)
+
     # 5: the same bits
     for c in CARDS:
-        planted(f"5: one box with other bits on {c}", f"carry: proof/{c}.spot: same bits: {RULE['spot'] - 1} of", new([f"proof/{c}.spot.json", "cases", "spot:s3", "bits"], "f" * 64))
+        planted(f"5: one box with other bits on {c}", f"carry: proof/{c}.spot: same bits: {RULE['spot'] - len(RARE) - 1} of", new([f"proof/{c}.spot.json", "cases", "spot:s3", "bits"], "f" * 64))
     planted("5: a card without the boxes", "carry: proof/h100.spot", new(["proof/h100.spot.json"], None), only=False)
     planted("5: a box is missing", "carry: proof/h100.spot: same bits", new(["proof/h100.spot.json", "cases", "spot:s3"], None))
     planted("5: a box is missing in both", "carry: proof/h100.spot: same bits", lambda s: (s["new"]["proof/h100.spot.json"]["cases"].pop("spot:s3"), s["old"]["judge/h100.boxes.json"]["cases"].pop("spot:s3")))
     planted("5: a box without bits in both", "carry: proof/h100.spot: same bits", lambda s: (s["new"]["proof/h100.spot.json"]["cases"]["spot:s3"].update(bits=None), s["old"]["judge/h100.boxes.json"]["cases"]["spot:s3"].update(bits=None)))
+    for n in RARE:
+        where = f"carry: proof/h100.spot/{n}"
+        planted(f"5: {n} is wrong with this image", f"{where}/checks/relF", new(["proof/h100.spot.json", "cases", n, "checks", "relF", "value"], 2e-5))
+        planted(f"5: {n}, with a wider limit", f"{where}/checks/relF: limit", new(["proof/h100.spot.json", "cases", n, "checks", "relF", "limit"], 1e-4))
+        planted(f"5: {n} is missing", "carry: proof/h100.spot", new(["proof/h100.spot.json", "cases", n], None), only=False)
+        planted(f"5: {n}, only its bits", f"{where}: judged in full", new(["proof/h100.spot.json", "cases", n], {"bits": "e" * 64, "path_end": ONLY}))
+        planted(f"5: {n}, one check less than before", f"{where}: judged in full", new(["proof/h100.spot.json", "cases", n, "checks", "box"], None))
+        planted(f"5: {n}, one check without a number", f"{where}: judged in full", new(["proof/h100.spot.json", "cases", n, "checks", "box", "value"], None), only=False)
+        planted(f"5: {n} without a verdict", f"{where}: judged in full", new(["proof/h100.spot.json", "cases", n, "verdict"], None))
+        planted(f"5: {n} with a flag", f"{where}: path", new(["proof/h100.spot.json", "cases", n, "path_end"], ONLY.replace("flags=0x0", "flags=0x80000")))
+    planted("5: a third box has other bits, and is right", "carry: proof/h100.spot: same bits", new(["proof/h100.spot.json", "cases", "spot:s3"], {"bits": "f" * 64, **ran()}))
+    planted("5: the boxes ran on another model of the card", "carry: proof/sff_ada.spot: card", new(["proof/sff_ada.spot.json", "card"], SFF))
+    planted("5: nobody says on which card the boxes ran", "carry: proof/sff_ada.spot: card", lambda s: s["new"]["proof/sff_ada.spot.json"].update(card=None, card_before=None))
     planted("5: the boxes ran with the candidate again", "carry: proof/h100.spot: image", new(["proof/h100.spot.json", "image_sha256"], FIRST))
     part = RULE["own_loop"]["part"]
     for c in RULE["own_loop"]["cards"]:
@@ -260,9 +341,29 @@ def main():
         planted(f"5: a run in V79's own loop with other bits on {c}", f"carry: {n}: same bits", new([f"{n}.json", "cases", "h1-later", "bits"], "f" * 64))
         planted(f"5: a run in V79's own loop is missing on {c}", f"carry: {n}: same bits", new([f"{n}.json", "cases", "h1-later"], None))
         planted(f"5: no proof for V79's own loop on {c}", f"carry: {n}", new([f"{n}.json"], None), only=False)
+        planted(f"5: V79's own loop on another model of the card than before, {c}", f"carry: {n}: card", new([f"{n}.json", "card"], SFF))
+        planted(f"5: both on another model than the receipt says, {c}", f"carry: {n}: card", lambda s: s["new"][f"{n}.json"].update(card=SFF, card_before=SFF))
     planted("5: neither image gave bits", f"carry: {n}: same bits", lambda s: s["new"][f"{n}.json"]["cases"]["h1-later"].update(bits=None, bits_before=None))
     planted("5: the proof ran in V78's loop", f"carry: {n}: same bits", new([f"{n}.json", "cases", "h1-later", "path_end"], ONLY))
     planted("5: the proof compares other images", f"carry: {n}: images", new([f"{n}.json", "before_image_sha256"], THIRD))
+
+    # what the candidate got wrong has to be right with this image
+    for c in AGAIN["cards"]:
+        i, g, where = f"judge/{c}.{AGAIN['part']}.lyra.json", f"judge/{c}.g.lyra.json", f"carry: again on {c}"
+        planted(f"again: part {AGAIN['part']} is missing on {c}", f"{where}: part {AGAIN['part']}", new([i], None), but="judge: part")
+        planted(f"again: one run of part {AGAIN['part']} is missing on {c}", f"{where}: part {AGAIN['part']}", new([i, "cases", AGAIN["runs"][2]], None))
+        planted(f"again: one run of part {AGAIN['part']} fails on {c}", f"{i[:-5]}/{AGAIN['runs'][2]}/checks/forces/relF", new([i, "cases", AGAIN["runs"][2], "checks", "forces", "relF", "value"], 1.0))
+        planted(f"again: one run of part {AGAIN['part']} stopped on {c}", f"{where}: part {AGAIN['part']}", lambda s: s["new"][i].update(stopped={AGAIN["runs"][2]: (s["new"][i]["cases"].pop(AGAIN["runs"][2]), halt())[1]}))
+        planted(f"again: an input that RC1 got wrong wasn't completely repeated on {c}", f"{where}: inputs", new([g, "cases", "cv_56-quiet"], None))
+        planted(f"again: the same run, but only in another part of the kit, on {c}", f"{where}: inputs: not there with this image: {c}.g.lyra/cv_56-quiet", lambda s: s["new"][i]["cases"].update({"cv_56-quiet": s["new"][g]["cases"].pop("cv_56-quiet")}))
+        planted(f"again: cv_56-silent fails on {c}", f"{g[:-5]}/cv_56-silent/checks/forces/relF", new([g, "cases", "cv_56-silent", "checks", "forces", "relF", "value"], 1.0))
+        planted(f"again: cv_72-silent is missing on {c}", f"{where}: stops", new([g, "stopped", "cv_72-silent"], None), only=False)
+        planted(f"again: cv_72-silent stops in the wrong way again on {c}", f"{where}: stops", lambda s: s["new"][g]["cases"].update({"stops cv_72-silent": (s["new"][g]["stopped"].pop("cv_72-silent"), halt(1.0))[1]}), only=False)
+        planted(f"again: cv_72-silent goes through instead of stopping on {c}", f"{where}: stops", lambda s: s["new"][g]["cases"].update({"cv_72-silent": (s["new"][g]["stopped"].pop("cv_72-silent"), ran())[1]}))
+    planted("again: part i with the old image", f"judge/v100.{AGAIN['part']}.lyra: image", new([f"judge/v100.{AGAIN['part']}.lyra.json", "image_sha256"], FIRST))
+    code, text = run(good)
+    test("the verdict names both models of the Ada card", f"CARD       {ADA}: " in text and f"CARD       {SFF}: " in text and f"judge/sff_ada.{AGAIN['part']}.lyra" in text, text)
+    planted("the candidate doesn't say on which model a receipt ran", "speed/sff_ada: card", lambda s: s["old"]["release.json"]["ran_on"].pop("speed/sff_ada"))
 
     # 6, and no way around it
     s = copy.deepcopy(good)
@@ -291,16 +392,17 @@ def main():
 
         def listed(folder):
             (d / folder / "SHA256SUMS").write_text("".join(f"{hashlib.sha256(f.read_bytes()).hexdigest()}  {f.relative_to(d / folder)}\n" for f in sorted((d / folder).rglob("*")) if f.is_file() and f.name != "SHA256SUMS"))
-        note, end = f"GMX5X_V79 step 7: a flag, {RULE['note']}\n".encode(), (END + "\n").encode()
+        note, end = f"GMX5X_V79 step 7: a flag, {RULE['traces'][0][0]}\n".encode(), (END + "\n").encode()
+        begin, kept, on_card = RULE["starts"].encode() + b"pairs=table32\n", b"GMX5X_V79 step 9: a new box, and the plans are right for it, too\n", b"GMX5X_V79 PLUMED leaves to the card: 2 centres\n"
         (d / "cand/judge").mkdir(parents=True)
-        (d / "cand/judge/v100.a.lyra.json").write_text(json.dumps({"cases": {n: {"path_end": END, "checks": {}} for n in ("one-later", "one-silent", "two-later", "two")}}))
-        pack("raw/one.tar.gz", {"one/later/run.log": b"x\n" + end, "one/silent/run.log": b"x\n" * 3000000 + note + end, "one/silent/run.trr": note})
-        pack("raw/two.tar.gz", {"two/later/run.log": end, "two/later/run.part0002.log": end})
+        (d / "cand/judge/v100.a.lyra.json").write_text(json.dumps({"cases": {n: {"path_end": END, "checks": {}} for n in ("one-later", "one-silent", "two-later", "two", "stops six-silent")}, "stopped": {"five-later": {"checks": {}}}}))
+        pack("raw/one.tar.gz", {"one/later/run.log": b"x\n" + begin + end, "one/silent/run.log": begin + b"x\n" * 3000000 + note + end, "one/silent/run.trr": note, "one/later/out.txt": begin + note})
+        pack("raw/two.tar.gz", {"two/later/run.log": begin + begin, "two/later/run.part0002.log": begin + end})
         listed("raw")
         args = ["notes", "v100_a", d / "cand", d / "rel", d / "raw", "--", "judge/v100.a.lyra"]
         code, text = tool(*args)
         r = json.loads((d / "rel/notes/v100_a.json").read_text())
-        test("carry.py notes: finds the one log and its case", code == 0 and r["noted"] == {"judge/v100.a.lyra": {"one-silent": 1}} and (r["ends"], r["unnamed"], r["raw"][0]["files"], r["raw"][0]["scanned"]) == (4, [], 2, 2), text + str(r))
+        test("carry.py notes: finds the one log and its case", code == 0 and r["noted"] == {"judge/v100.a.lyra": {"one-silent": 1}} and (r["logs"], r["starts"], r["unnamed"], r["raw"][0]["files"], r["raw"][0]["scanned"]) == (4, 5, [], 2, 2), text + str(r))
         subprocess.run(["zstd", "-q", "--rm", str(d / "raw/two.tar.gz"), "-o", str(d / "raw/two.gz.zst")], check=True)
         (d / "raw/two.gz.zst").unlink()
         code, text = tool(*args)
@@ -315,14 +417,54 @@ def main():
         code, text = tool(*args, "three/again/run.log=judge/v100.a.lyra:two-later")
         r = json.loads((d / "rel/notes/v100_a.json").read_text())
         test("carry.py notes: unless somebody says which case it is", code == 0 and r["noted"]["judge/v100.a.lyra"] == {"one-silent": 1, "two-later": 1}, text)
+
+        def noted_in(name, logs, packed=True, receipts=("judge/v100.a.lyra",)):
+            """What carry.py says about these logs."""
+            if packed:
+                pack(f"{name}/x.tar.gz", logs)
+            for n, q in {} if packed else logs.items():
+                (d / name / n).parent.mkdir(parents=True, exist_ok=True)
+                (d / name / n).write_bytes(q)
+            code, text = tool(*args[:4], d / name, "--", *receipts)
+            r = json.loads((d / "rel/notes/v100_a.json").read_text())
+            return code, r["noted"].get("judge/v100.a.lyra", {}), r, text
+        for name, log, want in (("PLUMED, and plans that were kept", begin + on_card + kept, True), ("the same in the other order, in pieces far apart", begin + kept + b"x\n" * 3000000 + on_card, True), ("kept plans without PLUMED", begin + kept, False),
+                                ("PLUMED without kept plans", begin + on_card, False), ("PLUMED only in the head that GROMACS writes", b"PLUMED support: enabled\n" + begin + kept, False), ("the words in another line than one of the engine", begin + b"x " + note, False),
+                                ("a last line without an end", begin + note[:-1], True)):
+            code, noted, r, text = noted_in(f"t{len(name)}", {"one/later/run.log": log})
+            test(f"carry.py notes: {name}", code == 0 and noted == ({"one-later": 1} if want else {}) and r["starts"] == 1, text)
+        code, noted, r, text = noted_in("loose", {"one/silent/run.log": begin + note, "two/later/again/run.log": begin + note}, packed=False)
+        test("carry.py notes: files that nobody has packed", code == 0 and noted == {"one-silent": 1, "two-later": 1}, text)
+        pack("loose/one.tar.gz", {"./one/silent/run.log": begin + note, "one/later/run.log": begin})
+        code, text = tool(*args[:4], d / "loose", *args[5:])
+        r = json.loads((d / "rel/notes/v100_a.json").read_text())
+        test("carry.py notes: a log that is there twice counts once", code == 0 and r["noted"]["judge/v100.a.lyra"] == {"one-silent": 1, "two-later": 1} and (r["logs"], r["starts"]) == (3, 3), text)
+        code, noted, r, text = noted_in("ends", {"five/later/run.log": begin + note, "six/silent/run.log": begin + note})
+        test("carry.py notes: runs that stopped, rightly and wrongly", code == 0 and noted == {"five-later": 1, "six-silent": 1}, text)
         with tarfile.open(d / "raw/three.tar", "w") as tar:
-            for n in ("two.txt",):
+            for n in ("two.log",):
                 info = tarfile.TarInfo(f"./two/{n}")
                 info.size = len(note)
                 tar.addfile(info, io.BytesIO(note))
         subprocess.run(["zstd", "-q", "--rm", str(d / "raw/three.tar")], check=True)
         code, text = tool(*args[:4], d / "raw/three.tar.zst", *args[5:])
         test("carry.py notes: also in .tar.zst, and for a case without a second part", code == 0 and json.loads((d / "rel/notes/v100_a.json").read_text())["noted"] == {"judge/v100.a.lyra": {"two": 1}}, text)
+        pack("nest/inner.tar.gz", {"one/silent/run.log": begin + note, "one/later/run.log": begin, "one/later/out.txt": note})
+        with tarfile.open(d / "outer.tar", "w") as tar:                       # as refused24.tar.zst: one archive for each input
+            tar.add(d / "nest/inner.tar.gz", "refused24/one.tar.gz")
+        subprocess.run(["zstd", "-q", "--rm", str(d / "outer.tar")], check=True)
+        code, text = tool(*args[:4], d / "outer.tar.zst", *args[5:])
+        r = json.loads((d / "rel/notes/v100_a.json").read_text())
+        test("carry.py notes: an archive inside an archive", code == 0 and r["noted"] == {"judge/v100.a.lyra": {"one-silent": 1}} and (r["logs"], r["starts"]) == (2, 2), text)
+        subprocess.run(["zstd", "-q", str(d / "nest/inner.tar.gz"), "-o", str(d / "nest/inner.tar.zst")], check=True)
+        with tarfile.open(d / "outer.tar", "w") as tar:
+            tar.add(d / "nest/inner.tar.zst", "refused24/one.tar.zst")
+        code, text = tool(*args[:4], d / "outer.tar", *args[5:])
+        test("carry.py notes: an inner archive that it can't read isn't passed over", code != 0 and "unpack it first" in text, text)
+        (d / "cand/judge/v100.W2B.json").write_text(json.dumps({"body": {"items": [{"id": "W2B:stop27", "checks": {}}, {"id": "W2B:stop2", "checks": {}}]}}))
+        pack("raw4/part_a.tar.gz", {"part_a/kit_w2/runs/stop27/md.log": note})
+        code, text = tool(*args[:4], d / "raw4", "--", "judge/v100.W2B", "judge/v100.a.lyra")
+        test("carry.py notes: a case with the name of its kit before it", code == 0 and json.loads((d / "rel/notes/v100_a.json").read_text())["noted"] == {"judge/v100.W2B": {"W2B:stop27": 1}}, text)
         halted = b"GMX5X_V79 STOP step=300 failure_flags=0x4\n"
         pack("raw2/pull.tar.gz", {"pull/later/run.log": note + halted})
         pack("raw3/pull.tar.gz", {"pull/later/run.log": note + halted.replace(b"300", b"306")})
@@ -331,7 +473,7 @@ def main():
         test("carry.py notes: a stop in no receipt has to be explained", code == 1 and "no case for pull/later/run.log" in text, text)
         code, text = tool(*more, f"pull/later/run.log=stop:{d / 'raw3'}", IMAGE_SHA256=IMAGE)
         r = json.loads((d / "rel/notes/v100_a.json").read_text())
-        test("carry.py notes: both lines of a stop", code == 0 and r["stops"] == {"pull/later/run.log": {**halt, "again": "GMX5X_V79 STOP step=306 failure_flags=0x4"}} and not r["noted"], text)
+        test("carry.py notes: both lines of a stop", code == 0 and r["stops"] == {"pull/later/run.log": {**end_of, "again": "GMX5X_V79 STOP step=306 failure_flags=0x4"}} and not r["noted"], text)
         code, text = tool(*args, f"three/again/run.log=stop:{d / 'raw2'}", f"one/silent/run.log=stop:{d / 'raw2'}", IMAGE_SHA256=IMAGE)
         r = json.loads((d / "rel/notes/v100_a.json").read_text())
         test("carry.py notes: a case of the receipts can't be called a stop", list(r["stops"]) == ["three/again/run.log"] and code == 1 and r["unnamed"] == ["one/silent/run.log"], text + str(r))
@@ -343,18 +485,29 @@ def main():
         test("carry.py kernels: the same", tool("kernels", d / "from", d / "to", d / "rel")[0] == 0 and json.loads((d / "rel/carry/kernels.json").read_text())["to"]["kernels"]["sm_70"][0] == ["a", 16, "void kernel<int, 3>(Args)"])
         code, text = tool("kernels", d / "from", d / "other", d / "rel")
         test("carry.py kernels: one is different", code == 1 and "sm_90: 2 kernels, 1 different" in text and "sm_70: 2 kernels, 0 different" in text, text)
-        for side, x in (("h1", b"1"), ("h2", b"1"), ("h3", b"2")):
+        for side, x, card in (("h1", b"1", ADA), ("h2", b"1", ADA), ("h3", b"2", ADA), ("h4", b"1", SFF), ("h5", b"1", None)):
+            (d / side).mkdir()
+            if card:
+                (d / side / "program.txt").write_text(f"program {'3' * 64}\ncard {card}, 580.159.04, compared with RC4\n")
             pack(f"{side}/run.tar.gz", {"run/later/run.log": side.encode() + b"\n" + end, "run/later/run.trr": x, "run/later/run.cpt": side.encode()})
         env = {"IMAGE_SHA256": IMAGE, "IMAGE_BEFORE": FIRST}
         code, text = tool("bits", "v100.h", d / "h1", d / "h2", d / "rel", **env)
         r = json.loads((d / "rel/proof/v100.h.json").read_text())
-        test("carry.py bits: the same numbers, other logs", code == 0 and list(r["cases"]) == ["run-later"] and r["cases"]["run-later"]["path_end"] == END and (r["image_sha256"], r["before_image_sha256"]) == (IMAGE, FIRST), text)
+        test("carry.py bits: the same numbers, other logs", code == 0 and list(r["cases"]) == ["run-later"] and r["cases"]["run-later"]["path_end"] == END and (r["image_sha256"], r["before_image_sha256"], r["card"], r["card_before"]) == (IMAGE, FIRST, ADA, ADA), text)
         code, text = tool("bits", "v100.h", d / "h1", d / "h3", d / "rel", **env)
         test("carry.py bits: other numbers", code == 1 and "0 of 1 runs with the same bits, not run-later" in text, text)
-        (d / "boxes.json").write_text(json.dumps({"image_sha256": IMAGE, "cases": {**{f"spot:{i}": {"bits": "a", "checks": {}} for i in range(RULE["spot"])}, "large:1": {"bits": "b"}}}))
-        code, text = tool("spot", "v100", d / "boxes.json", d / "rel")
-        r = json.loads((d / "rel/proof/v100.spot.json").read_text())
-        test("carry.py spot", code == 0 and len(r["cases"]) == RULE["spot"] and r["image_sha256"] == IMAGE, text)
+        code, text = tool("bits", "v100.h", d / "h1", d / "h4", d / "rel", **env)
+        test("carry.py bits: another model of the card", code == 1 and f"{ADA} before, {SFF} now" in text, text)
+        code, text = tool("bits", "v100.h", d / "h1", d / "h5", d / "rel", **env)
+        test("carry.py bits: nobody knows the card", code != 0 and "nobody knows the card" in text, text)
+        (d / "h2/SHA256SUMS").write_text("0" * 64 + "  program.txt\n")
+        code, text = tool("bits", "v100.h", d / "h1", d / "h2", d / "rel", **env)
+        test("carry.py bits: program.txt was changed later", code != 0 and "other checksum" in text, text)
+        (d / "boxes.json").write_text(json.dumps({"image_sha256": IMAGE, "cases": {**{n: {"bits": "a", "path_end": ONLY, "checks": {"relF": {"value": 0, "limit": 1}}} for n in BOXES}, "large:1": {"bits": "b"}}}))
+        code, text = tool("spot", "sff_ada", d / "boxes.json", d / "h1", d / "h3", d / "rel")
+        r = json.loads((d / "rel/proof/sff_ada.spot.json").read_text())
+        test("carry.py spot", code == 0 and set(r["cases"]) == set(BOXES) and [n for n, c in r["cases"].items() if "checks" in c] == RARE and (r["image_sha256"], r["card"], r["card_before"]) == (IMAGE, ADA, ADA), text)
+        test("carry.py spot: another model of the card", tool("spot", "sff_ada", d / "boxes.json", d / "h1", d / "h4", d / "rel")[0] == 1)
     print(f"{'FAIL' if bad else 'PASS'}: {bad} of {done} tests failed")
     return bool(bad)
 

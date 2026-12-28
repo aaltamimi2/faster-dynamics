@@ -17,6 +17,7 @@ HERE = pathlib.Path(__file__).resolve().parent
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(HERE))
 import cg_v79_release_qual_gate as program  # noqa: E402
+from plumed_kit import uncounted  # noqa: E402
 
 SPEC, SUPPORT = json.loads((HERE / "gate_spec.json").read_text()), json.loads((HERE / "support.json").read_text())
 V79, CARDS, ARCHES = SUPPORT["engines"]["v79"], list(SPEC["cards"]), SPEC["compiler"]["arches"]
@@ -28,6 +29,7 @@ I16 = CLASSIC.replace("bricks_max=48", "bricks_max=0").replace("fallbacks=0", "f
 BRICKS = CLASSIC + " tier=spme mesh=42x42x42 order=6 charge_bricks=48"
 STOPPED = BRICKS.replace("flags=0x0", "flags=0x80002")
 TAKEN = SPEC["taken"]["features"]
+SFF, ADA = SPEC["models"]["sff_ada"]
 AUTO, BY_HAND, V78S = "GMX5X_ROUTE asked=auto loop=universal code=charges many", "GMX5X_ROUTE asked=classic loop=classic", "GMX5X_ROUTE asked=auto loop=classic"
 HEIGHT = "8.34 nm now and 8.34 nm in the run input; the bricks of V78 need 10.00 nm on a card with 48 SMs, and 2 % more with pressure coupling"
 LOW, TOO_LOW = f"GMX5X_ROUTE asked=auto loop=classic code=low-box GMX5X_NB=i16, {HEIGHT}", f"GMX5X_ROUTE asked=auto loop=universal code=box-height {HEIGHT}"
@@ -109,6 +111,7 @@ def release(parts=SPEC["judge"]["parts"]["names"], last=False):
         r[f"plumed/{c}.json"] = {"image_sha256": IMAGE, "plumed": {"version": "2.9.0", "libtorch": True}, "cases": {
             n: {"script_sha256": tpr(f"s{i}"), "path_end": [END, END], "checks": {q: {"value": 0, "limit": SPEC["plumed"]["ceilings"].get(q, 1e-3)} for q in checks}} for i, (n, checks) in enumerate(SPEC["plumed"]["cases"].items())}}
     r["mutations/judge.json"] = {"wrong sign": {"detected": True}, "lost pair": {"detected": True}}
+    r["release.json"]["ran_on"] = {n[:-5]: SFF for n in r if n.split("/")[-1].split(".")[0] == "sff_ada" and n.split("/")[0] != "refusals"}
     return r
 
 
@@ -318,7 +321,7 @@ def main():
             r = release()
             mine = r.pop(f"{kind}/rtx4080.json")
             if other:
-                r[f"{kind}/{other}.json"] = mine
+                r[f"{kind}/{other}.json"] = {**mine, "card": ADA} if other == "sff_ada" else mine
             code, text = gate(r, previous=None if other == "sff_ada" else never)
             lines = [line for line in text.splitlines() if line.startswith("FAIL")]
             test(f"{kind} receipt of {other or 'no card'} instead of the RTX 4080", (code == 0 and not lines) if other == "sff_ada" else (code == 1 and len(lines) == 1 and f"{kind}/rtx4080|sff_ada: receipt" in lines[0]), text)
@@ -409,7 +412,7 @@ def main():
     def moved(cards, part="c_2", lost=(), by=("rtx4080", "v100")):
         """The last release had this part of LYRA's kit, four cases, on the cards in 'by', this one has it on others. lost: cases that a card doesn't have."""
         q, before = {k: v for k, v in release().items() if f".{part}." not in k}, last_release()
-        full = lambda without=(): {"image_sha256": IMAGE, "cases": {f"{part}{i}-energies": {"path_end": END, "checks": {"forces": {"relF": {"value": 2e-6, "limit": 1e-5}}}} for i in range(4) if i not in without}}
+        full = lambda without=(): {"image_sha256": IMAGE, "card": ADA, "cases": {f"{part}{i}-energies": {"path_end": END, "checks": {"forces": {"relF": {"value": 2e-6, "limit": 1e-5}}}} for i in range(4) if i not in without}}
         before.update({f"judge/{c}.{part}.lyra.json": full() for c in by})
         q.update({f"judge/{c}.{part}.lyra.json": full(dict(lost).get(c, ())) for c in cards})
         return gate(q, previous=before)
@@ -517,6 +520,56 @@ def main():
         test(f"new plans in V79.1: {what}", (code == 0 and "crowded together" in text and "RULED" not in text) if good else (code == 1 and "FAIL   long/a100/b: lists" in text), text)
     b["path_end"], b["full_lists"], b["new_plans"] = [MANY], [], [line]
     test("new plans in V79.1: a line without new plans", gate(r)[0] == 1)
+    # runs that stop because they have to: LYRA's receipts keep them apart from the others
+    halt = {"tpr_sha256": tpr("a1"), "verdict": "PASS", "checks": {"stops for the reason that it has to": {"wrong": {"value": 0.0, "limit": 0.0}}, "forces": {"relF": {"value": 2e-6, "limit": 1e-5}}}}
+    went = {"tpr_sha256": tpr("a1"), "path_end": END, "checks": {"forces": {"relF": {"value": 2e-6, "limit": 1e-5}}}}
+
+    def halted(change=None, cards=("a100", "h100")):
+        r, before = release(), last_release()
+        for c in cards:
+            r[f"judge/{c}.f.lyra.json"]["stopped"] = {"halt-later": json.loads(json.dumps(halt)), "new-later": json.loads(json.dumps(halt))}
+        for c in ("a100", "h100"):
+            before[f"judge/{c}.f.lyra.json"] = {"image_sha256": OTHER, "cases": {"f1-energies": went, "halt-later": went}}
+        if change:
+            change(r["judge/h100.f.lyra.json"]["stopped"])
+        return gate(r, before)
+    code, text = halted()
+    test("runs that stopped as they have to are cases, and the verdict names them", code == 0 and "stopped    h100      2 runs, as they have to: halt-later (the last release went through), new-later" in text, text)
+    for name, need, change, cards in (
+            ("a run of the last release neither ended nor stopped", "judge/h100.f.lyra: all cases of the last release: missing: halt-later", lambda s: s.pop("halt-later"), ("a100", "h100")),
+            ("the same, there from one card only", "judge/h100.f.lyra: all cases of the last release: missing: halt-later", None, ("a100",)),
+            ("it stopped, and its receipt says FAIL", "judge/h100.f.lyra/halt-later: stopped as it has to", lambda s: s["halt-later"].update(verdict="FAIL"), ("a100", "h100")),
+            ("it stopped, and nobody says whether that is right", "judge/h100.f.lyra/halt-later: stopped as it has to", lambda s: s["halt-later"].pop("verdict"), ("a100", "h100")),
+            ("it stopped for another reason, own verdict PASS", "judge/h100.f.lyra/halt-later/checks/stops for the reason that it has to/wrong", lambda s: s["halt-later"]["checks"]["stops for the reason that it has to"]["wrong"].update(value=1.0), ("a100", "h100")),
+            ("it stopped, and the forces until then are wrong", "judge/h100.f.lyra/halt-later/checks/forces/relF", lambda s: s["halt-later"]["checks"]["forces"]["relF"].update(value=2e-5), ("a100", "h100")),
+            ("it stopped, with a wider limit", "judge/h100.f.lyra/halt-later/checks/forces/relF: limit", lambda s: s["halt-later"]["checks"]["forces"]["relF"].update(limit=1e-4), ("a100", "h100")),
+            ("nobody has looked at the stop itself", "judge/h100.f.lyra/halt-later: stopped as it has to", lambda s: s["halt-later"]["checks"].pop("stops for the reason that it has to"), ("a100", "h100")),
+            ("a stop without any number", "judge/h100.f.lyra/new-later: stopped as it has to", lambda s: s["new-later"].update(checks={}), ("a100", "h100"))):
+        code, text = halted(change, cards)
+        test(name, code == 1 and f"FAIL   {need}" in text and text.count("\nFAIL ") == 1, text)
+
+    # two models of one card
+    r = release()
+    r["workflow/sff_ada.json"], r["release.json"]["ran_on"]["workflow/sff_ada"] = r.pop("workflow/rtx4080.json"), ADA
+    del r["release.json"]["ran_on"]["judge/sff_ada.lyra"]
+    r["judge/sff_ada.lyra.json"]["card"] = f"{ADA}, 580.159.04"
+    code, text = gate(r)
+    test("the verdict says which model it was", code == 0 and f"CARD       {ADA}: judge/sff_ada.lyra, workflow/sff_ada" in text and f"CARD       {SFF}: judge/sff_ada, " in text, text)
+    for name, change in (("nobody says which model it was", lambda r: r["release.json"]["ran_on"].pop("workflow/sff_ada")), ("a model that doesn't count as this card", lambda r: r["release.json"]["ran_on"].update({"workflow/sff_ada": "NVIDIA RTX 5000 Ada Generation"})),
+                         ("the receipt names another card", lambda r: r["workflow/sff_ada.json"].update(card="NVIDIA A100-SXM4-40GB, 580.159.04"))):
+        other = json.loads(json.dumps(r))
+        change(other)
+        code, text = gate(other)
+        test(name, code == 1 and "FAIL   workflow/sff_ada: card" in text and text.count("\nFAIL ") == 1, text)
+
+    # what the engine only notes in its log
+    note = "GMX5X_V79 step 1300: "
+    for name, text, n in (("large forces", note + "\"a flag\" didn't come again when the same steps were repeated, but there are forces of 9000", 1), ("separate launches", note + "a flag. The same steps again, and the mesh gets separate launches", 1),
+                          ("a step that had to begin again anyway", note + "\"a flag\" didn't come again. It came up when step 1311 had begun in a box that the plans weren't made for. That step begins again now, and this says nothing about the card", 1),
+                          ("a repeat that has begun", note + "a flag; the same steps once more, to see whether it comes again", 0), ("a new box", note + "the box has changed, the plans are right for it, too", 0)):
+        test(f"repeats that only the log knows: {name}", uncounted(f"x\n{text}\ny\n") == n and uncounted(f"{text}\n" * 2) == 2 * n, text)
+    test("the counter knows the words of the patch", any("didn't come again. It came up when step " in q for q in SPEC["carry"]["source"]["new"]))
+
     r = release()
     del r["judge/v100.json"]["cases"]
     r["judge/v100.json"]["engine"] = 5

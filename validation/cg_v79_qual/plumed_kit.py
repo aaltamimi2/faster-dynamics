@@ -386,8 +386,9 @@ def last_start(log):
 
 def uncounted(text):
     """Repeats that V79.1 only notes in the log, with card_faults=0 at the end: a flag that is gone after the repeat while there are forces above 8,192 kJ/(mol nm), because such steps can't be repeated exactly;
-    and blocks of the mesh that waited in vain for others of the same launch, after which it goes on with separate launches. A test may have neither."""
-    return len(re.findall(r"^GMX5X_V79 step \d+: .*(?: didn't come again when the same steps were repeated, but |The same steps again, and the mesh gets separate launches)", text, re.M))
+    and blocks of the mesh that waited in vain for others of the same launch, after which it goes on with separate launches. From V79.2 RC2 on also a flag that came up in a step that had to begin again anyway, because
+    the box had left the range of the plans: most likely harmless, but another flag could hide there. A test may have none of them: somebody has to look at such a run first."""
+    return len(re.findall(r"^GMX5X_V79 step \d+: .*(?: didn't come again when the same steps were repeated, but | didn't come again\. It came up when step |The same steps again, and the mesh gets separate launches)", text, re.M))
 
 
 def closing(output, log):

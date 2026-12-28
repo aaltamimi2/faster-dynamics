@@ -19,7 +19,7 @@
   ]
  },
  "judge": {
-  "_about": "whole_program: receipts whose cases are all runs of mdrun (LYRA's judge for V79). Each of them needs the engine's closing line. parts: the parts of LYRA's card kit, judge/CARD.PART.lyra.json, each on at least so many cards. may_move: what the last release had of these parts may come from another card of the same architecture now (NEON). Part d has the very dense spots, part f what V79.1 does in another way than V79.0, part g what came with its third state: lists that fill up on the way, sums for PLUMED on the card, small boxes that go the ways of large ones. Part h has what V79.2 takes for the first time, and the inputs that it has to refuse",
+  "_about": "whole_program: receipts whose cases are all runs of mdrun (LYRA's judge for V79). Each of them needs the engine's closing line. parts: the parts of LYRA's card kit, judge/CARD.PART.lyra.json, each on at least so many cards. may_move: what the last release had of these parts may come from another card of the same architecture now (NEON). Part d has the very dense spots, part f what V79.1 does in another way than V79.0, part g what came with its third state: lists that fill up on the way, sums for PLUMED on the card, small boxes that go the ways of large ones. Part h has what V79.2 takes for the first time, and the inputs that it has to refuse. Part i has PLUMED in boxes that change so fast that steps begin again: V79.2 RC1 counted forces, energies and virial twice there",
   "ceilings": {
    "relF": 1e-05
   },
@@ -35,7 +35,8 @@
     "e",
     "f",
     "g",
-    "h"
+    "h",
+    "i"
    ],
    "names": [
     "a",
@@ -44,7 +45,8 @@
     "d",
     "f",
     "g",
-    "h"
+    "h",
+    "i"
    ],
    "cards": 2
   }
@@ -203,18 +205,147 @@
    "plumed_ZDISTANCES"
   ]
  },
+ "models": {
+  "_about": "Cards of this name that count as one (NEON, 2026-12-27): the same architecture and the same number of SMs. The verdict says which one it was, and bits are only compared between runs on the same one",
+  "sff_ada": [
+   "NVIDIA RTX 4000 SFF Ada Generation",
+   "NVIDIA RTX 4000 Ada Generation"
+  ]
+ },
  "carry": {
-  "_about": "Card runs of V79.2 RC1 count for RC2 (question of 2026-12-27 12:49, NEON's yes before RC2 existed). RC2 mends the end of a repeat in the host code of V79's own loop (ORION). The changed line does the same as before as long as tried_ is 0, and it can only be set after the engine has written the note. A repaired version with other lines, or another candidate, needs a new yes. may_differ: entries of BUILD_MANIFEST.txt that say which build it is; everything else in it has to be the same, and programs have to be there. kernels: the engine's own per architecture, GROMACS's come on top",
+  "_about": "Card runs of V79.2 RC1 count for RC2 (question of 2026-12-27 12:49; NEON's yes to the final form the same evening, before RC2 existed). RC2 mends three errors in the host code of V79's own loop (ORION, fb1a6c8b21d4, commit 558c1a3). The changed lines do the same as before until the engine has written one of the traces into its log, so runs with a trace are made again. traces: the words of one trace, each in a line of the engine (GMX5X_...). The second error leaves only the second trace: PLUMED, and plans that were kept although the box had changed. source: old and new lines, word by word, and the checksum of the whole patch, which VERA and ORION have calculated independently. Another patch or another candidate needs a new yes. may_differ: entries of BUILD_MANIFEST.txt that say which build it is; everything else in it has to be the same, and programs have to be there. kernels: the engine's own per architecture, GROMACS's come on top. never_repeat: boxes with cholesterol, which never give the same bits twice (LYRA); they are judged in full with the new image, on every card. again: what has to be right with the new image itself, because RC1 was wrong there",
   "by": "NEON, 2026-12-27, before RC2 existed",
   "from": "4609aae122203d79687c1802303e91f1e7109c898facf9f39b21123f1b364292",
-  "kinds": ["judge", "refusals", "drift", "long", "crowd", "speed", "workflow", "taken", "plumed"],
-  "kinds_without_image": ["census", "mutations"],
-  "note": "the same steps once more, to see whether it comes again",
+  "kinds": [
+   "judge",
+   "refusals",
+   "drift",
+   "long",
+   "crowd",
+   "speed",
+   "workflow",
+   "taken",
+   "plumed"
+  ],
+  "kinds_without_image": [
+   "census",
+   "mutations"
+  ],
+  "traces": [
+   [
+    "the same steps once more, to see whether it comes again"
+   ],
+   [
+    "PLUMED",
+    "the plans are right for it, too"
+   ]
+  ],
+  "starts": "GMX5X_PATH loop=universal ",
   "kernels": 965,
   "spot": 26,
-  "own_loop": {"part": "h", "cards": ["v100", "sff_ada"]},
-  "source": {"file": "orion_v79_loop.cuh", "old": ["else if (!launchEpoch(step_, n)) return false;", "const int64_t  reached = step_ + begun_;"], "new": ["else if (!launchEpoch(step_, n)) return tried_ = step_ + n, false;", "const int64_t  reached = std::max(step_ + int64_t(begun_), std::exchange(tried_, 0)); // the same steps again, up to the same end: a flag that has a reason comes again in one of them", "int64_t                                tried_     = 0;               // the end of an epoch of steps that run one by one, if a flag has stopped it. step_ is still at its start"]},
-  "may_differ": ["GMX5X_CONTAINER", "CG_V79_2_GIT_COMMIT", "CG_V79_2_LAUNCHER_COMMIT", "BASE_RUNTIME_SIF_SHA256", "BUILD_VENUE", "PATCH_SHA256", "LIBGROMACS_SHA256", "V78_SM89_AUDIT"],
-  "programs": ["BASE_COMMIT", "GMX_BIN_SHA256", "AA_V3_BIN_SHA256", "PLUMED_BIN_SHA256", "PLUMED_KERNEL_SHA256", "PLUMED_PATCH_01_SHA256", "PLUMED_PATCH_02_SHA256", "PLUMED_PATCH_03_SHA256", "LIBTORCH_VERSION", "LAUNCHER_SHA256", "CUDA_TOOLKIT", "CUDA_ARCHES", "FAST_MATH", "GMX_SIMD", "SWARMCG_WRAPPER_SHA256"]
+  "never_repeat": [
+   "spot:mem139_chol",
+   "spot:mem23_sc"
+  ],
+  "own_loop": {
+   "part": "h",
+   "cards": [
+    "v100",
+    "sff_ada"
+   ]
+  },
+  "again": {
+   "cards": [
+    "v100",
+    "sff_ada"
+   ],
+   "part": "i",
+   "runs": [
+    "leap_card-energies",
+    "leap_card-steps",
+    "leap_card-silent",
+    "leap_card-files",
+    "squeeze_tens-energies",
+    "squeeze_tens-steps",
+    "squeeze_tens-silent",
+    "squeeze_tens-files",
+    "squeeze_energy-energies",
+    "squeeze_energy-steps",
+    "squeeze_energy-silent",
+    "squeeze_energy-files"
+   ],
+   "inputs": [
+    "stretch",
+    "bias_squeeze",
+    "cv_56",
+    "cv_72"
+   ],
+   "stopped": [
+    "cv_72-silent"
+   ]
+  },
+  "source": {
+   "file": "orion_v79_loop.cuh",
+   "patch_sha256": "5ca87ac50084c407ee337ba7033393da4c4ca35d4fcabedeaadf4fd7fcb66688",
+   "old": [
+    "else if (!launchEpoch(step_, n)) return false;",
+    "if (!stay && outside(device_->box())) return false;",
+    "const int64_t  reached = step_ + begun_;",
+    "doubt_ = flags, doubtAt_ = k.step, doubtEnd_ = reached, failedIn_ = -1;",
+    "if (!calm && stays(h)) return true;",
+    "step_ = lastSearch_ = h.step;"
+   ],
+   "new": [
+    "if (std::exchange(open_, true)) throw std::logic_error(\"the forces of step \" + std::to_string(step_) + \" would count twice\");",
+    "open_ = false;",
+    "else if (!launchEpoch(step_, n)) return tried_ = step_ + n, false;",
+    "if (!stay && outside(device_->box())) return gaveUp_ = step_, false;",
+    "const int64_t  reached = std::max(step_ + int64_t(begun_), std::exchange(tried_, 0)); // the same steps again, up to the same end: a flag that has a reason comes again in one of them",
+    "const int64_t  gaveUp  = std::exchange(gaveUp_, -1);",
+    "doubt_ = flags, doubtAt_ = k.step, doubtEnd_ = reached, failedIn_ = -1, excuse_ = gaveUp;",
+    "if (!calm && stays(h))",
+    "{",
+    "if (open_) load(h); // forcesOf() has given up a step behind its forces. They are in f, and its energies and virials in the sums (LYRA, SOLIS)",
+    "return true;",
+    "}",
+    "if (excuse_ >= 0 && renewedAt_ != doubtAt_)",
+    "{",
+    "note(\"step \" + std::to_string(doubtAt_) + \": \\\"\" + what + \"\\\" didn't come again. It came up when step \" + std::to_string(excuse_) + \" had begun in a box that the plans weren't made for. That step begins again now, and this says nothing about the card\");",
+    "doubt_ = 0, doubtAt_ = renewedAt_ = excuse_ = -1;",
+    "return;",
+    "}",
+    "step_ = lastSearch_ = h.step, open_ = false;",
+    "int64_t                                gaveUp_    = -1, excuse_ = -1; // the step that forcesOf() has just given up for its box, and the same if the flags doubt_ came up then: the repeat ends in front of that step, so they may well not come again",
+    "int64_t                                tried_     = 0;               // the end of an epoch of steps that run one by one, if a flag has stopped it. step_ is still at its start",
+    "bool                                   open_      = false;           // the forces of a step have been launched, but not its update. Only load() may end such a step: it clears all that the next launches add to"
+   ]
+  },
+  "may_differ": [
+   "GMX5X_CONTAINER",
+   "CG_V79_2_GIT_COMMIT",
+   "CG_V79_2_LAUNCHER_COMMIT",
+   "BASE_RUNTIME_SIF_SHA256",
+   "BUILD_VENUE",
+   "PATCH_SHA256",
+   "LIBGROMACS_SHA256",
+   "V78_SM89_AUDIT"
+  ],
+  "programs": [
+   "BASE_COMMIT",
+   "GMX_BIN_SHA256",
+   "AA_V3_BIN_SHA256",
+   "PLUMED_BIN_SHA256",
+   "PLUMED_KERNEL_SHA256",
+   "PLUMED_PATCH_01_SHA256",
+   "PLUMED_PATCH_02_SHA256",
+   "PLUMED_PATCH_03_SHA256",
+   "LIBTORCH_VERSION",
+   "LAUNCHER_SHA256",
+   "CUDA_TOOLKIT",
+   "CUDA_ARCHES",
+   "FAST_MATH",
+   "GMX_SIMD",
+   "SWARMCG_WRAPPER_SHA256"
+  ]
  }
 }

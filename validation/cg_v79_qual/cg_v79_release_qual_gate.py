@@ -26,13 +26,14 @@ RELEASE is a folder:
     refusals/*.json           inputs that the engine has to refuse: "tpr_sha256", "exit_code", "reason", "files_written"
     taken/CARD.json           refusals.py take: inputs that the last release refused and this one takes, started with the launcher: "tpr_sha256", "exit_code", "path_end", "facts"
     mutations/*.json          planted errors: {name: {"detected": true}}
+    release.json              "ran_on" {KIND/NAME: model}: the card, where a receipt doesn't say it itself ("card") and gate_spec.json allows more than one (models)
   only if card runs of an earlier candidate count for this image (--carried, rule at the end; carry.py writes these receipts):
     release.json              "carries": {"image_sha256", "receipts_sha256" = checksum of the candidate's SHA256SUMS.txt}; BUILD_MANIFEST.txt in both folders
     carry/kernels.json        "from" and "to": {"libgromacs_sha256", "kernels": {architecture: [[checksum, instructions, name], ...]}}
-    notes/*.json              who has the note in the log: "receipts" {KIND/NAME: checksum}, "noted" {KIND/NAME: {case: logs}}, "raw" [{"files", "scanned"}], "logs", "ends", "unnamed",
+    notes/*.json              who has a trace in the log: "traces", "receipts" {KIND/NAME: checksum}, "noted" {KIND/NAME: {case: logs}}, "raw" [{"files", "scanned"}], "logs", "starts" (of V79's own loop), "unnamed",
                               "stops" {log: {"before", "again", "image_sha256"}}: runs that stop because they have to and are in no receipt
-    proof/CARD.spot.json      the boxes spot:* of judge/CARD.boxes.json with this image: cases with "bits"
-    proof/CARD.PART.json      part PART of LYRA's kit with both images: cases with "bits", "bits_before"
+    proof/CARD.spot.json      the boxes spot:* of judge/CARD.boxes.json with this image: cases with "bits", those that never repeat with everything; "card" and "card_before", the models
+    proof/CARD.PART.json      part PART of LYRA's kit with both images: cases with "bits", "bits_before"; "card" and "card_before"
 
 Rules
   - A verdict in a receipt is never believed: value and limit are compared again, and a receipt that disagrees with its own numbers fails.
@@ -48,10 +49,15 @@ Rules
   - Every part of LYRA's card kit has to be there from at least two cards. No other rule notices a part that never ran: part d has no feature of its own, but it is the only one with spots so dense that the
     lists of V79 once lost pairs there without a flag (2026-12-25).
   - All receipts have to name this image or its libgromacs.
-  - A run without the engine's closing line fails: if mdrun quietly fell back to GROMACS's own loop, all numbers would be right.
+  - A run without the engine's closing line fails: if mdrun quietly fell back to GROMACS's own loop, all numbers would be right. Runs that stop because they have to have no such line. LYRA's receipts list them
+    in "stopped", with the checks of everything until then. They count like the other cases, also where the last release went through (NEON, 2026-12-27), and the verdict names each of them.
+  - Kernels that run side by side could overtake each other. The engine looks at every graph it records and stops if it isn't one chain ("the captured graph is not one chain"). That is the proof, and it is in no receipt:
+    in V79's own loop all_serial is a fixed word and graph_edges is calculated from graph_nodes, so comparing them here only shows that the line is complete.
+  - Two models of one card may count as one (gate_spec.json: models). Every receipt has to say which one it was, and the verdict tells.
   - After a flag the universal loop repeats the same steps. If the flag doesn't come again, the loop goes on and counts a fault of the card (card_faults); the flags stay 0x0. A race between our own kernels
     looks the same, so a test with such a fault fails. Two kinds of repeats V79.1 only notes in the log: with forces above 8,192 kJ/(mol nm), and before the mesh goes over to
-    separate launches. My kit counts these notes itself, as uncounted_repeats behind the closing line. If it comes again on another card, the program is wrong. V78's loop repeats nothing and doesn't have this field.
+    separate launches. V79.2 RC2 notes a third one: the flag came up in a step that had to begin again anyway, because the box had left the range of the plans. My kit counts these notes itself, as uncounted_repeats
+    behind the closing line, so such a run fails until somebody has looked at it. If it comes again on another card, the program is wrong. V78's loop repeats nothing and doesn't have this field.
   - From V79.1 on PLUMED leaves centres, gyration tensors and contacts to the card, and it calculates simple networks without LibTorch. All numbers would be right, too, if it had done neither. So every PLUMED case
     says who calculated its variables (on_card, network), and those with something on the card are there a second time as NAME.cpu, run as V79.0 did.
   - Rare faults only show up in long runs. gate_spec.json says how many searches they need in boxes like those in which V77's charge lists failed (long_run). Only runs count in which the universal
@@ -66,10 +72,12 @@ Rules
   - If a box was timed again, all rounds of both timings count, by their median. Which boxes are timed again depends on the scatter of either engine, never on who was faster.
   - A failed number may be accepted by a ruling in release.json: {"check": exact name, "by": who, "why": reason}. It stays visible in the verdict.
   - Card runs of one candidate may count for the next (NEON, 2026-12-27, before RC2 of V79.2 existed; gate_spec.json: carry). The two may only differ in the lines of the host code that the spec names, and these
-    can do something only after the engine has written a certain note into its log. So: (1) every kernel of all six architectures is the same; (2) the patches differ in nothing but those lines, and all other
-    programs have the same checksum; (3) somebody has looked for the note in all logs, and a case that has it ran again with this image, which counts whatever it says (if it has to stop: in the same step, with the same flags); (4) every other case counts as it is, a
-    FAIL like a PASS: if it ran again all the same, both count; (5) on every card the boxes spot:* give the same bits with both images, and on two cards a part that runs in V79's own loop does, too;
-    (6) the verdict names every receipt that comes from the candidate. If one of these fails, the release fails, and no ruling helps: then everything has to run again.
+    do the same as before until the engine has written one of two traces into its log. So: (1) every kernel of all six architectures is the same; (2) the patches differ in nothing but those lines, and all other
+    programs have the same checksum; (3) somebody has looked for the traces in all logs, and a case that has one ran again with this image, which counts whatever it says. Where the logs are gone, all cases of the
+    receipt ran again, and both results count; (4) every other case counts as it is, a FAIL like a PASS: if it ran again all the same, both count; (5) on every card the boxes spot:* give the same bits with both
+    images, and on two cards a part that runs in V79's own loop does, too, each on the same model of the card. The two boxes with cholesterol never repeat and are judged in full with this image, by at least the same checks as before;
+    (6) the verdict names every receipt that comes from the candidate. And what the candidate got wrong has to be right with this image itself, on two cards (again). If one of these fails, the release fails, and no ruling helps:
+    then everything has to run again.
 """
 import argparse
 import collections
@@ -184,12 +192,34 @@ def images(receipt):
     return {n[k] for _, n in walk(receipt) for k in HASHES if k in n}
 
 
-def places(receipt):
-    """{case: (table, key)}, so that a case can be replaced where it stands, in all known forms of a receipt."""
+def table_of(receipt):
+    """Where the cases of a receipt stand, in all known forms: a list, or a dictionary by name. In the last form this is the receipt itself."""
     table = next((receipt[k] for k in ("cases", "runs", "rows") if k in receipt), None)
-    if table is None:
-        table = receipt["body"]["items"] if "items" in receipt.get("body", {}) else {k: v for k, v in receipt.items() if isinstance(v, dict) and "checks" in v}
-    return {q["id"]: (table, i) for i, q in enumerate(table)} if isinstance(table, list) else {k: (table, k) for k in table}
+    return table if table is not None else receipt["body"]["items"] if "items" in receipt.get("body", {}) else receipt
+
+
+def places(receipt):
+    """{case: (table, key)}, so that a case can be replaced where it stands. LYRA's receipts keep runs that stopped as they have to apart from the others (stopped). One that should have stopped and did it in another way
+    is called "stops NAME" and is the same case."""
+    table = table_of(receipt)
+    out = {q["id"]: (table, i) for i, q in enumerate(table)} if isinstance(table, list) else {k.removeprefix("stops "): (table, k) for k, v in table.items() if table is not receipt or isinstance(v, dict) and "checks" in v}
+    return {**out, **{k: (receipt["stopped"], k) for k in receipt.get("stopped", {})}}
+
+
+def take_over(receipt, place, again, case, more=""):
+    """Puts a case of the receipt again into this one: instead of the old one at this place, or beside it with something more in its name."""
+    table, key = places(again)[case]
+    mine = table_of(receipt)
+    if isinstance(mine, list):
+        value = {**table[key], "id": case + more}
+        if place:
+            place[0][place[1]] = value
+        else:
+            mine.append(value)
+        return
+    if place:
+        del place[0][place[1]]
+    (receipt.setdefault("stopped", {}) if table is again.get("stopped") else mine)[key + more] = table[key]
 
 
 def closing_lines(tree):
@@ -207,6 +237,14 @@ def without_own_loop(receipt):
     """Whether every case says where it ran, and none ran in V79's own loop, the only one that repeats steps."""
     table = [t[k] for t, k in places(receipt).values()]
     return bool(table) and all(set(loops(c)) == {"classic"} for c in table)
+
+
+def case_of(log, receipt):
+    """The cases of a receipt to which a log belongs: CASE/RUN/file is CASE-RUN or CASE, whatever stands before it, in the path (part_a/runs/CASE) or in the name of the case (W2B:CASE)."""
+    way = [q for q in log.split("/") if q != "."][:-1]
+    names = {"-".join(way[i:j]) for i in range(len(way)) for j in range(i + 1, len(way) + 1)}
+    found = [c for c in places(receipt) if c.split(":")[-1] in names]
+    return [c for c in found if c.count("-") == max(q.count("-") for q in found)]
 
 
 def patched(path):
@@ -232,7 +270,8 @@ def manifest(root):
 class Gate:
     def __init__(self, new, old, spec, support, candidate=None):
         self.new, self.old, self.spec, self.candidate = new, old, spec, candidate
-        self.loaded, self.noted, self.carried, self.mixed = {}, {}, {}, set()      # receipts by kind; {receipt: {case with the note: logs}}; {receipt of the candidate: cases that ran again}; those with cases of both
+        self.loaded, self.noted, self.carried, self.mixed = {}, {}, {}, set()      # receipts by kind; {receipt: {case with a trace: logs}}; {receipt of the candidate: cases that ran again}; those with cases of both
+        self.ran_on, self.anew = collections.defaultdict(set), []                  # {receipt: models of the card}; receipts of the candidate without logs, of which every case ran again
         self.release = json.loads((new / "release.json").read_text())
         self.engine = self.release["engine"]
         self.support = support["engines"][self.engine]
@@ -274,7 +313,7 @@ class Gate:
         return self.tell(f"{name}: image", bool(found) and found <= mine, f"names {sorted(str(f)[:12] for f in found) or 'no image'}, not {self.release['image_sha256'][:12]}")
 
     def chain(self, name, lines, route=None):
-        """No failure flag, no fallback, no repeated steps, and one unbranched chain of kernels in every recorded graph. lines: the last words of the engine, a list if there were several starts.
+        """No failure flag, no fallback, no repeated steps, and a complete line. (That the graph is one chain of kernels: see the rules.) lines: the last words of the engine, a list if there were several starts.
         route: what it said about its loop. V78 counts each plan with its older lists as a fallback. It's none if the engine has chosen them and says so."""
         for line in lines if isinstance(lines, list) and lines else [lines]:
             p = path_line(line)
@@ -300,7 +339,10 @@ class Gate:
                 out[stem if again in (None, r) else f"{stem}.carried"] = r
                 continue
             self.carried[name] = []
-            if kind == "refusals" or name in self.noted or self.tell(f"carry: {name}: logs", without_own_loop(r), "nobody has looked for the note in the logs of these runs"):
+            whole = again and name not in self.noted and set(places(r)) <= set(places(again))              # no logs, but nothing that didn't run again
+            if whole and kind != "refusals" and not without_own_loop(r):
+                self.anew.append(name)
+            if kind == "refusals" or name in self.noted or self.tell(f"carry: {name}: logs", without_own_loop(r) or whole, "nobody has looked for the traces in the logs of these runs"):
                 out[stem] = self.renewed(name, kind, r, again, self.noted.get(name, {}))
             else:
                 out[stem] = r
@@ -317,19 +359,14 @@ class Gate:
             self.mixed.add(name)
             ids = {again["sifs"].get(self.engine, {}).get("sha256")} if "sifs" in again else images(again)
             self.tell(f"carry: {name}: image of the runs made again", ids and ids <= {self.release["image_sha256"], self.release["libgromacs_sha256"]}, f"names {sorted(str(q)[:12] for q in ids) or 'no image'}")
+            self.ran_on[name] |= {again.get("card")}
         for case in noted:
-            if self.tell(f"carry: {name}/{case}: known", case in old, "the note was found in a run that this receipt doesn't have") and \
-                    self.tell(f"carry: {name}/{case}: ran again", case in new, "its log has the note, and there is no run with this image"):
-                table, key = old[case]
-                table[key] = new[case][0][new[case][1]]
+            if self.tell(f"carry: {name}/{case}: known", case in old, "the trace was found in a run that this receipt doesn't have") and \
+                    self.tell(f"carry: {name}/{case}: ran again", case in new, "its log has a trace, and there is no run with this image"):
+                take_over(r, old[case], again, case)
                 self.carried[name].append(case)
         for case in sorted(set(new) - set(noted)):
-            value, table = new[case][0][new[case][1]], next(iter(old.values()))[0]
-            label = f"{case} (again)" if case in old else case
-            if isinstance(table, list):
-                table.append({**value, "id": label})
-            else:
-                table[label] = value
+            take_over(r, None, again, case, " (again)" if case in old else "")
         return r
 
     def carry(self):
@@ -360,6 +397,7 @@ class Gate:
         files = [patched(q / r["patch"]) for q, r in ((root, b), (self.new, self.release))]                                                                     # 2: the source and the other programs
         self.tell("carry: patch of the candidate", sha256(root / b["patch"]) == b["patch_sha256"], "another file than in its release.json")
         other = sorted(n for n in {*files[0], *files[1]} if files[0].get(n) != files[1].get(n))
+        self.tell("carry: source: the patch of the rule", self.release["patch_sha256"] == want["source"]["patch_sha256"], f"{self.release['patch_sha256'][:12]}, NEON's yes is for {want['source']['patch_sha256'][:12]}")
         self.tell("carry: source files", [n.rsplit("/", 1)[-1] for n in other] == [want["source"]["file"]], f"different: {', '.join(other[:6]) or 'none'}, allowed: {want['source']['file']}")
         lines = [q for n in other for q in difflib.unified_diff(files[0].get(n, []), files[1].get(n, []), n=0, lineterm="") if not q.startswith(("--- ", "+++ ", "@@"))]
         gone, came = ([q[1:].lstrip("+").strip() for q in lines if q[0] == sign] for sign in "-+")
@@ -372,36 +410,55 @@ class Gate:
         missing = sorted(set(want["programs"]) - {k for k in one if one[k]})
         self.tell("carry: other programs", not other and not missing, f"different: {', '.join(other) or 'none'}; not named: {', '.join(missing) or 'none'}")
 
-        seen = {}                                                                                                                                              # 3: who has the note
+        seen = {}                                                                                                                                              # 3: who has a trace
         for k, r in self.receipts("notes", self.new).items():
             names, raw = r.get("receipts", {}), r.get("raw", [])
             whole = raw and all(q.get("files", 0) == q.get("scanned") > 0 for q in raw)
-            self.tell(f"carry: notes/{k}: all logs", whole and r.get("note") == want["note"] and not r.get("unnamed") and set(r.get("noted", {})) <= set(names),
-                      f"files and those read: {[(q.get('files'), q.get('scanned')) for q in raw]}; runs with the note that belong to no case: {r.get('unnamed')}")
+            self.tell(f"carry: notes/{k}: all logs", whole and r.get("traces") == want["traces"] and not r.get("unnamed") and set(r.get("noted", {})) <= set(names),
+                      f"files and those read: {[(q.get('files'), q.get('scanned')) for q in raw]}; runs with a trace that belong to no case: {r.get('unnamed')}")
             for n, h in names.items():
                 self.tell(f"carry: notes/{k}: {n}", listed.get(n + ".json") == h and n not in seen, "the logs belong to another receipt, or two lists name it")
                 seen[n] = k
                 self.noted[n] = r.get("noted", {}).get(n, {})
             for log, c in r.get("stops", {}).items():
-                known = any("-".join(log.removeprefix("./").split("/")[:-1]) in places(json.loads((root / f"{n}.json").read_text())) for n in names if (root / f"{n}.json").is_file())
+                known = any(case_of(log, json.loads((root / f"{n}.json").read_text())) for n in names if (root / f"{n}.json").is_file())
                 self.tell(f"carry: notes/{k}: stop of {log}", not known and c.get("image_sha256") == self.release["image_sha256"] and c.get("before") == c.get("again") and
                           re.fullmatch(r"GMX5X_V79 STOP step=\d+ failure_flags=0x0*[1-9a-f][0-9a-f]*", str(c.get("before"))), f"{c.get('before')}; again: {c.get('again')}; its receipt {'has' if known else 'does not have'} it")
-            ends = sum(sum(loops(t[c]).values()) for n in names if (root / f"{n}.json").is_file() for t, c in places(json.loads((root / f"{n}.json").read_text())).values())
-            self.tell(f"carry: notes/{k}: as many runs as in the receipts", r.get("logs", 0) > 0 and r.get("ends", 0) >= ends, f"{r.get('ends')} logs with a closing line, the receipts have {ends}")
+            runs = sum(loops(t[c])["universal"] for n in names if (root / f"{n}.json").is_file() for t, c in places(json.loads((root / f"{n}.json").read_text())).values())
+            self.tell(f"carry: notes/{k}: as many runs as in the receipts", r.get("logs", 0) > 0 and r.get("starts", 0) >= runs, f"{r.get('starts')} starts of V79's own loop in the logs, the receipts have {runs} runs")
 
         proof = self.receipts("proof", self.new)                                                                                                               # 5: the same bits
+        rare, ceilings = set(want["never_repeat"]), list(self.spec["judge"]["ceilings"].items())
         for card in self.spec["cards"]:
-            r, was = proof.get(f"{card}.spot", {}), self.receipts("judge", root).get(f"{card}.boxes", {"cases": {}})["cases"]
-            one, two = ({n: c.get("bits") for n, c in q.items() if n.startswith("spot:")} for q in (was, r.get("cases", {})))
-            self.tell(f"carry: proof/{card}.spot: image", images(r) and images(r) <= {self.release["image_sha256"], self.release["libgromacs_sha256"]}, "none, or of another image")
-            self.tell(f"carry: proof/{card}.spot: same bits", len(one) == want["spot"] and all(one.values()) and one == two, f"{sum(bool(h) and two.get(n) == h for n, h in one.items())} of {want['spot']} boxes")
+            where, r, was = f"carry: proof/{card}.spot", proof.get(f"{card}.spot", {}), self.receipts("judge", root).get(f"{card}.boxes", {"cases": {}})["cases"]
+            now = {n: c for n, c in r.get("cases", {}).items() if n.startswith("spot:")}
+            one, two = ({n: c.get("bits") for n, c in q.items() if n.startswith("spot:")} for q in (was, now))
+            same = {n for n, h in one.items() if h and two.get(n) == h} - rare
+            self.tell(f"{where}: image", images(r) and images(r) <= {self.release["image_sha256"], self.release["libgromacs_sha256"]}, "none, or of another image")
+            self.tell(f"{where}: card", r.get("card") and r["card"] == r.get("card_before"), f"{r.get('card')} now, {r.get('card_before')} before")
+            self.tell(f"{where}: same bits", len(one) == want["spot"] and set(one) == set(two) and same == set(one) - rare, f"{len(same)} of {want['spot'] - len(rare)} boxes, not {', '.join(sorted((set(one) | set(two)) - same - rare)[:4]) or 'any'}")
+            for n in sorted(rare):                         # cholesterol: other bits in every run, so this image is judged by itself
+                c, before = now.get(n, {}), {p for p, q in walk(was.get(n, {}).get("checks", {})) if "limit" in q}
+                self.numbers(f"{where}/{n}", c, ceilings)
+                self.chain(f"{where}/{n}", c.get("path_end"))
+                self.tell(f"{where}/{n}: judged in full", before and before <= {p for p, q in walk(c.get("checks", {})) if number(q.get("value")) and number(q.get("limit"))} and said(c) is True, "a check of the candidate's receipt is missing, or no PASS")
         for card in want["own_loop"]["cards"]:
             part = want["own_loop"]["part"]
             r, was = proof.get(f"{card}.{part}", {}), self.receipts("judge", root).get(f"{card}.{part}.lyra", {"cases": {}})["cases"]
             runs, need = r.get("cases", {}), {n for n, c in was.items() if not must_be_refused(c)}
             self.tell(f"carry: proof/{card}.{part}: images", (r.get("image_sha256"), r.get("before_image_sha256")) == (self.release["image_sha256"], b["image_sha256"]), "none, or of other images")
+            model = str(self.receipts("judge", root).get(f"{card}.{part}.lyra", {}).get("card") or r.get("card_before")).split(",")[0]
+            self.tell(f"carry: proof/{card}.{part}: card", r.get("card") and r["card"] == r.get("card_before") == model, f"{r.get('card')} now, {r.get('card_before')} before, {model} in the receipt")
             good = {n for n, c in runs.items() if c.get("bits") and c["bits"] == c.get("bits_before") and path_line(c.get("path_end")).get("loop") == "universal"}
             self.tell(f"carry: proof/{card}.{part}: same bits", need and need | set(runs) == good, f"{len(good)} of {len(need | set(runs))} runs, in V79's own loop: not {', '.join(sorted((need | set(runs)) - good)[:4]) or 'any'}")
+
+        for card in want["again"]["cards"]:                                                                                                                    # what the candidate got wrong
+            mine = [(k, n, t is r.get("stopped")) for k, r in self.receipts("judge", self.new).items() if k.split(".")[0] == card for n, (t, _) in places(r).items()]
+            was = {f"{k}/{n}" for k, r in self.receipts("judge", root).items() if k.split(".")[0] == card for n in places(r) if n.split("-")[0] in want["again"]["inputs"]}
+            part = want["again"]["part"]
+            for what, need, have in ((f"part {part}", set(want["again"]["runs"]), {n for k, n, halted in mine if k == f"{card}.{part}.lyra" and not halted}),
+                                     ("inputs", was, {f"{k}/{n}" for k, n, _ in mine}), ("stops", set(want["again"]["stopped"]), {n for _, n, halted in mine if halted})):
+                self.tell(f"carry: again on {card}: {what}", need and need <= have, f"not there with this image: {', '.join(sorted(need - have)[:6]) or 'nothing was asked for'}")
 
     def tell_carried(self):                                                                                                                                    # 6: nothing of this is hidden
         if self.carried:
@@ -409,7 +466,22 @@ class Gate:
             self.lines.append(f"CARRIED    {len(self.carried)} receipts are from runs with the image {self.before['image_sha256'][:12]} (libgromacs {self.before['libgromacs_sha256'][:12]}), which has the same kernels as "
                               f"{self.release['image_sha256'][:12]} (libgromacs {self.release['libgromacs_sha256'][:12]}); {again} cases of them ran again. Rule: {self.spec['carry']['by']}")
             for name, cases_again in sorted(self.carried.items()):
-                self.lines.append(f"CARRIED    {name}" + (f", again with this image: {', '.join(cases_again)}" if cases_again else ""))
+                self.lines.append(f"CARRIED    {name}" + (f", again with this image: {', '.join(cases_again)}" if cases_again else "") + ", without logs, so all of it ran again and both results count" * (name in self.anew))
+
+    def models(self):
+        """Which card it was, where two models count as one."""
+        by, says = collections.defaultdict(list), [self.release.get("ran_on", {}), self.before.get("ran_on", {}) if self.carried else {}]
+        for kind in self.spec["carry"]["kinds"]:
+            for stem, r in self.receipts(kind).items() if kind != "refusals" else ():                    # a refusal is a matter of the host alone
+                card, name = stem.split(".")[0], f"{kind}/{stem}"
+                allowed = self.spec["models"].get(card)
+                if not isinstance(allowed, list):
+                    continue
+                found = {str(q).split(",")[0] for q in (r.get("card"), *self.ran_on.get(name, ())) if q and q != card} | {q[name] for q in says if name in q}
+                self.tell(f"{name}: card", found and found <= set(allowed), f"{', '.join(sorted(found)) or 'nobody says which one it was'}; {card} may be {' or '.join(allowed)}")
+                for q in found:
+                    by[q].append(name)
+        self.lines += [f"CARD       {q}: {', '.join(sorted(n))}" for q, n in sorted(by.items())]
 
     # the parts
 
@@ -489,7 +561,7 @@ class Gate:
                         continue
                     before = len(self.bad)
                     if "bits" in c and not c.get("checks"):
-                        old = last[card].get(name, {})
+                        old = last[card].get(name.removesuffix(" (again)"), {})
                         if self.tell(f"judge/{k}/{name}: bits of the last release", c["bits"] and c["bits"] == old.get("bits"), "other bits, or not known from then: has to be judged again"):
                             c, same = {**{q: v for q, v in old.items() if q != "path_end"}, **c, "checks": old.get("checks", {})}, same + 1
                     n, t = self.numbers(f"judge/{k}/{name}", c, ceilings)
@@ -502,12 +574,21 @@ class Gate:
                     if len(self.bad) == before:
                         for feature in self.features.get(c.get("tpr_sha256"), {}).get("features", []):
                             self.covered[feature].add(card)
+            halted = []
+            for k, r in mine.items():                      # no closing line: they had to stop, and everything until then was judged
+                for name, c in r.get("stopped", {}).items():
+                    n, t = self.numbers(f"judge/{k}/{name}", c, ceilings)
+                    self.tell(f"judge/{k}/{name}: stopped as it has to", n > 0 and said(c) is True and any("stop" in q for q in c.get("checks", {})), f"{n} numbers, verdict {c.get('verdict')}")
+                    total, top = total + n, max(top, t)
+                    halted.append(name + " (the last release went through)" * bool(last[card].get(name.removesuffix(" (again)"), {}).get("path_end")))
+            if halted:
+                self.lines.append(f"stopped    {card:9s} {len(halted)} runs, as they have to: {', '.join(sorted(halted))}")
             self.lines.append(f"judge      {card:9s} {n_cases} cases, {total} checks, closest to a limit {top:.0%}" + (f", {same} with the bits of the last release" if same else ""))
         want = self.spec["judge"]["parts"]
         for part in want["names"]:
             on = {k.split(".")[0] for k, r in got.items() if k.split(".")[1:] == [part, "lyra"] and cases(r)} & set(self.spec["cards"])
             self.tell(f"judge: part {part} of LYRA's card kit", len(on) >= want["cards"], f"from {len(on)} cards, {want['cards']} needed")
-        self.known("judge", got, lambda r: {n for n, c in cases(r).items() if not must_be_refused(c)})
+        self.known("judge", got, lambda r: {n for n, (t, k) in places(r).items() if not must_be_refused(t[k])})
 
     def refused_before(self):
         """Inputs that the last release had to refuse. If this one takes them, they are cases of any judge receipt of the same card: LYRA's judge for V79 calls W1B:no_charge_5 no_charge_5-energies.
@@ -801,7 +882,7 @@ class Gate:
         self.lines.append(f"coverage   {done} of {len(self.support['accept'])} features judged on {need} or more cards, {len(self.refused & set(refuse))} of {len(refuse)} refusals tested")
 
     def run(self):
-        for part in (self.provenance, self.carry, self.compiler, self.judge, self.drift, self.long_runs, self.crowd, self.speed, self.workflow, self.taken, self.plumed, self.refusals, self.mutations, self.coverage, self.refused_before, self.tell_carried):
+        for part in (self.provenance, self.carry, self.compiler, self.judge, self.drift, self.long_runs, self.crowd, self.speed, self.workflow, self.taken, self.plumed, self.refusals, self.mutations, self.coverage, self.refused_before, self.models, self.tell_carried):
             part()
         rulings, open_, ruled = {r["check"]: r for r in self.release.get("rulings", [])}, [], []
         for name, why in self.bad:
