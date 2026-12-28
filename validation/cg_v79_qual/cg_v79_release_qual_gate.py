@@ -31,7 +31,7 @@ RELEASE is a folder:
     release.json              "carries": {"image_sha256", "receipts_sha256" = checksum of the candidate's SHA256SUMS.txt}; BUILD_MANIFEST.txt in both folders
     carry/kernels.json        "from" and "to": {"libgromacs_sha256", "kernels": {architecture: [[checksum, instructions, name], ...]}}
     notes/*.json              who has a trace in the log: "traces", "receipts" {KIND/NAME: checksum}, "noted" {KIND/NAME: {case: logs}}, "raw" [{"files", "scanned"}], "logs", "starts" (of V79's own loop), "unnamed",
-                              "stops" {log: {"before", "again", "image_sha256"}}: runs that stop because they have to and are in no receipt
+                              "stops" {log: {"before", "again", "image_sha256"}}: runs that stop because they have to and are in no receipt. The flags have to be the same, and a stop at the start stays one
     proof/CARD.spot.json      the boxes spot:* of judge/CARD.boxes.json with this image: cases with "bits", those that never repeat with everything; "card" and "card_before", the models
     proof/CARD.PART.json      part PART of LYRA's kit with both images: cases with "bits", "bits_before"; "card" and "card_before"
 
@@ -422,8 +422,11 @@ class Gate:
                 self.noted[n] = r.get("noted", {}).get(n, {})
             for log, c in r.get("stops", {}).items():
                 known = any(case_of(log, json.loads((root / f"{n}.json").read_text())) for n in names if (root / f"{n}.json").is_file())
-                self.tell(f"carry: notes/{k}: stop of {log}", not known and c.get("image_sha256") == self.release["image_sha256"] and c.get("before") == c.get("again") and
-                          re.fullmatch(r"GMX5X_V79 STOP step=\d+ failure_flags=0x0*[1-9a-f][0-9a-f]*", str(c.get("before"))), f"{c.get('before')}; again: {c.get('again')}; its receipt {'has' if known else 'does not have'} it")
+                one, two = (re.fullmatch(r"GMX5X_V79 STOP step=(\d+) failure_flags=(0x0*[1-9a-f][0-9a-f]*)", str(c.get(q))) for q in ("before", "again"))
+                same = one and two and one[2] == two[2] and (int(one[1]) == 0) == (int(two[1]) == 0)      # the reason counts; after the start every run takes its own way, so the step is chance (LYRA: 571 to 2,599)
+                if self.tell(f"carry: notes/{k}: stop of {log}", not known and c.get("image_sha256") == self.release["image_sha256"] and same,
+                             f"{c.get('before')}; again: {c.get('again')}; its receipt {'has' if known else 'does not have'} it"):
+                    self.lines.append(f"STOPS      {k}: {log}: flags {one[2]} in step {one[1]}, again in step {two[1]}")
             runs = sum(loops(t[c])["universal"] for n in names if (root / f"{n}.json").is_file() for t, c in places(json.loads((root / f"{n}.json").read_text())).values())
             self.tell(f"carry: notes/{k}: as many runs as in the receipts", r.get("logs", 0) > 0 and r.get("starts", 0) >= runs, f"{r.get('starts')} starts of V79's own loop in the logs, the receipts have {runs} runs")
 
