@@ -266,8 +266,18 @@ def racing(program, root):
     grompp(out, {**RUN, **never, "coulombtype": "PME", "pcoupl": "Berendsen", "compressibility": "3e-4", "tau-p": "1", "ref-p": "-1500", "nsttcouple": "1", "nsteps": "60"})
     code, text = go(program, out, "us", ok=False, again=True)
     change, back, n = read_trr(out / "us.trr")[-1]["box"][0, 0] / BOXES["cube"][0][0] if code == 0 else 0.0, len(re.findall(r"a look at the box (?:every \d+ steps|after every step)", text)), text.count("new plans for a box")
-    return [(code == 0 and change > 1.1 and back == text.count(AGAIN) == 1 and n >= 2 and "CARD FAULT" not in text,
-             f"{'race':8s} {'a box that grows very fast: the run gets through it':62s} edge x {change:.3f}, {n} new boxes" + ("" if code == 0 else " " + text.strip().splitlines()[-1][:150]))]
+    lines = [(code == 0 and change > 1.1 and back == text.count(AGAIN) == 1 and n >= 2 and "CARD FAULT" not in text,
+              f"{'race':8s} {'a box that grows very fast: the run gets through it':62s} edge x {change:.3f}, {n} new boxes" + ("" if code == 0 else " " + text.strip().splitlines()[-1][:150]))]
+    # The first flag comes in step 11, and the steps up to the end of the run then go one by one. A second flag in the middle of an epoch has to be looked for in the step where it was (LYRA's box `stretch`). The planted fault comes twice, since the first time these steps run for nothing
+    grompp(out, {**RUN, **never, "coulombtype": "PME", "pcoupl": "Berendsen", "compressibility": "3e-4", "tau-p": "1", "ref-p": "-900", "nsttcouple": "10", "nsteps": "60"})
+    go(program, out, "slower", ok=False, again=True)
+    for name, planted, what, good in (("full", ("-fail", "28", "8"), "a list is full soon after another flag: no fault of the card", lambda t: t.count(AGAIN) == t.count(TABLES) == t.count("back to this step with new plans") == 2
+                                       and "CARD FAULT" not in t and "it has come again in step 28: " + FULL[8] in t),
+                                      ("fault", ("-fault", "28", "8", "2", "0", "0"), "a short fault of the card soon after another flag: same bits", lambda t: t.count("CARD FAULT") == 1 and t.count(AGAIN) == 2
+                                       and t.count(TABLES) == t.count("back to this step") == 1 and (out / "fault.trr").read_bytes() == (out / "slower.trr").read_bytes())):
+        code, text = go(program, out, name, *planted, ok=False, again=True)
+        lines.append((code == 0 and good(text), f"{'race':8s} {what:62s} " + ("" if code == 0 else text.strip().splitlines()[-1][:150])))
+    return lines
 
 
 def main():

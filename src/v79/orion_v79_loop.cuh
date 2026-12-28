@@ -874,6 +874,7 @@ private:
     }
     void launchForces(const Step& k)
     {
+        if (std::exchange(open_, true)) throw std::logic_error("the forces of step " + std::to_string(step_) + " would count twice");
         if (k.search)
         {
             launchCheck();
@@ -946,6 +947,7 @@ private:
     }
     void launchUpdate(const Step& k)
     {
+        open_ = false;
         if constexpr (TakesForces<Update>::value) update_->step(stream_, forUpdate(k), k, coupling_->lambda, coupling_->friction, std::exchange(forUpdate_, GroupForces{}));
         else update_->step(stream_, forUpdate(k), k, coupling_->lambda, coupling_->friction);
         if (k.couple.any()) launchTail(k);
@@ -1094,7 +1096,7 @@ private:
             numbers_->reach(stream_, settings_, step_);
             upToDate();
             if (cudaGraphExec_t g = careful(step_) ? nullptr : graph(step_, n)) V79_CHECK(cudaGraphLaunch(g, stream_));
-            else if (!launchEpoch(step_, n)) return false;
+            else if (!launchEpoch(step_, n)) return tried_ = step_ + n, false;
             lastSearch_ = step_, newOrder_ = false, ++searches_; // an epoch starts with a search
             for (int i = 1; i < n; ++i) searches_ += schedule_.at(step_ + i).search;
             step_ += n;
@@ -1218,7 +1220,7 @@ private:
             const bool early = cards_ && cards_->front();
             if (early) cards_->arrive();
             if (bad(early ? device_->flags() : device_->wait())) return begun_ = early, false; // flags of the steps before, or already of this one: then it has to be repeated as well
-            if (!stay && outside(device_->box())) return false;
+            if (!stay && outside(device_->box())) return gaveUp_ = step_, false;
             if (k.search) lastSearch_ = step_;
             while (!biases_.empty() && biases_.front().step < lastSearch_) biases_.pop_front(); // the loop never goes back further than to this step
             if (cards_) cards_->good(lastSearch_), cards_->settle(st_);
@@ -1342,7 +1344,8 @@ private:
     {
         launchCheck(); // the steps since the last search have none behind them
         const uint32_t flags = settle();
-        const int64_t  reached = step_ + begun_;
+        const int64_t  reached = std::max(step_ + int64_t(begun_), std::exchange(tried_, 0)); // the same steps again, up to the same end: a flag that has a reason comes again in one of them
+        const int64_t  gaveUp  = std::exchange(gaveUp_, -1);
         Kept           k{};
         begun_ = false;
         if (bad(flags)) // everything up to the last search without a flag was good
@@ -1363,7 +1366,7 @@ private:
         }
         if (bad(flags) && k.step != doubtAt_)
         {
-            doubt_ = flags, doubtAt_ = k.step, doubtEnd_ = reached, failedIn_ = -1;
+            doubt_ = flags, doubtAt_ = k.step, doubtEnd_ = reached, failedIn_ = -1, excuse_ = gaveUp;
             const unsigned none = 0;
             upload(largest_, &none, 1);
             note("step " + std::to_string(k.step) + ": " + flagText(flags & (kFlagsStop | kFlagsRoom)) + usage() + "; the same steps once more, to see whether it comes again");
@@ -1457,7 +1460,11 @@ private:
         {
             HostState h = fetch(false);
             h.step      = step_;
-            if (!calm && stays(h)) return true;
+            if (!calm && stays(h))
+            {
+                if (open_) load(h); // forcesOf() has given up a step behind its forces. They are in f, and its energies and virials in the sums (LYRA, SOLIS)
+                return true;
+            }
             changedAt_ = step_;
             Plans was = plans_;
             if (outside(box)) drop();
@@ -1532,6 +1539,12 @@ private:
     void passed() // the steps that were in doubt
     {
         const std::string what   = flagText(doubt_ & (kFlagsStop | kFlagsRoom));
+        if (excuse_ >= 0 && renewedAt_ != doubtAt_)
+        {
+            note("step " + std::to_string(doubtAt_) + ": \"" + what + "\" didn't come again. It came up when step " + std::to_string(excuse_) + " had begun in a box that the plans weren't made for. That step begins again now, and this says nothing about the card");
+            doubt_ = 0, doubtAt_ = renewedAt_ = excuse_ = -1;
+            return;
+        }
         if (const float most = largestForce(); !(most < kExactForce))
         {
             note("step " + std::to_string(doubtAt_) + ": \"" + what + "\" didn't come again when the same steps were repeated, but there are " + forceText(most) + ". Steps with such forces can't be repeated exactly, so this says nothing about the card. The run goes on");
@@ -1816,7 +1829,7 @@ private:
         now.epochStart = h.step, behind_ = 0;
         upload(loop_, &now, 1);
         upload(st_.acc, &acc, 1);
-        step_ = lastSearch_ = h.step;
+        step_ = lastSearch_ = h.step, open_ = false;
         if (cards_) cards_->back(h.step);
         newOrder_ = true;
         numbers_->reach(stream_, settings_, h.step, true);
@@ -2004,8 +2017,11 @@ private:
     int64_t                                doubtAt_ = -1, doubtEnd_ = 0; // the kept step and the end of the steps that are repeated because of the flags doubt_
     int64_t                                renewedAt_ = -1;              // the kept step from where they are repeated with new tables
     int64_t                                failedIn_  = -1;              // the step in which a flag has come again
+    int64_t                                gaveUp_    = -1, excuse_ = -1; // the step that forcesOf() has just given up for its box, and the same if the flags doubt_ came up then: the repeat ends in front of that step, so they may well not come again
+    int64_t                                tried_     = 0;               // the end of an epoch of steps that run one by one, if a flag has stopped it. step_ is still at its start
     bool                                   apart_     = false;           // the mesh has to work in launches of its own, see kLaunchOrder
     bool                                   begun_     = false;           // the forces of the step that comes next have been calculated already, and one of them has raised a flag
+    bool                                   open_      = false;           // the forces of a step have been launched, but not its update. Only load() may end such a step: it clears all that the next launches add to
     int                                    stride_    = 0;               // > 0: the box changes so fast that it leaves the range of any plan within an epoch, so the loop looks after so many steps
     int64_t                                changedAt_ = 0;               // the step of the last new plans for another size of the box
     int64_t                                tablesOf_ = 0, suspectFrom_ = 0; // the step at which the tables were copied to the card, and the time before that

@@ -6,7 +6,7 @@
 PROGRAM   tests/v79/orion_v79_md.cu, built with -DWITH_PLUMED tests/v79/orion_v79_plumed.cpp
 PLUMED_KERNEL   the library, for the program and for stock; GMX_NEW: stock of our line with -plumed
 Part 1    two steps with stock and with the program: positions, velocities, forces, pressure, and every number that PLUMED writes
-Part 2    the program alone: a bias on the potential energy (stock 2026 doesn't hand it over), hills when the loop has to go back, PLUMED's stop flag
+Part 2    the program alone: a bias on the potential energy (stock 2026 doesn't hand it over), hills when the loop has to go back, PLUMED's stop flag; `kept`: plans that stay although the box has left their range
 """
 import math, os, pathlib, re, sys
 import numpy as np
@@ -208,16 +208,64 @@ def alone(program, root):
     yield same(out, "us", "full8") and logs["full8"][1].count("back to this step") == 1, "back from the last step to step 40: the same end", ""
 
 
+# The box leaves the range of its plans, a step with a bias is given up behind its forces, and the plans stay. Nothing of that step may count twice: forces (LYRA), energies and virial (SOLIS).
+# New plans are the reference, since they load everything anew. No output in between, because the program looks at the box behind each one
+def kept(program, root):
+    squeeze = {**LONG, "nstcalcenergy": "120", "nstenergy": "120", "nstlog": "120", "nstxout": "120", "nstvout": "120", "nstfout": "120", "pcoupl": "Berendsen", "tau-p": "1", "ref-p": "2500", "compressibility": "3e-4"}
+    pulled  = "d: DISTANCE ATOMS=1,400\nr: RESTRAINT ARG=d AT=0 SLOPE=300 STRIDE={0}\nPRINT STRIDE={0} ARG=d FILE=COLVAR FMT=%.9g\n"
+    pme, apart, joined = {"coulombtype": "PME"}, {"GMX5X_TOGETHER": "0"}, {"GMX5X_TOGETHER": "1"}
+    for name, what, script, more, env in (("forces", "forces, a bias in every step", pulled.format(1), {}, joined), ("pressure", "virial, a bias in the steps of the barostat", pulled.format(10), {}, apart),
+                                          ("potential", "energies, a bias on them", "e: ENERGY\nr: RESTRAINT ARG=e AT=0 SLOPE=0.02\nPRINT ARG=* FILE=COLVAR FMT=%.9g\n", {}, apart),
+                                          ("mesh", "a mesh", pulled.format(1), pme, {"GMX5X_EWALD": "mesh", **apart}), ("mesh_joined", "a mesh with all pair forces", pulled.format(1), pme, {"GMX5X_EWALD": "mesh", **joined})):
+        ends = []
+        for holds in ("1", "0"):
+            out = prepare(root, f"kept_{name}_{holds}", script, "cube", {**squeeze, **more}) / "us"
+            ENV.update(env, GMX5X_PLAN_HOLDS=holds)
+            code = run(out, "log", program, "-s", "../md.tpr", "-deffnm", "md", "-plumed", "plumed.dat", ok=False)
+            for key in (*env, "GMX5X_PLAN_HOLDS"):
+                del ENV[key]
+            text = (out / "log.txt").read_text()
+            if code:
+                yield False, f"plans kept for a new box, {what}", text.strip().splitlines()[-1][:150]
+                return
+            ends.append((read_trr(out / "md.trr")[-1], table(out / "COLVAR"), text))
+        (f, a, text), (g, b, _) = ends
+        times, again = (text.count(t) for t in ("the plans are right for it, too", "the same steps once more")) # twice the virial can also move the box so far that a flag comes, and the repeat blames the card
+        if not times and "bricks=" not in text:
+            continue  # the stand-in for the pairs can't tell, so it always makes new plans
+        e = f["x"] - g["x"]
+        for k in (2, 1, 0):
+            e -= np.rint(e[:, k] / g["box"][k, k])[:, None] * g["box"][k]
+        box, far, told = float(abs(f["box"] - g["box"]).max()), float(abs(e).max()), float((abs(a - b) / np.maximum(1.0, abs(b))).max()) if a.shape == b.shape else 9.0
+        yield times > 0 and again == 0 and box < 1e-4 and far < 2e-2 and told < 1e-3, f"plans kept for a new box, {what}: nothing counts twice", f"{times} times, box {box:.1e} nm, x {far:.1e} nm, PLUMED {told:.1e}" + (", but steps were repeated because of a flag" if again else "")
+
+    # The box grows by more than the waves of a direct sum are made for, so the forces of the step raise a flag before it is given up. The repeat ends in front of it, so the flag doesn't come again. That is no fault of the card (cv_72)
+    centres = "c1: COM ATOMS=1-30\nc2: COM ATOMS=31-230\nd: DISTANCE ATOMS=c1,c2\nr: RESTRAINT ARG=d AT=0 SLOPE=300 STRIDE={0}\nPRINT STRIDE={0} ARG=d FILE=COLVAR FMT=%.9g\n"
+    for name, what, script, env, planted in (("waves", "one with a bias in every step", pulled.format(1), apart, ()), ("waves_joined", "all pair forces in one launch", pulled.format(1), joined, ()),
+                                                       ("waves_centres", "centres from the card", centres.format(1), apart, ()),
+                                                       ("waves_fault", "a real fault long before it", pulled.format(1), apart, ("-fault", "5", "8", "1", "100", "0"))):
+        out = prepare(root, "given_up_" + name, script, "cube", {**squeeze, **pme}) / "us"
+        ENV.update(env, GMX5X_EWALD="direct")
+        code = run(out, "log", program, "-s", "../md.tpr", "-deffnm", "md", "-plumed", "plumed.dat", *planted, ok=False)
+        for key in (*env, "GMX5X_EWALD"):
+            del ENV[key]
+        text = (out / "log.txt").read_text()
+        if code == 0 and "ewald=direct" not in text:
+            continue  # the stand-in for the mesh knows no waves
+        excused, faults, news = text.count("had begun in a box that the plans weren't made for"), text.count("CARD FAULT"), text.count("new plans for a box")
+        yield code == 0 and excused > 0 and faults == len(planted) // 5 and news > 1, f"a step given up in a box that its waves don't fit, {what}: no fault of the card", f"{excused} times, {news} new boxes, {faults} faults" if code == 0 else text.strip().splitlines()[-1][:150]
+
+
 def main():
     if len(sys.argv) < 3:
         raise SystemExit(__doc__)
     program, root = (pathlib.Path(a).resolve() for a in sys.argv[1:3])
-    names, failed = sys.argv[3:] or [*SCRIPTS, "alone"], 0
+    names, failed = sys.argv[3:] or [*SCRIPTS, "alone", "kept"], 0
     print(f"{'case':10s} " + " ".join(f"{t:>9s}" for t in ("x (nm)", "v (nm/ps)", "f0 / rms", "f / rms", "E / Epot", "p (bar)", "box (nm)", "PLUMED")))
     print(f"{'limit':10s} " + " ".join(f"{v:9.0e}" for v in LIMIT.values()))
     for name in names:
-        if name == "alone":
-            for good, what, more in alone(program, root):
+        if name in ("alone", "kept"):
+            for good, what, more in (alone if name == "alone" else kept)(program, root):
                 print("ok  " if good else "FAIL", f"{what:66s} {more}", flush=True)
                 failed += not good
             continue
