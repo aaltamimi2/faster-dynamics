@@ -1179,6 +1179,55 @@ def parts_ways(d, perfect, plants):
         shutil.rmtree(work, ignore_errors=True)
 
 
+def added_up(d, perfect, plants):
+    """Two runs whose forces part in the last bit (suite.too_strong). One bead or two are put so close to bead i, along x, that the Lennard-Jones force on it gets as strong as the case needs. Yields as stops does."""
+    s = judge.System(d / "run.tpr")
+    S, L = s.S, np.asarray(s.S["box"], float)
+    ex = lambda i: S["ex_j"][S["ex_start"][i] : S["ex_start"][i + 1]]
+    i = next(k for k in np.r_[np.flatnonzero(S["charge"] != 0), np.arange(S["n"])] if len(ex(k)))
+    a, b = [k for k in range(S["n"] - 1, 0, -1) if k != i and k not in ex(i) and S["c12"][S["type"][i], S["type"][k]] > 0 and S["charge"][k] == 0][:2]
+
+    def frame(whole, *forces):
+        """forces: what the beads a and b push bead i with, along x; whole: the force on bead i in the file, or None for the right one."""
+        x = S["x"].astype(float).copy()
+        for k, want in zip((a, b), forces):
+            lo, hi = 0.15, 0.6
+            for _ in range(60):
+                r = (lo + hi) / 2
+                x[k] = x[i] - [math.copysign(r, want), 0, 0]
+                lo, hi = (r, hi) if abs(pair_force(S, {**s.P, "fel": 0.0}, np.array([k]), np.array([i]), x, L)[0, 0]) > abs(want) else (lo, r)
+        f = {"step": 3, "x": x.astype(np.float32), "v": S["v"].astype(np.float32), "f": np.zeros((S["n"], 3), np.float32), "box": np.asarray(L, np.float32)}
+        f["f"][i] = whole
+        return f
+
+    def other(f, axis=0, by=2.0**-10, bead=i, **more):
+        g = {**f, "f": f["f"].copy(), **more}
+        g["f"][bead, axis] += np.float32(by)
+        return g
+    part, strong, weak = frame((7600.0, 3000.0, -2000.0), 10500.0), frame((9000.0, 3000.0, -2000.0), 9000.0), frame((3000.0, 300.0, -200.0), 3000.0)
+    split = frame((3000.0, 300.0, -200.0), 11000.0, -8000.0)
+    against = frame((4000.0, 3000.0, -2000.0), -5000.0)                                  # Lennard-Jones pulls the other way than the rest: 9,000 only without it
+    lj, most, n = next(suite.partial_sums(s, split, [i]))
+    if not (abs(lj[0]) < 6000 and most[0] < 8192):
+        raise RuntimeError(f"the two pairs don't cancel as they should: {lj}, {most}")
+    _, most, n = next(suite.partial_sums(s, part, [i]))
+    may = n * float(np.spacing(np.float32(most[0])))
+    moved, fast = part["x"].copy(), part["v"].copy()
+    moved[0, 0], fast[0, 0] = np.nextafter(moved[0, 0], np.float32(99)), fast[0, 0] + np.float32(1e-3)
+    for what, fits, f, g, *how in [("only the Lennard-Jones part of the force passes 8,192, and its last bit differs", True, part, other(part)), ("the whole force passes 8,192, and its last bit differs", True, strong, other(strong)),
+                             ("a difference as large as rounding can make it", True, part, other(part, by=may)),
+                             ("the shares without Lennard-Jones pass 8,192, and Lennard-Jones comes at any time (together)", True, against, other(against, by=2.0**-11), True)] * perfect + [
+            ("the shares without Lennard-Jones pass 8,192, but Lennard-Jones is there first", False, against, other(against, by=2.0**-11)),
+            ("only Lennard-Jones pairs taken one by one pass 8,192, not their sum", False, split, other(split)), ("a difference ten times as large as rounding can make it", False, part, other(part, by=10 * may)),
+            ("a difference just larger than rounding can make it", False, part, other(part, by=may + 2.0**-9)),
+            ("only the Lennard-Jones part passes 8,192, but another component differs", False, part, other(part, 1)), ("the whole force passes 8,192, but another component differs", False, strong, other(strong, 2)),
+            ("no sum can pass 8,192", False, weak, other(weak)), ("another bead differs as well, without such a force", False, part, other(other(part), bead=ex(i)[0])),
+            ("a position differs as well", False, part, other(part, x=moved)), ("a velocity differs as well", False, part, other(part, v=fast)),
+            ("the forces of all beads differ", False, part, {**part, "f": part["f"] + np.float32(2.0**-10)})] * plants:
+        w = suite.too_strong(s, [f], [g], *how)
+        yield what, fits, suite.Result(d.name, "", [judge.Check("other bits because of the order of the threads", str(w), judge.yes(w is not None))])
+
+
 def filed(d, perfect, plants):
     """Do the right rows stand in the right place of the receipt? Yields as stops does."""
     work = d / f"trial_receipt_{perfect:d}{plants:d}"
@@ -1466,7 +1515,7 @@ def main():
         if not right:
             print("     " + "\n     ".join(lines[-12:] if ok is None else lines), flush=True)
     for k, (name, what_, tries) in enumerate((("pull_prints", "a run that has to stop", stops), ("pull_prints", "a long run that stops on this card only", unforeseen), ("shaken", "a run that GROMACS's SHAKE begins", shake_begins), ("far_ahead", "every kind of output at an interval of its own", own), ("far_ahead", "killed on the way", cuts),
-                              ("umbrella", "started again by the launcher", pulled), ("chains", "steps that were repeated", repeated), ("chains", "quiet once more", parts_ways), ("chains", "the receipt", filed), ("tug", "steps without output", unseen),
+                              ("umbrella", "started again by the launcher", pulled), ("chains", "steps that were repeated", repeated), ("chains", "quiet once more", parts_ways), ("chains", "the receipt", filed), ("chains", "forces that part in the last bit", added_up), ("umbrella", "forces that part in the last bit", added_up), ("tug", "steps without output", unseen),
                               ("tug_bias", "steps without output", unseen), ("tug_sites", "steps without output", unseen), ("bias_stiff", "steps without output", unseen), ("neutral", "steps without output, by V78's loop", other_loop),
                               ("pr_semi", "killed on the way, other plans", others), ("pr_always", "the last step, from the last checkpoint", last), ("every_bath", "the last step, from the last checkpoint", last), ("pull_origin", "goes on from its checkpoint", goes_on), ("bias_card", "a system that comes apart", comes_apart),
                               ("lone_chain", "a pair on the cutoff", on_the_edge), ("waves_1300", "pairs close to the cutoff", close_by), ("plain", "PLUMED's files", digits),

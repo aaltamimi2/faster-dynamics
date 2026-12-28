@@ -61,7 +61,7 @@ import numpy as np
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-from beadjudge import files, follow, judge, plumed as pl, tpr  # noqa: E402
+from beadjudge import bonded, fake, files, follow, judge, plumed as pl, tpr  # noqa: E402
 from beadjudge.bonded import PhysicsError, near, rows  # noqa: E402
 from beadjudge.judge import Check, Result, yes  # noqa: E402
 
@@ -322,14 +322,57 @@ def other_steps(a, b):
     return None if a == b else f"{len(a)} and {len(b)} frames, up to the steps {a[-1]} and {b[-1]}"
 
 
-def too_strong(a, b):
-    """Forces are added up exactly unless a component passes 8,192 kJ/(mol nm); beyond that the last bit may depend on the order of the threads (contract, section 8.6). Is that how two runs part?"""
+EXACT, BLOCKS = 8192.0, 8                                          # up to here the engine's sums of forces are exact; so many blocks may add their share of Coulomb to one charge (V79.2)
+
+
+def partial_sums(s, f, beads, together=False):
+    """How large can a sum get on the way to the whole force on a bead, in each component? The Lennard-Jones force counts as one number, because one thread adds it up, always in the same order. Other threads add the
+    Coulomb pairs and the bonded terms, in any order: so all positive ones count, or all negative ones. What the frame's force holds beyond these (mesh, bias, exclusions) is one share more. The Lennard-Jones force is
+    there first; only if the path line says `together` it can come at any time, so sums without it count as well (ATLAS, who wrote these kernels, 27 December 2026).
+    Yields for every bead: Lennard-Jones force, largest partial sum, number of additions (three components, three components, one number)."""
+    S, P, x, L = s.S, s.P, f["x"].astype(float), np.asarray(f["box"], float)
+    L, S_ = L if L.ndim == 1 else rows(L), bonded.Shares
+    whole = np.zeros((S["n"], 3))
+    S_.up, S_.down, S_.n = np.zeros_like(whole), np.zeros_like(whole), np.zeros(S["n"], int)
+    try:
+        for key, (_, fun) in bonded.TERMS.items():
+            if key in S:
+                fun(S, x, L, whole)
+        if "LJ14" in S or "LJC14_Q" in S:
+            bonded.pairs14(S, x, L, P, whole)
+        up, down, n = S_.up, S_.down, S_.n
+    finally:
+        S_.up = S_.down = S_.n = None
+    for i in beads:
+        d = near(x - x[i], L)
+        r = np.sqrt((d * d).sum(axis=1))
+        j = np.setdiff1d(np.flatnonzero(r < max(P["rc"], P["rq"])), [i, *S["ex_j"][S["ex_start"][i] : S["ex_start"][i + 1]]])
+        lj, both = (fake.pair_force(S, p, j, np.full(len(j), i), x, L) for p in ({**P, "fel": 0.0}, P))
+        coul, lj = (both - lj) * (r[j] < P["rq"])[:, None], (lj * (r[j] < P["rc"])[:, None]).sum(axis=0)
+        rest = f["f"][i].astype(float) - lj - coul.sum(axis=0) - whole[i]
+        more, less = np.maximum(coul, 0).sum(axis=0) + up[i] + np.maximum(rest, 0), np.minimum(coul, 0).sum(axis=0) + down[i] + np.minimum(rest, 0)
+        most = np.abs([lj, lj + more, lj + less, *([more, less] if together else [])]).max(axis=0)
+        yield lj, most, BLOCKS + int(n[i])
+
+
+def too_strong(s, a, b, together=False):
+    """Forces are added up exactly unless a sum passes 8,192 kJ/(mol nm); beyond that the last bit may depend on the order of the threads (contract, section 8.6). Is that how two runs part? In the first step with other
+    forces everything else still has the same bits, and in each component that differs a partial sum can pass the limit, and the difference is no larger than rounding makes it: half of the last place of that sum for every
+    addition, in both runs. The whole force may be smaller than the limit: V79.2 adds the shares of Coulomb in any order to the Lennard-Jones force that is there already. In no_charge_5 on an RTX 4080 a bead with 7,601
+    differed whose Lennard-Jones force alone was 9,189 (27 December 2026). Gives the numbers for the receipt, or None."""
     for f, g in zip(a, b):
-        k = (f["f"] != g["f"]).any(axis=1)
-        if frames_equal([{**f, "f": None}], [g]) or (k.any() and not (np.abs(f["f"][k]).max(axis=1) > 8192).all()):
+        k = f["f"] != g["f"]
+        if frames_equal([{**f, "f": None}], [g]):
             return None
         if k.any():
-            return f"in step {f['step']} a force of {np.abs(f['f'][k]).max():.0f} kJ/mol/nm acts on bead {np.flatnonzero(k)[0]}, where they differ by {np.abs(f['f'] - g['f']).max():.2g}"
+            beads, found = np.flatnonzero(k.any(axis=1)), []
+            for i, (lj, most, n) in zip(beads, partial_sums(s, f, beads, together)):
+                for c in np.flatnonzero(k[i]):
+                    by, may = abs(float(f["f"][i, c]) - float(g["f"][i, c])), n * float(np.spacing(np.float32(most[c])))
+                    if not (most[c] > EXACT and by <= may):
+                        return None
+                    found.append({"bead": int(i), "component": "xyz"[c], "whole_force": float(f["f"][i, c]), "lennard_jones": round(float(lj[c]), 1), "largest_partial_sum": round(float(most[c]), 1), "difference": by, "rounding_allows": may})
+            return {"first_other_step": f["step"], "beads_that_differ": len(beads), "of_beads": len(k), "forces": sorted(found, key=lambda w: w["largest_partial_sum"])[:20]}
     return None
 
 
@@ -1227,8 +1270,11 @@ def by_mode(name, kit, folder, m, same, expect):
     if m in ("repeat", "single") or (m in ("restart", "silent", "room") and same == "same"):
         a, b = (folder / k / "run.trr" for k in ("quiet" if m == "single" else "steps", m))
         w = None if same == "same" else frames_equal(files.read_trr(a), files.read_trr(b)) or other_steps(a, b) if a.exists() and b.exists() else "no trajectory"
-        if w and m == "repeat" and a.exists() and b.exists() and (big := too_strong(files.read_trr(a), files.read_trr(b))):
-            print(f"NOTE {name} repeat: other bits than in the first run, as the contract allows (section 8.6): {big}. So every step of it was judged")
+        if w and m == "repeat" and a.exists() and b.exists() and (big := too_strong(judge.System(kit / "cases" / name / "steps.tpr"), files.read_trr(a), files.read_trr(b), ",together" in path_line(a.parent) + path_line(b.parent))):
+            OTHER_BITS[f"{name}-{m}"] = big
+            print(f"NOTE {name} repeat: other bits than in the first run, as the contract allows (section 8.6): in step {big['first_other_step']} the forces on {big['beads_that_differ']} of {big['of_beads']} beads: "
+                  + "; ".join(f"bead {w['bead']} {w['component']} {w['whole_force']:.0f} kJ/mol/nm in all, Lennard-Jones {w['lennard_jones']:.0f}, a partial sum can reach {w['largest_partial_sum']:.0f}, difference {w['difference']:.2g} "
+                              f"(rounding allows {w['rounding_allows']:.2g})" for w in big["forces"][:3]) + ". So every step of it was judged")
             return one_run(name, kit, folder, m)
         lawful = order_of_threads(folder) if w and m == "single" else None
         if lawful:

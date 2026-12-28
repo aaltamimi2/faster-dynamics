@@ -65,6 +65,18 @@ class Axis:
     rule, met, at, edge, turn = "soft", 0, None, None, [0.0, 0.0]
 
 
+class Shares:
+    """The force of every single term on each atom, as a program with many threads adds it: up is the sum of the positive ones, down of the negative ones, n how many there are. Filled only while they are arrays."""
+    up = down = n = None
+
+    @classmethod
+    def book(cls, ix, f):
+        if cls.n is not None:
+            np.add.at(cls.up, ix, np.maximum(f, 0.0))
+            np.add.at(cls.down, ix, np.minimum(f, 0.0))
+            np.add.at(cls.n, ix, 1)
+
+
 def _add(F, ix, u, f):
     """Forces f[k] on the atoms ix[:, k]; u[k]: position of atom k relative to any common point. Returns the virial."""
     W = np.zeros((3, 3))
@@ -72,6 +84,7 @@ def _add(F, ix, u, f):
         for k in range(ix.shape[1]):
             Noise.book(ix, k, 3 * EPS * np.linalg.norm(f[k], axis=1))
     for k in range(ix.shape[1]):
+        Shares.book(ix[:, k], f[k])
         for d in range(3):
             F[:, d] += np.bincount(ix[:, k], weights=f[k][:, d], minlength=len(F))
         if u[k] is not None:
@@ -436,6 +449,7 @@ def _tether(S, x, L, F, key, force):
     d = near(x[ix] - (x0 + moving), L)
     v, f, k = force(d)
     Noise.book(S[key], 0, k * math.sqrt(6.0) * Noise.sx)                               # atom and reference both rounded
+    Shares.book(ix, f)
     for a in range(3):
         F[:, a] += np.bincount(ix, weights=f[:, a], minlength=len(F))
     return float(v.sum()), np.diag(-0.5 * ((d + x0) * f).sum(0))

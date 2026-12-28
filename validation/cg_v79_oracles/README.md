@@ -97,8 +97,12 @@ last bits (KIRA). A restart repeats the bits, because the kernel depends on the 
 
 `orion_v79_md` also gets a list that is said to be full in step 13: it has to go back, make new plans and be right at every step again. The bits may differ from there on, because a new search adds up the forces in another order.
 Repeats (`repeat`, `single`) and the steps after a restart are compared bit by bit on the machine with the card, equal files are deleted there.
-A repeat with other bits is an error, too, unless every bead that differs first carries a force component above 8,192 kJ/(mol nm): the engine's sums are exact only below that (contract, section 8.6). Then
-all of its steps are judged, and a NOTE names the step and the bead.
+A repeat with other bits is an error, too, unless in every component that differs first a sum can have passed 8,192 kJ/(mol nm): the engine's sums are exact only below that (contract, section 8.6). For that the
+judge calculates in FP64 how large a partial sum can get: the Lennard-Jones force as one number (one thread adds it up), plus all positive or all negative Coulomb pairs and bonded terms, each by itself
+(if the path line says `together`, also without the Lennard-Jones force, which can come last then; else it is there first). The whole force may be smaller, because V79.2 adds the shares of Coulomb in any order to the Lennard-Jones force that is there already (27 December 2026; until then the judge looked at the whole force only). And the difference
+must be no larger than rounding can make it: (8 blocks + bonded terms on the bead) times the last place of the largest partial sum. Then all of its steps are judged, a NOTE names step and beads, and `other_bits` in
+the receipt has the numbers. Some additions aren't counted: excluded pairs, the pieces of the waves with Ewald, and more
+than 8 pieces with `chargebricks=none` (up to 32). So the judge can be too strict there, never too loose: such a FAIL has to be looked at by hand.
 `single` is compared with `quiet`, and frames of these two hold no forces. Other bits pass only if a frame after the start is the same in both, if the run `steps`, which has the same start, shows a
 component above 8,192 between that frame and the first one that differs, and if `single` then passes the same comparison with FP64 as `quiet`. A NOTE names the steps, and the row in the receipt says under `other_bits` how
 many beads differ and by how much. A file that lacks frames is an error. V79.2 shows this in `no_charge_5`: up to eight blocks add the forces on a charge there, for speed, and `GMX5X_DIVIDE=no` stops that.
