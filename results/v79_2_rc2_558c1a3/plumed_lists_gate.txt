@@ -1,0 +1,5 @@
+work folder: /tmp/nltest_jX5Z3J
+495 x 16500 beads, 1.5 nm: rebuild 174.57 ms -> 2.16 ms (one thread -> 1), renumbering 3.22 ms -> 0.61 ms, 4456 pairs
+PASS: 125 of 125 cases with the same list, 9160954 pairs; 0 in another order (only with several threads); 59 tilted boxes, 57 with one group, 30 cutoffs above 2 nm
+495 x 16500 beads, 1.5 nm: rebuild 174.61 ms -> 2.39 ms (one thread -> 2), renumbering 2.99 ms -> 0.58 ms, 4207 pairs
+PASS: 125 of 125 cases with the same list, 11101427 pairs; 0 in another order (only with several threads); 69 tilted boxes, 53 with one group, 24 cutoffs above 2 nm

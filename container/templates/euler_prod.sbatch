@@ -32,7 +32,8 @@ cd "${WD}"
 echo "[euler-requeue $(date -u +%Y-%m-%dT%H:%M:%SZ)] START job=${SLURM_JOB_ID:-local} restart=${SLURM_RESTART_COUNT:-0} node=$(hostname) partition=${SLURM_JOB_PARTITION:-unknown} wd=${WD}"
 
 # Certified V76.1b environment (passed cleanly across --cleanenv; leaves GMX5X_EWALD_TIER/CI/PRUNE unset)
-ENV_SPEC="CUDA_DISABLE_PTX_JIT=1,GMX5X_NATIVE=graph,GMX5X_FULL=1,GMX_DD_SINGLE_RANK=0,OMP_NUM_THREADS=1"
+ENV_SPEC="CUDA_DISABLE_PTX_JIT=1,GMX5X_NATIVE=graph,GMX5X_FULL=1,GMX_DD_SINGLE_RANK=0,OMP_NUM_THREADS=1,GMX5X_REQUIRE_NATIVE=1" # the last one: stop instead of a slow run with GROMACS's own code
+if [[ -n "${SLURM_CPUS_PER_TASK:-}" ]]; then ENV_SPEC="${ENV_SPEC},SLURM_CPUS_PER_TASK=${SLURM_CPUS_PER_TASK}"; fi # for GROMACS's own code, if somebody allows it
 if [[ -n "${GMX5X_SHD_EXTRA_BRICKS:-}" ]]; then ENV_SPEC="${ENV_SPEC},GMX5X_SHD_EXTRA_BRICKS=${GMX5X_SHD_EXTRA_BRICKS}"; fi
 if [[ -n "${GMX5X_SHD_FORK:-}" ]]; then ENV_SPEC="${ENV_SPEC},GMX5X_SHD_FORK=${GMX5X_SHD_FORK}"; fi
 

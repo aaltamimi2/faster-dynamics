@@ -7,7 +7,7 @@ executable              = /opt/gmx5x/bin/gmx5x_hpc_run.sh
 # This program exists only inside the container, so HTCondor must not look for it on the submit machine:
 transfer_executable     = false
 # Certified V76 full-list mode (mandatory for neutral rows; safe for all systems)
-environment             = "CUDA_DISABLE_PTX_JIT=1 GMX5X_NATIVE=graph GMX5X_FULL=1 GMX_DD_SINGLE_RANK=0 OMP_NUM_THREADS=1"
+environment             = "CUDA_DISABLE_PTX_JIT=1 GMX5X_NATIVE=graph GMX5X_FULL=1 GMX_DD_SINGLE_RANK=0 OMP_NUM_THREADS=1 GMX5X_REQUIRE_NATIVE=1"
 arguments               = mdrun --cpt-file state.cpt --cpt-min 5 -s prod.tpr -deffnm prod -pin off
 
 should_transfer_files   = YES

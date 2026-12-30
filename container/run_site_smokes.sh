@@ -19,6 +19,8 @@ OUT_DIR="$5"
 # The certified mode. Without it, neutral systems run on the half pair list.
 export GMX5X_FULL=1 GMX_DD_SINGLE_RANK=0 OMP_NUM_THREADS=1
 export SINGULARITYENV_GMX5X_FULL=1 APPTAINERENV_GMX5X_FULL=1
+# A smoke run that GROMACS's own code does says nothing about the engine: stop instead (V79.2)
+export GMX5X_REQUIRE_NATIVE=1 SINGULARITYENV_GMX5X_REQUIRE_NATIVE=1 APPTAINERENV_GMX5X_REQUIRE_NATIVE=1
 
 mkdir -p "${OUT_DIR}"
 REPORT="${OUT_DIR}/smoke_summary_${SITE_TAG}.tsv"
@@ -119,7 +121,7 @@ run_one_clean "membrane_POPC_POPG_Q4_10ns" "${SMOKE_DIR}/MEM_POPC_POPG_Q4_pme.tp
 
 # 5b. Same membrane through the SPME mesh, so that cuFFT is tested on every GPU type.
 #     With this few charges the engine's automatic choice is the direct sum, so rows 2, 3 and 5 never use cuFFT.
-GMX5X_EWALD_TIER=spme run_one_clean "membrane_POPC_POPG_Q4_spme_10ns" "${SMOKE_DIR}/MEM_POPC_POPG_Q4_pme.tpr" 500000 10
+GMX5X_EWALD_TIER=spme SINGULARITYENV_GMX5X_EWALD_TIER=spme APPTAINERENV_GMX5X_EWALD_TIER=spme run_one_clean "membrane_POPC_POPG_Q4_spme_10ns" "${SMOKE_DIR}/MEM_POPC_POPG_Q4_pme.tpr" 500000 10
 if ! grep -q "tier=spme" "${OUT_DIR}/membrane_POPC_POPG_Q4_spme_10ns/mdrun_stdout.log" 2>/dev/null; then
     echo "FAIL: membrane_POPC_POPG_Q4_spme_10ns did not run on the SPME mesh"
     ANY_FAIL=1

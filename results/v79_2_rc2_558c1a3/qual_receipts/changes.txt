@@ -1,0 +1,1 @@
+2026-12-27 21:25  proof/v100.h.json  099d2cf2101b6515d6854a159ab2fa6edd2dd02a119799e12f2ace0c362557cb -> 1a7c28d74211674aabf8a0ad461cc8a7de1c9b6f77be634b766fdd94a64633a1  made again with carry.py of kit f956b8cc351d (NEON's YES, ceff827): it also writes path_end_before; the same bits

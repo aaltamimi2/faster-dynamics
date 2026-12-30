@@ -1,0 +1,6 @@
+work folder: /tmp/modeltest_te9VXh
+formula_in5.ptc        7200 numbers, 90.9 % the same in all printed digits, largest difference 5.8e-06
+mixed_in5.ptc          10800 numbers, 97.8 % the same in all printed digits, largest difference 7.4e-06
+sigmoid_in5.ptc        8400 numbers, 96.5 % the same in all printed digits, largest difference 3.2e-05
+no_branch_in5.ptc      7200 numbers, 100.0 % the same in all printed digits, largest difference 0.0e+00
+all models pass

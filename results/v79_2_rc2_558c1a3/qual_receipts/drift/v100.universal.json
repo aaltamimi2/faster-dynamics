@@ -1,0 +1,505 @@
+{
+ "card": "v100",
+ "sif_sha256": "4609aae122203d79687c1802303e91f1e7109c898facf9f39b21123f1b364292",
+ "tiers_sha256": "4f6a56319fecf57d1eedc6a60b2117c65b5a29b96c78a8604c8f3bbd0c7c3c6e",
+ "score_sha256": "26888a2926801389ca7e1069ef56d921061531f5578087ec689ba6d052003476",
+ "rows": {
+  "fluid/DOPE_rf": {
+   "verdict": "PASS",
+   "beads": 17798,
+   "tolerance_bar": 0.5,
+   "electrostatics": "rf",
+   "nvt_drift": {
+    "mean": 81.22,
+    "se": 16.15,
+    "limit": 267.0,
+    "per_1000_beads": 4.564
+   },
+   "npt_minus_nvt": {
+    "mean": 110.88,
+    "se": 25.04,
+    "limit": 1292.1,
+    "per_1000_beads": 6.23
+   },
+   "measured_from": "energy files and checkpoints (universal loop)",
+   "status": [
+    "PASS",
+    "PASS"
+   ],
+   "paths": {
+    "loop": {
+     "universal": 15
+    },
+    "flags": {
+     "0x0": 15
+    },
+    "fallbacks": {
+     "0": 15
+    },
+    "card_faults": {
+     "0": 15
+    },
+    "new_plans": {
+     "0": 15
+    },
+    "warnings": {
+     "0": 15
+    },
+    "tier": {
+     "none": 15
+    },
+    "charges": {
+     "1276,field": 15
+    },
+    "chargebricks": {
+     "19": 15
+    }
+   },
+   "v78": {
+    "verdict": "PASS",
+    "beads": 17798,
+    "electrostatics": "rf",
+    "tolerance_bar": 0.5,
+    "nvt_drift": {
+     "mean": 86.67,
+     "se": 16.33,
+     "limit": 267.0,
+     "per_1000_beads": 4.869
+    },
+    "npt_minus_nvt": {
+     "mean": 154.99,
+     "se": 26.28,
+     "limit": 1292.1,
+     "per_1000_beads": 8.708
+    }
+   }
+  },
+  "fluid/DOPE_pme": {
+   "verdict": "PASS",
+   "beads": 17798,
+   "tolerance_bar": 0.5,
+   "electrostatics": "direct",
+   "nvt_drift": {
+    "mean": 104.61,
+    "se": 8.04,
+    "limit": 267.0,
+    "per_1000_beads": 5.877
+   },
+   "npt_minus_nvt": {
+    "mean": 150.45,
+    "se": 16.73,
+    "limit": 1292.1,
+    "per_1000_beads": 8.453
+   },
+   "measured_from": "energy files and checkpoints (universal loop)",
+   "status": [
+    "PASS",
+    "PASS"
+   ],
+   "paths": {
+    "loop": {
+     "universal": 15
+    },
+    "flags": {
+     "0x0": 15
+    },
+    "fallbacks": {
+     "0": 15
+    },
+    "card_faults": {
+     "0": 15
+    },
+    "new_plans": {
+     "0": 15
+    },
+    "warnings": {
+     "0": 15
+    },
+    "tier": {
+     "direct": 15
+    },
+    "charges": {
+     "1276,ewald": 15
+    },
+    "chargebricks": {
+     "none": 15
+    },
+    "rcoulomb": {
+     "5.987": 15
+    }
+   },
+   "v78": {
+    "verdict": "PASS",
+    "beads": 17798,
+    "electrostatics": "direct",
+    "tolerance_bar": 0.5,
+    "nvt_drift": {
+     "mean": 99.66,
+     "se": 15.35,
+     "limit": 267.0,
+     "per_1000_beads": 5.599
+    },
+    "npt_minus_nvt": {
+     "mean": 120.75,
+     "se": 44.05,
+     "limit": 1292.1,
+     "per_1000_beads": 6.784
+    }
+   }
+  },
+  "fluid/DOPE71k_rf": {
+   "verdict": "PASS",
+   "beads": 71192,
+   "tolerance_bar": 0.5,
+   "electrostatics": "rf",
+   "nvt_drift": {
+    "mean": 346.07,
+    "se": 12.95,
+    "limit": 1067.9,
+    "per_1000_beads": 4.861
+   },
+   "npt_minus_nvt": {
+    "mean": 99.63,
+    "se": 21.79,
+    "limit": 5168.5,
+    "per_1000_beads": 1.399
+   },
+   "measured_from": "energy files and checkpoints (universal loop)",
+   "status": [
+    "PASS",
+    "PASS"
+   ],
+   "paths": {
+    "loop": {
+     "universal": 15
+    },
+    "flags": {
+     "0x0": 15
+    },
+    "fallbacks": {
+     "0": 15
+    },
+    "card_faults": {
+     "0": 15
+    },
+    "new_plans": {
+     "0": 15
+    },
+    "warnings": {
+     "0": 15
+    },
+    "tier": {
+     "none": 15
+    },
+    "charges": {
+     "5104,field": 15
+    },
+    "chargebricks": {
+     "79": 15
+    }
+   },
+   "v78": {
+    "verdict": "PASS",
+    "beads": 71192,
+    "electrostatics": "rf",
+    "tolerance_bar": 0.5,
+    "nvt_drift": {
+     "mean": 335.24,
+     "se": 24.12,
+     "limit": 1067.9,
+     "per_1000_beads": 4.709
+    },
+    "npt_minus_nvt": {
+     "mean": 125.2,
+     "se": 24.26,
+     "limit": 5168.5,
+     "per_1000_beads": 1.759
+    }
+   }
+  },
+  "fluid/DOPE71k_pme": {
+   "verdict": "PASS",
+   "beads": 71192,
+   "tolerance_bar": 0.5,
+   "electrostatics": "spme",
+   "nvt_drift": {
+    "mean": 347.51,
+    "se": 37.34,
+    "limit": 1067.9,
+    "per_1000_beads": 4.881
+   },
+   "npt_minus_nvt": {
+    "mean": 82.47,
+    "se": 45.2,
+    "limit": 5168.5,
+    "per_1000_beads": 1.158
+   },
+   "measured_from": "energy files and checkpoints (universal loop)",
+   "status": [
+    "PASS",
+    "PASS"
+   ],
+   "paths": {
+    "loop": {
+     "universal": 15
+    },
+    "flags": {
+     "0x0": 15
+    },
+    "fallbacks": {
+     "0": 15
+    },
+    "card_faults": {
+     "0": 15
+    },
+    "new_plans": {
+     "0": 15
+    },
+    "warnings": {
+     "0": 15
+    },
+    "tier": {
+     "spme": 15
+    },
+    "charges": {
+     "5104,ewald": 15
+    },
+    "chargebricks": {
+     "79": 15
+    },
+    "rcoulomb": {
+     "3.700": 15
+    }
+   },
+   "v78": {
+    "verdict": "PASS",
+    "beads": 71192,
+    "electrostatics": "spme",
+    "tolerance_bar": 0.5,
+    "nvt_drift": {
+     "mean": 316.94,
+     "se": 23.59,
+     "limit": 1067.9,
+     "per_1000_beads": 4.452
+    },
+    "npt_minus_nvt": {
+     "mean": 158.78,
+     "se": 36.59,
+     "limit": 5168.5,
+     "per_1000_beads": 2.23
+    }
+   }
+  },
+  "fluid/POPG_rf": {
+   "verdict": "PASS",
+   "beads": 9839,
+   "tolerance_bar": 0.5,
+   "electrostatics": "rf",
+   "nvt_drift": {
+    "mean": 52.27,
+    "se": 5.55,
+    "limit": 147.6,
+    "per_1000_beads": 5.313
+   },
+   "npt_minus_nvt": {
+    "mean": 163.54,
+    "se": 23.64,
+    "limit": 714.3,
+    "per_1000_beads": 16.622
+   },
+   "measured_from": "energy files and checkpoints (universal loop)",
+   "status": [
+    "PASS",
+    "PASS"
+   ],
+   "paths": {
+    "loop": {
+     "universal": 15
+    },
+    "flags": {
+     "0x0": 15
+    },
+    "fallbacks": {
+     "0": 15
+    },
+    "card_faults": {
+     "0": 15
+    },
+    "new_plans": {
+     "0": 15
+    },
+    "warnings": {
+     "0": 15
+    },
+    "tier": {
+     "none": 15
+    },
+    "charges": {
+     "640,field": 15
+    },
+    "chargebricks": {
+     "20": 15
+    }
+   },
+   "v78": {
+    "verdict": "PASS",
+    "beads": 9839,
+    "electrostatics": "rf",
+    "tolerance_bar": 0.5,
+    "nvt_drift": {
+     "mean": 62.65,
+     "se": 5.51,
+     "limit": 147.6,
+     "per_1000_beads": 6.367
+    },
+    "npt_minus_nvt": {
+     "mean": 92.35,
+     "se": 37.63,
+     "limit": 714.3,
+     "per_1000_beads": 9.386
+    }
+   }
+  },
+  "fluid/POPG_pme": {
+   "verdict": "PASS",
+   "beads": 9839,
+   "tolerance_bar": 0.5,
+   "electrostatics": "direct",
+   "nvt_drift": {
+    "mean": 59.53,
+    "se": 13.73,
+    "limit": 147.6,
+    "per_1000_beads": 6.05
+   },
+   "npt_minus_nvt": {
+    "mean": 78.29,
+    "se": 21.8,
+    "limit": 714.3,
+    "per_1000_beads": 7.957
+   },
+   "measured_from": "energy files and checkpoints (universal loop)",
+   "status": [
+    "PASS",
+    "PASS"
+   ],
+   "paths": {
+    "loop": {
+     "universal": 15
+    },
+    "flags": {
+     "0x0": 15
+    },
+    "fallbacks": {
+     "0": 15
+    },
+    "card_faults": {
+     "0": 15
+    },
+    "new_plans": {
+     "0": 15
+    },
+    "warnings": {
+     "0": 15
+    },
+    "tier": {
+     "direct": 15
+    },
+    "charges": {
+     "640,ewald": 15
+    },
+    "chargebricks": {
+     "none": 15
+    },
+    "rcoulomb": {
+     "3.961": 15
+    }
+   },
+   "v78": {
+    "verdict": "PASS",
+    "beads": 9839,
+    "electrostatics": "direct",
+    "tolerance_bar": 0.5,
+    "nvt_drift": {
+     "mean": 73.05,
+     "se": 2.42,
+     "limit": 147.6,
+     "per_1000_beads": 7.425
+    },
+    "npt_minus_nvt": {
+     "mean": 81.74,
+     "se": 27.03,
+     "limit": 714.3,
+     "per_1000_beads": 8.308
+    }
+   }
+  },
+  "fluid/SC13": {
+   "verdict": "PASS",
+   "beads": 20540,
+   "tolerance_bar": 0.5,
+   "electrostatics": "none",
+   "nvt_drift": {
+    "mean": 99.0,
+    "se": 15.92,
+    "limit": 308.1,
+    "per_1000_beads": 4.82
+   },
+   "npt_minus_nvt": {
+    "mean": 611.85,
+    "se": 23.49,
+    "limit": 1491.2,
+    "per_1000_beads": 29.788
+   },
+   "measured_from": "energy files and checkpoints (universal loop)",
+   "status": [
+    "PASS",
+    "PASS"
+   ],
+   "paths": {
+    "loop": {
+     "universal": 15
+    },
+    "flags": {
+     "0x0": 15
+    },
+    "fallbacks": {
+     "0": 15
+    },
+    "card_faults": {
+     "0": 15
+    },
+    "new_plans": {
+     "0": 15
+    },
+    "warnings": {
+     "0": 15
+    },
+    "tier": {
+     "none": 15
+    },
+    "charges": {
+     "none": 15
+    }
+   },
+   "v78": {
+    "verdict": "PASS",
+    "beads": 20540,
+    "electrostatics": "none",
+    "tolerance_bar": 0.5,
+    "nvt_drift": {
+     "mean": 95.69,
+     "se": 9.72,
+     "limit": 308.1,
+     "per_1000_beads": 4.659
+    },
+    "npt_minus_nvt": {
+     "mean": 546.3,
+     "se": 15.33,
+     "limit": 1491.2,
+     "per_1000_beads": 26.597
+    }
+   }
+  }
+ },
+ "about": "GMX5X_LOOP=universal for every start, beside the 54 rows of the release gate; same inputs, lengths, rules and limits as its kit fluid"
+}

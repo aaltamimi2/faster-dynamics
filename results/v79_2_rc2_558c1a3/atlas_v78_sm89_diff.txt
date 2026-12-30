@@ -1,0 +1,7 @@
+V78_REF_COUNT=702 BUILT_TOTAL_SM89=1343
+VS_SUMS_NEW32: matched=702/702 missing=0 diff=0
+VS_SUMS_OLD: matched=699/702 diff=3
+  DIFF_OLD: _ZN5gmx5x12chargebricks11chargePairsILb0ELb0EEEvNS0_4ArgsE ('81afd73bd508c57c', 3152) ('ef5a29d3a8c164c3', 3144)
+  DIFF_OLD: _ZN5gmx5x12chargebricks11chargePairsILb1ELb0EEEvNS0_4ArgsE ('91e60dde33749512', 4488) ('600614cc4d69f497', 4488)
+  DIFF_OLD: _ZN5gmx5x12chargebricks11chargePairsILb1ELb1EEEvNS0_4ArgsE ('baf49ef135f2fc02', 3456) ('3282bae43985ac73', 3456)
+ATLAS_V78_SM89_AUDIT_PASS: 702/702 match sums_new32.txt; 699/702 match sums_old.txt (only 3 chargePairs differ)

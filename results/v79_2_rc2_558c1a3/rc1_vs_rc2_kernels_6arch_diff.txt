@@ -1,0 +1,9 @@
+RC1_LIBGROMACS=0a61ea5ec3e502ff4d869b8577b9d2bd6c95851a027e2de1544e72f48574983e
+RC2_LIBGROMACS=9ad4f664549f569820a7e75f2ddd80ceaff24569399fd8b9eeb318097d6fd670
+sm_70: rc1=1343 rc2=1343 diff_kernels=0
+sm_75: rc1=1343 rc2=1343 diff_kernels=0
+sm_80: rc1=1343 rc2=1343 diff_kernels=0
+sm_86: rc1=1343 rc2=1343 diff_kernels=0
+sm_89: rc1=1343 rc2=1343 diff_kernels=0
+sm_90: rc1=1343 rc2=1343 diff_kernels=0
+RC1_VS_RC2_6ARCH_KERNELS_IDENTICAL_PASS: 6/6 arches 100% bit-identical (0 differing kernels)

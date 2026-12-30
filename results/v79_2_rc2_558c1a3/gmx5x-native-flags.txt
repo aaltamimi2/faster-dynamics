@@ -1,0 +1,2 @@
+-DGMX5X_OPUS_NB;-DGMX5X_OPUS_BONDED;-DGMX5X_OPUS_LINCS;-DGMX5X_EWALD
+--generate-code=arch=compute_70,code=sm_70;--generate-code=arch=compute_75,code=sm_75;--generate-code=arch=compute_80,code=sm_80;--generate-code=arch=compute_86,code=sm_86;--generate-code=arch=compute_89,code=sm_89;--generate-code=arch=compute_90,code=sm_90;--generate-code=arch=compute_90,code=compute_90;--compiler-bindir=/usr/bin/c++

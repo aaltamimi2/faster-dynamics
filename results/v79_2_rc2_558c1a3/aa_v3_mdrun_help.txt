@@ -1,0 +1,22 @@
+AA-v3: all-atom molecular dynamics on one GPU
+
+  aa_v3_md -s topol.tpr -deffnm md [-cpi] [-maxh 24]
+  aa_v3_md -f md.mdp -c conf.gro -p topol.top [-n index.ndx] [-r restraint.gro] -deffnm md ...
+  aa_v3_md mdrun -deffnm md -cpi ...      the options of gmx mdrun, and files with the names that they have there
+
+  -s FILE        run input file from gmx grompp, GROMACS 2020 to 2026 [topol.tpr]
+  -f -c -p -n -r the files that gmx grompp reads, instead of -s. Force fields: $GMXLIB and $GMXDATA/top
+  -deffnm NAME   name of the files: NAME.xtc .trr .edr .log .gro .aacpt [md]
+                 The .trr always ends with the last positions and velocities, for gmx grompp -t
+  -cpi [FILE]    go on from this checkpoint if it is there, and append to the files [NAME.aacpt]
+  -cpt MINUTES   time between two checkpoints [15]
+  -maxh HOURS    write a checkpoint and stop after 0.99 of this time
+  -nsteps N      number of steps, instead of the one in the run input file
+  -npme N        PME every N steps, 1 or 2 [as in the run input file]
+  -resethway     time only the second half of the run
+  -nograph       launch every kernel on its own, without CUDA graphs
+  -keepplan      never plan the pair lists anew when the box has changed (for tests)
+  -listroom X    times the planned room for the pair lists. A list that is full gets more by itself (for tests)
+
+Exit code 0: the run is complete. 99: it stopped at a checkpoint because of a signal or -maxh and goes on with -cpi (0 for -maxh after the word mdrun, as in
+GROMACS). 1: error. GMX5X_REFUSE_EXIT=N: N instead of 1 if this program can't run the input and has written nothing, so that a launcher can start GROMACS.

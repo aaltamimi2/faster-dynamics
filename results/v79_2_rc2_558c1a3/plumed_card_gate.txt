@@ -1,0 +1,12 @@
+work folder: /tmp/cardtest_Xo9N95
+ok   both runs end: 
+ok   276 values in COLVAR, largest difference 1.2e-12
+ok   forces on 1500 beads in 12 steps: 4.4e-10 of the largest one; virial 1.9e-11
+ok   19 variables on the card; beads that PLUMED asks for in a later step: 0 with the card, 1400 without
+ok   centres that are wrong by 1e-4 from the start: stopped in step 0
+ok   contacts that are wrong by 1e-5 from the start: stopped in step 0
+ok   contacts wrong from step 6 on, comparing in every step: stopped in step 6
+ok   comparing in every step, PLUMED goes on with its own numbers: forces 1.8e-10 of the largest one; virial 9.4e-12
+ok   a script with an action that isn't known to be harmless: everything stays with PLUMED
+PASS
+ok   the table of local atoms after 20000 lists: 0 wrong

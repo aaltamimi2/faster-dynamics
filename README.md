@@ -1,37 +1,99 @@
 # Faster Dynamics for GROMACS
 
-<a name="keeping-the-next-step-on-the-gpu"></a>GPU-resident CUDA-graph execution for coarse-grained Martini 3 simulations in GROMACS 2026.4 — keeping neighbor search, Spatial Hash-Directory (`SHD`) pair forces, barostat/thermostat coupling, Two-Tier Sparse-Ewald PME (`direct` + `3.4 nm` `SPME`), constraints, and virtual-site updates on one NVIDIA GPU.
+<a name="keeping-the-next-step-on-the-gpu"></a>Faster Dynamics runs coarse-grained Martini simulations of GROMACS completely on one NVIDIA GPU. Neighbor search, forces, constraints, virtual sites, thermostat and barostat all stay on the card. The run input, the command `gmx mdrun` and the output files are those of GROMACS.
 
-<a name="start-with-the-evidence"></a><a name="throughput-against-stock-gromacs"></a><a name="technical-index"></a>**[How it works](docs/validation/ENGINE.md)** · **[CG-V78 Certificate (`V78-UNIFIED.md`)](docs/validation/V78-UNIFIED.md)** · **[6-Card Roofline (`V78`)](docs/validation/GPU_NORMALIZED_EFFICIENCY_V78.md)** · **[All-atom CUDA solver (`aa-v2` / `aa-v3`)](https://github.com/aaltamimi2/faster-dynamics/tree/aa-v2)**
+<a name="start-with-the-evidence"></a><a name="technical-index"></a>**[User guide](docs/CG_V79_USER_GUIDE.md)** · **[How it works](docs/validation/ENGINE.md)** · **[Build and run](docs/validation/REPRODUCE.md)** · **[Certificate of V79.2](docs/validation/V79_2-UNIFIED.md)** · **[All validation pages](docs/validation/README.md)**
 
-**Current official release:** Unified **`CG-V78`** (`v78_rc4_55ac5f27`, PI-signed `2026-12-25` — [`patches/gromacs-05a553da8a-gmx5x-v78_rc4_55ac5f27.patch`](patches/gromacs-05a553da8a-gmx5x-v78_rc4_55ac5f27.patch), SHA-256 `55ac5f270aa95caac9129f1f0413342484efe3ab7b4583acad52ec82d3508bee`; multi-arch container `gmx5x_v78_rc4_55ac5f27_sm70-90.sif`, SHA-256 `59f7d948c943661c16c88e31d5c1342177d39b8baf5f0f48c701988ba14f7dbf`; sealed certificate [`docs/validation/V78-UNIFIED.md`](docs/validation/V78-UNIFIED.md), SHA-256 `a31086edf6a79456bcbea10d628acd438b0a4efa88c8fbef728da4f25f5d8a95`).
-- **6-Card Single-SHA Zero-Waiver Qualification (`RELEASE_QUAL_GATE_PASS 95/95`, `6,008/6,008` `0`-spill kernels across `sm_70..sm_90`, `FAST_MATH=OFF`):** `LYRA` `6/6` real hardware cards (`RTX 4080`, `V100`, `A4500`, `70W SFF Ada`, `A100`, `H100` — `5` architectures) + `36/36` GPU mesh renewal + `270,264`-bead neutral (`110`-bead chains) + `SURF1263` (`187,563` beads, `105`-bead chains) PASS; `OPUS` `54/54` single-SHA drift PASS (`46/46` RTX 4080 + `7/7` V100 + `270,264`-bead `20 fs`, `0` remarks); `KIRA` `72`-row 6-card roofline `1.065×–1.242×` geomean over `V77` (`69/72` faster; `4.4×–34×` over Stock `2028.0-dev` on `5` native Linux cards; RTX 4080 is WSL2-only with no Stock ratio claimed).
-- **Mandatory Scope & Limits (verbatim with [`V78-UNIFIED.md`](docs/validation/V78-UNIFIED.md)):**
-  - Leave `GMX5X_SHD_EXTRA_BRICKS` and `GMX5X_PRUNE` unset (`CUDA_DISABLE_PTX_JIT=1`).
-  - Tiny cubic boxes (`< 8.0 nm` shortest height on `76–132` SMs / `< 10.0 nm` on `48–56` SMs at inner radius `1.29 nm`, `+2.7 nm` per `+1 nm` larger inner radius) require `GMX5X_NB=i16`. **Swarm-CG fits (`5.5–5.9 nm`) stay on sealed `V77` (`kit_v3`) / `V73` production until `CG-V79`** (no Swarm-CG speedup is claimed for `V78`).
-  - Charged boxes with PME where `>= ~4,000` charges gather in a single aggregate can stop fail-closed (`exit 83`, flag `0x80000` `charge_brick_lists_full`, shared with `V77`) before writing wrong forces and can continue from checkpoint (`GMX5X_SHD_EXTRA_BRICKS` does not change charge lists).
-  - Previous official releases [`V77`](docs/validation/V77-UNIFIED.md) and [`V76.1b`](docs/validation/V76_1B-UNIFIED.md) remain intact. The standalone all-atom CUDA solver lives separately on branches [`aa-v2`](https://github.com/aaltamimi2/faster-dynamics/tree/aa-v2) and [`aa-v3`](https://github.com/aaltamimi2/faster-dynamics/tree/aa-v3).
+## Current release: CG-V79.2
 
-## Architecture walkthrough (2:54, silent)
+Signed on 2026-12-28, tag [`v79.2-sealed`](https://github.com/aaltamimi2/faster-dynamics/tree/v79.2-sealed).
 
-https://github.com/user-attachments/assets/6f374b40-165e-4bde-9a77-7ea4742c349a
+| | SHA-256 |
+|---|---|
+| Image `gmx5x_v79_2_rc2_558c1a3_sm70-90.sif` | `4bc7d9beea5c5c1dd0367db9c584135d938e6bf50d9b38d8d8a4ebd07dd60586` |
+| [Patch](patches/gromacs-05a553da8a-gmx5x-v79_2_rc2_558c1a3.patch) for GROMACS [`05a553da8a`](https://github.com/gromacs/gromacs/commit/05a553da8ab70cec2657bb669adbc3927ba42d64) | `5ca87ac50084c407ee337ba7033393da4c4ca35d4fcabedeaadf4fd7fcb66688` |
 
-Stock GROMACS already runs forces on the GPU, and often the update too, but CPU-orchestrated step scheduling, neighbor search, and barostat/thermostat coupling bottleneck Martini 3 coarse-grained simulations. **Faster Dynamics `V76`** moves neighbor-list construction (`DeviceBricks`), nonbonded pair forces (`SHD` + fused exclusions), Two-Tier Sparse-Ewald PME, coupling, constraints, and virtual-site updates onto the GPU and launches each eligible block inside a single CUDA graph.
+**What it runs.** V79 has two loops on the card and chooses by itself. "Classic" is the loop of V78. "Universal" takes much of what V78 refuses, with up to 2,097,152 beads and 2,048 bead types:
+
+- tilted and small boxes
+- PLUMED 2.9.0, with sums over many beads on the card
+- pulling, restraints, elastic networks, C-rescale, Berendsen and Parrinello-Rahman
+
+Inputs for other engines are passed on: all-atom systems to [AA-v3](#all-atom-systems), and what no engine here can run to GROMACS's own code. `GMX5X_REQUIRE_NATIVE=1` forbids that last, slow step.
+
+**New in V79.2:** the stop with flag `0x80000` in boxes with crowded charges is cured in our test, six more kinds of input are accepted, and healthy cards no longer get the false `CARD FAULT` messages that V79.0 and V79.1 could give.
+
+## Start a run
+
+You need an NVIDIA card from Volta to Hopper (`sm_70` to `sm_90`) and driver 535.104.05 or newer.
+
+```bash
+singularity run --nv --cleanenv \
+    --env CUDA_DISABLE_PTX_JIT=1,GMX5X_REQUIRE_NATIVE=1 \
+    gmx5x_v79_2_rc2_558c1a3_sm70-90.sif \
+    mdrun -s run.tpr -deffnm md                 # with PLUMED: add -plumed plumed.dat
+```
+
+The same command goes on from the last checkpoint. The log line `GMX5X_ROUTE` says which loop runs and why. A good run ends with `failure_flags=0x0` or `flags=0x0`.
+
+The image isn't stored in this repository. [Build and run](docs/validation/REPRODUCE.md) explains how to build the programs from source, and has scripts for clusters.
+
+## <a name="throughput-against-stock-gromacs"></a>Speed
+
+Nanoseconds per day on one card, 20 fs time step:
+
+| Box | Beads | RTX 4080 | H100 | A100 | V100 | RTX A4500 | RTX 4000 SFF Ada, 70 W |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Neutral micelles | 67,566 | 84,605 | 80,566 | 52,037 | 30,431 | 31,726 | 34,970 |
+| Charged micelles, PME | 67,683 | 63,949 | 58,120 | 38,438 | 22,333 | 26,720 | 28,204 |
+| Skin-lipid membrane | 23,210 | 96,183 | 75,711 | 55,689 | 32,550 | 50,312 | 52,212 |
+| Charged membrane, PME | 71,224 | 29,924 | 25,438 | 17,121 | 10,776 | 13,819 | 14,028 |
+| Membrane with cholesterol, PME | 139,544 | 20,462 | 16,084 | 11,165 | 7,232 | 8,253 | 6,390 |
+
+- **Against V78:** the same speed for inputs that V78 runs, too, 1.000 to 1.002 times (mean of 12 boxes on each of six cards).
+- **Against GROMACS:** V78 was 4.4 to 32 times as fast as GROMACS `2028.0-dev` on the same kind of card, on five cards. V79.2 itself wasn't timed against GROMACS.
+- **An exception:** V79 takes safer lists in low boxes with few beads on the RTX 4000 SFF Ada and the RTX A4500. The box we timed ran at 0.77 and 0.79 times V78's speed there.
+
+[All 12 boxes and how they were measured](docs/validation/V79_2-UNIFIED.md#speed)
+
+## How it was tested
+
+The release gate passed: 198,096 checks passed, 0 failed, 2 accepted by a ruling. An independent program in double precision checked forces, energies, pressure and motion step by step. Energy drift, whole workflows, PLUMED, stops with restarts, and long runs were tested as well.
+
+**Please read [what to know before relying on this](docs/validation/V79_2-UNIFIED.md#what-to-know-before-relying-on-this).** In short:
+
+- Speed, drift, workflows, PLUMED and most inputs of the test kit were tested with release candidate 1. They count for the release because the machine code for the cards is the same and every test that touches the changed code ran again.
+- One test box, `hole_477` on the RTX A4500, is over its limit, 1.178 % instead of 1 %, and was accepted by a ruling. The gate counts it twice, once for each candidate.
+- One run was taken out of a comparison after the result was known. It is a minimization by GROMACS's own code, which doesn't repeat its last bits.
+- Turing cards (`sm_75`) are compiled, but untested.
+- No Swarm-CG fit has run with V79.2. The qualified way for fits is still [V77](docs/validation/V77-UNIFIED.md).
+
+## All-atom systems
+
+AA-v3 is a separate engine for proteins, membranes and small molecules in water with CHARMM, AMBER and OPLS force fields. The image of V79.2 has it at commit `75869a6`, and the launcher starts it for all-atom inputs. Its source and its own tests are on the branch [`aa-v3`](https://github.com/aaltamimi2/faster-dynamics/tree/aa-v3); the version before it is on [`aa-v2`](https://github.com/aaltamimi2/faster-dynamics/tree/aa-v2). The checks above are about the coarse-grained engine only.
+
+## <a name="why-sparsity-matters"></a>Pictures
 
 <picture>
   <source media="(max-width: 660px)" srcset="docs/validation/figures/systems-narrow.png">
-  <img src="docs/validation/figures/systems.png" alt="Representative Martini 3 periodic cells: a skin-lipid bilayer, neutral surfactant micelles, and an ionic micelle benchmark.">
+  <img src="docs/validation/figures/systems.png" alt="Three periodic cells of Martini 3 systems: a skin-lipid bilayer, neutral surfactant micelles, and ionic micelles.">
 </picture>
 
-<a name="why-sparsity-matters"></a>Three representative Martini 3 periodic cells: a skin-lipid bilayer, neutral surfactant micelles, and an ionic micelle benchmark.
+Three Martini 3 systems: a skin-lipid bilayer, neutral surfactant micelles, and ionic micelles.
 
-## Unified `V76` Release Highlights
+**Architecture walkthrough (2:54, silent).** It was made for an earlier release and doesn't show the universal loop.
 
-- **Single multi-arch patch (`sm_70`..`sm_90`):** Applies cleanly (`--fuzz=0`) to upstream GROMACS [`05a553da8a`](https://github.com/gromacs/gromacs/commit/05a553da8ab70cec2657bb669adbc3927ba42d64) with **`0` compiler warnings and `0 / 516` production register spills** across all six CUDA architectures (`sm_70`, `sm_75`, `sm_80`, `sm_86`, `sm_89`, `sm_90`, CUDA `12.2.2 -Werror`).
-- **Complete Martini 3 coarse-grained coverage:** Neutral and charged (`|q| = 1..4`, zwitterions, gemini surfactants, charged closed-triangle rigid rings) Reaction-Field and Two-Tier Sparse-Ewald PME (`direct` + `3.4 nm` `SPME`, `M <= 16,384`), fluid & skin-lipid membranes (`POPC:DOPE`, `POPC:POPG`, `SC13`), wide boxes (`N > 131,072` 31-bit addressing), generalized `C-rescale` / `V-rescale` schedules, and Swarm-CG.
-- **Independent multi-architecture qualification (`PI-signed 2026-12-22`):**
-  - **Force, scheduling, and restart verification (`LYRA`):** `91/91` PASS on `sm_89` (`RTX 4080`), `87/87` PASS on `sm_70` (`Expanse V100`), `3/3` `SHD + PME/SPME` step-0 bead-by-bead forces vs exact FP64 (`relF = 1.31–1.35e-6`, `100×` closer to FP64 than Stock CPU PME), and **`11/11`** binary-`.cpt` `SHD` graph-vs-direct replay PASS across `RTX 4080` (`76 SMs`), `Expanse V100` (`80 SMs`), and bare-metal `Euler RTX 4000 Ada` (`48 SMs`, ratios `0.72–1.14`, limit `10.0`).
-  - **Thermodynamic & energy-drift verification (`OPUS`, `scorer_v18`):** `7/7` fluid membranes PASS on `Expanse V100` (`42` runs, `12.6M` steps; `0` systematic diffs across 88 checks; `SC13` within `1.3σ` of 3-run `Stock 2026.4`); `8/9` auto-pure bulk rows PASS on `sm_89` (`54` runs, `16.2M` steps: `7/7` charged RF/PME/SPME PASS + neutral `B_rf` with `verlet-buffer-pressure-tolerance = 0.1` PASS `-1.1 ± 0.2 / 1k` beads; within `0.8σ` of 3-run `Stock 2026.4`).
-  - **Bare-metal production parity & throughput:** On `Euler RTX 4000 Ada` (`48 SMs`), `6/6` `350 ns` paired production runs agree across **`48/48`** matched `50–350 ns` energy/T/P/Box/Volume/Density metrics within `<= 1.71σ` (`0` `> 2σ` outliers) at **`12.89–26.99 µs/day`**, with `2/2` real `SIGTERM` preemption (`exit 99`) -> auto `-cpi -append` resumes verified on `SHD` (`+17%` to `+113%` faster than the prior GPU-resident baseline on `Euler`, and `+27%` to `+101%` faster on `Expanse V100`).
+https://github.com/user-attachments/assets/6f374b40-165e-4bde-9a77-7ea4742c349a
 
-See **[V76-UNIFIED.md](docs/validation/V76-UNIFIED.md)** for the full signed validation summary and production scope limits, **[ENGINE.md](docs/validation/ENGINE.md)** for architecture details, **[patches/README.md](patches/README.md)** and **[release/README.md](release/README.md)** for cryptographic manifests, and **[REPRODUCE.md](docs/validation/REPRODUCE.md)** to build and run `V76`.
+## Earlier releases
+
+A run has to finish with the image that began it, so these stay available:
+
+| Release | Certificate |
+|---|---|
+| V78, 2026-12-25 | [V78-UNIFIED.md](docs/validation/V78-UNIFIED.md) and its [speed report](docs/validation/GPU_NORMALIZED_EFFICIENCY_V78.md) |
+| V77, 2026-12-23 | [V77-UNIFIED.md](docs/validation/V77-UNIFIED.md) |
+| V76.1b, 2026-12-23 | [V76_1B-UNIFIED.md](docs/validation/V76_1B-UNIFIED.md) |
+| V76, 2026-12-22 | [V76-UNIFIED.md](docs/validation/V76-UNIFIED.md) |
+
+V79.0 and V79.1 are the tags [`v79.0-sealed`](https://github.com/aaltamimi2/faster-dynamics/tree/v79.0-sealed) and [`v79.1-sealed`](https://github.com/aaltamimi2/faster-dynamics/tree/v79.1-sealed). [All patches](patches/README.md) · [All checksums](release/README.md)

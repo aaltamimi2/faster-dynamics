@@ -1,29 +1,48 @@
-# Faster Dynamics Validation & Benchmarks (`V77` / `V76.1b` / `V76`)
+# Validation of Faster Dynamics
 
-This directory houses the signed qualification records, architecture documentation, and reproduction instructions for **Faster Dynamics**:
-- **Current Release (`V77`):** `v77_rc2_570137fe` / `gmx5x_v77_rc2_570137fe_sm70-90.sif` (SHA-256 `65c7397eff0e66ff41db72d0df850382aed2b3187b6f0424e987202d94afc01c`, patch `570137fefa2c…`) — see **[`V77-UNIFIED.md`](V77-UNIFIED.md)** and [`../../results/v77_rc2_570137fe/`](../../results/v77_rc2_570137fe/).
-- **Previous Releases:** **`V76.1b`** (`v76_1b_f1f3af34`, **[`V76_1B-UNIFIED.md`](V76_1B-UNIFIED.md)**) and **`V76`** (`cd6f7d44`, **[`V76-UNIFIED.md`](V76-UNIFIED.md)**).
+**The current release is CG-V79.2.** Start with its certificate, [V79_2-UNIFIED.md](V79_2-UNIFIED.md): what was tested on which card, the results, and what to know before relying on them.
 
-## Document Index
+## Current pages
 
-| Document | Contents |
+| Page | What it answers |
 |---|---|
-| **[`V77-UNIFIED.md`](V77-UNIFIED.md)** | Complete `V77` single-SHA 4-card qualification certificate (`RTX 4080`, `Euler Ada`, `Euler A4500`, `Expanse V100`): `668/668×8` `0`-spill gate, `LYRA` `4/4` GPUs `A–D` (`26,564/26,564` FP64 checks), `OPUS` `44/44` `sm_89` + `V100` fluid drift parity, `48/48` paired ABBA benchmarks, `4/4` `SIGTERM` resume, and Swarm-CG `C-rescale` certification |
-| **[`V76_1B-UNIFIED.md`](V76_1B-UNIFIED.md)** | Signed Option 2 pure single-SHA `V76.1b` production certificate (`f1f3af34`, `.sif` `5feaddc26a74…`) |
-| **[`V76-UNIFIED.md`](V76-UNIFIED.md)** | Complete PI-signed `V76` release report: independent `LYRA` & `OPUS` verdicts, bare-metal Euler `350 ns` energy parity & preemption proof, Expanse `V100` & 5-GPU throughput tables, signed `0.5 bar` / `0.1 bar` dispositions, and explicit scope limits |
-| **[`ENGINE.md`](ENGINE.md)** | Technical architecture of the `V76` GPU-resident engine (`SHD` + `DeviceBricks`, Two-Tier Sparse-Ewald PME, CUDA-graph scheduler, coupling, constraints, and `sm_70..90` fatbin) |
-| **[`REPRODUCE.md`](REPRODUCE.md)** | Patch application, multi-arch `.sif` container build, HPC site templates (`Euler`, `Expanse`, `Delta`, `CHTC/OSPool`, `Colab`), certified runtime flags, and pre-flight topology screeners |
-| **[`v76/`](v76/)** | Verbatim cryptographically hashed independent verification reports (`OPUS` `G-3` reports, `LYRA` `sm_89`/`sm_70`/`Euler 48-SM`/`SHD+PME` reports, and the signed qualification certificate) |
-| **[`../../results/v76_cd6f7d44/`](../../results/v76_cd6f7d44/)** | Machine-readable `V76` benchmark and paired `350 ns` energy-parity JSON summaries with `SHA256SUMS.txt` |
-| **[`../../release/README.md`](../../release/README.md)** | Cryptographic SHA-256 manifest for the `V76` patch, `.sif`, portable tarball, and compiled binaries |
-| **[`../../src/scorer_v18/`](../../src/scorer_v18/)** | Sealed independent `G-3` thermodynamic & energy-drift verification suite (`SHA256SUMS`-pinned) |
-| **[`../../src/check_rings.py`](../../src/check_rings.py)** & **[`../../src/screen_dihedrals.py`](../../src/screen_dihedrals.py)** | Pre-flight topology checkers for rigid-ring coverage and proper-dihedral straight-angle screening |
+| [V79_2-UNIFIED.md](V79_2-UNIFIED.md) | What was tested, with which result, and what are the limits? |
+| [User guide](../CG_V79_USER_GUIDE.md) | How do I start a run, what does V79 take, what do its messages mean? |
+| [ENGINE.md](ENGINE.md) | How does it work? |
+| [REPRODUCE.md](REPRODUCE.md) | How do I build it, run it on a cluster and repeat the checks? |
+| [Interface contract](../CG_V79_INTERFACE_CONTRACT.md) | What did the authors of the parts agree on? With all limits and refused inputs |
+| [Charter](../CG_V79_CHARTER.md) | What was planned on 2026-12-24? Where plan and program differ, the contract and the guide are right |
+| [Receipts of V79.2](../../results/v79_2_rc2_558c1a3/) | Build manifest, compiler report, the gate's verdict, checksums |
+| [Checksums of all releases](../../release/README.md) and [patches](../../patches/README.md) | Is my copy the right one? |
 
-## At-a-Glance `V76` Verification Scorecard
+## Results of V79.2 in short
 
-- **Compiler & Register Spills (`sm_70..90`, CUDA `12.2.2 -Werror`):** **`0` warnings, `0 / 516` production register spills**.
-- **Feature, Scheduling, Multiplicity & Start-Check Gates (`LYRA`):** **`91/91` PASS** on `sm_89` (`RTX 4080`), **`87/87` PASS** on `sm_70` (`Expanse V100`).
-- **Bead-by-Bead `SHD + PME / SPME` Step-0 Forces vs Exact FP64 (`LYRA`):** **`3/3` PASS**, `relF = 1.31–1.35e-6` (`100×` closer to FP64 than Stock CPU PME).
-- **Binary-`.cpt` `SHD` Graph-vs-Direct Replay (`LYRA`):** **`11/11` PASS** across `RTX 4080` (`76 SMs`), `Expanse V100` (`80 SMs`), and `Euler RTX 4000 Ada` (`48 SMs`), step-100 ratios `0.72–1.14` (limit `10.0`).
-- **`G-3` Thermodynamic & Conserved-Energy Drift (`OPUS`, `scorer_v18`):** **`7/7` PASS** fluid membranes on `Expanse V100` (`42` runs, `12.6M` steps); **`8/9` PASS** auto-pure bulk on `sm_89` (`54` runs, `16.2M` steps: `7/7` charged RF/PME/SPME + neutral `B_rf` at `verlet-buffer-pressure-tolerance = 0.1` PASS `-1.1 ± 0.2 / 1k` beads; all mean energies/T/P/densities within `0.8–1.3σ` of 3-run `Stock 2026.4`).
-- **Bare-Metal Euler `350 ns` Production Energy Parity & Preemption:** **`48/48`** matched `50–350 ns` energy/T/P/Box/Volume/Density metrics within `<= 1.71σ` (`0` `> 2σ` outliers), **`2/2`** real `SIGTERM` (`exit 99`) -> auto `-cpi -append` resumes on `SHD`, and **`12.89–26.99 µs/day`** on a single 70 W `RTX 4000 Ada`.
+| Test | Result |
+|---|---|
+| Release gate | 198,096 checks passed, 0 failed, 2 accepted by a ruling (one box, `hole_477` on the RTX A4500, once for each candidate) |
+| Coverage | 117 of 117 features on two or more cards, 65 of 65 kinds of input that have to be refused |
+| Regression tests against double precision, six cards | 155 of 156 boxes PASS, the other one is `hole_477` |
+| V79 test kit, V100 and RTX 4000 Ada | RC1: 427 inputs on each card, five runs failed. RC2: these five and all inputs that the changes touch, 231 of 231 on each |
+| Energy drift, RTX 4080 and V100, seven membranes in both loops | 953 of 953 starts without flags, 68 of 68 rows within their limits |
+| Speed for inputs that V78 runs, too | 1.000 to 1.002 times V78, mean of 12 boxes on each of six cards |
+| Long runs | 12.27 million neighbor searches, 0 stops, 0 card faults |
+| Compiler | 965 kernels of the engine for each of six architectures, 0 warnings, 0 register spills |
+
+Drift, speed and part of the other tests ran with release candidate 1. The [certificate](V79_2-UNIFIED.md#what-to-know-before-relying-on-this) says why they count and lists the exceptions.
+
+## Archive
+
+These pages are kept as they were signed. Where they say "current", they mean their own time.
+
+| Page | Release |
+|---|---|
+| [V78-UNIFIED.md](V78-UNIFIED.md) | V78, 2026-12-25 |
+| [GPU_NORMALIZED_EFFICIENCY_V78.md](GPU_NORMALIZED_EFFICIENCY_V78.md) | V78: how much of each card is used, and the comparison with GROMACS |
+| [V77-UNIFIED.md](V77-UNIFIED.md) | V77, 2026-12-23. Still the qualified version for Swarm-CG fits |
+| [GPU_NORMALIZED_EFFICIENCY_BASELINE_V77.md](GPU_NORMALIZED_EFFICIENCY_BASELINE_V77.md) | V77: the first speed report |
+| [V76_1B-UNIFIED.md](V76_1B-UNIFIED.md) | V76.1b, 2026-12-23 |
+| [V76-UNIFIED.md](V76-UNIFIED.md) and [`v76/`](v76/) | V76, 2026-12-22, with the original reports |
+
+Older tools that these releases used: the drift scorer [`src/scorer_v18/`](../../src/scorer_v18/) and the check for rigid rings [`src/check_rings.py`](../../src/check_rings.py).
+
+**All-atom engines** have pages of their own on the branches [`aa-v3`](https://github.com/aaltamimi2/faster-dynamics/tree/aa-v3) (commit `75869a6` is in the image of V79.2) and [`aa-v2`](https://github.com/aaltamimi2/faster-dynamics/tree/aa-v2).
